@@ -1,12 +1,19 @@
 .composer-surface:has(> .live-ink) { position: relative; }
-.composer-surface > .chat-input.live-ink { display: none; }
+.field-ink, .composer-surface > .chat-input.live-ink { display: none; }
 @media (forced-colors: none) {
+  :is(input, textarea).live-ink-active:has(+ .field-ink) {
+    /* Scoped field styles still paint the caret, never a second transcript. */
+    color: transparent !important;
+    caret-color: var(--fg);
+  }
   .composer-surface > textarea.live-ink-active {
     color: transparent;
     caret-color: var(--fg);
   }
+  .live-ink-active + .field-ink.live-ink,
   .composer-surface > .live-ink-active + .chat-input.live-ink {
     display: block;
+    box-sizing: border-box;
     position: absolute;
     pointer-events: none;
     user-select: none;

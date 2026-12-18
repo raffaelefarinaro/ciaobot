@@ -1193,7 +1193,8 @@ def _render_acp_journal(
                 continue
             steps = file_steps(record, tool, call_id)
             if steps is not None:
-                flush_text()
+                if not parent:
+                    flush_text()
                 flush_tools()
                 filed.add(call_id)
                 for step in steps:
@@ -1217,7 +1218,10 @@ def _render_acp_journal(
                     result.append(shell)
                 shell.remember(summary, bool(record.get("shell_background")))
                 continue
-            flush_text()
+            # A nested call can outlive its card or start on a previous page.
+            # Keep the activity visible without cutting the parent's sentence.
+            if not parent:
+                flush_text()
             line = f"{_tool_icon(tool)} {tool}"
             if summary:
                 line += f" {summary}"

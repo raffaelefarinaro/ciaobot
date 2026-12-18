@@ -6,6 +6,8 @@ import { useChatVoice, type VoiceState } from './useChatVoice'
 /** Below this width the on-screen keyboard would cover the page on refocus. */
 const REFOCUS_MIN_WIDTH = 768
 
+// Only text inputs have the same selection API as a textarea.
+export type WritingField = HTMLTextAreaElement | HTMLInputElement
 type DraftRange = { text: string; start: number; end: number; direction?: HTMLTextAreaElement['selectionDirection'] }
 
 export interface ComposerDictationOptions {
@@ -14,6 +16,8 @@ export interface ComposerDictationOptions {
   state: VoiceState
   resize(): void
   focus(): void
+  /** Form fields can finish after focus has moved on. */
+  refocus?: boolean
   /** Voice mode hands a heard turn to the composer's send. */
   send(text: string): boolean
   /** The dictation ended with Send. */
@@ -34,7 +38,7 @@ export interface ComposerDictationOptions {
  * (and /quick's) intake composer.
  */
 export function useComposerDictation(
-  input: Ref<HTMLTextAreaElement | null | undefined>,
+  input: Ref<WritingField | null | undefined>,
   /** The composer's own draft. Only the final result of a dictation lands here. */
   draft: Ref<string>,
 ) {
@@ -72,29 +76,29 @@ export function useComposerDictation(
     const focused = el && document.activeElement === el
     const range = {
       text,
-      start: focused ? el.selectionStart : text.length,
-      end: focused ? el.selectionEnd : text.length,
+      start: focused ? el.selectionStart ?? text.length : text.length,
+      end: focused ? el.selectionEnd ?? text.length : text.length,
     }
     voice.start(true, range)
     if (voice.inline) {
       // A blurred input appends. Its stale native caret is not a manual edit.
       if (!focused) el?.setSelectionRange(range.start, range.end)
-      dictation.value = { ...range, direction: el?.selectionDirection }
+      dictation.value = { ...range, direction: el?.selectionDirection ?? undefined }
       speechSelection = { ...range }
     }
   }
-  function followsSpeech(el: HTMLTextAreaElement) {
+  function followsSpeech(el: WritingField) {
     return el.selectionStart === speechSelection.start && el.selectionEnd === speechSelection.end
   }
   // Anchor a manual selection in the unchanged suffix to the end of the
   // textarea, even when the recognizer shortens the last partial on Stop.
-  function rebaseSelection(el: HTMLTextAreaElement, text: string): DraftRange {
+  function rebaseSelection(el: WritingField, text: string): DraftRange {
     const before = el.value
     const delta = text.length - before.length
     let suffix = before.length
     while (suffix > speechSelection.end && suffix + delta > 0 && before[suffix - 1] === text[suffix + delta - 1]) suffix--
     const move = (offset: number) => offset >= suffix ? offset + delta : Math.min(offset, suffix + delta)
-    return { text, start: move(el.selectionStart), end: move(el.selectionEnd), direction: el.selectionDirection }
+    return { text, start: move(el.selectionStart ?? before.length), end: move(el.selectionEnd ?? before.length), direction: el.selectionDirection ?? undefined }
   }
   const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
   const confirmDictationExit = () => voice.confirmDictationExit()
@@ -191,7 +195,7 @@ export function useComposerDictation(
       const el = input.value
       if (!el || !options.state.active || document.hidden) return
       options.resize()
-      if (window.innerWidth >= REFOCUS_MIN_WIDTH) el.focus()
+      if (options.refocus !== false && window.innerWidth >= REFOCUS_MIN_WIDTH) el.focus()
       if (inputText.value === range.text) el.setSelectionRange(range.start, range.end, range.direction)
     }, { flush: 'post' })
 

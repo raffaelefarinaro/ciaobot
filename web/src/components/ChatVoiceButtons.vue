@@ -13,7 +13,7 @@
       <path v-else d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
     </svg>
   </button>
-  <button v-if="!dictationOnly && !hasDraft && !dictating" type="button" class="send-btn voice-start" aria-label="Start voice mode" title="Start voice mode"
+  <button v-if="!dictationOnly && !hasDraft && !dictating" type="button" class="voice-start" :class="secondary ? 'image-btn' : 'send-btn'" aria-label="Start voice mode" title="Start voice mode"
     :disabled="!available" @click="emit('start')">
     <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
       <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" />
@@ -22,7 +22,7 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{ available: boolean; hasDraft?: boolean; dictating?: boolean; dictationOnly?: boolean }>()
+defineProps<{ available: boolean; hasDraft?: boolean; dictating?: boolean; dictationOnly?: boolean; secondary?: boolean }>()
 const emit = defineEmits<{ dictate: []; start: []; cancel: [] }>()
 </script>
 

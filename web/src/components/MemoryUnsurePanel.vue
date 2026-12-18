@@ -104,6 +104,7 @@
             />
             <MemoryUnsureDetail
               v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" compact
+              @recording="recordingContext = $event"
               :context="commentDrafts[selected.id] ?? ''"
               @update:context="commentDrafts[selected.id] = $event"
             />
@@ -229,6 +230,7 @@
             />
             <MemoryUnsureDetail
               v-else :item="selected" :list-path="listPath" :title-id="detailTitleId"
+              @recording="recordingContext = $event"
               :context="commentDrafts[selected.id] ?? ''"
               @update:context="commentDrafts[selected.id] = $event"
             />
@@ -486,6 +488,7 @@ const selected = computed<UnsureItem | null>(() => {
 })
 const selectedQuestion = computed(() => selected.value && !selected.value.checked && questionsByItem.value.get(selected.value.id))
 const commentDrafts = ref<Record<string, string>>({})
+const recordingContext = ref(false)
 const bindingState = ref<'pending' | 'ready' | 'error'>('pending')
 let bindingRead = 0
 
@@ -556,12 +559,13 @@ function effectOf(item: UnsureItem) {
 }
 /** A write is in flight for this line, or care is running and may be editing the file. */
 function locked(item: UnsureItem): boolean {
+  if (recordingContext.value) return true
   const uncheckedBinding = !item.checked && item.id === selected.value?.id && bindingState.value !== 'ready'
   return uncheckedBinding || unsure.busy.has(item.id) || careRunning.value || acting.value
 }
 /** Approve opens a chat for what care cannot apply, so only a tick waits on care. */
 function approveLocked(item: UnsureItem): boolean {
-  return openingDiscussion.value || (appliesUnattended(item) && locked(item))
+  return recordingContext.value || openingDiscussion.value || (appliesUnattended(item) && locked(item))
 }
 function primaryAction(item: UnsureItem): string {
   if (isDiscussionOnly(item)) return item.discussion_chat_id ? 'Open discussion' : 'Discuss'
@@ -807,7 +811,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 const openingDiscussion = ref(false)
 async function discussItem(item: UnsureItem): Promise<void> {
   const path = list.value?.path
-  if (!path || openingDiscussion.value) return
+  if (!path || openingDiscussion.value || recordingContext.value) return
   const token = list.value?.discussion_token
   const title = unsureHeading(item.title, path).title
   const short = title.length > 60 ? `${title.slice(0, 57)}…` : title

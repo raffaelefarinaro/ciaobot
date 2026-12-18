@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import { computed, ref, useId } from 'vue'
 
 interface Answer {
@@ -26,7 +27,8 @@ const sent = ref<Answer>()
 const openingChat = ref(false)
 const recorded = computed(() => props.answer ?? sent.value)
 const selectedLabel = computed(() => props.choices.find(option => option.id === recorded.value?.choiceId)?.label)
-const canSend = computed(() => !!(choice.value || comment.value.trim()))
+const recording = ref(false)
+const canSend = computed(() => !recording.value && !!(choice.value || comment.value.trim()))
 
 async function send() {
   if (busy.value || recorded.value || props.sourceChanged || !canSend.value) return
@@ -98,7 +100,9 @@ async function openDiscussion() {
       </fieldset>
       <div>
         <label :for="`${id}-comment`">{{ choice ? 'Add context (optional)' : 'Your answer' }}</label>
-        <textarea :id="`${id}-comment`" v-model="comment" rows="3" maxlength="2000" :disabled="busy" />
+        <DictationField @recording="recording = $event">
+          <textarea :id="`${id}-comment`" v-model="comment" rows="3" maxlength="2000" :disabled="busy" />
+        </DictationField>
       </div>
       <p v-if="error" role="alert" class="queue-question__error">Could not send the answer. {{ error }}</p>
       <div class="queue-question__actions">

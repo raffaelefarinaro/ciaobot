@@ -2494,11 +2494,30 @@ class ChatStreaming:
             return
         stream: ChatStream | None = None
         activity: ChatStream | None = None
+        activity_timer: asyncio.TimerHandle | None = None
+        drain_task = asyncio.current_task()
         drain_chat = self._host._chats.get(chat_id)
         drain_turn = drain_chat.turn_reference(drain_chat.user_turn_count - 1) if drain_chat is not None else None
         cancelled = False
         superseded = False
         events = provider_service.drain_events()
+
+        def owned_execution(batch: ChatStream) -> ExecutionIdentity | None:
+            # Keep the browser stream intact if a newer turn briefly took over,
+            # but never attribute that turn's activity to this drain.
+            live_chat = self._host._chats.get(chat_id)
+            live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
+            return batch.execution if live_chat is drain_chat and live_turn == drain_turn else None
+
+        def flush_activity() -> None:
+            nonlocal activity, activity_timer
+            if activity_timer is not None:
+                activity_timer.cancel()
+                activity_timer = None
+            if activity is not None:
+                if not (drain_task and drain_task.cancelling()) and self._host._broker.get(chat_id) is None:
+                    self._host._broker.publish_activity(chat_id, activity)
+                activity = None
 
         def close_stream(had_error: bool, last_error: str = "") -> None:
             nonlocal stream
@@ -2547,10 +2566,9 @@ class ChatStreaming:
                 # No await sits in this body, so one check covers every side
                 # effect of the iteration: a cancelled drain or one a
                 # foreground admission replaced must not touch chat state.
-                current_task = asyncio.current_task()
                 owner = self._host._broker.get(chat_id)
                 if (
-                    current_task is not None and current_task.cancelling() > 0
+                    drain_task is not None and drain_task.cancelling() > 0
                 ) or (owner is not None and not owner.background):
                     superseded = True
                     # The claim stays with the chat; its card waits for the next drain (not lost).
@@ -2589,27 +2607,35 @@ class ChatStreaming:
                 payload = event_to_json(event)
                 if payload is None:
                     continue
-                if stream is None and (
-                    (isinstance(event, ChildRoundEvent) and event.round_id.startswith("workflow:"))
-                    or (isinstance(event, ToolUseEvent) and event.workflow_tool_use_id)
-                ):
-                    # Journal-only progress must not claim a wake, overwrite
-                    # retry state, or become an active turn in the broker.
-                    if activity is None:
-                        activity = ChatStream(background=True)
-                        activity.admitted_turn = drain_turn
-                        activity.start_execution(drain_turn)
-                    activity.publish(payload, execution=activity.execution)
-                    if isinstance(event, ToolUseEvent) and event.workflow_batch_end:
-                        self._host._broker.publish_activity(chat_id, activity)
-                        activity = None
-                    continue
                 apply_file_touches_to_payload(
                     payload,
                     workspace_root=self._host._config.workspace_root,
                     agent_root=self._host._agent_root_for_chat(chat_id),
                 )
+                if stream is None and (
+                    isinstance(event, ChildRoundEvent)
+                    or payload.get("parent_tool_use_id")
+                    or payload.get("workflow_tool_use_id")
+                    or payload.get("subagent_status")
+                ):
+                    # Child progress updates the prior turn's cards. Keep the
+                    # notice and the stream start for the parent's actual wake.
+                    if activity is None:
+                        activity = ChatStream(background=True)
+                        activity.admitted_turn = drain_turn
+                        activity.start_execution(drain_turn)
+                    activity.publish(payload, execution=owned_execution(activity))
+                    if isinstance(event, ToolUseEvent) and (
+                        event.workflow_batch_end or (event.subagent_status and not event.workflow_tool_use_id)
+                    ):
+                        flush_activity()
+                    elif activity_timer is None:
+                        # publish_activity closes a batch and dispatch retains
+                        # only eight. Coalesce deltas while the child is busy.
+                        activity_timer = asyncio.get_running_loop().call_later(0.125, flush_activity)
+                    continue
                 if stream is None:
+                    flush_activity()
                     stream = ChatStream(background=True)
                     stream.admitted_turn = drain_turn
                     stream.start_execution(drain_turn)
@@ -2639,11 +2665,7 @@ class ChatStreaming:
                     # the live row must be the same row so the reconcile pairs them.
                     stream.publish({"type": "wake_notice", "text": pending_echo, "origin": "background_run"})
                     pending_echo = None
-                live_chat = self._host._chats.get(chat_id)
-                live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
-                # Keep the browser stream intact even if a newer turn briefly
-                # took over. Its completion cannot be attributed to this drain.
-                execution = stream.execution if live_chat is drain_chat and live_turn == drain_turn else None
+                execution = owned_execution(stream)
                 stream.publish(payload, execution=execution)
                 if isinstance(event, PermissionRequestEvent):
                     self._host._notify_permission(chat_id, event)
@@ -2744,6 +2766,9 @@ class ChatStreaming:
         except Exception:
             logger.exception("Between-turns drain failed for chat %s", chat_id)
         finally:
+            if cancelled or superseded:
+                activity = None
+            flush_activity()
             close_stream(False)
             # A ``break`` leaves the generator suspended until the loop's
             # asyncgen hook closes it on a later tick. Close it here so its

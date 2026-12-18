@@ -111,15 +111,30 @@ async def test_a_queued_wake_keeps_its_origin_when_it_becomes_a_turn(
     consumer = asyncio.create_task(consume())
     await _wait_for(lambda: any(e.get("type") == "user_echo" for e in captured))
     assert pcm.queue_message(chat.chat_id, "wake", entry_id="q-w", origin="background_run")
+    stream.publish_pending()
     release.set()
     await asyncio.wait_for(consumer, timeout=5.0)
 
+    # A completion notice belongs in the transcript when it runs. Showing it
+    # first as an editable draft briefly pushes the conversation up a second time.
+    assert not any(e.get("type") == "queued" and e.get("id") == "q-w" for e in captured)
+    assert next(e for e in captured if e.get("type") == "queue_state")["queue"] == []
     echoes = [e for e in captured if e.get("type") == "user_echo"]
     assert len(echoes) == 2
     assert "origin" not in echoes[0]
     assert echoes[1]["origin"] == "background_run"
     assert echoes[1]["entry_id"] == "q-w"
     assert chat.user_turn_origin == {"1": "background_run"}
+
+
+def test_live_wake_leaves_typed_and_parked_queue_entries_accessible() -> None:
+    stream = ChatStream()
+    stream.waiting = lambda: [{"id": "parked", "text": "held", "origin": "background_run"}]
+    stream.enqueue("notice", entry_id="wake", origin="background_run")
+    stream.enqueue("follow-up", entry_id="mine")
+    assert [(row["id"], row["waiting"]) for row in stream.pending_public()] == [
+        ("parked", True), ("mine", False),
+    ]
 
 
 def test_chat_stream_origin_survives_drain_and_is_dropped_on_edit() -> None:

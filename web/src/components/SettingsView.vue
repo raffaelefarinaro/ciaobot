@@ -898,15 +898,21 @@
               <label class="settings-field"><span class="ws-label">Name</span>
                 <input class="routine-input" v-model="newSubagentName" :disabled="addingSubagent" placeholder="e.g. pr-reviewer" />
               </label>
-              <label class="settings-field"><span class="ws-label">Description</span>
-                <input class="routine-input" v-model="newSubagentDescription" :disabled="addingSubagent" placeholder="When this subagent should be used" />
-              </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Instructions</span>
-                <textarea class="routine-textarea" v-model="newSubagentPrompt" :disabled="addingSubagent" rows="8" placeholder="Write the subagent behavior, constraints, and output format."></textarea>
-              </label>
+              <div class="settings-field">
+                <label class="ws-label" :for="`${uid}-new-agent-description`">Description</label>
+                <DictationField @recording="recording.newAgentDescription = $event">
+                  <input :id="`${uid}-new-agent-description`" class="routine-input" v-model="newSubagentDescription" :disabled="addingSubagent" placeholder="When this subagent should be used" />
+                </DictationField>
+              </div>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-agent-prompt`">Instructions</label>
+                <DictationField @recording="recording.newAgentPrompt = $event">
+                  <textarea :id="`${uid}-new-agent-prompt`" class="routine-textarea" v-model="newSubagentPrompt" :disabled="addingSubagent" rows="8" placeholder="Write the subagent behavior, constraints, and output format."></textarea>
+                </DictationField>
+              </div>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary btn-small" @click="addSubagent" :disabled="addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
+              <button class="btn-primary btn-small" @click="addSubagent" :disabled="dictating || addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
                 {{ addingSubagent ? 'Creating...' : 'Create subagent' }}
               </button>
             </div>
@@ -967,14 +973,20 @@
                       </button>
                     </div>
                     <div v-if="editingSubagent === agent.name" class="settings-form-panel asset-edit-panel" @click.stop>
-                      <label class="settings-field"><span class="ws-label">Description</span>
-                        <input class="routine-input" v-model="editSubagentDescription" :disabled="savingSubagent === agent.name" />
-                      </label>
-                      <label class="settings-field"><span class="ws-label">Instructions</span>
-                        <textarea class="routine-textarea" v-model="editSubagentContent" :disabled="savingSubagent === agent.name" rows="10"></textarea>
-                      </label>
+                      <div class="settings-field">
+                        <label class="ws-label" :for="`${uid}-agent-description`">Description</label>
+                        <DictationField @recording="recording.agentDescription = $event">
+                          <input :id="`${uid}-agent-description`" class="routine-input" v-model="editSubagentDescription" :disabled="savingSubagent === agent.name" />
+                        </DictationField>
+                      </div>
+                      <div class="settings-field">
+                        <label class="ws-label" :for="`${uid}-agent-prompt`">Instructions</label>
+                        <DictationField @recording="recording.agentPrompt = $event">
+                          <textarea :id="`${uid}-agent-prompt`" class="routine-textarea" v-model="editSubagentContent" :disabled="savingSubagent === agent.name" rows="10"></textarea>
+                        </DictationField>
+                      </div>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary btn-small" @click.stop="saveSubagent(agent)" :disabled="savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
+                        <button class="btn-primary btn-small" @click.stop="saveSubagent(agent)" :disabled="dictating || savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
                           {{ savingSubagent === agent.name ? 'Saving...' : 'Save subagent' }}
                         </button>
                         <button class="btn-small" @click.stop="cancelEditSubagent" :disabled="savingSubagent === agent.name">Cancel</button>
@@ -1012,15 +1024,21 @@
               <label class="settings-field"><span class="ws-label">Argument hint</span>
                 <input class="routine-input" v-model="newCommandArgumentHint" :disabled="addingCommand" placeholder="e.g. &lt;notes&gt;" />
               </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Description</span>
-                <input class="routine-input" v-model="newCommandDescription" :disabled="addingCommand" placeholder="What this slash command does" />
-              </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Prompt</span>
-                <textarea class="routine-textarea" v-model="newCommandPrompt" :disabled="addingCommand" rows="8" placeholder="Write the command prompt. Use $ARGUMENTS where the user's command text should be inserted."></textarea>
-              </label>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-command-description`">Description</label>
+                <DictationField @recording="recording.newCommandDescription = $event">
+                  <input :id="`${uid}-new-command-description`" class="routine-input" v-model="newCommandDescription" :disabled="addingCommand" placeholder="What this slash command does" />
+                </DictationField>
+              </div>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-command-prompt`">Prompt</label>
+                <DictationField @recording="recording.newCommandPrompt = $event">
+                  <textarea :id="`${uid}-new-command-prompt`" class="routine-textarea" v-model="newCommandPrompt" :disabled="addingCommand" rows="8" placeholder="Write the command prompt. Use $ARGUMENTS where the user's command text should be inserted."></textarea>
+                </DictationField>
+              </div>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary btn-small" @click="addCommand" :disabled="addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
+              <button class="btn-primary btn-small" @click="addCommand" :disabled="dictating || addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
                 {{ addingCommand ? 'Creating...' : 'Create command' }}
               </button>
             </div>
@@ -1092,18 +1110,24 @@
                     </div>
                     <div v-if="editingCommand === command.name" class="settings-form-panel asset-edit-panel" @click.stop>
                       <div class="settings-field-grid">
-                        <label class="settings-field"><span class="ws-label">Description</span>
-                          <input class="routine-input" v-model="editCommandDescription" :disabled="savingCommand === command.name" />
-                        </label>
+                        <div class="settings-field">
+                          <label class="ws-label" :for="`${uid}-command-description`">Description</label>
+                          <DictationField @recording="recording.commandDescription = $event">
+                            <input :id="`${uid}-command-description`" class="routine-input" v-model="editCommandDescription" :disabled="savingCommand === command.name" />
+                          </DictationField>
+                        </div>
                         <label class="settings-field"><span class="ws-label">Argument hint</span>
                           <input class="routine-input" v-model="editCommandArgumentHint" :disabled="savingCommand === command.name" />
                         </label>
-                        <label class="settings-field settings-field--wide"><span class="ws-label">Prompt</span>
-                          <textarea class="routine-textarea" v-model="editCommandContent" :disabled="savingCommand === command.name" rows="10"></textarea>
-                        </label>
+                        <div class="settings-field settings-field--wide">
+                          <label class="ws-label" :for="`${uid}-command-prompt`">Prompt</label>
+                          <DictationField @recording="recording.commandPrompt = $event">
+                            <textarea :id="`${uid}-command-prompt`" class="routine-textarea" v-model="editCommandContent" :disabled="savingCommand === command.name" rows="10"></textarea>
+                          </DictationField>
+                        </div>
                       </div>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary btn-small" @click.stop="saveCommand(command)" :disabled="savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
+                        <button class="btn-primary btn-small" @click.stop="saveCommand(command)" :disabled="dictating || savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
                           {{ savingCommand === command.name ? 'Saving...' : 'Save command' }}
                         </button>
                         <button class="btn-small" @click.stop="cancelEditCommand" :disabled="savingCommand === command.name">Cancel</button>
@@ -1258,7 +1282,8 @@ import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
 import SettingsProvidersSkeleton from './settings/SettingsProvidersSkeleton.vue'
 import UpdateProgressView from './UpdateProgressView.vue'
 import SettingsAllWorkspaces from './settings/SettingsAllWorkspaces.vue'
-import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide, useId } from 'vue'
+import DictationField from './DictationField.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
@@ -1355,6 +1380,12 @@ import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
 import { assetOriginClass, assetOriginLabel, commandOrigin, subagentOrigin } from '../lib/assetOrigin'
 
 
+const uid = useId()
+const recording = ref({
+  newAgentDescription: false, newAgentPrompt: false, agentDescription: false, agentPrompt: false,
+  newCommandDescription: false, newCommandPrompt: false, commandDescription: false, commandPrompt: false,
+})
+const dictating = computed(() => Object.values(recording.value).some(Boolean))
 const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const route = useRoute()

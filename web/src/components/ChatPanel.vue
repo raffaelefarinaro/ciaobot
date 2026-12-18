@@ -24,17 +24,18 @@
               :close-label="beside ? 'Close side chat' : 'Close chat'"
               @close="$emit('close')"
             >
-              <input
-                v-if="editingTitle"
-                ref="titleInputEl"
-                class="title-input"
-                v-model="titleValue"
-                @keyup.enter="saveTitle"
-                @keydown.escape.stop.prevent="cancelEditTitle"
-                @blur="saveTitle"
-                @click.stop
-                autofocus
-              />
+              <DictationField v-if="editingTitle" :key="chat.chat_id" ref="titleDictation">
+                <input
+                  ref="titleInputEl"
+                  class="title-input"
+                  v-model="titleValue"
+                  @keyup.enter="saveTitle"
+                  @keydown.escape.stop.prevent="cancelEditTitle"
+                  @blur="saveTitle"
+                  @click.stop
+                  autofocus
+                />
+              </DictationField>
               <TitleRail
                 v-else
                 ref="titleRailRef"
@@ -730,6 +731,8 @@
         </div>
       </div>
       </ChatLiveTurn>
+      <!-- Share Working's row so a wake changes the status in place. -->
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">Background work running</div>
 
       <div ref="scrollAnchor"></div>
 
@@ -805,7 +808,6 @@
       </button>
     </div>
 
-    <div v-if="!view.isStreaming && hasRunningWork" class="background-activity" role="status">Background work running</div>
     <!-- AskUserQuestion picker. The model paused mid-turn to ask the user
          a structured question; we render an interactive option list so the
          answer flows back as the next user message. The SDK's built-in CLI
@@ -854,23 +856,26 @@
             </span>
           </button>
         </div>
-        <input
-          v-if="q.allowOther && isQuestionActive(qi, q)"
-          :type="q.isSecret ? 'password' : questionInputType(q)"
-          class="question-other"
-          placeholder="Other (free text)"
-          :disabled="questionSubmitting"
-          :minlength="q.minLength"
-          :maxlength="q.maxLength"
-          :pattern="q.pattern"
-          :min="q.minimum"
-          :max="q.maximum"
-          :step="q.type === 'integer' ? 1 : undefined"
-          :aria-invalid="Boolean(questionValidationMessage(q, qi))"
-          :value="questionAnswers[qi]?.other || ''"
-          @blur="markQuestionTouched(qi)"
-          @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
-        />
+        <DictationField v-if="q.allowOther && isQuestionActive(qi, q)"
+          :disabled="questionInputType(q) !== 'text' || !!q.pattern" :key="`${q.requestId}:${q.id}`"
+          @recording="dictatingAnswer = $event">
+          <input
+            :type="q.isSecret ? 'password' : questionInputType(q)"
+            class="question-other"
+            placeholder="Other (free text)"
+            :disabled="questionSubmitting"
+            :minlength="q.minLength"
+            :maxlength="q.maxLength"
+            :pattern="q.pattern"
+            :min="q.minimum"
+            :max="q.maximum"
+            :step="q.type === 'integer' ? 1 : undefined"
+            :aria-invalid="Boolean(questionValidationMessage(q, qi))"
+            :value="questionAnswers[qi]?.other || ''"
+            @blur="markQuestionTouched(qi)"
+            @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
+          />
+        </DictationField>
         <p
           v-if="questionValidationMessage(q, qi)"
           class="question-validation"
@@ -881,7 +886,7 @@
       </div>
       <div class="question-card-actions">
         <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
-        <button class="btn-primary btn-small" type="button" :disabled="questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
+        <button class="btn-primary btn-small" type="button" :disabled="dictatingAnswer || questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
           {{ questionSubmitting ? 'Sending…' : 'Send answer' }}
         </button>
       </div>
@@ -1136,6 +1141,7 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? 'Dictation' : 'Voice mode') : undefined"
         >
+          <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1327,7 +1333,8 @@
               <!-- While streaming: empty composer → stop; any draft → queue. -->
               <ChatVoiceButtons
                 v-if="showVoiceButtons"
-                :has-draft="!!inputText.trim() || view.isStreaming"
+                :has-draft="hasMessageText || view.isStreaming"
+                :secondary="hasComposerContent"
                 :dictating="voice.inline"
                 :available="!voiceState.loading && !voice.micBusy"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
@@ -1586,7 +1593,6 @@ import { useArchiveChat } from '../composables/useArchiveChat'
 import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import PaneHeader from './PaneHeader.vue'
-import ChatRepoSection from './ChatRepoSection.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
@@ -1599,6 +1605,8 @@ import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import DictationField from './DictationField.vue'
+import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { vLiveInk } from '../lib/liveInk'
@@ -1688,6 +1696,7 @@ import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
 
 // Only discussion chats need the memory finding lookup in their details rail.
+const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
 // Comment composers mount only when a comment is being written or edited.
 const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))
@@ -1878,13 +1887,11 @@ const isContinuing = ref(false)
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
+// Comments are a written reply even when the textarea itself is empty.
+const hasMessageText = computed(() =>
+  !!(inputText.value.trim() || view.pendingComments.length || view.pendingChatComments.length))
 const hasComposerContent = computed(() =>
-  !!(inputText.value.trim()
-    || view.pendingImages.length
-    || view.pendingFiles.length
-    || view.pendingComments.length
-    || view.pendingChatComments.length),
-)
+  !!(hasMessageText.value || view.pendingImages.length || view.pendingFiles.length))
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
@@ -3011,6 +3018,7 @@ const questionSubmission = computed(() => {
   return submission && requestId === submission.requestId ? submission : undefined
 })
 const questionSubmitting = computed(() => questionSubmission.value?.pending === true)
+const dictatingAnswer = ref(false)
 const questionError = computed(() => questionSubmission.value?.error || '')
 
 function questionAnswerMap(limit = activeQuestions.value.length): Record<string, string[]> {
@@ -3219,7 +3227,7 @@ function questionPromptLabel(
 }
 
 function submitQuestionAnswers() {
-  if (questionSubmitting.value || !allQuestionsAnswered.value) return
+  if (dictatingAnswer.value || questionSubmitting.value || !allQuestionsAnswered.value) return
   if (!chat.value || chat.value.archived) return
   const qs = activeQuestions.value
   if (!qs.length) return
@@ -5601,7 +5609,17 @@ async function startEditTitle() {
   titleInputEl.value?.select()
 }
 function cancelEditTitle() { titleValue.value = chat.value.title; editingTitle.value = false }
+const titleDictation = ref<InstanceType<typeof DictationField>>()
+let finishingTitle = false
 async function saveTitle() {
+  if (finishingTitle || !editingTitle.value) return
+  const field = titleDictation.value
+  if (field) {
+    finishingTitle = true
+    const ready = await field.finish()
+    finishingTitle = false
+    if (!ready || !editingTitle.value || field !== titleDictation.value) return
+  }
   if (titleValue.value.trim() && titleValue.value !== chat.value.title) {
     await store.renameChat(chat.value.chat_id, titleValue.value.trim())
   }
@@ -6076,9 +6094,11 @@ onMounted(() => {
 }
 
 .background-activity {
+  display: flex;
+  align-items: center;
   color: var(--fg2);
   font-size: var(--text-sm);
-  padding: var(--space-2) var(--space-3);
+  padding-inline: var(--space-3);
 }
 .chat-panel {
   flex: 1;

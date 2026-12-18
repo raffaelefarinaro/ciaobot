@@ -73,18 +73,21 @@
          and on a failed one, where Retry is the whole answer. -->
     <template v-if="showFormArea">
       <form v-if="showForm" class="wh-form" @submit.prevent="submitCreate">
-        <label class="wh-field">
-          <span class="wh-label">Name</span>
-          <input
-            v-model="draft.name"
-            class="wh-input"
-            type="text"
-            maxlength="120"
-            autocomplete="off"
-            :disabled="store.saving"
-            placeholder="e.g. New issue from GitHub"
-          />
-        </label>
+        <div class="wh-field">
+          <label class="wh-label" :for="`${uid}-name`">Name</label>
+          <DictationField @recording="recording.name = $event">
+            <input
+              :id="`${uid}-name`"
+              v-model="draft.name"
+              class="wh-input"
+              type="text"
+              maxlength="120"
+              autocomplete="off"
+              :disabled="store.saving"
+              placeholder="e.g. New issue from GitHub"
+            />
+          </DictationField>
+        </div>
         <label class="wh-field">
           <span class="wh-label">Project</span>
           <select v-model="draft.projectId" class="wh-input" :disabled="store.saving">
@@ -94,16 +97,19 @@
             </option>
           </select>
         </label>
-        <label class="wh-field wh-field--wide">
-          <span class="wh-label">Instructions</span>
-          <textarea
-            v-model="draft.instructions"
-            class="wh-input wh-textarea"
-            rows="3"
-            :disabled="store.saving"
-            placeholder="What the trigger should do with each event. Optional."
-          />
-        </label>
+        <div class="wh-field wh-field--wide">
+          <label class="wh-label" :for="`${uid}-instructions`">Instructions</label>
+          <DictationField @recording="recording.instructions = $event">
+            <textarea
+              :id="`${uid}-instructions`"
+              v-model="draft.instructions"
+              class="wh-input wh-textarea"
+              rows="3"
+              :disabled="store.saving"
+              placeholder="What the trigger should do with each event. Optional."
+            />
+          </DictationField>
+        </div>
         <!-- The project is said here or nowhere: the row has no Edit and it is
              create-only on the route. -->
         <p class="wh-hint wh-field--wide">Each event opens a new chat with the same permissions as any new chat. The project cannot be changed after the trigger is created.</p>
@@ -114,7 +120,7 @@
           <button
             type="submit"
             class="btn-small btn-primary"
-            :disabled="store.saving || !draft.name.trim()"
+            :disabled="createBlocked"
           >{{ store.saving ? 'Creating…' : 'Create trigger' }}</button>
         </div>
       </form>
@@ -409,7 +415,8 @@ import {
   DropdownMenuRoot,
   DropdownMenuTrigger,
 } from 'reka-ui'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import DictationField from './DictationField.vue'
 import { useProjectStore } from '../stores/projects'
 import { useWebhookStore } from '../stores/webhooks'
 import { writeClipboard } from '../lib/codeCopy'
@@ -419,6 +426,7 @@ import { isMemoryProject } from '../lib/memoryPass'
 import { webhookRecipe } from '../lib/webhooks'
 import type { WebhookReceipt, WebhookReceiptStatus, WebhookTrigger } from '../lib/types'
 
+const uid = useId()
 const store = useWebhookStore()
 const projectStore = useProjectStore()
 
@@ -535,8 +543,10 @@ function closeForm() {
   showForm.value = false
 }
 
+const recording = ref({ name: false, instructions: false })
+const createBlocked = computed(() => store.saving || recording.value.name || recording.value.instructions || !draft.value.name.trim())
 async function submitCreate() {
-  if (!draft.value.name.trim()) return
+  if (createBlocked.value) return
   const created = await store.create({
     name: draft.value.name,
     workspace: workspace.value,
@@ -988,6 +998,7 @@ const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
   text-transform: uppercase;
 }
 .wh-input {
+  width: 100%;
   min-height: 2.75rem;
   padding: 0 var(--space-2);
   border: 1px solid var(--border-strong);

@@ -138,18 +138,19 @@
                 @change="store.editBuffer = $event"
                 style="flex: 1; min-height: 0;"
               />
-              <textarea
-                v-else
-                ref="editTextareaEl"
-                class="fv-edit-textarea"
-                v-model="store.editBuffer"
-                spellcheck="false"
-                autofocus
-              ></textarea>
+              <DictationField v-else :key="store.path" :disabled="!isMarkdown && !/\.txt$/i.test(store.path)" @recording="dictatingEdit = $event">
+                <textarea
+                  ref="editTextareaEl"
+                  class="fv-edit-textarea"
+                  v-model="store.editBuffer"
+                  spellcheck="false"
+                  autofocus
+                ></textarea>
+              </DictationField>
               <div v-if="store.editError" class="fv-error">{{ store.editError }}</div>
               <div class="fv-edit-actions">
                 <button class="fv-btn" @click="store.cancelEditing" :disabled="store.editSaving">Cancel</button>
-                <button class="fv-btn primary" @click="store.saveEdits" :disabled="store.editSaving">
+                <button class="fv-btn primary" @click="store.saveEdits" :disabled="dictatingEdit || store.editSaving">
                   {{ store.editSaving ? 'Saving…' : 'Save' }}
                 </button>
               </div>
@@ -352,6 +353,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import {
   DialogContent,
   DialogDescription,
@@ -850,6 +852,7 @@ const mdEl = ref<HTMLElement>()
 const preEl = ref<HTMLElement>()
 const preCodeEl = ref<HTMLElement>()
 const editTextareaEl = ref<HTMLTextAreaElement>()
+const dictatingEdit = ref(false)
 const viewportH = useViewportHeight()
 
 function setModalEl(value: Element | ComponentPublicInstance | null): void {
@@ -1859,6 +1862,7 @@ a.fv-text-btn { text-decoration: none; }
   height: 100%;
   gap: 8px;
 }
+.fv-edit-shell > :deep(.dictation-field) { display: flex; flex: 1; min-height: 0; }
 .fv-edit-textarea {
   flex: 1;
   width: 100%;

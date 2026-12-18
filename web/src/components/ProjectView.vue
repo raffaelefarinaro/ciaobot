@@ -10,16 +10,17 @@
                pull the title down to go back Home, double-click to rename), or
                the plain title when there is nothing to move to. -->
           <ItemTitleRow :rail="titleRailOn && !editingName" close-label="Close project" @close="$emit('close')">
-            <input
-              v-if="editingName"
-              class="title-input"
-              v-model="nameDraft"
-              aria-label="Project name"
-              @keyup.enter="saveName"
-              @keydown.escape.stop.prevent="cancelEditName"
-              @blur="saveName"
-              autofocus
-            />
+            <div v-if="editingName" class="name-editor" @focusout="leaveName" @keydown.escape.stop.prevent="cancelEditName">
+              <DictationField ref="nameField">
+                <input
+                  class="title-input"
+                  v-model="nameDraft"
+                  aria-label="Project name"
+                  @keyup.enter="saveName"
+                  autofocus
+                />
+              </DictationField>
+            </div>
             <!-- Keyed by project and by a refused switch, so a slide still
                  pending from the last project, or one the user cancelled, never
                  leaves the strip resting on a neighbour. -->
@@ -110,21 +111,22 @@
                 <button
                   type="button"
                   class="btn-small btn-primary"
-                  :disabled="!contextDirty || contextSaving"
+                  :disabled="!contextDirty || contextSaving || recordingContext"
                   @click="saveContext"
                 >{{ contextSaving ? 'Saving…' : 'Save' }}</button>
               </template>
             </div>
           </div>
           <label v-if="editingContext" class="sr-only" :for="`${uid}-project-context`">Project context</label>
-          <textarea
-            v-if="editingContext"
-            :id="`${uid}-project-context`"
-            v-model="contextDraft"
-            class="context-textarea"
-            placeholder="Describe the outcome, constraints, and useful sources for this project."
-            rows="6"
-          ></textarea>
+          <DictationField v-if="editingContext" @recording="recordingContext = $event">
+            <textarea
+              :id="`${uid}-project-context`"
+              v-model="contextDraft"
+              class="context-textarea"
+              placeholder="Describe the outcome, constraints, and useful sources for this project."
+              rows="6"
+            ></textarea>
+          </DictationField>
           <p v-else class="context-display" :class="{ 'context-display--empty': !project.context }">
             {{ project.context || 'No project context yet. Add the outcome, constraints, and sources Ciao should keep in mind.' }}
           </p>
@@ -392,14 +394,16 @@
           <div class="form-group">
             <label for="project-closure-note">Note (optional)</label>
             <p id="project-closure-help" class="hint">How it finished, or why it stopped. Chats will be archived. Open tasks stay on the board.</p>
-            <textarea
-              id="project-closure-note"
-              ref="closureNoteField"
-              v-model="closureNote"
-              rows="5"
-              aria-describedby="project-closure-help"
-              :disabled="closureBusy"
-            ></textarea>
+            <DictationField @recording="recordingClosure = $event">
+              <textarea
+                id="project-closure-note"
+                ref="closureNoteField"
+                v-model="closureNote"
+                rows="5"
+                aria-describedby="project-closure-help"
+                :disabled="closureBusy"
+              ></textarea>
+            </DictationField>
           </div>
           <p class="hint">
             {{ activeChats.length }} chat{{ activeChats.length === 1 ? '' : 's' }} will be archived.
@@ -407,7 +411,7 @@
           </p>
           <p v-if="closureError" class="closure-error" role="alert">{{ closureError }}</p>
           <div class="form-actions">
-            <button type="submit" class="btn-primary" :disabled="closureBusy">{{ closureBusy ? 'Closing…' : (closureOutcome === 'stopped' ? 'Stop project' : 'Complete project') }}</button>
+            <button type="submit" class="btn-primary" :disabled="closureBusy || recordingClosure">{{ closureBusy ? 'Closing…' : (closureOutcome === 'stopped' ? 'Stop project' : 'Complete project') }}</button>
             <button type="button" class="btn-small" :disabled="closureBusy" @click="closeClosure">Cancel</button>
           </div>
         </form>
@@ -418,6 +422,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick, useId } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
@@ -717,6 +722,8 @@ defineExpose({ selectAdjacent })
 
 // ── Name edit ──────────────────────────────────────────────────────────
 const editingName = ref(false)
+const nameField = ref<InstanceType<typeof DictationField>>()
+let savingName: typeof nameField.value
 const nameDraft = ref('')
 function startEditName() {
   if (!project.value) return
@@ -727,17 +734,29 @@ function cancelEditName() {
   if (project.value) nameDraft.value = project.value.name
   editingName.value = false
 }
+function leaveName(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return
+  void saveName()
+}
 async function saveName() {
-  if (!project.value) return
-  const name = nameDraft.value.trim()
-  if (name && name !== project.value.name) {
-    await store.updateProject(project.value.project_id, { name })
+  const field = nameField.value
+  const id = project.value?.project_id
+  if (!field || !id || savingName === field || !editingName.value) return
+  savingName = field
+  try {
+    if (!await field.finish() || field !== nameField.value || !editingName.value || project.value?.project_id !== id) return
+    const name = nameDraft.value.trim()
+    if (name && name !== project.value.name) await store.updateProject(id, { name })
+    if (field === nameField.value && nameDraft.value.trim() === name) editingName.value = false
+  } finally {
+    if (savingName === field) savingName = undefined
   }
-  editingName.value = false
 }
 
 // ── Context edit ───────────────────────────────────────────────────────
 const editingContext = ref(false)
+const recordingContext = ref(false)
+const recordingClosure = ref(false)
 const actionsOpen = ref(false)
 const projectActionsEl = ref<HTMLElement | null>(null)
 const projectActionsTrigger = ref<HTMLButtonElement | null>(null)
@@ -831,7 +850,7 @@ function cancelContextEdit() {
 }
 
 async function saveContext() {
-  if (!project.value || !contextDirty.value) return
+  if (!project.value || !contextDirty.value || recordingContext.value) return
   const projectId = project.value.project_id
   const context = contextDraft.value
   contextSaving.value = true
@@ -992,7 +1011,7 @@ async function doComplete() {
 
 async function submitClosure() {
   const projectId = closureProjectId.value
-  if (!projectId || closureBusy.value) return
+  if (!projectId || closureBusy.value || recordingClosure.value) return
   // The note is optional in the field itself: a blank (or whitespace-only)
   // note closes the project without a note, like the task board's completion sheet.
   const note = closureNote.value.trim()
@@ -1186,6 +1205,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   vertical-align: middle;
 }
 
+.name-editor { width: min(320px, 60vw); min-width: 0; }
 .title-input {
   font-size: var(--text-lg);
   font-weight: 650;
@@ -1195,7 +1215,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   color: var(--fg);
   padding: 4px 8px;
   font-family: var(--font);
-  width: min(320px, 60vw);
+  width: 100%;
   min-width: 0;
 }
 

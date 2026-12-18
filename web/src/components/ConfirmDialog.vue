@@ -22,6 +22,7 @@
             v-if="request?.withReason"
             id-prefix="confirm"
             v-model="reasonText"
+            @recording="recordingReason = $event"
           />
           <div class="confirm-actions">
             <DialogClose as-child>
@@ -48,6 +49,7 @@
               ref="confirmButton"
               class="confirm-action"
               :class="request?.destructive ? 'confirm-action--danger' : 'confirm-action--primary'"
+              :disabled="recordingReason"
               type="button"
               @click="accept"
             >
@@ -81,9 +83,11 @@ const cancelButton = ref<HTMLButtonElement | null>(null)
 const confirmButton = ref<HTMLElement | null>(null)
 
 const reasonText = ref('')
+const recordingReason = ref(false)
 watch(request, () => { reasonText.value = '' })
 
 function accept() {
+  if (recordingReason.value) return
   if (request.value) request.value.reason = reasonText.value
   if (request.value) nativeHaptic(request.value.destructive ? 'warning' : 'success')
   request.value?.resolve(true)

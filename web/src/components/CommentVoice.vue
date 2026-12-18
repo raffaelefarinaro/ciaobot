@@ -1,10 +1,10 @@
 <template>
+  <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
   <ChatVoiceButtons
-    dictation-only
-    :has-draft="hasDraft"
+    :dictation-only="!voice.inline"
     :dictating="voice.inline"
     :available="!blocked && !voice.micBusy"
-    @dictate="voice.inline ? voice.submit() : startDictation()"
+    @dictate="toggleDictation"
     @cancel="voice.requestEnd"
   />
 </template>
@@ -12,8 +12,10 @@
 <script setup lang="ts">
 // Native dictation for a comment bubble. Loaded lazily only when the comment
 // composer is used, so Home and chat never download it up front.
-import { computed, toRef } from 'vue'
+import { computed, onBeforeUnmount, toRef, watch } from 'vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import DictationWave from './DictationWave.vue'
+import { removeLiveInk, renderLiveInk } from '../lib/liveInk'
 import { useComposerDictation } from '../composables/useComposerDictation'
 
 const props = defineProps<{
@@ -48,11 +50,21 @@ const voice = dictation.connect({
   send: () => false,
   submit: () => emit('submit'),
 })
-const { startDictation } = dictation
+function toggleDictation() {
+  if (voice.inline) voice.submit()
+  else dictation.startDictation()
+}
+
+watch([input, dictation.liveInk, dictation.inputText], ([el, ink], [previous]) => {
+  if (previous && previous !== el) removeLiveInk(previous)
+  if (el) renderLiveInk(el, ink)
+}, { flush: 'post' })
+onBeforeUnmount(() => { if (input.value) removeLiveInk(input.value) })
 
 defineExpose({
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  toggleDictation,
   startComposition: dictation.startComposition,
   finishComposition: dictation.finishComposition,
   sendDictation: () => voice.sendDictation(),

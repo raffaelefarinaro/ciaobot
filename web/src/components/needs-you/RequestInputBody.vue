@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useProjectStore } from '../../stores/projects'
+import DictationField from '../DictationField.vue'
 import type { ChatAction, InputAnswers } from '../../lib/types'
 
 const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
@@ -10,6 +11,7 @@ const streaming = computed(() => store.isChatStreaming(props.chatId))
 const statusId = useId()
 const answers = ref<InputAnswers>(Object.create(null))
 const pending = ref(false)
+const dictating = ref(false)
 const formEl = ref<HTMLFormElement | null>(null)
 const submitEl = ref<HTMLButtonElement | null>(null)
 watch(() => props.action.revision, () => {
@@ -21,7 +23,7 @@ watch(() => props.action.revision, () => {
 }, { immediate: true })
 
 async function submit() {
-  if (pending.value || props.disabled || streaming.value || !props.action.input || !props.action.revision) return
+  if (dictating.value || pending.value || props.disabled || streaming.value || !props.action.input || !props.action.revision) return
   const normalized: InputAnswers = Object.create(null)
   for (const field of props.action.input.fields) {
     const value = answers.value[field.id]
@@ -66,7 +68,9 @@ async function submit() {
     <fieldset v-for="field in action.input.fields" :key="field.id" :disabled="pending || disabled">
       <template v-if="field.kind === 'text'">
         <label :for="`${action.id}-${field.id}`">{{ field.label }}<span v-if="field.required"> (required)</span></label>
-        <input :id="`${action.id}-${field.id}`" v-model="answers[field.id]" type="text" maxlength="2000" :required="field.required">
+        <DictationField :key="action.revision" @recording="dictating = $event">
+          <input :id="`${action.id}-${field.id}`" v-model="answers[field.id]" type="text" maxlength="2000" :required="field.required">
+        </DictationField>
       </template>
       <template v-else>
         <legend>{{ field.label }}<span v-if="field.required"> (required)</span></legend>
@@ -78,7 +82,7 @@ async function submit() {
       </template>
     </fieldset>
     <p v-if="streaming" :id="statusId" class="input-request-status" role="status">You can submit when this turn finishes.</p>
-    <button ref="submitEl" class="needs-you-btn needs-you-btn--primary" type="submit" :disabled="pending || disabled || streaming" :aria-describedby="streaming ? statusId : undefined">{{ pending ? 'Submitting…' : 'Submit answer' }}</button>
+    <button ref="submitEl" class="needs-you-btn needs-you-btn--primary" type="submit" :disabled="dictating || pending || disabled || streaming" :aria-describedby="streaming ? statusId : undefined">{{ pending ? 'Submitting…' : 'Submit answer' }}</button>
   </form>
 </template>
 

@@ -377,7 +377,7 @@ export function useChatVoice(
     nextChunk()
   }
   async function read(id: string, text: string, body?: Element | null) {
-    if (!active() || !voice.canRead) return
+    if (!active() || !voice.canRead || voice.micBusy) return
     if (voice.playing === id) { interrupt(); return }
     // Older Mac bridges reject unknown keys. Load the range mapper only
     // for explicit Listen on a client that advertises playback markers.
@@ -386,7 +386,7 @@ export function useChatVoice(
         globalThis.CSS?.highlights && typeof Highlight !== 'undefined') {
       const generation = ++readGeneration
       const module = await import('../lib/listenHighlight').catch(() => null)
-      if (generation !== readGeneration || !active()) return
+      if (generation !== readGeneration || !active() || voice.micBusy) return
       tracker = module?.listenHighlight(body)
     }
     if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()

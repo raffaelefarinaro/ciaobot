@@ -24,6 +24,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 
+.composer-surface:has(> .waves) { position: relative; }
 .composer-surface:focus-within {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
   box-shadow: 0 12px 40px rgb(0 0 0 / 12%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);

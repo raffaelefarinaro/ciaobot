@@ -1,6 +1,36 @@
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+test('switching between background work and a wake keeps the settled reply in place', async ({ page }, info) => {
+  await isolate(page, `wake-${info.testId}`)
+  const chat_id = 'alpha-chat-1'
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `Message ${i}`, turn_index: Math.floor(i / 2),
+  }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await page.routeWebSocket('**/ws/events', ws => {
+    const server = ws.connectToServer()
+    server.onMessage(message => {
+      const frame = JSON.parse(String(message))
+      if (frame.type === 'snapshot') frame.running_agents = { [chat_id]: 1 }
+      if (frame.type === 'chat_streaming_started') frame.background = true
+      ws.send(JSON.stringify(frame))
+    })
+  })
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const reply = page.locator('.message.assistant').last()
+  await expect(reply).toHaveText('Message 19')
+  await expect(page.locator('.background-activity')).toBeInViewport()
+  const position = () => reply.evaluate(el => el.getBoundingClientRect().top)
+  const before = await position()
+  for (const running of [true, false]) {
+    await page.request.post('/__fixture__/streams', { data: { chat_ids: running ? [chat_id] : [] } })
+    await expect(page.locator(running ? '.trace-block.live' : '.background-activity')).toBeInViewport()
+    await expect(reply).toHaveText('Message 19')
+    expect(Math.abs(await position() - before)).toBeLessThanOrEqual(1)
+  }
+})
+
 for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools and reply over a long history (${input})`, async ({ page }, info) => {
   await isolate(page, `thinking-${info.testId}`)
   const chat_id = 'alpha-chat-1'

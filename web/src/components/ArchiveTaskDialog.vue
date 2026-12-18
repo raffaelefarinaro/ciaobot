@@ -48,14 +48,17 @@
           </template>
           <template v-else>
             <label class="archive-task-label" for="archive-task-resolution">How was this completed? (optional)</label>
-            <textarea
-              id="archive-task-resolution"
-              ref="noteField"
-              v-model="draft"
-              class="archive-task-note"
-              rows="3"
-              :disabled="busy"
-            ></textarea>
+            <DictationField @recording="recording = $event">
+              <textarea
+                id="archive-task-resolution"
+                ref="noteField"
+                v-model="draft"
+                class="archive-task-note"
+                rows="3"
+                :disabled="busy"
+              ></textarea>
+            </DictationField>
+            <p v-if="recording" class="hint" role="status">Stop dictation to complete the task.</p>
             <p v-if="error" class="archive-task-error" role="alert">{{ error }}</p>
             <div class="confirm-actions">
               <button
@@ -69,7 +72,7 @@
               <button
                 class="confirm-action confirm-action--primary"
                 type="button"
-                :disabled="busy"
+                :disabled="busy || recording"
                 @click="submit()"
               >
                 {{ busy ? 'Saving…' : (request?.awaitingReview ? 'Approve Done' : 'Mark done') }}
@@ -100,6 +103,7 @@ import {
   DialogTitle,
 } from 'reka-ui'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import DictationField from './DictationField.vue'
 import { pendingArchiveTask } from '../lib/archiveTaskChoice'
 import { approveTask, markTaskDone, taskClosureErrorMessage } from '../lib/taskClosure'
 import { useTaskSignalsStore } from '../stores/taskSignals'
@@ -111,6 +115,7 @@ const noteField = ref<HTMLTextAreaElement | null>(null)
 const step = ref<'choose' | 'note'>('choose')
 const draft = ref('')
 const busy = ref(false)
+const recording = ref(false)
 const error = ref('')
 
 watch(request, () => {
@@ -155,7 +160,7 @@ function back() {
 
 async function submit() {
   const req = request.value
-  if (!req || busy.value) return
+  if (!req || busy.value || recording.value) return
   const resolution = draft.value.trim()
   const kind = req.awaitingReview ? 'approve' : 'mark-done'
   busy.value = true

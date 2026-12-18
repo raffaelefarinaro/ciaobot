@@ -1538,6 +1538,40 @@ describe('ProjectSidebar accessible context menus', () => {
     wrapper.unmount()
   })
 
+  it('waits for the final project name on Enter and blur, saving once', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const store = useProjectStore()
+    const save = vi.spyOn(store, 'updateProject').mockResolvedValue({ ...store.projects[0], name: 'New project' })
+    const wrapper = await mountSidebar()
+    try {
+      await wrapper.get('[aria-label="Project actions"]').trigger('click')
+      await flushPromises()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
+        .find(button => button.textContent?.trim() === 'Rename')!.click()
+      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      const input = wrapper.get<HTMLInputElement>('.edit-input')
+      input.element.focus()
+      input.element.select()
+      await wrapper.get('.edit-input ~ .field-mic button').trigger('click')
+      const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+      const speech = (type: string, text: string) =>
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+      speech('partial', 'New')
+      await flushPromises()
+      await input.trigger('keyup', { key: 'Enter' })
+      await input.trigger('blur')
+      expect(save).not.toHaveBeenCalled()
+      speech('final', 'New project')
+      await flushPromises()
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save).toHaveBeenCalledWith(expect.any(String), { name: 'New project' })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps project actions keyboard-reachable while retaining pointer context placement', async () => {
     const wrapper = await mountSidebar()
     const projectHeader = wrapper.findAll('.project-header')[0]

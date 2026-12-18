@@ -73,6 +73,7 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore, type TaskDeleteReview } from '../stores/itemPeek'
 import { cleanReason } from '../lib/decisionReasons'
 import DecisionReason from './DecisionReason.vue'
+import DictationField from './DictationField.vue'
 import { renderUserMarkdown } from '../lib/safeMarkdown'
 import {
   TASK_DUE_FILTERS,
@@ -889,6 +890,8 @@ const delegateMode = ref<DelegateMode>('delegate')
  * description; never saved on the task.
  */
 const delegateInstructions = ref('')
+const instructionsField = ref<InstanceType<typeof DictationField> | null>(null)
+const finishingInstructions = ref(false)
 /** The server's own bound, so the field stops where the request would be refused. */
 const MAX_DELEGATE_INSTRUCTIONS = 4000
 const delegateTakesInstructions = computed(
@@ -1140,6 +1143,7 @@ function closeDelegate() {
  * `drawingWorkspace` guard, so closing early loses nothing but a stale answer.
  */
 function resetDelegate() {
+  finishingInstructions.value = false
   delegateBusy.value = false
   delegateOpen.value = false
   delegateTaskId.value = ''
@@ -1166,7 +1170,7 @@ function resetDelegate() {
  */
 async function submitDelegate() {
   const task = delegateTask.value
-  if (delegateBusy.value || !task) return
+  if (delegateBusy.value || finishingInstructions.value || !task) return
   // The revision the *previewed description* was read at, not the row's newest: a
   // body that moved while the sheet was open must be refused, not delegated.
   const revision = delegateRevision.value
@@ -1175,9 +1179,20 @@ async function submitDelegate() {
     return
   }
   board.clearError()
-  delegateBusy.value = true
   const originWorkspace = workspace.value
   const seq = delegateSeq
+  if (delegateTakesInstructions.value) {
+    const field = instructionsField.value
+    if (!field) return
+    // Cancel stays available until the native transcript has settled. A closed
+    // or replaced preview must never launch a turn from this continuation.
+    finishingInstructions.value = true
+    const finished = await field.finish()
+    if (seq !== delegateSeq || workspace.value !== originWorkspace) return
+    finishingInstructions.value = false
+    if (!finished || instructionsField.value !== field || delegateTask.value?.id !== task.id) return
+  }
+  delegateBusy.value = true
   let outcome: TaskAttempt | null = null
   if (delegateMode.value === 'open_chat') {
     delegateBusy.value = false
@@ -1486,8 +1501,17 @@ const createOpen = ref(false)
 const createEl = ref<HTMLElement | null>(null)
 const createTitleField = ref<HTMLInputElement | null>(null)
 const createSaving = ref(false)
+const recording = reactive({
+  createTitle: false, createBody: false, title: false, body: false,
+  resolution: false, reason: false, progress: false, editProgress: false,
+})
+const detailRecording = computed(() => recording.title || recording.body)
+const reviewDictation = ref(false)
+const resolutionRecording = computed(() => recording.resolution || recording.reason)
+const progressRecording = computed(() => recording.progress || recording.editProgress)
+const editorRecording = computed(() => detailRecording.value || progressRecording.value)
 const createForm = reactive({ title: '', project_id: '', due: '', body: '' })
-const createValid = computed(() => createForm.title.trim() !== '')
+const createValid = computed(() => createForm.title.trim() !== '' && !recording.createTitle && !recording.createBody)
 
 useModalFocus(createEl, createOpen, { initialFocus: createTitleField, onEscape: () => { if (!createSaving.value) closeCreate() } })
 
@@ -1613,7 +1637,7 @@ function resetResolution() {
  */
 async function submitResolution() {
   const task = resolutionTask.value
-  if (!task || resolutionBusy.value) return
+  if (!task || resolutionBusy.value || resolutionRecording.value) return
   // A completion closes the editor behind this sheet. If the editor holds a
   // title that cannot be saved, completing would leave a closed-on-arrival
   // guard behind it: refuse before writing, not after. (Board mode keeps its
@@ -1740,7 +1764,7 @@ function beginEditProgress(item: TaskUpdate) {
 async function saveProgress(send: boolean) {
   const task = detailTask.value
   const text = progressDraft.value.trim()
-  if (!task || !text || progressBusy.value) return
+  if (!task || !text || progressBusy.value || progressRecording.value) return
   const revision = board.revisionOf(task.id)
   if (!revision) {
     progressError.value = 'Refresh the task before saving this.'
@@ -1764,7 +1788,7 @@ async function saveEditedProgress() {
   const task = detailTask.value
   const updateId = editingUpdateId.value
   const text = editingUpdateDraft.value.trim()
-  if (!task || !updateId || !text || progressBusy.value) return
+  if (!task || !updateId || !text || progressBusy.value || progressRecording.value) return
   const revision = board.revisionOf(task.id)
   if (!revision) {
     progressError.value = 'Refresh the task before saving this.'
@@ -1828,6 +1852,7 @@ const detailEl = ref<HTMLElement | null>(null)
 const detailTitleField = ref<HTMLTextAreaElement | null>(null)
 const detailSaving = ref(false)
 const detailId = ref('')
+watch(detailId, () => { reviewDictation.value = false })
 /** The description read is in flight, or failed and wants a retry. */
 const descriptionState = ref<'idle' | 'loading' | 'failed'>('idle')
 /** A successful Save, so the dialog says so rather than only going quiet. */
@@ -1839,6 +1864,7 @@ const savedAt = ref(0)
 const editingBody = ref(false)
 const bodyEditorShown = computed(() => editingBody.value || !detailForm.body.trim())
 const bodyField = ref<HTMLTextAreaElement | null>(null)
+const bodyDictation = ref<InstanceType<typeof DictationField> | null>(null)
 
 async function editBody() {
   editingBody.value = true
@@ -1858,6 +1884,10 @@ function onBodyClick(event: MouseEvent) {
 
 /** Leaving the field saves it and shows it rendered again, unless the save was refused. */
 async function onBodyBlur() {
+  if (recording.body) {
+    const field = bodyDictation.value
+    if (!field || !(await field.finish()) || field !== bodyDictation.value) return
+  }
   if (await flushDetail()) editingBody.value = false
 }
 
@@ -2175,6 +2205,7 @@ async function commitDetail(options: { discard?: boolean; strict?: boolean } = {
     cancelAutosave()
     return true
   }
+  if (editorRecording.value) return false
   // The board row vanished under an open editor. A draft cannot be written to
   // a record that is gone, and it must not be recreated; keep it and say so.
   if (!detailTask.value && hasUnsavedEdits()) {
@@ -2197,7 +2228,7 @@ async function commitDetail(options: { discard?: boolean; strict?: boolean } = {
       const snapshot = detailDraft()
       const closing = detailId.value
       if (!(await flushDetail())) return false
-      if (detailId.value !== closing) return false
+      if (detailId.value !== closing || editorRecording.value) return false
       if (!hasUnsavedEdits() && !autosaving.value) break
       if (!detailDraftMoved(snapshot)) {
         // A write that reports success and leaves the draft untouched did not
@@ -2423,7 +2454,7 @@ async function requestClose(): Promise<boolean> {
   if (!overlay.value) return false
   if (overlayClosed.value) return true
   if (pendingConfirm.value) return false
-  if (detailSaving.value || resolutionBusy.value || delegateBusy.value) return false
+  if (detailSaving.value || resolutionBusy.value || resolutionRecording.value || delegateBusy.value) return false
   // Commit the editor first and only then drop a sheet above it: a refused or
   // re-edited save leaves the editor open, so a completion note must still be
   // there. Closing the sheets first was how a rejected save ate that note.
@@ -2603,7 +2634,7 @@ async function delegateFromDetail(task: Task) {
 }
 
 async function setDetailStatus(next: TaskStatus) {
-  if (!detailTask.value || next === detailForm.status || detailSaving.value) return
+  if (!detailTask.value || next === detailForm.status || detailSaving.value || editorRecording.value) return
   // A field edit still waiting goes first, so the two writes do not race for
   // the same revision.
   if (!(await flushDetail())) return
@@ -2690,6 +2721,7 @@ function cancelAutosave() {
 function scheduleAutosave() {
   if (!detailOpen.value) return
   cancelAutosave()
+  if (detailRecording.value || reviewDictation.value) return
   // Only an edit is pending: a fill that left the form equal to the record has
   // nothing to say "Saving…" about.
   autosavePending.value = hasUnsavedEdits()
@@ -2741,6 +2773,7 @@ function captureDetailBaseline(): void {
  */
 async function flushDetail(): Promise<boolean> {
   cancelAutosave()
+  if (detailRecording.value || reviewDictation.value) return false
   const run = detailWrites.then(() => saveDetail())
   detailWrites = run.catch(() => undefined)
   return (await run) !== false
@@ -2749,7 +2782,8 @@ async function flushDetail(): Promise<boolean> {
 // Programmatic fills (open, the description read) land here too; they leave the
 // form equal to the record, so the write they schedule finds nothing to send.
 watch(
-  () => [detailForm.title, detailForm.body],
+  // Restart the debounce even if the final transcript matches the last partial.
+  () => [detailForm.title, detailForm.body, detailRecording.value],
   () => {
     // A title the editor can save is no longer a reason to refuse a close.
     if (detailForm.title.trim()) detailCloseError.value = ''
@@ -2812,6 +2846,9 @@ async function bodyWriteBase(task: Task, workspace: string): Promise<BodyBase> {
  */
 async function saveDetail(): Promise<boolean> {
   if (!detailOpen.value) return true
+  // Capture can start while this save waits behind an earlier PATCH or
+  // while the description's base revision is being checked below.
+  if (detailRecording.value || reviewDictation.value) return false
   const task = detailTask.value
   // The row can disappear while the editor is open (another tab,
   // an agent). There is no record to patch: never recreate one from a draft.
@@ -2850,6 +2887,7 @@ async function saveDetail(): Promise<boolean> {
   if (dirtyBody) {
     const base = await bodyWriteBase(task, originWorkspace)
     if (workspace.value !== originWorkspace || !detailOpen.value || detailId.value !== closing) return true
+    if (detailRecording.value || reviewDictation.value) return false
     if (!base.ok) {
       detailBodyConflict.value = true
       detailBodyError.value = BODY_CONFLICT
@@ -3071,15 +3109,17 @@ const today = localDateKey()
 const detailPage = computed(() => detailOpen.value && !overlay.value)
 
 /** Where the autosave stands, said the same way in the header and its ⋯ menu. */
-const detailSaveLine = computed(() => (
-  !detailValid.value
+const detailSaveLine = computed(() => {
+  if (reviewDictation.value) return 'Check dictation before saving.'
+  if (detailRecording.value) return 'Stop dictation to save.'
+  return !detailValid.value
     ? 'Add a title to save.'
     : autosaving.value || autosavePending.value
       ? 'Saving…'
       : savedAt.value
         ? 'Saved'
         : 'Changes save as you go.'
-))
+})
 
 /** A sheet or confirm over the page: its keys and its draft come first. */
 const detailPageCovered = computed(
@@ -3667,13 +3707,15 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         <form class="task-form" novalidate @submit.prevent="submitCreate">
           <div class="form-group">
             <label for="task-create-name">Title</label>
-            <input
-              id="task-create-name"
-              ref="createTitleField"
-              v-model="createForm.title"
-              type="text"
-              autocomplete="off"
-            />
+            <DictationField @recording="recording.createTitle = $event">
+              <input
+                id="task-create-name"
+                ref="createTitleField"
+                v-model="createForm.title"
+                type="text"
+                autocomplete="off"
+              />
+            </DictationField>
           </div>
           <div class="form-grid">
             <div class="form-group">
@@ -3692,9 +3734,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           </div>
           <div class="form-group">
             <label for="task-create-body">Description</label>
-            <textarea id="task-create-body" v-model="createForm.body" rows="4"></textarea>
+            <DictationField @recording="recording.createBody = $event">
+              <textarea id="task-create-body" v-model="createForm.body" rows="4"></textarea>
+            </DictationField>
             <p class="hint">Markdown. Optional.</p>
           </div>
+          <p v-if="recording.createTitle || recording.createBody" class="hint" role="status">Stop dictation to file the task.</p>
           <div class="form-actions">
             <button
               type="submit"
@@ -3743,7 +3788,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     :aria-label="`Model for the delegated chat — ${delegateModelLabel}`"
                     aria-haspopup="listbox"
                     :aria-expanded="delegateModelPickerOpen"
-                    :disabled="delegateBusy"
+                    :disabled="delegateBusy || finishingInstructions"
                     @click="toggleDelegateModelPicker"
                   >{{ delegateModelLabel }}</button>
                   <ModelSelector
@@ -3813,14 +3858,16 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                stays as filed. -->
           <div v-if="delegateTakesInstructions" class="form-group">
             <label for="task-delegate-instructions">Instructions for the agent</label>
-            <textarea
-              id="task-delegate-instructions"
-              v-model="delegateInstructions"
-              rows="8"
-              :maxlength="MAX_DELEGATE_INSTRUCTIONS"
-              :disabled="delegateBusy"
-              placeholder="How to go about it, what to avoid, what you expect when it's done"
-            ></textarea>
+            <DictationField ref="instructionsField">
+              <textarea
+                id="task-delegate-instructions"
+                v-model="delegateInstructions"
+                rows="8"
+                :maxlength="MAX_DELEGATE_INSTRUCTIONS"
+                :disabled="delegateBusy"
+                placeholder="How to go about it, what to avoid, what you expect when it's done"
+              ></textarea>
+            </DictationField>
             <p class="hint">Optional. Added after the description, for this attempt only.</p>
           </div>
 
@@ -3845,7 +3892,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             <button
               type="button"
               class="btn-primary"
-              :disabled="delegateBusy"
+              :disabled="delegateBusy || finishingInstructions"
               @click="submitDelegate"
             >{{ delegateButtonLabel }}</button>
             <!-- Both ways out of a settled attempt, named separately: one
@@ -3974,15 +4021,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           <h3 id="task-detail-title">Edit task</h3>
           <!-- No Save: every field writes itself (see the Autosave section), and
                this line says where that stands. -->
-          <p class="task-saved" role="status" aria-live="polite">{{
-            !detailValid
-              ? 'Add a title to save.'
-              : autosaving || autosavePending
-                ? 'Saving…'
-                : savedAt
-                  ? 'Saved'
-                  : 'Changes save as you go.'
-          }}</p>
+          <p class="task-saved" role="status" aria-live="polite">{{ detailSaveLine }}</p>
           <button
             type="button"
             class="btn-small task-delete"
@@ -4002,19 +4041,25 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         <form class="task-form task-detail-form" novalidate data-rail-column @submit.prevent="flushDetail">
           <div class="task-detail-title">
             <label for="task-detail-name" class="sr-only">Title</label>
-            <textarea
-              id="task-detail-name"
-              ref="detailTitleField"
-              v-model="detailForm.title"
-              class="task-title-field"
-              rows="1"
-              autocomplete="off"
-              placeholder="Task title"
-              @input="fitTitle"
-              @keydown.enter.prevent="detailTitleField?.blur()"
-              @blur="flushDetail"
-            ></textarea>
+            <DictationField :key="detailId" @recording="recording.title = $event" @incomplete="reviewDictation = true">
+              <textarea
+                id="task-detail-name"
+                ref="detailTitleField"
+                v-model="detailForm.title"
+                class="task-title-field"
+                rows="1"
+                autocomplete="off"
+                placeholder="Task title"
+                @input="fitTitle"
+                @keydown.enter.prevent="detailTitleField?.blur()"
+                @blur="flushDetail"
+              ></textarea>
+            </DictationField>
             <p v-if="detailCloseError" class="task-action-error" role="alert">{{ detailCloseError }}</p>
+            <p v-if="reviewDictation" role="status">
+              Dictation stopped early. Check the text before saving.
+              <button type="button" class="btn-small" :disabled="detailRecording" @click="reviewDictation = false; flushDetail()">Keep edits</button>
+            </p>
             <!-- The record vanished under the editor: the draft cannot be saved
                  anywhere, but it can be copied before the user leaves. -->
             <p v-if="detailRecordError" class="task-action-error" role="alert">
@@ -4046,7 +4091,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   :data-status="option.status"
                   :aria-checked="detailForm.status === option.status ? 'true' : 'false'"
                   :tabindex="detailForm.status === option.status ? 0 : -1"
-                  :disabled="detailSaving || board.saving"
+                  :disabled="detailSaving || board.saving || editorRecording"
                   @click="setDetailStatus(option.status)"
                 >{{ option.label }}</button>
               </div>
@@ -4081,15 +4126,17 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             <span v-else id="task-detail-body-label" class="task-field-label">Description</span>
             <p v-if="descriptionState === 'loading'" class="hint" role="status">Loading description…</p>
             <template v-else-if="detailDescribed">
-              <textarea
-                v-if="bodyEditorShown"
-                id="task-detail-body"
-                ref="bodyField"
-                v-model="detailForm.body"
-                rows="10"
-                @blur="onBodyBlur"
-                placeholder="Markdown. What done looks like, links, notes."
-              ></textarea>
+              <DictationField v-if="bodyEditorShown" :key="detailId" ref="bodyDictation" @recording="recording.body = $event" @incomplete="reviewDictation = true">
+                <textarea
+                  id="task-detail-body"
+                  ref="bodyField"
+                  v-model="detailForm.body"
+                  rows="10"
+                  @input="editingBody = true"
+                  @blur="onBodyBlur"
+                  placeholder="Markdown. What done looks like, links, notes."
+                ></textarea>
+              </DictationField>
               <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
               <div
                 v-else
@@ -4124,25 +4171,28 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             <template v-if="canAddProgress">
               <div class="form-group task-note-composer">
                 <label for="task-progress-text">Add a progress note</label>
-                <textarea
-                  id="task-progress-text"
-                  v-model="progressDraft"
-                  rows="3"
-                  aria-describedby="task-progress-help"
-                  :disabled="progressBusy"
-                  placeholder="What moved, what's blocked, what you checked."
-                ></textarea>
+                <DictationField @recording="recording.progress = $event">
+                  <textarea
+                    id="task-progress-text"
+                    v-model="progressDraft"
+                    rows="3"
+                    aria-describedby="task-progress-help"
+                    :disabled="progressBusy"
+                    placeholder="What moved, what's blocked, what you checked."
+                  ></textarea>
+                </DictationField>
                 <p id="task-progress-help" class="hint">Milestones and blockers. These notes are what the next resume and the completion memory pass read. They are not a copy of the chat.</p>
               </div>
               <div class="task-resolution-actions task-note-actions">
-                <button type="button" class="btn-chip task-chip" :disabled="progressBusy || !progressDraft.trim()" @click="saveProgress(false)">Save note</button>
+                <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !progressDraft.trim()" @click="saveProgress(false)">Save note</button>
                 <button
                   v-if="detailTask?.live_attempt_id"
                   type="button"
                   class="btn-chip task-chip"
-                  :disabled="progressBusy || !progressDraft.trim()"
+                  :disabled="progressBusy || progressRecording || !progressDraft.trim()"
                   @click="saveProgress(true)"
                 >Save and send to agent</button>
+                <span v-if="recording.progress" class="hint" role="status">Stop dictation to save the note.</span>
               </div>
             </template>
             <!-- A feed, newest first, under the box that adds to it: each note is a
@@ -4153,16 +4203,19 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   v-if="editingUpdateId !== note.id"
                   type="button"
                   class="btn-chip task-chip task-note-edit"
-                  :disabled="progressBusy || detailSaving"
+                  :disabled="progressBusy || progressRecording || detailSaving"
                   :aria-label="`Edit progress note from ${formatCompletedAt(note.recorded_at) || note.actor}`"
                   @click="beginEditProgress(note)"
                 >Edit</button>
               </template>
               <template #editor="{ note }">
-                <textarea v-model="editingUpdateDraft" rows="4" :disabled="progressBusy" :aria-label="`Edit progress note from ${note.actor}`"></textarea>
+                <DictationField @recording="recording.editProgress = $event">
+                  <textarea v-model="editingUpdateDraft" rows="4" :disabled="progressBusy" :aria-label="`Edit progress note from ${note.actor}`"></textarea>
+                </DictationField>
                 <div class="task-resolution-actions task-note-actions">
                   <button type="button" class="btn-chip task-chip" :disabled="progressBusy" @click="editingUpdateId = ''">Cancel</button>
-                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy || !editingUpdateDraft.trim()" @click="saveEditedProgress">Save</button>
+                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !editingUpdateDraft.trim()" @click="saveEditedProgress">Save</button>
+                  <span v-if="recording.editProgress" class="hint" role="status">Stop dictation to save the note.</span>
                 </div>
               </template>
             </TaskNoteFeed>
@@ -4256,7 +4309,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               <button
                 type="button"
                 class="btn-chip task-chip task-delegate-go"
-                :disabled="detailSaving || board.saving || !detailTask"
+                :disabled="detailSaving || board.saving || editorRecording || !detailTask"
                 @click="delegateFromDetail(detailTask!)"
               >{{ detailDelegateLabel }}</button>
               <!-- The one gesture that completes a reviewed result. The same call the
@@ -4267,7 +4320,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 v-if="detailTask && isReviewReady(detailTask) && detailTask.status !== 'done'"
                 type="button"
                 class="btn-chip task-chip"
-                :disabled="detailSaving || board.saving"
+                :disabled="detailSaving || board.saving || editorRecording"
                 @click="markDone(detailTask!)"
               >Approve Done</button>
               <button
@@ -4414,18 +4467,21 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           <div class="form-group">
             <label for="task-resolution-text">Resolution (optional)</label>
             <p id="task-resolution-help" class="hint">How was this completed? What worked, and how did you check it?</p>
-            <textarea
-              id="task-resolution-text"
-              ref="resolutionField"
-              v-model="resolutionDraft"
-              rows="6"
-              aria-describedby="task-resolution-help"
-              :disabled="resolutionBusy"
-            ></textarea>
+            <DictationField @recording="recording.resolution = $event">
+              <textarea
+                id="task-resolution-text"
+                ref="resolutionField"
+                v-model="resolutionDraft"
+                rows="6"
+                aria-describedby="task-resolution-help"
+                :disabled="resolutionBusy"
+              ></textarea>
+            </DictationField>
           </div>
           <DecisionReason
             v-if="resolutionMode === 'complete' && resolutionTask && isReviewReady(resolutionTask)"
             id-prefix="task-approve"
+            @recording="recording.reason = $event"
             v-model="resolutionReason"
             :disabled="resolutionBusy"
           />
@@ -4433,11 +4489,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             <span>{{ resolutionError }}</span>
             <button type="button" class="btn-chip task-chip" :disabled="resolutionBusy" @click="refreshResolutionTask">Refresh task</button>
           </div>
+          <p v-if="resolutionRecording" class="hint" role="status">Stop dictation to save.</p>
           <div class="form-actions">
             <button
               type="submit"
               class="btn-primary"
-              :disabled="resolutionBusy"
+              :disabled="resolutionBusy || resolutionRecording"
             >{{ resolutionBusy ? 'Saving…' : resolutionSubmitLabel }}</button>
             <button type="button" class="btn-small" :disabled="resolutionBusy" @click="closeResolution">Cancel</button>
           </div>
@@ -5543,6 +5600,11 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
   text-wrap: balance;
   resize: none;
   overflow: hidden;
+}
+/* The heading extends past both edges of its wrapper. Keep the extra inset
+   on the microphone side, including while the native controls load. */
+.task-detail-title :deep(.dictation-field) {
+  --field-extra-inset: var(--space-2);
 }
 .task-title-field:hover { border-color: var(--border); }
 .task-title-field:focus { border-color: var(--accent); background: var(--bg); outline: none; }

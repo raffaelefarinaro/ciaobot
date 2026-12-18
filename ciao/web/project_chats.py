@@ -7841,6 +7841,10 @@ class ProjectChatManager:
         )
         if chat is not None:
             chat.archive_activity_generation += 1
+        # Match public_queue: a live wake is internal work, not an editable
+        # draft. Its user_echo will draw the notice when the turn starts.
+        if origin == "background_run":
+            return True
         stream.publish({
             "type": "queued",
             "id": resolved_id,

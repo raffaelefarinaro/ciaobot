@@ -177,17 +177,18 @@
               @change="editBuffer = $event"
               style="flex: 1; min-height: 0;"
             />
-            <textarea
-              v-else
-              class="pfp-edit-textarea"
-              v-model="editBuffer"
-              spellcheck="false"
-              ref="editTextAreaEl"
-            ></textarea>
+            <DictationField v-else :key="cleanPath" :disabled="!isMarkdown && !/\.txt$/i.test(cleanPath)" @recording="dictatingEdit = $event">
+              <textarea
+                class="pfp-edit-textarea"
+                v-model="editBuffer"
+                spellcheck="false"
+                ref="editTextAreaEl"
+              ></textarea>
+            </DictationField>
             <div v-if="editError" class="pfp-error">{{ editError }}</div>
             <div class="pfp-edit-actions">
               <button class="btn-small" type="button" @click="cancelEditingText" :disabled="editSaving">Cancel</button>
-              <button class="btn-primary btn-small" type="button" @click="saveEdits" :disabled="editSaving">
+              <button class="btn-primary btn-small" type="button" @click="saveEdits" :disabled="dictatingEdit || editSaving">
                 {{ editSaving ? 'Saving…' : 'Save' }}
               </button>
             </div>
@@ -356,6 +357,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -471,6 +473,7 @@ const editBuffer = ref('')
 const editSaving = ref(false)
 const editError = ref('')
 const editTextAreaEl = ref<HTMLTextAreaElement>()
+const dictatingEdit = ref(false)
 const imageTimestamp = ref(Date.now())
 
 // .pptx preview needs LibreOffice (soffice) server-side to convert to PDF.
@@ -2092,6 +2095,7 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
   min-height: 0;
   gap: 8px;
 }
+.pfp-edit-shell > :deep(.dictation-field) { display: flex; flex: 1; min-height: 0; }
 .pfp-edit-textarea {
   flex: 1;
   width: 100%;

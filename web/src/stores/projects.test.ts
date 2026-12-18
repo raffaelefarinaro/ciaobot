@@ -1835,6 +1835,22 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.narrationFor(id)).toBe('Untagged.')
   })
 
+  test('a child tool between parent deltas cannot split the reply into Activity and a dangling suffix', () => {
+    const store = useProjectStore()
+    const id = 'interleaved'
+    store.activeChatId = id
+    store.connectWs(id)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'a', tool_input: 'Inspect' })
+    send({ type: 'text_delta', text: 'Read the notes (section 2' })
+    send({ type: 'tool_use', tool_name: 'Read', tool_use_id: 'child', parent_tool_use_id: 'a', tool_input: 'notes' })
+    send({ type: 'text_delta', text: '), then reply.' })
+    expect(store.streamingTextFor(id)).toBe('Read the notes (section 2), then reply.')
+    send({ type: 'result', text: '), then reply.' })
+    expect(store.messagesFor(id).filter(m => m.role === 'assistant').map(m => m.content))
+      .toEqual(['Read the notes (section 2), then reply.'])
+  })
+
   test('a subagent call is one card: its launch keeps it running and its children nest under it', () => {
     const store = useProjectStore()
     const chatId = 'c-subagent-card'
@@ -1965,6 +1981,8 @@ describe('per-chat WS auto-reconnect', () => {
 
     // The child's later step and its end arrive after the turn: they land on that row's card.
     send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'sleep 20', tool_use_id: 'k2', parent_tool_use_id: 'toolu_bg' })
+    send({ type: 'text_delta', text: 'child output', parent_tool_use_id: 'toolu_bg' })
+    expect(store.streaming[chatId]).toBeFalsy()
     send({ type: 'tool_result', tool_use_id: 'toolu_bg', subagent_status: 'completed' })
     expect(row?.subagent).toMatchObject({ state: 'done', step_count: 1 })
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('sleep 20'))).toBe(false)

@@ -11,39 +11,46 @@
       @mount-auto-focus="onMountAutoFocus"
     >
       <div
+        ref="box"
         class="compose"
         :data-workspace-color="workspaceColor"
         role="dialog"
         aria-label="Add comment"
-        :style="{ top: placed.top + 'px', left: placed.left + 'px' }"
+        :style="{ top: placed.top + 'px', left: placed.left + 'px', maxHeight: `${viewportH - topPad}px` }"
         @mousedown.stop
         @keydown="onKeydown"
       >
-      <textarea
-        ref="inputEl"
-        v-model="text"
-        class="compose-input"
-        placeholder="Add a note for Ciao"
-        rows="3"
-        @compositionstart="mic?.startComposition()"
-        @compositionend.capture="mic?.finishComposition()"
-      ></textarea>
-      <div v-if="images.length" class="compose-images">
-        <span v-for="(img, i) in images" :key="img" class="compose-image">
-          <img :src="`/api/images/${img}`" :alt="img" class="compose-thumb" />
-          <button
-            class="compose-image-remove"
-            @click="emit('removeImage', i)"
-            title="Remove"
-            type="button"
-          >&times;</button>
-        </span>
+      <div class="compose-content">
+        <div class="compose-field">
+          <textarea
+            ref="inputEl"
+            v-model="text"
+            class="compose-input"
+            aria-label="Comment"
+            :placeholder="mic?.inline ? 'Dictating…' : 'Add a note for Ciao'"
+            :rows="images.length && viewportH < 300 ? 1 : 3"
+            @compositionstart="mic?.startComposition()"
+            @compositionend.capture="mic?.finishComposition()"
+          ></textarea>
+        </div>
+        <div v-if="images.length" class="compose-images">
+          <span v-for="(img, i) in images" :key="img" class="compose-image">
+            <img :src="`/api/images/${img}`" :alt="img" class="compose-thumb" />
+            <button
+              class="compose-image-remove"
+              @click="emit('removeImage', i)"
+              title="Remove"
+              type="button"
+            >&times;</button>
+          </span>
+        </div>
       </div>
       <div class="compose-actions">
-        <label class="compose-attach" title="Upload images">
-          <input type="file" accept="image/*" multiple hidden @change="onUpload" />
+        <input ref="upload" type="file" accept="image/*" multiple hidden @change="onUpload" />
+        <button type="button" class="compose-attach" title="Upload images" aria-label="Upload images"
+          @mousedown.prevent @click="upload?.click()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-        </label>
+        </button>
         <CommentVoice
           v-if="nativeVoice"
           ref="mic"
@@ -54,14 +61,16 @@
           @update:draft="emit('update:modelValue', $event)"
           @submit="emit('save')"
         />
-        <span class="compose-spacer" aria-hidden="true" />
-        <button class="compose-btn" @click="cancel" type="button">Cancel</button>
-        <button
-          class="compose-btn primary"
-          :disabled="!text.trim()"
-          @click="save"
-          type="button"
-        >Add comment</button>
+        <div class="compose-submit">
+          <button class="compose-btn" @click="cancel" type="button">Cancel</button>
+          <button
+            class="compose-btn primary"
+            :disabled="!mic?.inline && !text.trim()"
+            @mousedown.prevent
+            @click="save"
+            type="button"
+          >Add comment</button>
+        </div>
       </div>
       </div>
     </FocusScope>
@@ -81,6 +90,7 @@
 // could put its Save button past the fold, where `position: fixed` means no
 // amount of scrolling reaches it.
 import { FocusScope } from 'reka-ui'
+import { useResizeObserver } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { hasNativeVoice } from '../lib/voiceHandoff'
 
@@ -117,6 +127,8 @@ const emit = defineEmits<{
 
 const images = computed(() => props.images ?? [])
 const inputEl = ref<HTMLTextAreaElement>()
+const upload = ref<HTMLInputElement>()
+const box = ref<HTMLElement>()
 
 // The accent preset lives on #ciao-app as an inherited custom property, so a
 // popover teleported to <body> loses it and renders the default accent whatever
@@ -138,32 +150,30 @@ const measuredW = ref<number | null>(null)
 // behind the keyboard with no way to reach it, since `position: fixed` means
 // scrolling does nothing.
 const viewportH = useViewportHeight()
+const nativeVoice = hasNativeVoice()
+const CommentVoice = defineAsyncComponent(() => import('./CommentVoice.vue'))
+const mic = ref<InstanceType<typeof CommentVoice> | null>(null)
+// The waveform sits in the popover padding, clear of the selected quote.
+const topPad = 8
 
 const placed = computed<ComposeAnchor>(() => {
   const a = props.anchor ?? { top: 0, left: 0 }
   return {
-    top: clampAnchorTop(a.top, measuredH.value ?? COMPOSE_H, viewportH.value),
+    top: clampAnchorTop(a.top, measuredH.value ?? COMPOSE_H, viewportH.value, topPad),
     left: clampAnchorLeft(a.left, measuredW.value ?? COMPOSE_W),
   }
 })
 
 function measure(): void {
-  nextTick(() => {
-    const box = inputEl.value?.closest<HTMLElement>('.compose')
-    if (box?.offsetHeight) measuredH.value = box.offsetHeight
-    if (box?.offsetWidth) measuredW.value = box.offsetWidth
-  })
+  if (box.value?.offsetHeight) measuredH.value = box.value.offsetHeight
+  if (box.value?.offsetWidth) measuredW.value = box.value.offsetWidth
 }
 
-// Re-measure whenever the box can change size or move: a new anchor means a new
-// open, and an image row grows it past the estimate.
-watch(() => props.anchor, (a) => { if (a) measure() })
-watch(images, () => { if (props.anchor) measure() })
+// Attachments, wrapping voice controls and manual textarea resizing all
+// change the room the popover needs above the keyboard.
+watch(box, measure, { flush: 'post' })
+useResizeObserver(box, measure)
 
-const nativeVoice = hasNativeVoice()
-const CommentVoice = defineAsyncComponent(() => import('./CommentVoice.vue'))
-const mic = ref<InstanceType<typeof CommentVoice> | null>(null)
-watch(mic, controls => { if (controls) measure() })
 const text = computed({
   get: () => mic.value?.text ?? props.modelValue,
   set(value: string) {
@@ -193,8 +203,10 @@ function onMountAutoFocus(event: Event): void {
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.isComposing) return
-  if (nativeVoice && e.code === 'KeyV' && e.ctrlKey && e.altKey) {
+  if (nativeVoice && e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
+    e.preventDefault()
     e.stopPropagation()
+    if (!e.repeat) mic.value?.toggleDictation()
     return
   }
   if (e.key === 'Escape') {
@@ -205,6 +217,7 @@ function onKeydown(e: KeyboardEvent): void {
   }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault()
+    e.stopPropagation()
     save()
     return
   }
@@ -236,6 +249,9 @@ defineExpose({ focus })
 <style scoped>
 .compose {
   position: fixed;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   z-index: 41;
   width: 360px;
   max-width: calc(100vw - 16px);
@@ -246,7 +262,17 @@ defineExpose({ focus })
   background: var(--bg2);
   box-shadow: 0 14px 36px rgb(0 0 0 / 28%);
 }
+.compose-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: -3px;
+  padding: 3px;
+}
+.compose-field { position: relative; }
+.compose :deep(.waves) { top: 9px; transform: scaleY(-1); opacity: 1; }
+.compose-input[rows="1"] { min-height: var(--touch); }
 .compose-input {
+  display: block;
   width: 100%;
   resize: vertical;
   min-height: 64px;
@@ -268,7 +294,7 @@ defineExpose({ focus })
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px 0;
+  padding: 8px 4px 4px;
 }
 .compose-image {
   position: relative;
@@ -300,7 +326,7 @@ defineExpose({ focus })
 .compose-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
@@ -350,18 +376,15 @@ defineExpose({ focus })
   opacity: 0.5;
   cursor: not-allowed;
 }
-.compose-spacer { flex: 1; }
-.compose-hint {
-  margin-right: auto;
-  min-width: 0;
-  color: var(--fg3);
-  font-size: var(--text-xs);
-  line-height: 1.3;
+.compose-submit {
+  display: flex;
+  gap: inherit;
+  margin-inline-start: auto;
 }
-.compose-attach { margin-right: 0; }
+.compose-attach { padding: 0; border: 0; background: transparent; }
 @media (pointer: coarse) {
   .compose-btn { min-height: var(--touch); }
-  .compose-attach { width: var(--touch); height: var(--touch); min-width: var(--touch); min-height: var(--touch); }
+  .compose-input { font-size: max(16px, var(--text-base)); }
 }
 
 @media (max-width: 640px) {
@@ -384,9 +407,10 @@ defineExpose({ focus })
 
   .compose-image-remove {
     box-sizing: content-box;
-    top: -12px;
-    right: -12px;
+    top: -2px;
+    right: -2px;
     padding: 14px;
+    background-clip: content-box;
   }
 }
 </style>

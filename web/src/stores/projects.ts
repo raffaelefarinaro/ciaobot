@@ -7013,6 +7013,8 @@ export const useProjectStore = defineStore('projects', () => {
     // spinner back on a finished turn until history reconciliation gave up.
     const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'wake_notice', 'token_usage'])
     const impliesStreaming = streamingEventTypes.has(event.type)
+      // A background child can keep reporting after the foreground answer.
+      && !('parent_tool_use_id' in event && event.parent_tool_use_id)
       && !(event.type === 'status' && event.message === 'stopped')
       // A duplicate echo repeats a send the engine already owns; it must not
       // put the spinner back on a finished turn.
@@ -7353,10 +7355,12 @@ export const useProjectStore = defineStore('projects', () => {
           }
         }
 
-        // Any pending streamed text or thinking becomes an intermediate
-        // note in the timeline before the tool call fires.
-        _commitStreamingThinkingToTimeline(chatId)
-        _commitStreamingTextToTimeline(chatId)
+        // Only a foreground tool ends a block of the parent's reply. A
+        // nested tool can arrive in the middle of a word or Markdown link.
+        if (!event.parent_tool_use_id) {
+          _commitStreamingThinkingToTimeline(chatId)
+          _commitStreamingTextToTimeline(chatId)
+        }
 
         // A subagent call is one card keyed by its tool_use_id. The events it
         // launches (parent_tool_use_id set) nest under that card, not the trace.

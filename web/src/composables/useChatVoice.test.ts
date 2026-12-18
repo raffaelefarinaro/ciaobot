@@ -29,6 +29,16 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
+test('Listen cannot replace a field recording', async () => {
+  const chat = pane('chat')
+  const field = pane('field', true, true)
+  field.voice.start(true)
+  await chat.voice.read('message', 'Do not play')
+  expect(last().op).toBe('listen')
+  field.close()
+  chat.close()
+})
+
 test('only standalone dictation requests continuous capture with the remembered language', async () => {
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)

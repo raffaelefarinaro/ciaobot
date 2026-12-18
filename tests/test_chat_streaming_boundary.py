@@ -15,6 +15,7 @@ import pytest
 from ciao.models import (
     AgentRequest,
     AssistantTextDelta,
+    ChildRoundEvent,
     ImageAttachment,
     PermissionRequestEvent,
     PermissionResolvedEvent,
@@ -22,6 +23,7 @@ from ciao.models import (
     StreamEvent,
     ThinkingEvent,
     ToolUseEvent,
+    WakeNoticeEvent,
 )
 from ciao.provider_service import ProviderService
 from ciao.web.chat_broker import ChatStream, ChatStreamBroker, frame_execution
@@ -2043,6 +2045,62 @@ async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cance
     finally:
         manager._broker.clear(chat.chat_id, foreground)
         await _join(drain_task)
+
+
+async def test_late_child_activity_reaches_socket_without_starting_a_wake(admission_case, monkeypatch):
+    from ciao.web.routes_chat import _attach_streams
+
+    manager, chat, _ = admission_case
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "initial"
+    chat.last_response = "original"
+    delivered = asyncio.Queue()
+    socket = asyncio.create_task(_attach_streams(SimpleNamespace(send_json=delivered.put), manager, chat.chat_id))
+    await _ticks(2)
+    watch = manager._broker.watch_dispatch(chat.chat_id)
+
+    async def script(release):
+        yield ThinkingEvent(type="thinking", text="plan", parent_tool_use_id="a")
+        for _ in range(20):
+            yield AssistantTextDelta(type="text", text="chunk", parent_tool_use_id="a")
+        yield ToolUseEvent(type="tool_use", tool_name="Read", tool_use_id="read", parent_tool_use_id="a")
+        await release.wait()
+        yield ChildRoundEvent("child_round", "round-a", "completed")
+        yield ToolUseEvent(type="tool_result", tool_use_id="a", subagent_status="completed")
+        yield ResultEvent(type="result", result="", origin="task-notification")
+        yield WakeNoticeEvent(type="wake_notice", text="finished")
+        yield AssistantTextDelta(type="text", text="answer")
+        yield _late_result(chat, "answer")
+
+    _, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    task = asyncio.create_task(manager._streaming.drain_between_turns(chat.chat_id, chat.project_id))
+    try:
+        async with asyncio.timeout(2):
+            while (await delivered.get())["type"] != "tool_use":
+                pass
+        assert not seen.registered and chat.last_response == "original"
+        assert not any(e["type"].startswith("chat_streaming_") for e in seen.published)
+        release.set()
+        await asyncio.wait_for(task, 2)
+        assert (await asyncio.wait_for(delivered.get(), 2))["subagent_status"] == "completed"
+        assert not watch.ambiguous
+        batches = []
+        while (batch := watch.take()) is not None and batch.activity_only:
+            assert batch.done and batch.admitted_turn == (0, "initial")
+            batches.extend(batch.buffered_events())
+        assert [e["type"] for e in batches] == [
+            "thinking", *(["text_delta"] * 20), "tool_use", "child_round", "tool_result",
+        ]
+        assert seen.registered == [batch]
+        assert [e["type"] for e in batch.buffered_events()] == ["wake_notice", "text_delta", "result"]
+        assert [e["type"] for e in seen.published if e["type"].startswith("chat_streaming_")] == [
+            "chat_streaming_started", "chat_streaming_done",
+        ]
+    finally:
+        manager._broker.release_dispatch_watch(chat.chat_id, watch)
+        release.set()
+        socket.cancel()
+        await _join(task, socket)
 
 
 async def test_owned_background_drain_close_publishes_exactly_one_done(

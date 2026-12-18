@@ -1,0 +1,176 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { boot, COMPOSER, isolate, settled } from '../support/app'
+
+// Only the native speech recognizer is simulated. The app owns selection,
+// transcript merging, the painted textarea mirror and the recording controls.
+async function installVoice(page: Page, theme: string, speech: string) {
+  await page.addInitScript(({ theme, speech }) => {
+    localStorage.setItem('ciao-theme', theme)
+    const postMessage = ({ op, id }: { op: string; id: string }) => {
+      const emit = (detail: object) => window.dispatchEvent(new CustomEvent('ciao-voice', {
+        detail: { id, ...detail },
+      }))
+      queueMicrotask(() => {
+        if (op === 'listen') {
+          emit({ type: 'partial', text: speech })
+          for (const mic of [0.12, 0.25, 0.4, 0.75, 0.36, 0.24, 0.6, 0.95, 0.52, 0.2, 0.74, 0.3, 0.56, 0.9, 0.47]) {
+            emit({ type: 'level', mic })
+          }
+        } else if (op === 'finish') {
+          emit({ type: 'final', text: speech })
+        }
+      })
+    }
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ciaoVoice: { postMessage } } } })
+  }, { theme, speech })
+}
+
+const fields = {
+  comment: {
+    prefix: 'Could we ',
+    speech: 'add a short example here?',
+    async open(page: Page) {
+      await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+        { role: 'user', content: 'How does the preview work?', turn_index: 0 },
+        { role: 'assistant', content: 'The preview updates as you type.', turn_index: 0 },
+      ] }))
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      const message = page.locator('.message .message-content').first()
+      await message.click()
+      await message.evaluate(el => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        window.getSelection()?.removeAllRanges()
+        window.getSelection()?.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await page.getByTitle('Comment on this selection', { exact: true }).click()
+      const panel = page.getByRole('dialog', { name: 'Add comment', exact: true })
+      return { panel, input: panel.locator('textarea') }
+    },
+  },
+  delegate: {
+    prefix: 'Draft a reply. ',
+    speech: 'Keep it brief and suggest two times for a call.',
+    async open(page: Page) {
+      await boot(page, '/tasks', '.task-view')
+      await page.locator('.task-card-head').first().click()
+      await page.locator('.task-delegate-actions button', { hasText: 'Delegate to agent' }).click()
+      return { panel: page.locator('.task-delegate-sheet'), input: page.locator('#task-delegate-instructions') }
+    },
+  },
+  schedule: {
+    prefix: 'Review open tasks ',
+    speech: 'and flag anything due this week.',
+    async open(page: Page, mobile: boolean) {
+      await boot(page, '/schedules', '.overview-body a.ov-item')
+      if (mobile) await page.getByRole('button', { name: 'Open sidebar' }).click()
+      await page.getByRole('button', { name: 'New automation' }).first().click()
+      if (mobile) await page.mouse.click(360, 600) // dismiss the sidebar via its scrim
+      await page.locator('#nsf-title').fill('Weekly task review')
+      await page.locator('#nsf-description').fill('A Monday morning briefing')
+      return { panel: page.locator('.nsf-sec').first(), input: page.locator('#nsf-prompt') }
+    },
+  },
+}
+
+async function box(locator: Locator) {
+  await settled(locator)
+  return (await locator.boundingBox())!
+}
+
+for (const mobile of [false, true]) {
+  for (const theme of ['light', 'dark'] as const) {
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 }
+    test.describe(`${theme} at ${viewport.width}px`, () => {
+      test.use({ viewport, isMobile: mobile, hasTouch: mobile, colorScheme: theme, deviceScaleFactor: 2 })
+
+      for (const [name, field] of Object.entries(fields)) {
+        test(`${name} keeps dictation aligned and restores editable text`, async ({ page }, info) => {
+          await isolate(page, `dictation-${info.testId}`)
+          await page.route('**/api/workspaces', async route => {
+            const response = await route.fetch()
+            const json = await response.json()
+            for (const workspace of json.workspaces) {
+              if (workspace.name === 'alpha') workspace.color = 'cyan'
+            }
+            await route.fulfill({ response, json })
+          })
+          await installVoice(page, theme, field.speech)
+          const { panel, input } = await field.open(page, mobile)
+          await expect(input.locator('xpath=ancestor::*[@data-workspace-color][1]')).toHaveAttribute('data-workspace-color', 'cyan')
+          const capture = async (state: string) => {
+            await page.mouse.move(0, 0)
+            const frame = await box(name === 'delegate' ? panel.locator('.form-group').filter({ has: input }) : panel)
+            const x = Math.max(0, frame.x - 12)
+            const y = Math.max(0, frame.y - (name === 'comment' ? 50 : 10))
+            const bottom = name === 'schedule' ? await box(input) : frame
+            await page.screenshot({
+              path: info.outputPath(`preview-${name}-${theme}-${viewport.width}-${state}.png`),
+              animations: 'disabled',
+              clip: {
+                x, y, width: Math.min(viewport.width, frame.x + frame.width + 12) - x,
+                height: Math.min(viewport.height, bottom.y + bottom.height + 12) - y,
+              },
+            })
+          }
+          await input.fill(field.prefix)
+          const controls = name === 'comment' ? panel : panel.locator('.dictation-field').filter({ has: input })
+          const start = controls.getByRole('button', { name: 'Dictate', exact: true })
+          await expect(start).toBeVisible()
+          await panel.scrollIntoViewIfNeeded()
+          const idle = await box(start)
+          if (name === 'delegate') await capture('idle')
+          await start.click()
+          const text = field.prefix + field.speech
+          const ink = panel.locator('.live-ink')
+          const stop = panel.getByRole('button', { name: 'Stop dictation' })
+          await expect(input).toHaveValue(text)
+          await expect(ink).toHaveText(text)
+          await expect(ink.locator(':scope > span').first()).toHaveText(field.prefix)
+          await expect(ink.locator('.speech-caret')).toBeInViewport({ ratio: 1 })
+          const wave = panel.locator('.waves')
+          await expect(wave).toBeInViewport()
+          const trace = wave.locator('path.mic')
+          await expect.poll(() => trace.evaluate(path => path.getBoundingClientRect().height)).toBeGreaterThan(0)
+          await expect(stop).toBeVisible()
+          await capture('recording')
+
+          // The flipped SVG extends above its stroke. Measure the painted path
+          // including half its non-scaling stroke, not the SVG viewport.
+          const above = name === 'delegate' ? panel.locator('label[for="task-delegate-instructions"]')
+            : name === 'schedule' ? panel.locator('#nsf-description') : null
+          const boundary = await box(above ?? panel)
+          const stroke = await trace.evaluate(path => {
+            const rect = path.getBoundingClientRect()
+            const radius = parseFloat(getComputedStyle(path).strokeWidth) / 2
+            return { top: rect.top - radius, bottom: rect.bottom + radius }
+          })
+          const waveStyle = await wave.evaluate(el => {
+            const style = getComputedStyle(el)
+            return `Waveform top ${style.top}, transform ${style.transform}`
+          })
+          expect.soft(stroke.top, waveStyle).toBeGreaterThanOrEqual(boundary.y + (above ? boundary.height : 0))
+          const active = await box(stop)
+          const area = await box(input)
+          expect(stroke.bottom).toBeLessThanOrEqual(area.y)
+          const mirror = await box(ink)
+          // The comment toolbar inserts Cancel before Stop in the original mic slot.
+          const slot = name === 'comment' ? await box(panel.getByTitle('Cancel dictation')) : active
+          expect(Math.abs(active.y - idle.y)).toBeLessThanOrEqual(2)
+          if (name === 'comment') expect(active.x).toBeGreaterThanOrEqual(slot.x + slot.width)
+          for (const axis of ['x', 'y'] as const) {
+            expect(Math.abs(slot[axis] - idle[axis])).toBeLessThanOrEqual(2)
+            expect(Math.abs(mirror[axis] - area[axis])).toBeLessThanOrEqual(2)
+          }
+          await stop.click()
+          await expect(start).toBeVisible()
+          await expect(panel.locator('.live-ink, .waves')).toHaveCount(0)
+          await expect(input).toHaveValue(text)
+          await expect(input).toBeEditable()
+          await capture('stopped')
+        })
+      }
+    })
+  }
+}

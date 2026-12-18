@@ -554,16 +554,13 @@ async def test_a_standalone_provider_tool_result_reaches_the_client(
         ResultEvent(type="result", result="", origin="task-notification"),
     ])
     streams: list[ChatStream] = []
-    register = pcm._broker.register
-
-    def record_stream(chat_id: str, stream: ChatStream) -> None:
-        streams.append(stream)
-        register(chat_id, stream)
-
-    monkeypatch.setattr(pcm._broker, "register", record_stream)
-    await pcm._drain_between_turns(chat.chat_id, project.project_id)
-
-    (stream,) = streams
+    monkeypatch.setattr(pcm._broker, "register", lambda chat_id, stream: streams.append(stream))
+    with pcm._broker.watch_activity(chat.chat_id) as activity:
+        await pcm._drain_between_turns(chat.chat_id, project.project_id)
+        assert not streams
+        assert activity.qsize() == 1
+        stream = activity.get_nowait()
+    assert stream.activity_only and stream.done
     frames = [frame async for frame in stream.subscribe()]
     assert frames[0]["type"] == "tool_result"
     assert frames[0]["tool_use_id"] == "child"
