@@ -134,6 +134,31 @@ defineExpose({
 })
 </script>
 
+<style>
+.dictation-field > .field-mic {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 4px;
+  width: var(--field-mic-size);
+  height: var(--field-mic-size);
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  color: var(--fg2);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.dictation-field:has(> input) > .field-mic { top: 50%; transform: translateY(-50%); }
+.dictation-field > .field-mic:hover { color: var(--fg); background: var(--bg3); }
+.dictation-field > .field-mic.recording { color: var(--error-text); }
+.dictation-field:has(> :is(input, textarea):is(:disabled, [readonly])) > .field-mic { display: none; }
+.dictation-field > svg.waves { top: -2px; transform: scaleY(-1); opacity: 1; }
+.dictation-field:has(> input) > .waves { top: 1px; height: 8px; transform: none; }
+.dictation-field:has(> textarea[rows="1"]) > .field-mic { top: 0; }
+</style>
+
 <style scoped>
 .field-mic :deep(button) {
   display: grid;

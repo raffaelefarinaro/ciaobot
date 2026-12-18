@@ -1541,7 +1541,8 @@ describe('ProjectSidebar accessible context menus', () => {
   it('waits for the final project name on Enter and blur, saving once', async () => {
     const postMessage = vi.fn()
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
-    const save = vi.spyOn(useProjectStore(), 'updateProject').mockResolvedValue(undefined)
+    const store = useProjectStore()
+    const save = vi.spyOn(store, 'updateProject').mockResolvedValue({ ...store.projects[0], name: 'New project' })
     const wrapper = await mountSidebar()
     try {
       await wrapper.get('[aria-label="Project actions"]').trigger('click')

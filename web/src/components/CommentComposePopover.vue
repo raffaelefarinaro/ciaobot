@@ -62,7 +62,7 @@
           @submit="emit('save')"
         />
         <div class="compose-submit">
-          <button class="compose-btn" aria-label="Cancel comment" @click="cancel" type="button">Cancel</button>
+          <button class="compose-btn" @click="cancel" type="button">Cancel</button>
           <button
             class="compose-btn primary"
             :disabled="!mic?.inline && !text.trim()"

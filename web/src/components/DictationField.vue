@@ -52,29 +52,7 @@ defineExpose({ finish: () => mic.value?.finish() ?? Promise.resolve(true) })
   /* Even a scoped padding shorthand on a title must leave the mic clear. */
   padding-inline-end: calc(var(--field-mic-size) + 9px + var(--field-extra-inset)) !important;
 }
-.dictation-field > .field-mic {
-  position: absolute;
-  inset-inline-end: 4px;
-  top: 4px;
-  width: var(--field-mic-size);
-  height: var(--field-mic-size);
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 6px;
-  color: var(--fg2);
-  background: transparent;
-  cursor: pointer;
-  padding: 0;
-}
-.dictation-field:has(> input) > .field-mic { top: 50%; transform: translateY(-50%); }
-.dictation-field > .field-mic:hover { color: var(--fg); background: var(--bg3); }
-.dictation-field > .field-mic.recording { color: var(--error-text); }
-.dictation-field:has(> :is(input, textarea):is(:disabled, [readonly])) > .field-mic { display: none; }
 .dictation-field:has(> textarea) { margin-block-start: 12px; }
-.dictation-field > svg.waves { top: -2px; transform: scaleY(-1); opacity: 1; }
-.dictation-field:has(> input) > .waves { top: 1px; height: 8px; transform: none; }
-.dictation-field:has(> textarea[rows="1"]) > .field-mic { top: 0; }
 @media (pointer: coarse) {
   .dictation-field { --field-mic-size: var(--touch); }
   .dictation-field:has(> .field-mic) > :is(input, textarea) { min-height: var(--touch); }
