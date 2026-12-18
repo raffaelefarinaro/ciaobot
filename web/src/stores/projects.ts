@@ -299,6 +299,7 @@ export const useProjectStore = defineStore('projects', () => {
   })
   const messages = ref<Record<string, ChatMessage[]>>({})
   const unknownRecoveryOutcomes = ref<Record<string, boolean>>({})
+  const recoveryInFlight = ref(new Set<string>())
   const recoveryOutcomeStorageUnavailable = ref(false)
   const recoveryKeyPrefix = 'ciao-unknown-recovery:'
   function recoveryKeys(chatId?: string) {
@@ -3727,8 +3728,11 @@ export const useProjectStore = defineStore('projects', () => {
     try {
       marker = `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:${requestId}`
       localStorage.setItem(marker, '1')
+      // Keep the receipt durable during submission without presenting it as an abandoned request.
+      recoveryInFlight.value.add(chatId)
       refreshRecoveryOutcomes()
     } catch {
+      recoveryInFlight.value.delete(chatId)
       if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
       recoveryOutcomeStorageUnavailable.value = true
       throw new Error('Recovery is unavailable because its safety state cannot be saved.')
@@ -3769,6 +3773,7 @@ export const useProjectStore = defineStore('projects', () => {
           refreshRecoveryOutcomes()
         } catch { recoveryOutcomeStorageUnavailable.value = true }
       }
+      recoveryInFlight.value.delete(chatId)
     }
   }
 
@@ -8035,7 +8040,7 @@ export const useProjectStore = defineStore('projects', () => {
     fetchCompletedProjects, restoreProject,
     generalProject,
     createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImagesUnstaged, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,

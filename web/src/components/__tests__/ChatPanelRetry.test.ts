@@ -429,6 +429,42 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('shows reconciliation only after Retry settles without a confirmed outcome (confirmed=%s)', async confirmed => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'task', timestamp: '2026-10-11T18:01:00Z' },
+      { role: 'assistant', content: 'Error: Ciaobot had an error', is_error: true, timestamp: '2026-10-11T18:01:01Z' },
+    ]
+    verifyCurrentFailure(store).mockRestore()
+    let finish!: (value: unknown) => void
+    const response = new Promise(resolve => { finish = resolve })
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ request_id: 'issued-id', expires: Date.now() / 1000 + 900 } as never)
+      .mockReturnValueOnce(response as never)
+    await flushPromises()
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
+    expect(retry.attributes('disabled')).toBeUndefined()
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenLastCalledWith('/api/chats/chat-1/retry', {
+      action: 'continue_recovery_now', failure_id: 'failure-1', request_id: 'issued-id',
+    })
+    const reconciliationButtons = () => wrapper.findAll('button').map(button => button.text())
+      .filter(label => ['Check recovery status', 'Stop observed recovery', 'I checked the chat'].includes(label))
+    expect(reconciliationButtons()).toEqual([])
+    expect(retry.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Retry in progress…')
+    expect(localStorage.getItem('ciao-unknown-recovery:chat-1:issued-id')).toBe('1')
+
+    finish(confirmed
+      ? { request_id: 'issued-id', status: 'completed', result: { http_status: 200 } }
+      : { request_id: 'issued-id', status: 'unknown' })
+    await flushPromises()
+    expect(reconciliationButtons()).toEqual(confirmed ? [] : ['Check recovery status', 'Stop observed recovery', 'I checked the chat'])
+    wrapper.unmount()
+  })
+
   it('shows the actual saved schedule and Stop after a recovery conflict', async () => {
     const failed = makeChat('chat-1', { failure_id: 'failure-1', recovery_eligible: true, user_turn_count: 1 })
     const { wrapper, store } = await mountPanel({ chat: failed })
