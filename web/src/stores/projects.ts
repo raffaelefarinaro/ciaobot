@@ -5436,7 +5436,11 @@ export const useProjectStore = defineStore('projects', () => {
     schedulesRefetchTimer = scheduleTimer(() => {
       schedulesRefetchTimer = null
       void import('./tasks')
-        .then(({ useTaskStore }) => useTaskStore().fetchSchedules())
+        .then(({ useTaskStore }) => {
+          const tasks = useTaskStore()
+          tasks.scheduleEventVersion++
+          return tasks.fetchSchedules()
+        })
         .catch(() => {})
     }, 150)
   }

@@ -116,20 +116,24 @@ export const useCareReportStore = defineStore('careReport', () => {
     if (document.visibilityState === 'visible') void refresh()
   }
 
-  // A recheck broadcasts schedules_changed without advancing the daily row.
-  // Also keep observing in-place status updates for the scheduled run.
+  // The engine announces a care recheck without advancing the daily row.
+  // Keep observing status updates for ordinary scheduled runs too.
   watch(
-    [() => tasks.schedules, () => {
+    () => tasks.scheduleEventVersion,
+    () => {
+      if (!users || !report.value) return
+      void refresh()
+      if (unsure.workspace === workspace.value) void unsure.refresh()
+    },
+  )
+  watch(
+    () => {
       const id = report.value?.schedule?.id
       if (!id) return ''
       const row = tasks.schedules.find(s => s.schedule_id === id)
       return row ? `${row.last_status ?? ''}|${row.last_dispatched_at ?? ''}` : ''
-    }],
-    ([rows], [previousRows, previousStatus]) => {
-      if (!users || !report.value || (rows === previousRows && !previousStatus)) return
-      void refresh()
-      if (unsure.workspace === workspace.value) void unsure.refresh()
     },
+    (next, previous) => { if (previous && next !== previous) void refresh() },
   )
 
   /**

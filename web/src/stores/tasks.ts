@@ -125,6 +125,8 @@ export const useTaskStore = defineStore('tasks', () => {
   const scheduleLoading = ref(false)
   const scheduleLoadError = ref('')
   const schedulesLoaded = ref(false)
+  // Bumped only for an engine announcement, not an ordinary list read.
+  const scheduleEventVersion = ref(0)
   let scheduleRequestId = 0
   let scheduleUpdateVersion = 0
   let activeScheduleRead: { promise: Promise<void>; supersede: () => void } | null = null
@@ -369,7 +371,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   return {
     schedules, schedulesByChat, status, models, loading, modelLoading, modelError, modelResult, modelStale, uncertainModelProviders, modelCatalogUncertain, modelEmpty, modelTransition, modelWorkspaceEligible, updatingSchedules,
-    scheduleLoading, scheduleLoadError, schedulesLoaded,
+    scheduleLoading, scheduleLoadError, schedulesLoaded, scheduleEventVersion,
     fetchSchedules, fetchStatus, fetchModels, fetchAll,
     markModelCatalogUncertain, clearModelCatalogUncertainty,
     createSchedule, createScheduleDraft, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,

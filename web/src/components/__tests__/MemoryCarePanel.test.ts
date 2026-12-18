@@ -400,11 +400,11 @@ describe('MemoryCarePanel', () => {
     serve(careReports.needsYou)
     const wrapper = await mountPanel()
     serve(careReports.running)
-    tasks.schedules = [...tasks.schedules]
+    tasks.scheduleEventVersion++
     await flushPromises()
     expect(wrapper.get('.mc-summary-title').text()).toBe('Running: step 3 of 6')
     serve(careReports.complete)
-    tasks.schedules = [...tasks.schedules]
+    tasks.scheduleEventVersion++
     await flushPromises()
     expect(wrapper.get('.mc-summary-title').text()).toBe('Done')
   })

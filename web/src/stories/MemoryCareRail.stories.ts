@@ -115,8 +115,8 @@ export const NeverRun: Story = {
 }
 
 export const RunAgain: Story = {
-  // Two reads before the press (the page's mount and refresh), one inside it, then the run.
-  ...story([careReports.blocked, careReports.blocked, careReports.blocked, careReports.running], {
+  // The page's mount, the read inside the press, then the run's own state.
+  ...story([careReports.blocked, careReports.blocked, careReports.running], {
     extra: [{ method: 'POST', path: careRunPath, respond: () => json({ schedule_id: `system-memory-curation@${CARE_WORKSPACE}`, status: 'ok' }, 201) }],
   }),
   play: async ({ canvas, userEvent }) => {
