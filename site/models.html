@@ -51,7 +51,7 @@
 
     <section id="map" aria-labelledby="map-h">
       <h2 id="map-h">One layer on top, nothing in between</h2>
-      <div class="home-map">
+      <div class="home-map provider-map">
         <svg class="diagram" viewBox="0 0 1000 410" role="img" aria-labelledby="prov-title prov-desc">
           <title id="prov-title">How Ciaobot reaches a model</title>
           <desc id="prov-desc">Ciaobot uses the Agent Client Protocol to reach Claude through Claude Code, OpenAI through Codex, Gemini through Antigravity CLI, and OpenRouter, Ollama and other providers through OpenCode. Each CLI manages its sign-in and settings.</desc>
@@ -71,6 +71,16 @@
           <rect class="box-pending" x="760" y="290" width="230" height="76" rx="16"/><text x="875" y="324" text-anchor="middle" font-size="20">OpenRouter · Ollama</text><text class="muted" x="875" y="348" text-anchor="middle" font-size="17">cloud or local, and more</text>
           <text class="muted" x="500" y="394" text-anchor="middle" font-size="18">Each agent keeps its own sign-in, models, MCP servers and settings.</text>
         </svg>
+        <dl class="provider-list" aria-label="How Ciaobot reaches each model">
+          <dt>Claude Code → Claude</dt>
+          <dd><code>claude auth login</code></dd>
+          <dt>Codex → OpenAI</dt>
+          <dd><code>codex login</code></dd>
+          <dt>Antigravity CLI → Gemini</dt>
+          <dd><code>agy acp --login</code></dd>
+          <dt>OpenCode → OpenRouter, Ollama and more</dt>
+          <dd><code>opencode auth login</code></dd>
+        </dl>
       </div>
       <p>Ciaobot talks to each agent through the <a href="https://agentclientprotocol.com">Agent Client Protocol</a>. Antigravity CLI and OpenCode have it built in. For Claude Code and Codex, Ciaobot installs a small adapter on first use (Node 22 or newer).</p>
     </section>
