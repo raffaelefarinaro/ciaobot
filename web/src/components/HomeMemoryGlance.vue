@@ -59,6 +59,11 @@ watch(() => projects.activeWorkspace, ws => {
   void managed.refresh(ws)
 }, { immediate: true })
 
+// Home may have loaded the queue before the archive captured its evidence.
+watch([() => projects.activeWorkspace, () => projects.recentArchiveCount], ([ws, count], [previous, before]) => {
+  if (ws && ws === previous && count > before) void managed.refresh(ws, { afterArchive: true })
+})
+
 const proposalList = computed(() => proposals.list?.workspace === projects.activeWorkspace ? proposals.list : null)
 const queuePath = computed(() => {
   const path = memorySectionPath('queue')

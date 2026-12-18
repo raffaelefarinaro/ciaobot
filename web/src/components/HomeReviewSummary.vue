@@ -1,5 +1,11 @@
 <template>
   <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
+    <div role="status" aria-atomic="true">
+      <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
+        <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
+        <template v-else>{{ projects.recentArchiveCount }} {{ projects.recentArchiveCount === 1 ? 'chat' : 'chats' }} archived</template>
+      </div>
+    </div>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -39,11 +45,6 @@
     </div>
     <HomeMemoryGlance />
     <HomeTodayStats />
-    <div role="status" aria-atomic="true">
-      <div v-if="archiveStatus" class="home-archiving">
-        <ActivityGlyph kind="working" />{{ archiveStatus }}
-      </div>
-    </div>
   </DockedWindow>
 </template>
 
@@ -235,9 +236,8 @@ function openItem(key: ReviewItem['key']) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--border);
   font-weight: 650;
 }
 
