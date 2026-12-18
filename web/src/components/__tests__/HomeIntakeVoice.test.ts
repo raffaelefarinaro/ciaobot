@@ -97,6 +97,7 @@ describe('HomeIntake voice controls', () => {
     const { wrapper, prompt, bar } = await setup()
     await bar().get('[aria-label="Dictate"]').trigger('click')
     expect(prompt().classes()).toContain('live-ink-active')
+    await vi.waitFor(() => expect(wrapper.find('.composer-surface > .waves .mic').exists()).toBe(true))
     expect(wrapper.find('.live-ink .speech-caret').exists()).toBe(true)
     expect(prompt().element.value).toBe('')
     voiceEvent({ id: listenId(), type: 'final', text: 'hello' })

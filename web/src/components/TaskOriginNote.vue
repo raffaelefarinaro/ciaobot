@@ -32,6 +32,7 @@ import type { ChatInfo, Task } from '../lib/types'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useItemPeekStore } from '../stores/itemPeek'
 import AppIcon from './AppIcon.vue'
+import DictationField from './DictationField.vue'
 import { isPlainLeftClick } from '../lib/appLinks'
 
 const props = defineProps<{
@@ -113,6 +114,7 @@ const approving = ref(false)
 const approveError = ref('')
 const noteOpen = ref(false)
 const noteDraft = ref('')
+const recording = ref(false)
 const noteField = ref<HTMLTextAreaElement | null>(null)
 const resolutionId = useId()
 /** The button that opens the prompt — one of the two, never both at once. */
@@ -191,6 +193,7 @@ async function approve(resolution: string): Promise<void> {
 }
 
 function submitNote(): void {
+  if (recording.value) return
   const resolution = noteDraft.value.trim()
   if (canApprove.value) void approve(resolution)
   else void markDone(resolution)
@@ -211,21 +214,24 @@ function submitNote(): void {
       <div v-if="noteOpen || canApprove || canMarkDone || approveError" class="task-origin-controls">
         <template v-if="noteOpen">
           <label class="task-origin-note-label" :for="resolutionId">How was it completed? <span class="task-origin-optional">(optional)</span></label>
-          <textarea
-            :id="resolutionId"
-            ref="noteField"
-            v-model="noteDraft"
-            class="task-origin-note"
-            rows="3"
-            placeholder="What worked, and how did you check it?"
-            :disabled="approving"
-          ></textarea>
+          <DictationField @recording="recording = $event">
+            <textarea
+              :id="resolutionId"
+              ref="noteField"
+              v-model="noteDraft"
+              class="task-origin-note"
+              rows="3"
+              placeholder="What worked, and how did you check it?"
+              :disabled="approving"
+            ></textarea>
+          </DictationField>
+          <p v-if="recording" class="task-origin-conseq" role="status">Stop dictation to complete the task.</p>
           <p class="task-origin-conseq">{{ canApprove ? 'Marks the task done and archives this chat.' : 'Closes the task and archives this chat. The transcript stays in your vault.' }}</p>
           <div class="task-origin-actions">
             <button
               type="button"
               class="btn-small btn-primary"
-              :disabled="approving"
+              :disabled="approving || recording"
               @click="submitNote()"
             >{{ approving ? 'Saving…' : (canApprove ? 'Approve Done' : 'Mark done and archive') }}</button>
             <button type="button" class="btn-small task-origin-cancel" :disabled="approving" @click="cancelClosure">Cancel</button>

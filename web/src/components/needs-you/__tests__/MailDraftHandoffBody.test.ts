@@ -25,7 +25,22 @@ const button = (wrapper: ReturnType<typeof card>, name: string) =>
   wrapper.findAll('button').find(b => b.text() === name)!
 
 describe('mail draft card', () => {
-  afterEach(() => { vi.resetAllMocks(); document.body.innerHTML = '' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); document.body.innerHTML = '' })
+  it('offers native dictation only for the subject and body and waits for final text before copying', async () => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+    const wrapper = card()
+    expect(wrapper.findAll('.dictation-field :is(input, textarea)').map(field => field.element.id))
+      .toEqual(['a-subject', 'a-body'])
+    const body = wrapper.findAllComponents({ name: 'DictationField' })[1]!
+    body.vm.$emit('recording', true)
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.copy).not.toHaveBeenCalled()
+    await wrapper.get('#a-body').setValue('Final words')
+    body.vm.$emit('recording', false)
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.copy.mock.calls[0]![0]).toContain('Final words')
+    wrapper.unmount()
+  })
   it('copies edited text locally without sending or acknowledging', async () => {
     mocks.copy.mockResolvedValue(true)
     const wrapper = card()

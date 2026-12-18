@@ -27,12 +27,14 @@
               <span v-for="id in proposal.evidence_ids" :key="id" :title="id"> · Evidence {{ id.slice(0, 8) }}</span>
             </p>
             <p v-if="proposal.note_path" class="managed-queue-source">{{ proposal.note_path }} · Undo unavailable</p>
-            <form v-if="noteId === proposal.id && proposal.status === 'approved_unapplied' && !proposal.application_title" class="managed-queue-form" @submit.prevent="createNote(proposal, noteTitle)">
+            <form v-if="noteId === proposal.id && proposal.status === 'approved_unapplied' && !proposal.application_title" class="managed-queue-form" @submit.prevent="!recordingTitle && createNote(proposal, noteTitle)">
               <label :for="`managed-note-${proposal.id}`">Note title</label>
-              <input :id="`managed-note-${proposal.id}`" v-model="noteTitle" required :maxlength="MAX_TITLE" :disabled="busy" />
+              <DictationField @recording="recordingTitle = $event">
+                <input :id="`managed-note-${proposal.id}`" v-model="noteTitle" required :maxlength="MAX_TITLE" :disabled="busy" />
+              </DictationField>
               <p class="managed-queue-source">Use the approved statement above to create a new note in this workspace’s vault.</p>
               <div class="managed-queue-actions">
-                <button type="submit" class="btn-small" :disabled="busy || !noteTitle.trim()">Confirm and create note</button>
+                <button type="submit" class="btn-small" :disabled="busy || recordingTitle || !noteTitle.trim()">Confirm and create note</button>
                 <button type="button" class="btn-small" :disabled="busy" @click="noteId = ''">Cancel</button>
               </div>
             </form>
@@ -73,15 +75,17 @@
             <button type="button" class="btn-small" @click="linkedExcerpt = null">Close excerpt</button>
           </div>
         </div>
-        <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="stage(capture)">
+        <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="!recordingDraft && stage(capture)">
           <label :for="`managed-draft-${capture.id}`">Proposal statement</label>
           <p :id="`managed-draft-hint-${capture.id}`" class="managed-queue-source">Write the fact, decision or preference to remember. Leave unanswered questions as evidence.</p>
-          <textarea
-            :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy"
-            :aria-describedby="`managed-draft-hint-${capture.id}`"
-          />
+          <DictationField @recording="recordingDraft = $event">
+            <textarea
+              :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy"
+              :aria-describedby="`managed-draft-hint-${capture.id}`"
+            />
+          </DictationField>
           <div class="managed-queue-actions">
-            <button type="submit" class="btn-small" :disabled="busy || !draft.trim()">Save proposal</button>
+            <button type="submit" class="btn-small" :disabled="busy || recordingDraft || !draft.trim()">Save proposal</button>
             <button type="button" class="btn-small" :disabled="busy" @click="draftId = ''">Cancel</button>
           </div>
         </form>
@@ -98,6 +102,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
@@ -146,6 +151,8 @@ const error = ref('')
 const notice = ref('')
 const linkedExcerpt = ref<LinkedExcerpt | null>(null)
 const draftId = ref('')
+const recordingDraft = ref(false)
+const recordingTitle = ref(false)
 const draft = ref('')
 const noteId = ref('')
 const noteTitle = ref('')

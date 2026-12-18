@@ -57,19 +57,22 @@
     <div v-if="!item.checked && discussionOnly && context !== undefined" class="mud-context">
       <label :for="`${titleId}-context`">Add context (optional)</label>
       <p :id="`${titleId}-context-hint`">Discuss opens a draft with your comment.</p>
-      <textarea
-        :id="`${titleId}-context`"
-        :aria-describedby="`${titleId}-context-hint`"
-        :value="context"
-        rows="2"
-        maxlength="2000"
-        @input="emit('update:context', ($event.target as HTMLTextAreaElement).value)"
-      />
+      <DictationField :key="item.id" @recording="emit('recording', $event)">
+        <textarea
+          :id="`${titleId}-context`"
+          :aria-describedby="`${titleId}-context-hint`"
+          :value="context"
+          rows="2"
+          maxlength="2000"
+          @input="emit('update:context', ($event.target as HTMLTextAreaElement).value)"
+        />
+      </DictationField>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import { computed } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import ReviewSources from './ReviewSources.vue'
@@ -94,7 +97,7 @@ const props = defineProps<{
   compact?: boolean
   context?: string
 }>()
-const emit = defineEmits<{ 'update:context': [text: string] }>()
+const emit = defineEmits<{ 'update:context': [text: string]; recording: [active: boolean] }>()
 
 const fileViewer = useFileViewerStore()
 

@@ -41,6 +41,7 @@ describe('NewScheduleForm', () => {
   })
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+    vi.unstubAllGlobals()
   })
 
   it('keeps focus on the prompt when dismissing the real model picker by clicking it', async () => {
@@ -64,6 +65,26 @@ describe('NewScheduleForm', () => {
     const headings = wrapper.findAll('.new-form h2').map(h => h.text())
     expect(headings).toEqual(['Prompt', 'When', 'Where it runs', 'Results'])
     expect(wrapper.find('.form-group').exists()).toBe(false)
+  })
+
+  it('offers dictation for the three writing fields and leaves commands typed', async () => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+    const wrapper = await mountForm()
+    expect(wrapper.findAll('.dictation-field :is(input, textarea)').map(field => field.element.id))
+      .toEqual(['nsf-title', 'nsf-description', 'nsf-prompt'])
+    await wrapper.get('#nsf-prompt').setValue('Summarize new issues')
+    await wrapper.get('#nsf-frequency').setValue('manual')
+    const [title, , prompt] = wrapper.findAllComponents({ name: 'DictationField' })
+    title!.vm.$emit('recording', true)
+    prompt!.vm.$emit('recording', true)
+    title!.vm.$emit('recording', false)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(useTaskStore().createSchedule).not.toHaveBeenCalled()
+    await wrapper.get('#nsf-prompt').setValue('Summarize new issues weekly')
+    prompt!.vm.$emit('recording', false)
+    await wrapper.get('form').trigger('submit')
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Summarize new issues weekly' }))
   })
 
   it('previews every-day runs when a weekly automation has no days', async () => {

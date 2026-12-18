@@ -72,6 +72,7 @@ defineExpose({
   /** The textarea's text: the live transcript while dictating, else the draft. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),
   startComposition: dictation.startComposition,
   finishComposition: dictation.finishComposition,

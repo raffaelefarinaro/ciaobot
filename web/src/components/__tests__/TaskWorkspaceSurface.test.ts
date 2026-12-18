@@ -194,6 +194,8 @@ describe('TaskWorkspaceSurface overlay mode', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
     Reflect.deleteProperty(navigator, 'clipboard')
     vi.restoreAllMocks()
@@ -635,6 +637,227 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     await nextTick()
     return wrapper.findAll('.task-sheet').find((sheet) => sheet.find('#task-delegate-title').exists())!
   }
+
+  function mockSpeech() {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const speech = (type: string, text: string) => {
+      const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+    }
+    return { postMessage, speech }
+  }
+
+  it.each(['title', 'body'])('saves the final %s once, never a partial from debounce, blur or close', async (key) => {
+    const { speech } = mockSpeech()
+    answerWith(BOARD)
+    apiPatch.mockResolvedValue({ workspace: 'personal', task: {
+      ...task(), revision: THIRD_REVISION, body: '', [key]: 'Final words',
+    } })
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    const selector = key === 'title' ? '#task-detail-name' : '#task-detail-body'
+    const field = wrapper.get<HTMLTextAreaElement>(selector)
+    await vi.waitFor(() => expect(wrapper.find(`${selector} ~ .field-mic button`).exists()).toBe(true))
+    field.element.select()
+    await wrapper.get(`${selector} ~ .field-mic button`).trigger('click')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    speech('partial', 'First')
+    await nextTick()
+    expect(field.element.value).toBe('First')
+    await vi.advanceTimersByTimeAsync(1000)
+    await field.trigger('blur')
+    await field.trigger('focusout')
+    await flushPromises()
+    expect(apiPatch).not.toHaveBeenCalled()
+    expect(await requestClose(wrapper)).toBe(false)
+    speech('final', 'Final words')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(apiPatch).toHaveBeenCalledWith('/api/tasks/ship', expect.objectContaining({ [key]: 'Final words' }))
+    expect(await requestClose(wrapper)).toBe(true)
+    expect(apiPatch).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('holds a failed transcript for review instead of autosaving it', async () => {
+    const { speech } = mockSpeech()
+    answerWith(BOARD)
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    const selector = '#task-detail-name ~ .field-mic button'
+    await vi.waitFor(() => expect(wrapper.find(selector).exists()).toBe(true))
+    wrapper.get<HTMLTextAreaElement>('#task-detail-name').element.select()
+    await wrapper.get(selector).trigger('click')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    speech('partial', 'First')
+    await nextTick()
+    speech('error', 'Interrupted')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(apiPatch).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Check the text before saving.')
+    wrapper.unmount()
+  })
+
+  it('blocks filing a task from Enter until the title finishes dictating', async () => {
+    const { speech } = mockSpeech()
+    answerWith(BOARD)
+    apiPost.mockResolvedValue(detailAnswer(task({ title: 'Final words' })))
+    const wrapper = mount(TaskWorkspaceSurface, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('.task-new').trigger('click')
+    const mic = '#task-create-name ~ .field-mic button'
+    await vi.waitFor(() => expect(wrapper.find(mic).exists()).toBe(true))
+    await wrapper.get(mic).trigger('click')
+    speech('partial', 'First')
+    await flushPromises()
+    const form = wrapper.get('.task-form')
+    expect(form.get('.btn-primary').attributes('disabled')).toBeDefined()
+    await form.trigger('submit')
+    expect(apiPost).not.toHaveBeenCalled()
+    speech('final', 'Final words')
+    await flushPromises()
+    await Promise.all([form.trigger('submit'), form.trigger('submit')])
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost.mock.calls[0]![1]).toMatchObject({ title: 'Final words' })
+    wrapper.unmount()
+  })
+
+  it('saves an edited progress note once after recognition settles', async () => {
+    const { speech } = mockSpeech()
+    const row = task({ status: 'in_progress' })
+    const detail = detailAnswer(row)
+    apiGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/tasks?')
+      ? { workspace: 'personal', tasks: [row] }
+      : { workspace: 'personal', task: { ...detail.task, updates: [
+          { id: 'note', actor: 'user', text: 'Previous', recorded_at: '2026-03-01T09:00:00Z' },
+        ] } }))
+    apiPatch.mockResolvedValue(detail)
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    await wrapper.get('.task-note-edit').trigger('click')
+    const note = wrapper.get('.task-note')
+    await vi.waitFor(() => expect(note.find('.field-mic button').exists()).toBe(true))
+    const field = note.get<HTMLTextAreaElement>('textarea').element
+    field.focus()
+    field.select()
+    await note.get('.field-mic button').trigger('click')
+    speech('partial', 'First')
+    await flushPromises()
+    const save = note.findAll('button').find(b => b.text() === 'Save')!
+    expect(save.attributes('disabled')).toBeDefined()
+    await save.trigger('click')
+    expect(apiPatch).not.toHaveBeenCalled()
+    speech('final', 'Final words')
+    await flushPromises()
+    await Promise.all([save.trigger('click'), save.trigger('click')])
+    await flushPromises()
+    expect(apiPatch).toHaveBeenCalledTimes(1)
+    expect(apiPatch).toHaveBeenCalledWith('/api/tasks/ship/updates/note', expect.objectContaining({ text: 'Final words' }))
+    wrapper.unmount()
+  })
+
+  it.each(['resolution', 'reason', 'progress'])('blocks %s submit until the final transcript is available', async (kind) => {
+    const { speech } = mockSpeech()
+    answerWith([kind === 'reason'
+      ? task({ status: 'in_review', attempt_state: 'ready_for_review', live_attempt_id: LIVE_ID, attempt_id: LIVE_ID })
+      : task({ status: 'in_progress' })])
+    const completion = kind !== 'progress'
+    apiPost.mockResolvedValue(detailAnswer(task({ status: completion ? 'done' : 'in_progress' })))
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    if (completion) {
+      await wrapper.get('[data-status="done"]').trigger('click')
+      await flushPromises()
+    }
+    const mic = `#task-${kind === 'reason' ? 'approve-reason' : `${kind}-text`} ~ .field-mic button`
+    await vi.waitFor(() => expect(wrapper.find(mic).exists()).toBe(true))
+    await wrapper.get(mic).trigger('click')
+    speech('partial', 'First')
+    await flushPromises()
+    const submit = wrapper.get(completion ? '.task-resolution-sheet .btn-primary' : '.task-note-actions button')
+    expect(submit.attributes('disabled')).toBeDefined()
+    const save = () => completion ? wrapper.get('.task-resolution-sheet form').trigger('submit') : submit.trigger('click')
+    await save()
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    speech('final', 'Final words')
+    await flushPromises()
+    await Promise.all([save(), save()])
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost.mock.calls[0]![1]).toMatchObject({ [completion ? kind : 'text']: 'Final words' })
+    wrapper.unmount()
+  })
+
+  async function dictateInstructions() {
+    const { postMessage, speech } = mockSpeech()
+    answerWith(BOARD, 'Body.')
+    apiPost.mockResolvedValue(delegationAnswer('c9'))
+    vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    const sheet = await openSheet(wrapper)
+    await vi.waitFor(() => expect(sheet.find('.dictation-field button').exists()).toBe(true))
+    await sheet.get('.dictation-field button').trigger('click')
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ op: 'listen' })))
+    speech('partial', 'Check')
+    await nextTick()
+    const field = sheet.get<HTMLTextAreaElement>('#task-delegate-instructions')
+    expect(field.element.value).toBe('Check')
+    await field.trigger('focusout')
+    const send = sheet.get('.btn-primary')
+    await send.trigger('click')
+    await send.trigger('click')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(postMessage.mock.calls.filter(([m]) => m.op === 'finish')).toHaveLength(1)
+    return { wrapper, sheet, speech, send }
+  }
+
+  it('sends Delegate once with the final instructions after blur', async () => {
+    const { wrapper, speech } = await dictateInstructions()
+    speech('final', 'Check the build')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/delegate', expect.objectContaining({ instructions: 'Check the build' }))
+    wrapper.unmount()
+  })
+
+  it('keeps Delegate open for review when recognition fails', async () => {
+    const { wrapper, speech, send } = await dictateInstructions()
+    speech('error', 'Audio unavailable')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(send.attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('#task-delegate-instructions').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops a late transcript when Delegate is cancelled before speech finishes', async () => {
+    const { wrapper, sheet, speech } = await dictateInstructions()
+    await sheet.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click')
+    speech('final', 'Check the build')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(wrapper.find('#task-delegate-title').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a blank description editable as speech arrives and excludes the date field', async () => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+    answerWith(BOARD, '')
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    expect(wrapper.find('.dictation-field #task-detail-name').exists()).toBe(true)
+    expect(wrapper.find('.dictation-field #task-detail-due').exists()).toBe(false)
+    const body = wrapper.get('.dictation-field #task-detail-body')
+    await body.setValue('First words')
+    expect(wrapper.get('#task-detail-body').element).toBe(body.element)
+    await body.setValue('')
+    wrapper.unmount()
+  })
 
   it('resumes into the attempt\'s own chat and lands on it', async () => {
     answerWith([task({ attempt_id: LIVE_ID, attempt_state: 'failed', chat_id: 'c2' })], 'Body.')

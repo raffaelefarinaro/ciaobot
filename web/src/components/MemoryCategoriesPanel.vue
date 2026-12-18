@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 /**
  * The vault's category list (`/memory/categories`).
  *
@@ -231,7 +232,8 @@ const labelError = computed(() => {
 
 /** What blocks a save. A missing label blocks it whether or not the field has
  * been touched — only the *sentence* about it waits for that. */
-const formValid = computed(() => !idError.value && form.label.trim() !== '')
+const recording = ref({ label: false, description: false })
+const formValid = computed(() => !recording.value.label && !recording.value.description && !idError.value && form.label.trim() !== '')
 
 function parseAliases(value: string): string[] {
   return value.split(',').map((alias) => alias.trim()).filter(Boolean)
@@ -538,21 +540,25 @@ async function saveDraft() {
 
           <div class="cat-field">
             <label for="cat-label">Label</label>
-            <input
-              id="cat-label"
-              ref="labelField"
-              v-model="form.label"
-              type="text"
-              autocomplete="off"
-              :aria-invalid="labelError ? 'true' : undefined"
-              :aria-describedby="labelError ? 'cat-label-error' : undefined"
-            />
+            <DictationField @recording="recording.label = $event">
+              <input
+                id="cat-label"
+                ref="labelField"
+                v-model="form.label"
+                type="text"
+                autocomplete="off"
+                :aria-invalid="labelError ? 'true' : undefined"
+                :aria-describedby="labelError ? 'cat-label-error' : undefined"
+              />
+            </DictationField>
             <p v-if="labelError" id="cat-label-error" class="cat-field-error" role="alert">{{ labelError }}</p>
           </div>
 
           <div class="cat-field">
             <label for="cat-description">Use this when…</label>
-            <textarea id="cat-description" v-model="form.description" rows="2"></textarea>
+            <DictationField @recording="recording.description = $event">
+              <textarea id="cat-description" v-model="form.description" rows="2"></textarea>
+            </DictationField>
           </div>
 
           <div class="cat-field">

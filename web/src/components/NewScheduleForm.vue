@@ -8,18 +8,24 @@
       <h2 id="nsf-prompt-h" class="nsf-h">Prompt</h2>
       <p class="nsf-hint">What Ciao does each time this runs.</p>
       <label class="nsf-command-label" for="nsf-title">Title (optional)</label>
-      <input id="nsf-title" v-model="title" class="nsf-command" maxlength="256" />
+      <DictationField @recording="recording.title = $event">
+        <input id="nsf-title" v-model="title" class="nsf-command" maxlength="256" />
+      </DictationField>
       <label class="nsf-command-label" for="nsf-description">Description (optional)</label>
-      <textarea id="nsf-description" v-model="description" class="nsf-prompt" maxlength="2000" rows="2"></textarea>
-      <textarea
-        id="nsf-prompt"
-        v-model="prompt"
-        class="nsf-prompt"
-        aria-labelledby="nsf-prompt-h"
-        placeholder="Review the latest project activity and write a concise briefing."
-        rows="4"
-        required
-      ></textarea>
+      <DictationField @recording="recording.description = $event">
+        <textarea id="nsf-description" v-model="description" class="nsf-prompt" maxlength="2000" rows="2"></textarea>
+      </DictationField>
+      <DictationField @recording="recording.prompt = $event">
+        <textarea
+          id="nsf-prompt"
+          v-model="prompt"
+          class="nsf-prompt"
+          aria-labelledby="nsf-prompt-h"
+          placeholder="Review the latest project activity and write a concise briefing."
+          rows="4"
+          required
+        ></textarea>
+      </DictationField>
       <div v-if="seed?.command" class="nsf-command-field">
         <p class="nsf-command-label" id="nsf-command-label">Proposed command</p>
         <pre class="nsf-command-preview" aria-labelledby="nsf-command-label"><code>{{ seed.command }}</code></pre>
@@ -222,6 +228,7 @@
 
     <div class="nsf-foot">
       <p v-if="submitError" role="alert">{{ submitError }}</p>
+      <p v-if="dictating" class="nsf-hint" role="status">Stop dictation to create the automation.</p>
       <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">Cancel</button>
       <button type="submit" class="btn-primary" :disabled="!canSubmit">Create automation</button>
     </div>
@@ -242,6 +249,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import { ref, computed, onMounted, watch, nextTick, onScopeDispose } from 'vue'
 import { useTaskStore } from '../stores/tasks'
 import { useProjectStore } from '../stores/projects'
@@ -349,7 +357,10 @@ watch(inheritsChatModel, (inherited) => {
     && !store.modelLoading && !store.modelResult) void store.fetchModels()
 }, { flush: 'sync' })
 
+const recording = ref({ title: false, description: false, prompt: false })
+const dictating = computed(() => Object.values(recording.value).some(Boolean))
 const canSubmit = computed(() => {
+  if (dictating.value) return false
   if (submitting.value || !prompt.value.trim() || !contextKey.value || !frequency.value) return false
   if (props.draft && !props.commitDraft) return false
   if (seed?.command && !approveCommand.value) return false

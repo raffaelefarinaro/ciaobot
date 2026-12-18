@@ -616,16 +616,17 @@
                     ><ActivityGlyph kind="run" /></span>
                   </template>
                 </button>
-                <input
-                  v-else
-                  class="edit-input"
-                  :value="project.name"
-                  @keyup.enter="finishEditProject($event, project.project_id)"
-                  @keyup.escape="editingProject = null"
-                  @blur="finishEditProject($event, project.project_id)"
-                  ref="editInput"
-                  autofocus
-                />
+                <DictationField v-else>
+                  <input
+                    class="edit-input"
+                    :value="project.name"
+                    @keyup.enter="finishEditProject($event, project.project_id)"
+                    @keyup.escape="editingProject = null"
+                    @blur="finishEditProject($event, project.project_id)"
+                    ref="editInput"
+                    autofocus
+                  />
+                </DictationField>
                 <DropdownMenuTrigger
                   v-if="!project.is_auto"
                   as-child
@@ -950,16 +951,19 @@
   <div v-if="renamingChat" class="modal-overlay" @click.self="renamingChat = null">
     <div class="modal">
       <h3>rename chat</h3>
-      <input v-model="renameValue" @keyup.enter="doRenameChat" autofocus />
+      <DictationField @recording="dictatingRename = $event">
+        <input v-model="renameValue" @keyup.enter="doRenameChat" autofocus />
+      </DictationField>
       <div class="modal-actions">
         <button @click="renamingChat = null">Cancel</button>
-        <button class="btn-primary" @click="doRenameChat">Save</button>
+        <button class="btn-primary" :disabled="dictatingRename" @click="doRenameChat">Save</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
 import {
   DropdownMenuContent,
@@ -1518,6 +1522,7 @@ const moveSubmenu = ref(false)
 const editingProject = ref<string | null>(null)
 const renamingChat = ref<string | null>(null)
 const renameValue = ref('')
+const dictatingRename = ref(false)
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
   chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
@@ -1965,6 +1970,7 @@ function startRenameChat(chatId: string) {
 }
 
 async function doRenameChat() {
+  if (dictatingRename.value) return
   if (renamingChat.value && renameValue.value.trim()) {
     await store.renameChat(renamingChat.value, renameValue.value.trim())
   }

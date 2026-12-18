@@ -92,6 +92,7 @@ describe('ArchiveTaskDialog', () => {
     pendingArchiveTask.value?.resolve('cancel')
     wrapper?.unmount()
     wrapper = null
+    vi.unstubAllGlobals()
   })
 
   it('offers Cancel, Keep task open and Complete task… naming the task', async () => {
@@ -155,6 +156,30 @@ describe('ArchiveTaskDialog', () => {
       expected_revision: REVISION,
       resolution: 'Looks good',
     })
+  })
+
+  it('uses the dictated resolution when marking a task done', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    apiPost.mockResolvedValueOnce({ task: { revision: FRESH } })
+    const { answer } = await open()
+    button('Complete task…').click()
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Dictate"]')).toBeTruthy())
+    find<HTMLButtonElement>('[aria-label="Dictate"]').click()
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'Verify' } }))
+    await settle()
+    expect(button('Mark done').disabled).toBe(true)
+    button('Mark done').click()
+    expect(apiPost).not.toHaveBeenCalled()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Verified' } }))
+    await settle()
+    expect(apiPost).not.toHaveBeenCalled()
+    button('Mark done').click()
+    button('Mark done').click()
+    await expect(answer).resolves.toBe('marked-done')
+    expect(apiPost).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/complete', expect.objectContaining({ resolution: 'Verified' }))
   })
 
   it('a blank note completes with an empty resolution', async () => {

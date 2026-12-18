@@ -1,11 +1,9 @@
 <template>
   <div class="voice-text" :class="{ 'voice-text--embedded': embedded, editing }">
     <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
-    <svg v-else-if="!editing && (dictating || showMic || progressAudio)" class="waves" aria-hidden="true"
-      viewBox="0 0 600 14" preserveAspectRatio="none">
-      <path v-if="phase === 'speaking' || progressAudio" class="output" :d="trace(levels.output, true)" />
-      <path v-if="!progressAudio" class="mic" :d="trace(muted ? [] : levels.mic, false)" />
-    </svg>
+    <DictationWave v-else-if="!editing && (dictating || showMic || progressAudio)"
+      :levels="muted ? [] : levels.mic" :output-only="progressAudio"
+      :output="phase === 'speaking' || progressAudio ? levels.output : undefined" />
     <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" aria-label="Transcript"
       :value="caption" autocorrect="off" autocapitalize="off" spellcheck="false"
       @input="emit('update:caption', ($event.target as HTMLTextAreaElement).value)" />
@@ -27,6 +25,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
+import DictationWave from './DictationWave.vue'
 
 const props = defineProps<{
   followUp?: boolean
@@ -145,27 +144,10 @@ const status = computed(() => micPaused.value ? 'Microphone muted' : ({
   paused: 'Paused', error: 'Voice unavailable',
 })[props.phase])
 
-// Mirror the newest level at the centre. Keep duplex audio on opposite sides.
-function trace(samples: number[], output: boolean) {
-  const duplex = props.phase === 'speaking'
-  const base = duplex ? 6 : 1
-  let path = `M0 ${base}`
-  let prev = base
-  for (let i = -14; i <= 15; i++) {
-    const age = Math.abs(i)
-    const level = (samples.at(-1 - age) ?? 0) * Math.min(1, (15 - age) / 5)
-    const y = base + level * (duplex ? (output ? -5 : 5) : 6)
-    const x = 300 + 20 * i
-    path += ` C${x - 10} ${prev} ${x - 10} ${y} ${x} ${y}`
-    prev = y
-  }
-  return path
-}
 </script>
 
 <style scoped>
 .voice-text {
-  --voice-output: color-mix(in srgb, var(--accent2) 55%, var(--fg));
   min-width: 0;
 }
 .voice-text--embedded {
@@ -173,27 +155,13 @@ function trace(samples: number[], output: boolean) {
 }
 .voice-text--embedded .transcript { height: auto; min-height: calc(var(--touch) - 20px); }
 .voice-text--embedded .transcript.capturing { justify-content: center; }
-.waves, .countdown {
-  position: absolute; inset: -1px var(--radius-composer) auto; pointer-events: none;
-}
-.waves {
-  top: -2px;
-  transform-origin: top center;
-  transform: scaleY(-1.35);
-  width: calc(100% - 2 * var(--radius-composer)); height: 14px;
-  fill: none; stroke-width: 1.5; opacity: .68;
-  mask-image: linear-gradient(to right, transparent, black 22% 78%, transparent);
-}
-.waves path { vector-effect: non-scaling-stroke; stroke: currentColor; }
-.mic { color: var(--accent); }
-.output { color: var(--voice-output); }
 .countdown {
+  position: absolute; inset: -1px var(--radius-composer) auto; pointer-events: none;
   height: 2px; border-radius: 2px; background: var(--accent);
   transform-origin: left; animation: drain linear forwards;
 }
 @keyframes drain { to { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) {
-  .waves { height: 3px; }
   .countdown { animation-timing-function: steps(5); }
 }
 .status { flex: none; max-width: 100%; color: var(--fg2); overflow-wrap: anywhere; }

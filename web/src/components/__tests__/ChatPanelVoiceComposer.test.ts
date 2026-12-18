@@ -216,6 +216,7 @@ describe('ChatPanel voice composer', () => {
     await wrapper.get('[aria-label="Dictate"]').trigger('click')
     await nextTick()
     expect(postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'listen', continuous: true })
+    expect(wrapper.find('.composer-surface > .waves .mic').exists()).toBe(true)
     expect(wrapper.get('.composer-bar .composer-model button').element).toBe(model.element)
     expect(wrapper.get('.composer-bar button.composer-attach-btn').element).toBe(attach.element)
     expect(wrapper.find('.voice-dock').exists()).toBe(false)

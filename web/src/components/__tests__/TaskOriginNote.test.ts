@@ -103,6 +103,7 @@ describe('TaskOriginNote', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     for (const cleanup of cleanups.splice(0)) cleanup()
+    vi.unstubAllGlobals()
   })
 
   it('names the task, links to its editor, and says the agent is running', async () => {
@@ -192,6 +193,31 @@ describe('TaskOriginNote', () => {
     await flushPromises()
 
     expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/complete', { workspace: 'personal', expected_revision: REVISION, resolution: 'Merged' })
+  })
+
+  it('keeps a dictated completion note pending until approval', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const reviewed = task({ status: 'in_review', attempt_state: 'ready_for_review', attempt_outcome: 'done' })
+    const wrapper = mountAttached([reviewed])
+    apiPost.mockResolvedValue({ task: { ...reviewed, status: 'done' } })
+    await wrapper.get('button').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[aria-label="Dictate"]').exists()).toBe(true))
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'Review' } }))
+    await flushPromises()
+    const approve = wrapper.get('.task-origin-actions .btn-primary')
+    expect(approve.attributes('disabled')).toBeDefined()
+    await approve.trigger('click')
+    expect(apiPost).not.toHaveBeenCalled()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Reviewed' } }))
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    await Promise.all([approve.trigger('click'), approve.trigger('click')])
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/complete', expect.objectContaining({ resolution: 'Reviewed' }))
   })
 
   it('offers one completion action and Cancel, and the note is optional', async () => {

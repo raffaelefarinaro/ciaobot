@@ -119,6 +119,7 @@ async function mountPanel(): Promise<VueWrapper> {
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
         ItemTitleRow: false,
+        DictationField: false,
         TitleRail: false,
         PopoverRoot: { props: ['open'], emits: ['update:open'], template: '<slot />' },
         PopoverTrigger: { template: '<button type="button"><slot /></button>' },

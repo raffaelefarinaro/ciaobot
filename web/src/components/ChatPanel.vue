@@ -24,17 +24,18 @@
               :close-label="beside ? 'Close side chat' : 'Close chat'"
               @close="$emit('close')"
             >
-              <input
-                v-if="editingTitle"
-                ref="titleInputEl"
-                class="title-input"
-                v-model="titleValue"
-                @keyup.enter="saveTitle"
-                @keydown.escape.stop.prevent="cancelEditTitle"
-                @blur="saveTitle"
-                @click.stop
-                autofocus
-              />
+              <DictationField v-if="editingTitle" :key="chat.chat_id" ref="titleDictation">
+                <input
+                  ref="titleInputEl"
+                  class="title-input"
+                  v-model="titleValue"
+                  @keyup.enter="saveTitle"
+                  @keydown.escape.stop.prevent="cancelEditTitle"
+                  @blur="saveTitle"
+                  @click.stop
+                  autofocus
+                />
+              </DictationField>
               <TitleRail
                 v-else
                 ref="titleRailRef"
@@ -851,23 +852,26 @@
             </span>
           </button>
         </div>
-        <input
-          v-if="q.allowOther && isQuestionActive(qi, q)"
-          :type="q.isSecret ? 'password' : questionInputType(q)"
-          class="question-other"
-          placeholder="Other (free text)"
-          :disabled="questionSubmitting"
-          :minlength="q.minLength"
-          :maxlength="q.maxLength"
-          :pattern="q.pattern"
-          :min="q.minimum"
-          :max="q.maximum"
-          :step="q.type === 'integer' ? 1 : undefined"
-          :aria-invalid="Boolean(questionValidationMessage(q, qi))"
-          :value="questionAnswers[qi]?.other || ''"
-          @blur="markQuestionTouched(qi)"
-          @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
-        />
+        <DictationField v-if="q.allowOther && isQuestionActive(qi, q)"
+          :disabled="questionInputType(q) !== 'text' || !!q.pattern" :key="`${q.requestId}:${q.id}`"
+          @recording="dictatingAnswer = $event">
+          <input
+            :type="q.isSecret ? 'password' : questionInputType(q)"
+            class="question-other"
+            placeholder="Other (free text)"
+            :disabled="questionSubmitting"
+            :minlength="q.minLength"
+            :maxlength="q.maxLength"
+            :pattern="q.pattern"
+            :min="q.minimum"
+            :max="q.maximum"
+            :step="q.type === 'integer' ? 1 : undefined"
+            :aria-invalid="Boolean(questionValidationMessage(q, qi))"
+            :value="questionAnswers[qi]?.other || ''"
+            @blur="markQuestionTouched(qi)"
+            @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
+          />
+        </DictationField>
         <p
           v-if="questionValidationMessage(q, qi)"
           class="question-validation"
@@ -878,7 +882,7 @@
       </div>
       <div class="question-card-actions">
         <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
-        <button class="btn-primary btn-small" type="button" :disabled="questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
+        <button class="btn-primary btn-small" type="button" :disabled="dictatingAnswer || questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
           {{ questionSubmitting ? 'Sending…' : 'Send answer' }}
         </button>
       </div>
@@ -1133,6 +1137,7 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? 'Dictation' : 'Voice mode') : undefined"
         >
+          <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1597,6 +1602,8 @@ import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import DictationField from './DictationField.vue'
+import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { vLiveInk } from '../lib/liveInk'
@@ -3007,6 +3014,7 @@ const questionSubmission = computed(() => {
   return submission && requestId === submission.requestId ? submission : undefined
 })
 const questionSubmitting = computed(() => questionSubmission.value?.pending === true)
+const dictatingAnswer = ref(false)
 const questionError = computed(() => questionSubmission.value?.error || '')
 
 function questionAnswerMap(limit = activeQuestions.value.length): Record<string, string[]> {
@@ -3215,7 +3223,7 @@ function questionPromptLabel(
 }
 
 function submitQuestionAnswers() {
-  if (questionSubmitting.value || !allQuestionsAnswered.value) return
+  if (dictatingAnswer.value || questionSubmitting.value || !allQuestionsAnswered.value) return
   if (!chat.value || chat.value.archived) return
   const qs = activeQuestions.value
   if (!qs.length) return
@@ -5596,7 +5604,17 @@ async function startEditTitle() {
   titleInputEl.value?.select()
 }
 function cancelEditTitle() { titleValue.value = chat.value.title; editingTitle.value = false }
+const titleDictation = ref<InstanceType<typeof DictationField>>()
+let finishingTitle = false
 async function saveTitle() {
+  if (finishingTitle || !editingTitle.value) return
+  const field = titleDictation.value
+  if (field) {
+    finishingTitle = true
+    const ready = await field.finish()
+    finishingTitle = false
+    if (!ready || !editingTitle.value || field !== titleDictation.value) return
+  }
   if (titleValue.value.trim() && titleValue.value !== chat.value.title) {
     await store.renameChat(chat.value.chat_id, titleValue.value.trim())
   }

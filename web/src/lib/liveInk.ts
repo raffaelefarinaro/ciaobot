@@ -1,23 +1,37 @@
 import type { ObjectDirective } from 'vue'
 import type { LiveDictation } from './liveDictation'
+import type { WritingField } from '../composables/useComposerDictation'
 import './liveInk.css'
 
 type LiveInk = Pick<LiveDictation, 'typedRanges' | 'speechCaret'>
 
 // A textarea can't color individual words. Paint a non-interactive copy only
 // during capture; the original owns focus, input, selection and accessibility.
-function attach(el: HTMLTextAreaElement) {
+function attach(el: WritingField) {
   const ink = document.createElement('div')
   ink.className = 'chat-input live-ink'
   ink.setAttribute('aria-hidden', 'true')
   el.after(ink)
+  const field = !el.parentElement?.classList.contains('composer-surface')
+  if (field) {
+    const style = getComputedStyle(el)
+    ink.className = 'field-ink live-ink'
+    for (const key of ['padding', 'font', 'line-height', 'letter-spacing', 'text-align', 'text-indent', 'text-wrap', 'tab-size', 'word-spacing']) {
+      ink.style.setProperty(key, style.getPropertyValue(key))
+    }
+    if (el instanceof HTMLInputElement) ink.style.whiteSpace = 'pre'
+  }
   const scroll = () => {
     ink.scrollTop = el.scrollTop
     ink.scrollLeft = el.scrollLeft
   }
   function fit() {
+    if (field && el instanceof HTMLInputElement) {
+      const style = getComputedStyle(el)
+      ink.style.lineHeight = `${el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)}px`
+    }
     Object.assign(ink.style, {
-      left: `${el.offsetLeft}px`, top: `${el.offsetTop}px`,
+      left: `${el.offsetLeft + (field ? el.clientLeft : 0)}px`, top: `${el.offsetTop + (field ? el.clientTop : 0)}px`,
       width: `${el.clientWidth}px`, height: `${el.clientHeight}px`,
     })
     scroll()
@@ -43,7 +57,7 @@ function attach(el: HTMLTextAreaElement) {
         let pos = 0
         // The pending selection can start inside a typed run. Split only
         // the mirror's text node, never the textarea or its selection.
-        function appendTo(parent: ParentNode, end: number) {
+        const appendTo = (parent: ParentNode, end: number) => {
           if (!marker.parentNode && speechCaret <= end) {
             parent.append(text.slice(pos, speechCaret), marker)
             pos = speechCaret
@@ -74,13 +88,13 @@ function attach(el: HTMLTextAreaElement) {
   }
 }
 
-const layers = new WeakMap<HTMLTextAreaElement, ReturnType<typeof attach>>()
-function remove(el: HTMLTextAreaElement) {
+const layers = new WeakMap<WritingField, ReturnType<typeof attach>>()
+function remove(el: WritingField) {
   layers.get(el)?.dispose()
   layers.delete(el)
 }
 /** Paint typed ranges and the speech insertion point; none removes the layer. */
-export function renderLiveInk(el: HTMLTextAreaElement, state: LiveInk | undefined) {
+export function renderLiveInk(el: WritingField, state: LiveInk | undefined) {
   if (!state || typeof ResizeObserver === 'undefined') return remove(el)
   let layer = layers.get(el)
   if (!layer) {

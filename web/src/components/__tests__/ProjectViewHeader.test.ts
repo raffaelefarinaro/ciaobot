@@ -42,12 +42,15 @@ function seed(count = 3) {
   return store
 }
 
-async function mountView(projectId = 'kitchen') {
+async function mountView(projectId = 'kitchen', finish?: () => Promise<boolean>) {
   const { default: ProjectView } = await import('../ProjectView.vue')
   const wrapper = mount(ProjectView, {
     attachTo: document.body,
     props: { projectId },
-    global: { stubs: { PaneHeader: { template: '<div class="pane-header"><slot name="title" /><slot name="actions" /></div>' } } },
+    global: { stubs: {
+      PaneHeader: { template: '<div class="pane-header"><slot name="title" /><slot name="actions" /></div>' },
+      ...(finish ? { DictationField: { template: '<div><slot /><button type="button">Mic</button></div>', methods: { finish } } } : {}),
+    } },
   })
   await flush()
   return wrapper
@@ -116,6 +119,27 @@ describe('ProjectView header', () => {
     expect(wrapper.find('.title-rail').exists()).toBe(false)
     await wrapper.get('.project-title').trigger('dblclick')
     expect(wrapper.find('input.title-input').exists()).toBe(true)
+  })
+
+  it('keeps mic focus inside the rename editor and saves the final name once', async () => {
+    const store = seed(1)
+    const update = vi.spyOn(store, 'updateProject').mockResolvedValue(undefined as never)
+    let resolve!: (ok: boolean) => void
+    const finish = vi.fn(() => new Promise<boolean>(done => { resolve = done }))
+    const wrapper = await mountView('general', finish)
+    await wrapper.get('.project-title').trigger('dblclick')
+    const input = wrapper.get('input.title-input')
+    await input.setValue('Partial')
+    await input.trigger('focusout', { relatedTarget: wrapper.get('.name-editor button').element })
+    expect(finish).not.toHaveBeenCalled()
+    await input.trigger('keyup.enter')
+    await input.trigger('focusout')
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(update).not.toHaveBeenCalled()
+    await input.setValue('Final name')
+    resolve(true)
+    await flush()
+    expect(update).toHaveBeenCalledExactlyOnceWith('general', { name: 'Final name' })
   })
 
   it('explains that a folder-only adopted project has no canonical note yet', async () => {

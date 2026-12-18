@@ -57,6 +57,7 @@
           @remove="removeStaged(item.id)"
         />
       </div>
+      <DictationWave v-if="voiceControls?.inline" :levels="voiceControls.levels" />
       <label class="sr-only" for="home-intake-prompt">Ask Ciao to do something</label>
       <textarea
         id="home-intake-prompt"
@@ -242,6 +243,7 @@ const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUplo
 // Dictate and Start voice mode exist only with the native voice bridge
 // (Ciaobot for Mac and iPhone), so only there is their code fetched.
 const HomeIntakeVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
+const DictationWave = defineAsyncComponent(() => import('./DictationWave.vue'))
 const nativeVoice = hasNativeVoice()
 
 // `quick` is the composer alone on /quick (Ciaobot for Mac's New Chat panel):

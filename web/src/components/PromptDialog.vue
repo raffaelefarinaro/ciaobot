@@ -20,22 +20,24 @@
           <DialogDescription as="label" class="prompt-label" for="prompt-dialog-input">
             {{ request?.message }}
           </DialogDescription>
-          <input
-            id="prompt-dialog-input"
-            ref="input"
-            v-model="draft"
-            class="prompt-input"
-            type="text"
-            autocomplete="off"
-            :placeholder="request?.placeholder"
-          />
+          <DictationField @recording="dictating = $event">
+            <input
+              id="prompt-dialog-input"
+              ref="input"
+              v-model="draft"
+              class="prompt-input"
+              type="text"
+              autocomplete="off"
+              :placeholder="request?.placeholder"
+            />
+          </DictationField>
           <div class="prompt-actions">
             <DialogClose as-child>
               <button class="prompt-action prompt-action--cancel" type="button" @click="cancel">
                 {{ request?.cancelLabel }}
               </button>
             </DialogClose>
-            <button class="prompt-action prompt-action--primary" type="submit" :disabled="!draft.trim()">
+            <button class="prompt-action prompt-action--primary" type="submit" :disabled="dictating || !draft.trim()">
               {{ request?.confirmLabel }}
             </button>
           </div>
@@ -56,16 +58,18 @@ import {
 } from 'reka-ui'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingPrompt } from '../lib/prompt'
+import DictationField from './DictationField.vue'
 
 const request = pendingPrompt
 const input = ref<HTMLInputElement | null>(null)
 const draft = ref('')
+const dictating = ref(false)
 
 function accept() {
   const value = draft.value.trim()
   // Submitting nothing would resolve as "confirmed with an empty name", which
   // every caller has to special-case. An empty field simply is not a submit.
-  if (!value) return
+  if (!value || dictating.value) return
   request.value?.resolve(value)
 }
 

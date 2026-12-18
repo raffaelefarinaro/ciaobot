@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import DictationField from '../DictationField.vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { writeClipboard } from '../../lib/codeCopy'
 import { cloneMailDraft, formatMailDraft, validateMailDraft } from '../../lib/mailDraftHandoff'
 import type { MailDraftErrors } from '../../lib/mailDraftHandoff'
@@ -13,6 +14,8 @@ const draft = ref<MailDraft | null>(null)
 const errors = ref<MailDraftErrors>({})
 const feedback = ref('')
 const copying = ref(false)
+const recording = ref({ subject: false, body: false })
+const copyBlocked = computed(() => props.disabled || copying.value || recording.value.subject || recording.value.body)
 let disposed = false
 
 watch([() => props.action.id, () => props.action.revision], () => {
@@ -28,7 +31,7 @@ function current(id: string, revision: string | undefined): boolean {
 }
 
 async function copy() {
-  if (!draft.value || copying.value || props.disabled) return
+  if (!draft.value || copyBlocked.value) return
   errors.value = validateMailDraft(draft.value)
   feedback.value = ''
   if (Object.keys(errors.value).length) {
@@ -69,12 +72,17 @@ const lists = [
       <button type="button" class="needs-you-btn" :aria-label="`Add ${list.label}`" :aria-invalid="!draft[list.key].length && !!errors[list.key]" :aria-describedby="errors[list.key] ? `${action.id}-${list.key}-error` : undefined" @click="draft[list.key].push('')">Add {{ list.label }}</button>
     </fieldset>
     <label :for="`${action.id}-subject`">Subject</label>
-    <input :id="`${action.id}-subject`" v-model="draft.subject" :disabled="disabled" :aria-invalid="!!errors.subject" :aria-describedby="errors.subject ? `${action.id}-subject-error` : undefined">
+    <DictationField :key="`subject-${action.revision}`" @recording="recording.subject = $event">
+      <input :id="`${action.id}-subject`" v-model="draft.subject" :disabled="disabled" :aria-invalid="!!errors.subject" :aria-describedby="errors.subject ? `${action.id}-subject-error` : undefined">
+    </DictationField>
     <p v-if="errors.subject" :id="`${action.id}-subject-error`" class="error">{{ errors.subject }}</p>
     <label :for="`${action.id}-body`">Body</label>
-    <textarea :id="`${action.id}-body`" v-model="draft.body" rows="8" :disabled="disabled" :aria-invalid="!!errors.body" :aria-describedby="errors.body ? `${action.id}-body-error` : undefined" />
+    <DictationField :key="`body-${action.revision}`" @recording="recording.body = $event">
+      <textarea :id="`${action.id}-body`" v-model="draft.body" rows="8" :disabled="disabled" :aria-invalid="!!errors.body" :aria-describedby="errors.body ? `${action.id}-body-error` : undefined" />
+    </DictationField>
     <p v-if="errors.body" :id="`${action.id}-body-error`" class="error">{{ errors.body }}</p>
-    <button class="needs-you-btn" type="submit" :disabled="disabled || copying">{{ copying ? 'Copying…' : 'Copy draft' }}</button>
+    <p v-if="recording.subject || recording.body" class="hint" role="status">Stop dictation to copy the draft.</p>
+    <button class="needs-you-btn" type="submit" :disabled="copyBlocked">{{ copying ? 'Copying…' : 'Copy draft' }}</button>
     <p v-if="feedback" role="status">{{ feedback }}</p>
   </form>
 </template>

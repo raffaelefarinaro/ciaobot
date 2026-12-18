@@ -133,8 +133,10 @@
           </details>
           <div class="form-group">
             <label :for="`${uid}-proposed-prompt`">Proposed prompt</label>
-            <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
-              maxlength="16384" :disabled="promptProposalSaving" />
+            <DictationField @recording="recording.proposal = $event">
+              <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
+                maxlength="16384" :disabled="promptProposalSaving" />
+            </DictationField>
           </div>
           <p v-if="promptProposalError" role="alert">{{ promptProposalError }}</p>
           <div class="form-actions">
@@ -585,16 +587,22 @@
           <span class="esc-hint"><kbd>Esc</kbd> cancels</span>
         </div>
         <div class="form-group">
-          <label>Name</label>
-          <input v-model="editData.title" type="text" placeholder="e.g. Weekly customer intel sweep" />
+          <label :for="`${uid}-title`">Name</label>
+          <DictationField @recording="recording.title = $event">
+            <input :id="`${uid}-title`" v-model="editData.title" type="text" placeholder="e.g. Weekly customer intel sweep" />
+          </DictationField>
         </div>
         <div class="form-group">
-          <label>Description <span class="label-hint">(shown above the prompt)</span></label>
-          <textarea v-model="editData.description" rows="2" placeholder="Optional plain-language summary"></textarea>
+          <label :for="`${uid}-description`">Description <span class="label-hint">(shown above the prompt)</span></label>
+          <DictationField @recording="recording.description = $event">
+            <textarea :id="`${uid}-description`" v-model="editData.description" rows="2" placeholder="Optional plain-language summary"></textarea>
+          </DictationField>
         </div>
         <div class="form-group">
-          <label>Prompt</label>
-          <textarea v-model="editData.prompt" rows="10"></textarea>
+          <label :for="`${uid}-prompt`">Prompt</label>
+          <DictationField @recording="recording.prompt = $event">
+            <textarea :id="`${uid}-prompt`" v-model="editData.prompt" rows="10"></textarea>
+          </DictationField>
         </div>
         <div class="form-group">
           <label for="sp-command">Command (optional)</label>
@@ -701,6 +709,7 @@
 </template>
 
 <script setup lang="ts">
+import DictationField from './DictationField.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import DockedWindow from './DockedWindow.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
@@ -773,7 +782,9 @@ const promptProposalSaving = ref(false)
 const promptProposalSaved = ref(false)
 const promptProposalError = ref('')
 const promptProposalConflict = ref(false)
-const canSavePromptProposal = computed(() => !!promptProposal.value && !promptProposalSaving.value
+const recording = ref({ proposal: false, title: false, description: false, prompt: false })
+const dictating = computed(() => Object.values(recording.value).some(Boolean))
+const canSavePromptProposal = computed(() => !dictating.value && !!promptProposal.value && !promptProposalSaving.value
   && !promptProposalConflict.value && !!promptProposalText.value.trim()
   && promptProposalText.value !== promptProposal.value.current_prompt)
 const draftLoading = ref(false)
@@ -1328,7 +1339,7 @@ watch(editSupportsAutoArchive, (supported) => {
 // automation that reads as enabled in the UI and silently never fires. Every
 // Save in this panel sends the whole payload, so all of them are gated.
 const cardEditValid = computed(
-  () => !editConflict.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
+  () => !dictating.value && !editConflict.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
     && (editData.value.frequency !== 'once' || !!editData.value.run_at_date),
 )
 const cardEditBlocked = computed(() => cardDirty.value && editShowsTimeOfDay.value
@@ -1597,7 +1608,7 @@ async function cancelCardEdit() {
 }
 
 async function saveCardEdit() {
-  if (!schedule.value || scheduleUpdating.value) return
+  if (!schedule.value || scheduleUpdating.value || dictating.value) return
   if (editingCard.value === 'engine' && !inheritsChatModel.value && !editModelWorkspaceMatches.value) return
   if (workspaceMoveNeedsDefault.value && !acceptDestinationDefault.value) return
   const d = editData.value

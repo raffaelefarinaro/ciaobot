@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DictationField from '../DictationField.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { api } from '../../lib/api'
@@ -24,6 +25,7 @@ const loading = ref(true)
 const readError = ref('')
 const prompt = ref('')
 const sending = ref(false)
+const recording = ref(false)
 const sendError = ref('')
 const sent = ref(false)
 
@@ -154,7 +156,7 @@ async function loadSummary(): Promise<void> {
 
 async function submit(): Promise<void> {
   const text = prompt.value.trim()
-  if (!text || sending.value) return
+  if (!text || sending.value || recording.value) return
   sending.value = true
   sendError.value = ''
   try {
@@ -195,8 +197,11 @@ defineExpose({ refresh: loadSummary })
       <p class="hint">Ask for something you actually want. It opens a new chat and sends your text as the first message.</p>
       <form @submit.prevent="submit">
         <label for="first-task">What should Ciaobot help with?</label>
-        <textarea id="first-task" v-model="prompt" rows="3" :disabled="sending" />
-        <div><OnboardingButton type="submit" variant="primary" :disabled="sending || !prompt.trim()">{{ sending ? 'Starting…' : 'Start task' }}</OnboardingButton></div>
+        <DictationField @recording="recording = $event">
+          <textarea id="first-task" v-model="prompt" rows="3" :disabled="sending" />
+        </DictationField>
+        <p v-if="recording" class="hint" role="status">Stop dictation to start the task.</p>
+        <div><OnboardingButton type="submit" variant="primary" :disabled="recording || sending || !prompt.trim()">{{ sending ? 'Starting…' : 'Start task' }}</OnboardingButton></div>
       </form>
       <p v-if="sendError" class="error" role="alert">{{ sendError }}</p>
       <p v-if="sent" role="status">Task sent in a new chat.</p>
