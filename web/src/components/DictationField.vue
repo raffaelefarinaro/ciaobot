@@ -42,7 +42,6 @@ defineExpose({ finish: () => mic.value?.finish() ?? Promise.resolve(true) })
   position: relative;
   min-width: 0;
   width: 100%;
-  --field-mic-size: 32px;
   --field-extra-inset: 0px;
 }
 .dictation-field > :is(input, textarea) {
