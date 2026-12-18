@@ -1502,7 +1502,7 @@ async def test_unclassified_managed_failure_logs_safe_diagnostics(
             "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
         failure = events[-1]
         assert isinstance(failure, ResultEvent) and failure.is_error
-        assert "stream=ended" in caplog.text
+        assert "stream=interrupted" in caplog.text
         assert "cli=running" in caplog.text
         assert "stderr=adapter failed access_token=[redacted]" in caplog.text
         assert "private" not in caplog.text and private not in caplog.text
@@ -2288,3 +2288,123 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
         assert service.provider._mcp_link[1] != credential
     finally:
         await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_unclassified_managed_failure_after_chunk_logs_stream_interrupted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A prompt error raised after a streamed chunk logs stream=interrupted, not stream=ended."""
+    private = "SECRET_INTERRUPTED_4111"
+    config, _ = _install(
+        monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        prompts=[{"steps": [
+            {"update": _TEXT},
+            {"prompt_error": {"code": -32603, "message": f"private {private}"}},
+        ]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    caplog.set_level(logging.WARNING, logger="ciao.providers.acp.provider")
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+        )))
+        kept = events[-1]
+        assert isinstance(kept, ResultEvent)
+        assert kept.is_error is False and kept.result == "hi"
+        assert "The answer is kept." in kept.warning
+        assert "stream=interrupted" in caplog.text
+        assert "stream=ended" not in caplog.text
+        assert private not in caplog.text and token not in caplog.text
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_unclassified_managed_failure_after_finished_stream_logs_stream_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error after ResultEvent arrived still logs stream=ended."""
+    config, _ = _install(
+        monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        prompts=[{"steps": [{"update": _TEXT}]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+    raised = False
+
+    def fail_after_result(_completed: bool) -> None:
+        nonlocal raised
+        if not raised:
+            raised = True
+            raise RuntimeError("post-stream boom")
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    caplog.set_level(logging.WARNING, logger="ciao.providers.acp.provider")
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+            on_turn_end=fail_after_result,
+        )))
+        assert raised is True
+        kept = events[-1]
+        assert isinstance(kept, ResultEvent)
+        assert kept.is_error is False and kept.result == "hi"
+        assert "The answer is kept." in kept.warning
+        assert "stream=ended" in caplog.text
+        assert "stream=interrupted" not in caplog.text
+        assert "post-stream boom" not in caplog.text and token not in caplog.text
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_unclassified_failure_stderr_redacts_before_truncating(tmp_path: Path) -> None:
+    """A secret straddling the 2000-char stderr cutoff must be redacted before slicing."""
+    from acp.exceptions import RequestError
+    from ciao.providers.acp.provider import _unclassified_failure_details
+
+    # Spaces keep line 1 from matching _OPAQUE_BLOB_RE; line 2 is a 48-char opaque token.
+    # Both raw (1980 + 1) and flattened (1980 + 3) lengths place the 2000-char cutoff inside the secret.
+    prefix = ("err " * 494) + "err!"
+    assert len(prefix) == 1980
+    secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijkl"
+    assert len(secret) == 48
+
+    class _FakeConn:
+        exit_code = None
+
+        def stderr_tail(self, lines: int = 5) -> str:
+            return f"{prefix}\n{secret}"
+
+    details = await _unclassified_failure_details(
+        RequestError(-32603, "boom"),
+        connection=_FakeConn(),  # type: ignore[arg-type]
+        session_id="",
+        workspace_root=tmp_path,
+        phase="prompt",
+        stream_ended=False,
+        connection_alive=True,
+    )
+    assert f"stderr={prefix} | [redacted]" in details
+    assert secret[:17] not in details
+    assert "stream=interrupted" in details
