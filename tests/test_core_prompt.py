@@ -249,3 +249,11 @@ def test_system_prompt_raises_user_steps_as_needs_action_cards() -> None:
     text = mi.managed_mcp_core()
     for fact in ("`request_action`", "action:'provider_settings', destination:'cli_mcp'", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
         assert fact in text
+
+
+def test_core_says_chat_started_work_ends_with_the_session() -> None:
+    """A chat's agent process takes its whole process tree down when it closes, so nohup and
+    background subagents do not survive it; long jobs need a schedule or an OS service."""
+    core = mi.managed_mcp_core()
+    assert "ends when its agent session closes" in core
+    assert "OS service (launchd, systemd)" in core
