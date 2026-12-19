@@ -19,7 +19,7 @@ final class AppModel: ObservableObject {
     @Published var showingServers = false {
         didSet { if showingServers { webViews.stopVoice() } }
     }
-    @Published var sidebarServers = Set<UUID>()
+    @Published var serversWithHomeSwitcher = Set<UUID>()
     @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
     @Published private(set) var feeds: [UUID: ChatFeed] = [:]
@@ -159,6 +159,10 @@ final class AppModel: ObservableObject {
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
+        if let page = webViews.loadedView(for: id), let server = store.server(id: id),
+           page.url.map(server.origin.matches) == true {
+            WebViewPool.notifyServerRename(in: page)
+        }
         WidgetReloads.request(QuickAction.widgetKind)
         reload()
     }
@@ -169,7 +173,7 @@ final class AppModel: ObservableObject {
         webViews.discard(id)
         store.remove(id)
         feeds[id] = nil
-        sidebarServers.remove(id)
+        serversWithHomeSwitcher.remove(id)
         pageState[id] = nil
         reload()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)

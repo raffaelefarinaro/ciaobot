@@ -13,6 +13,16 @@ describe('NativeServerChip', () => {
     expect(mount(NativeServerChip).find('button').exists()).toBe(false)
   })
 
+  it('keeps a usable picker when an older shell cannot provide a saved name', async () => {
+    const switchServer = vi.fn()
+    g.ciaobotNative = { platform: 'ios', switchServer }
+    const wrapper = mount(NativeServerChip, { props: { homePicker: true } })
+    expect(wrapper.get('.server-name').text()).toBe('Servers')
+    await wrapper.get('button').trigger('click')
+    expect(switchServer).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('names the server, follows updates from the app and opens the switcher', async () => {
     const switchServer = vi.fn()
     g.ciaobotNative = { platform: 'ios', switchServer }

@@ -1,5 +1,5 @@
 <template>
-  <div class="chat-layout" :class="{ 'sidebar-open': !sidebarCollapsed }">
+  <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
       :collapsed="sidebarCollapsed && !sidebarClosing"

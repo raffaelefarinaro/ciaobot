@@ -150,10 +150,16 @@ describe('PaneHeader page tag, title and controls', () => {
 
   it('opens the current iOS picker from Home alone without legacy server metadata', async () => {
     const switchServer = vi.fn()
-    vi.stubGlobal('ciaobotNative', { platform: 'ios', switchServer })
+    const serverLabel = vi.fn().mockResolvedValue('Studio')
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', switchServer, serverLabel })
     try {
       const home = mount(PaneHeader, { props: { pageTag: 'Inizio', compactDesktop: true, homeServerSwitcher: true } })
-      await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe(location.host))
+      await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe('Studio'))
+      serverLabel.mockResolvedValue('Laptop')
+      window.dispatchEvent(new Event('ciaobot-native-server'))
+      await flushPromises()
+      expect(home.get('.server-name').text()).toBe('Laptop')
+      expect(home.get('.server-chip').attributes('aria-label')).toContain('Laptop')
       expect(home.find('.server-dot').exists()).toBe(false)
       await home.get('.server-chip').trigger('click')
       expect(switchServer).toHaveBeenCalledOnce()

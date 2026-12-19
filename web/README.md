@@ -836,7 +836,9 @@ layout footprint; an actions slot retains a compact trailing toolbar with the
 page inset (Tasks' New task), including 44px coarse-pointer targets. Closing
 the sidebar restores the full desktop header. Home stays compact with either
 sidebar state except in the iOS app, where the native server picker occupies
-the center of the bar. Widths ≤768px keep the existing
+the center of the bar. `ciaobotNative.serverLabel()` supplies the saved name;
+`ciaobot-native-server` refreshes it after a rename. The hidden sidebar slot
+absorbs the button injected by older shells. Widths ≤768px keep the existing
 mobile grid/lead/Back, with the bell still limited to ≤767px; item titles,
 detail actions and automation forms are unchanged. Wrap the entire
 ancestor/root/descendant selector in `:global(...)` inside scoped CSS: partial
@@ -1207,7 +1209,7 @@ establish:
 | `workbench-layout.spec.ts` | That Home's review rail sits beside the command surface, that the expanded sidebar stacks workspace scope, New chat and the destinations without overlap, and that every boundary between Home's sections is the same gap token at desktop and at 390px (a per-section `margin-top` under a shared `gap` reads as a doubled gap, which no unit test can see). |
 | `chat-composer-chips.spec.ts` | The chat composer bar at 320px and 360px under touch emulation with the native voice bridge stubbed, so Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, the model chip keeps its content inside its border, every bar button is a 44px target fully in view, and nothing scrolls sideways. |
 | `home-composer-chips.spec.ts` | Home's composer bar at 320px, 360px and 390px under touch emulation: the project and model chips shrink by ellipsising their labels, so each keeps its icon, label and dropdown arrow inside its border and stays 44px tall, while Attach and Send stay in view and nothing scrolls sideways. A label's minimum width that the bar cannot afford pushes the chip's content past its border, which only a real layout shows. At 320px and 360px with the native voice bridge stubbed, Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, both chips stay contained with some label showing, every bar button is a 44px target in view, and nothing scrolls sideways. |
-| `home-collapsed-sidebar.spec.ts` | On Home, the collapsed desktop rail measures 48px and the accessible heading has no visible header; the phone drawer opens and closes. |
+| `home-collapsed-sidebar.spec.ts` | On Home, the collapsed desktop rail measures 48px and the accessible heading has no visible header; the phone drawer opens and closes. iOS centers the saved server name in Home and opens the picker in one tap, with no visible sidebar shortcut. |
 | `chat-loading-layout.spec.ts` | That the held history-loading skeleton has separated rows within the chat pane at desktop and phone widths. |
 | `chat-open-fresh.spec.ts` | That reopening a chat whose turn finished elsewhere shows the loading skeleton, not the old tail, until the fresh history arrives, and that the reply then shows at once even while the events socket still claims the turn runs. |
 | `vault-graph-on-demand.spec.ts` | That a cold chat load issues no `/api/vault/graph` read and opening Memory issues exactly one, which also feeds the sidebar's Map count. Absence of a request across a whole boot is only observable from the page's real network log. |

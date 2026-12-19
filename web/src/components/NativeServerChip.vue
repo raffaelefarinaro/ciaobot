@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="server || fallbackHost"
+    v-if="server || homePicker"
     data-haptic="none"
     type="button"
     class="server-chip touch-hit"
@@ -9,9 +9,9 @@
     @click="openNativeServerSwitcher()"
   >
     <span v-if="server" class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
-    <span v-else class="server-tile server-host" aria-hidden="true">{{ fallbackHost?.[0]?.toUpperCase() }}</span>
+    <span v-else-if="savedName" class="server-tile server-monogram" aria-hidden="true">{{ [...savedName][0].toUpperCase() }}</span>
     <template v-if="!compact">
-      <span class="server-name">{{ server?.label ?? fallbackHost }}</span>
+      <span class="server-name">{{ server?.label ?? (savedName || 'Servers') }}</span>
       <span v-if="server" class="server-dot" :class="`server-dot--${server.status}`" aria-hidden="true" />
       <svg class="server-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
     </template>
@@ -23,20 +23,31 @@
 // The iOS app has no bar of its own: this chip says which server the page
 // belongs to and opens the app's native switcher. Renders nothing elsewhere.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { NATIVE_SERVER_EVENT, nativeServer, openNativeServerSwitcher } from '../lib/pwaPlatform'
+import { NATIVE_SERVER_EVENT, nativeServer, nativeServerLabel, openNativeServerSwitcher } from '../lib/pwaPlatform'
 
-const props = defineProps<{ compact?: boolean, fallbackHost?: string }>()
+const props = defineProps<{ compact?: boolean, homePicker?: boolean }>()
 
 const server = ref(nativeServer())
-const refresh = () => { server.value = nativeServer() }
-onMounted(() => window.addEventListener(NATIVE_SERVER_EVENT, refresh))
+const savedName = ref('')
+let revision = 0
+async function refresh() {
+  server.value = nativeServer()
+  const request = ++revision
+  if (!props.homePicker || server.value) return
+  const name = await nativeServerLabel()
+  if (request === revision) savedName.value = name
+}
+onMounted(() => {
+  window.addEventListener(NATIVE_SERVER_EVENT, refresh)
+  void refresh()
+})
 onBeforeUnmount(() => window.removeEventListener(NATIVE_SERVER_EVENT, refresh))
 
 const STATUS_WORDS = { live: 'connected', connecting: 'connecting', offline: 'offline', signedOut: 'not signed in' } as const
 
 const label = computed(() => {
   const s = server.value
-  if (!s) return `Server: ${props.fallbackHost}. Switch server`
+  if (!s) return savedName.value ? `Server: ${savedName.value}. Switch server` : 'Switch server'
   const others = s.othersNeedYou > 0 ? `, ${s.othersNeedYou} waiting on other servers` : ''
   return `Server: ${s.label}, ${STATUS_WORDS[s.status]}${others}. Switch server`
 })
@@ -84,7 +95,7 @@ const label = computed(() => {
   font-size: 13px;
   font-weight: 700;
 }
-.server-host {
+.server-monogram {
   background: var(--bg3);
   color: var(--fg);
 }

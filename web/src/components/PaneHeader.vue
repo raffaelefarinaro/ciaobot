@@ -54,7 +54,7 @@
       <!-- The iOS app has no bar of its own: the server chip takes the middle
            of the header. On a phone a titled view needs that row, so there the
            compact tile in the lead stands in for it. -->
-      <NativeServerChip v-if="showServerChip" :fallback-host="fallbackHost" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
+      <NativeServerChip v-if="showServerChip" :home-picker="homePicker" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
     </div>
     <div class="header-trail">
       <div v-if="$slots.actions" class="header-actions">
@@ -99,9 +99,8 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-// Current iOS builds expose the picker without the older server metadata.
-const fallbackHost = props.homeServerSwitcher && hasNativeServerSwitcher() ? location.host : ''
-const showServerChip = !props.noServerChip && (!!fallbackHost || nativeServer() !== null)
+const homePicker = props.homeServerSwitcher && hasNativeServerSwitcher()
+const showServerChip = !props.noServerChip && (homePicker || nativeServer() !== null)
 const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 

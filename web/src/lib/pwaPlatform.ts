@@ -175,6 +175,16 @@ export function hasNativeServerSwitcher(): boolean {
   return isIosClient() && typeof native?.switchServer === 'function'
 }
 
+export async function nativeServerLabel(): Promise<string> {
+  const native = (globalThis as { ciaobotNative?: { serverLabel?: () => Promise<unknown> } }).ciaobotNative
+  try {
+    const label = await native?.serverLabel?.()
+    return typeof label === 'string' ? label.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
 /** Ask the iOS app to open its server switcher; a no-op everywhere else. */
 export function openNativeServerSwitcher(): void {
   const native = (globalThis as { ciaobotNative?: { switchServer?: () => void } }).ciaobotNative

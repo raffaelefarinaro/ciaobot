@@ -30,8 +30,9 @@ struct RootView: View {
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if model.pageState[server.id] == .ready && !model.sidebarServers.contains(server.id) {
+                    if model.pageState[server.id] == .ready && !model.serversWithHomeSwitcher.contains(server.id) {
                         HStack {
+                            Spacer(minLength: 0)
                             Button { model.showingServers = true } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "square.stack.3d.up")
@@ -46,7 +47,7 @@ struct RootView: View {
                                 .contentShape(Rectangle())
                             }
                             .accessibilityLabel("Servers, current server: \(server.label)")
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
                         .background(Color("CanvasColor"))
