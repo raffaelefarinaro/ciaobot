@@ -2,7 +2,8 @@
   <div class="login-page">
     <div class="login-shell">
       <!-- RESTARTING SCREEN -->
-      <div v-if="isRestarting" class="login-body restarting-body">
+      <div v-if="isRestarting" class="login-body restarting-body" role="status">
+        <CiaoMark v-if="!restartSlow" :progress="markProgress" />
         <p class="line line--banner">
           <Wordmark size="md" />
           <span class="banner-meta">{{ t('// ciaobot is loading config ...') }}</span>
@@ -17,9 +18,6 @@
           {{ t('When it comes back, log in with the password you just set. A short guided setup then helps you choose your assistant and model.') }}
         </p>
 
-        <div v-if="!restartSlow" class="spinner-container">
-          <span class="caret"></span>
-        </div>
         <div v-if="restartSlow" class="restart-recovery" role="status">
           <p>{{ t('Ciaobot has not come back yet. It may still be starting.') }}</p>
           <div class="restart-actions">
@@ -40,6 +38,11 @@
           <Wordmark size="md" />
           <span class="banner-meta">{{ desktopClient ? t('// local setup') : t('// tour + local setup') }}</span>
         </p>
+
+        <div class="setup-language">
+          <label for="setup-language">{{ t('Interface language') }}</label>
+          <InterfaceLanguageSelect id="setup-language" />
+        </div>
 
         <section v-if="!desktopClient" class="setup-run-note" :aria-label="t('First launch instructions')">
           <span class="run-note-kicker">{{ t('First launch from Terminal') }}</span>
@@ -320,12 +323,15 @@
 <script setup lang="ts">
 import { t } from '@/i18n'
 import Wordmark from './Wordmark.vue'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
+import CiaoMark from './CiaoMark.vue'
+import { useConnectingMark } from '../composables/useConnectingMark'
 import { useAuthStore } from '../stores/auth'
 import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
+import InterfaceLanguageSelect from './InterfaceLanguageSelect.vue'
 import { isDesktopClient } from '../lib/pwaPlatform'
 
 const auth = useAuthStore()
@@ -370,8 +376,10 @@ const passwordProblem = computed(() => {
 const passwordReady = computed(
   () => password.value.length >= minPasswordLength && passwordConfirm.value === password.value,
 )
-const isRestarting = ref(false)
+const isRestarting = inject('setupRestarting', ref(false))
+const setupEngineAlive = inject<() => void>('setupEngineAlive', () => {})
 const restartSlow = ref(false)
+const markProgress = useConnectingMark(computed(() => isRestarting.value && !restartSlow.value))
 const restartChecking = ref(false)
 // A restart check never stacks: one bounded request at a time, and it is
 // abandoned when the screen leaves. The setup status endpoint is public and
@@ -744,7 +752,11 @@ async function setupRestartReady(): Promise<boolean> {
     })
     if (!response.ok) return false
     const payload = await response.json() as { bootstrap?: unknown }
-    return payload?.bootstrap === false
+    if (payload?.bootstrap !== false) return false
+    // The normal health probe may still be backing off from the restart.
+    // Clear its stale outage before revealing the password form.
+    setupEngineAlive()
+    return true
   } catch {
     // A refused request, a timeout, or HTML from a proxy all mean the same
     // thing here: setup has not answered yet.
@@ -858,6 +870,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  isRestarting.value = false
   stopHostSignInPoll()
   stopRestartPoll()
   if (pollInterval) {
@@ -901,6 +914,15 @@ onUnmounted(() => {
 
 .setup-wizard {
   gap: 12px;
+}
+
+.setup-language {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--fg2);
 }
 
 .setup-run-note {
@@ -1441,11 +1463,10 @@ onUnmounted(() => {
   color: var(--fg3);
   cursor: progress;
 }
-.spinner-container {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
+.restarting-body .ciao-mark {
+  width: 112px;
+  height: 112px;
+  color: var(--fg);
 }
 
 @media (max-width: 600px) {

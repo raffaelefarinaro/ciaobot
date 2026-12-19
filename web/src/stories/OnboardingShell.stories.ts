@@ -7,7 +7,7 @@ import type { OnboardingStageContext, OnboardingStep, OnboardingTarget } from '.
 
 /**
  * The frame of a setup screen (the `components-onboarding-onboarding-shell`
- * inventory row, #3308). Props only: context, step, busy, error, conflict and
+ * inventory row, #3308). Language is device-local; context, step, busy, error, conflict and
  * canContinue are the owner's props; the stage slot holds synthetic content in
  * place of a real stage, which stays in the stage slices' own rows. All data
  * is synthetic.
@@ -92,6 +92,11 @@ export const Default: Story = {
       return found!
     })
     expect(heading.textContent).toBe('Your folder')
+    const language = canvasElement.querySelector<HTMLSelectElement>('header select')!
+    expect(language.labels?.[0]?.textContent).toBe('Interface language')
+    expect(language.value).toBe('auto')
+    expect(language.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    expect(language.getBoundingClientRect().right).toBeLessThanOrEqual(canvasElement.getBoundingClientRect().right)
     expect(canvasElement.querySelector('.onboarding-context')!.textContent).toBe('This installation')
     // The steps nav marks the current step and nothing else.
     expect(canvasElement.querySelectorAll('.onboarding-steps li[aria-current="step"]')).toHaveLength(1)
@@ -123,7 +128,7 @@ export const Workspace: Story = {
 }
 
 export const Busy: Story = {
-  // While a save or load is in flight every shell control is blocked. A
+  // While a save or load is in flight navigation is blocked. A
   // later step, so Back is rendered (the first step has none).
   render: () => h(shellHost({ step: 'runtime', busy: true })),
   play: async ({ canvasElement }) => {

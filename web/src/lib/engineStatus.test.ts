@@ -113,6 +113,17 @@ describe('createEngineMonitor', () => {
     return probe
   }
 
+  it('clears stale outage evidence when setup confirms the engine has returned', async () => {
+    const monitor = createEngineMonitor({ probe: queue(['failure', 'failure', 'failure']), onChange: vi.fn() })
+    await monitor.retry()
+    await monitor.retry()
+    expect(monitor.state).toBe('unreachable')
+    monitor.confirmAlive()
+    expect(monitor.state).toBe('ready')
+    await monitor.retry()
+    expect(monitor.state).toBe('ready')
+  })
+
   it('does not report unreachable for a single failed probe', async () => {
     vi.useFakeTimers()
     const onChange = vi.fn()

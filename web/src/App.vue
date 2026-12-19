@@ -2,18 +2,18 @@
   <div id="ciao-app" :data-workspace-color="workspaceColor" :data-workspace-name="projectStore.activeWorkspace">
     <Transition name="fade">
       <StartupView
-        v-if="showStartup && !quickRoute"
+        v-if="showStartup && !quickRoute && !setupRestarting"
         :phases="phases"
         :overall-ready="overallReady"
         @skip="skipped = true"
       />
     </Transition>
     <RestartNotice
-      v-if="projectStore.serverRestarting && !quickRoute"
+      v-if="projectStore.serverRestarting && !quickRoute && !setupRestarting"
       :message="projectStore.serverRestartMessage"
     />
     <EngineOfflineView
-      v-if="showEngineOffline && !quickRoute"
+      v-if="showEngineOffline && !quickRoute && !setupRestarting"
       :state="engineState === 'updating' ? 'updating' : 'unreachable'"
       :loopback="canUseDeviceControls"
       :host="engineHost"
@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, shallowRef, watch, type Component } from 'vue'
+import { ref, computed, onMounted, onUnmounted, provide, shallowRef, watch, type Component } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { pendingArchiveTask } from './lib/archiveTaskChoice'
@@ -59,6 +59,10 @@ interface Phase {
 
 const projectStore = useProjectStore()
 const route = useRoute()
+// LoginView owns the setup handoff, including slow-start recovery. Keep
+// monitoring the engine without putting a second dialog over those controls.
+const setupRestarting = ref(false)
+provide('setupRestarting', setupRestarting)
 // The quick entry page fills Ciaobot for Mac's small New Chat panel and shares
 // localStorage with a live main window: no full-screen curtains (it has its own
 // unreachable state), no socket reconnects and no shared workspace-colour write.
@@ -145,6 +149,7 @@ const engineMonitor = createEngineMonitor({
     if (wasDown && (s === 'ready' || s === 'booting') && !quickRoute.value) projectStore.reconnectNow()
   },
 })
+provide('setupEngineAlive', engineMonitor.confirmAlive)
 const engineUnreachable = computed(() => engineState.value === 'unreachable' || engineState.value === 'updating')
 const shouldPollStartup = computed(() => !startupDone.value && !skipped.value
   && !engineUnreachable.value && engineState.value !== 'auth_required')

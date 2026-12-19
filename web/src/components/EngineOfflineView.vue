@@ -13,10 +13,11 @@
     aria-live="assertive"
     aria-labelledby="engine-offline-title"
   >
-    <div class="engine-offline-content">
+    <div class="engine-offline-content" :class="{ connecting }">
+      <CiaoMark v-if="connecting" :progress="markProgress" />
       <h1 id="engine-offline-title" class="engine-offline-title">{{ title }}</h1>
       <p class="engine-offline-text">{{ text }}</p>
-      <template v-if="state === 'unreachable' && loopback">
+      <template v-if="state === 'unreachable' && loopback && !connecting">
         <div v-for="cmd in commands" :key="cmd" class="engine-offline-cmd">
           <code>{{ cmd }}</code>
           <button class="btn-small" type="button" @click="copy(cmd)">{{ copied === cmd ? t('Copied') : t('Copy') }}</button>
@@ -34,6 +35,9 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import CiaoMark from './CiaoMark.vue'
+import { isDesktopClient } from '../lib/pwaPlatform'
+import { useConnectingMark } from '../composables/useConnectingMark'
 
 const props = defineProps<{
   state: 'updating' | 'unreachable'
@@ -43,6 +47,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'retry'): void }>()
+// The Mac app owns its local engine. CLI service commands cannot start it.
+const connecting = computed(() => props.state === 'updating' || (props.loopback && isDesktopClient()))
+const markProgress = useConnectingMark(connecting)
 
 const commands = ['ciao service start', 'ciao service status']
 const copied = ref('')
@@ -99,13 +106,14 @@ async function copy(cmd: string) {
 // copyable; anywhere else the only honest thing to name is the host.
 const title = computed(() => {
   if (props.state === 'updating') return t('Ciaobot is restarting')
+  if (connecting.value) return t('Connecting to Ciaobot')
   if (props.loopback) return t('Ciaobot isn\'t running')
   return t('Ciaobot on {host} isn\'t reachable').replace('{host}', () => props.host)
 })
 const text = computed(() => {
   // `serverRestarting` also covers plain Settings and drain restarts, so this
   // must not promise a new version.
-  if (props.state === 'updating') return t('This page reconnects by itself.')
+  if (connecting.value) return t('This page reconnects by itself.')
   if (props.loopback) return t('The engine on this computer stopped responding. Start it from a terminal:')
   return t('Check that the computer running Ciaobot is on and connected. Your open chat and drafts are kept.')
 })
@@ -127,6 +135,14 @@ const text = computed(() => {
   max-width: 34rem;
   width: 100%;
 }
+.connecting { text-align: center; }
+.connecting .ciao-mark {
+  width: 112px;
+  height: 112px;
+  color: var(--fg);
+  margin: 0 auto 26px;
+}
+.connecting .engine-offline-actions { justify-content: center; }
 .engine-offline-title {
   margin: 0 0 8px;
   color: var(--fg);

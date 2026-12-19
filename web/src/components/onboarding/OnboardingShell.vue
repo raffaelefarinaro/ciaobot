@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '../../i18n'
 import { computed, nextTick, ref, watch } from 'vue'
+import InterfaceLanguageSelect from '../InterfaceLanguageSelect.vue'
 import OnboardingButton from './OnboardingButton.vue'
 import OnboardingStepFooter from './OnboardingStepFooter.vue'
 import { ONBOARDING_STEPS, journeySteps, type OnboardingStageContext, type OnboardingStep } from '../../lib/onboarding'
@@ -27,8 +28,14 @@ watch(() => props.step, async () => { await nextTick(); heading.value?.focus() }
   <main class="onboarding-shell" aria-labelledby="onboarding-title">
     <div class="onboarding-page">
       <header class="onboarding-header">
-        <h1 id="onboarding-title" ref="heading" tabindex="-1">{{ t(ONBOARDING_STEPS.find(item => item.id === step)?.label ?? '') }}</h1>
-        <p class="onboarding-context">{{ context.target.kind === 'installation' ? t('This installation') : `${t('Workspace')} · ${context.target.name}` }}</p>
+        <div>
+          <h1 id="onboarding-title" ref="heading" tabindex="-1">{{ t(ONBOARDING_STEPS.find(item => item.id === step)?.label ?? '') }}</h1>
+          <p class="onboarding-context">{{ context.target.kind === 'installation' ? t('This installation') : `${t('Workspace')} · ${context.target.name}` }}</p>
+        </div>
+        <div class="onboarding-language">
+          <label for="onboarding-language">{{ t('Interface language') }}</label>
+          <InterfaceLanguageSelect id="onboarding-language" />
+        </div>
       </header>
 
       <nav :aria-label="t('Setup steps')" class="onboarding-steps">
@@ -66,7 +73,8 @@ watch(() => props.step, async () => { await nextTick(); heading.value?.focus() }
    footer sticks to its bottom edge. */
 .onboarding-shell { flex: 1; min-height: 0; overflow-y: auto; color: var(--fg); }
 .onboarding-page { max-width: 760px; margin: 0 auto; padding: var(--space-5, 24px) var(--space-5, 24px) 0; }
-.onboarding-header { margin-bottom: var(--space-5, 24px); }
+.onboarding-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-5, 24px); overflow-wrap: anywhere; }
+.onboarding-language { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); max-width: 100%; color: var(--fg2); }
 h1 { margin: 0; font: 700 24px/1.3 var(--font); }
 h1:focus { outline: none; }
 .onboarding-context { color: var(--fg2); margin: var(--space-2, 8px) 0 0; }

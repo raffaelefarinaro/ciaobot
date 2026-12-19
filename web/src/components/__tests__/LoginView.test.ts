@@ -451,6 +451,7 @@ describe('LoginView setup wizard tests', () => {
     // The engine restarts on the same origin, so the page polls setup status
     // and then asks for the new password before the journey opens.
     expect(wrapper.text()).toContain('Setup saved. Ciaobot is starting in this app.')
+    expect(wrapper.find('.restarting-body .ciao-mark').exists()).toBe(true)
     expect(wrapper.text()).toContain('A short guided setup then helps you choose your assistant and model.')
   })
 

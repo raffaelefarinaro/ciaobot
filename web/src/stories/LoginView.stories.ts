@@ -454,7 +454,7 @@ export const Restarting: Story = {
     expect(canvasElement.textContent).toContain('finishing setup and moving to the background service.')
     expect(canvasElement.textContent).toContain('When it comes back, log in with the password you just set.')
     expect(canvasElement.textContent).toContain('A short guided setup then helps you choose your assistant and model.')
-    expect(canvasElement.querySelector('.spinner-container .caret')).toBeTruthy()
+    expect(canvasElement.querySelector('.restarting-body .ciao-mark')).toBeTruthy()
     expect(canvasElement.querySelector('.setup-wizard')).toBeNull()
     expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
   },

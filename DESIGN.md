@@ -201,7 +201,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- **Settings → General → Interface language** is a device preference directly after Updates so it is easy to find even in an unfamiliar language. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
+- Offer **Interface language** before the first password, in the onboarding header and in **Settings → General** directly after Updates. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
+- During automatic setup handoff, show the iPhone connecting C, still under reduced motion. Keep setup recovery available if startup is slow. The Mac app owns its engine and never asks for terminal service commands.
 
 - Native widget actions open a fresh chat. **New chat** focuses the empty field, **Voice** starts listening hands-free, and **Dictate** records into an editable draft that waits for Send. Consume each activation once; never replace a draft or staged files.
 - Reuse the closest shared pattern, component, primitive or token. Extend shared primitives with a named variant rather than restyling them per container. Use `AppIcon.vue` for icons and one shared component for a shared fact or action. Keep destructive actions distinct and clearly named; confirm irreversible consequences where appropriate.

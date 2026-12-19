@@ -4,7 +4,7 @@ import { boot, horizontalOverflow, isolate } from '../support/app'
 const command = 'curl -fsSL https://claude.ai/install.sh | bash'
 
 async function setup(page: Page) {
-  await isolate(page, 'native-login-setup')
+  await isolate(page, `native-login-setup-${test.info().testId}`)
   await page.route('**/api/setup-status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
     configured: false, bootstrap: true, mode: 'bootstrap', workspace_root: '/fixture/workspace',
     vault_root: '/fixture/workspace/memory-vault', checks: [],
@@ -15,6 +15,40 @@ async function setup(page: Page) {
   await page.route('**/api/setup/inspect-folder?*', route => route.fulfill({ json: { mode: 'scratch', existing_workspaces: [] } }))
   await boot(page, '/login', '#setup-password')
 }
+
+test('setup keeps the chosen language through automatic startup and onboarding', async ({ page }, info) => {
+  await page.addInitScript(() => Object.assign(window, { __CIAOBOT_DESKTOP__: true }))
+  await page.route('**/api/setup/finish', route => route.fulfill({ json: { ok: true } }))
+  await setup(page)
+  const picker = page.locator('#setup-language')
+  await expect(picker).toHaveValue('auto')
+  await picker.selectOption('it')
+  await expect(picker).toHaveAccessibleName('Lingua dell’interfaccia')
+  await page.locator('#setup-password').fill('fixture')
+  await page.locator('#setup-password-confirm').fill('fixture')
+  await page.locator('.setup-wizard [type=submit]').click()
+  const mark = page.locator('.restarting-body .ciao-mark g')
+  await expect(mark).toBeVisible()
+  const rotation = await mark.getAttribute('transform')
+  await expect.poll(() => mark.getAttribute('transform')).not.toBe(rotation)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(mark).toHaveAttribute('transform', /^rotate\(0 /)
+  await expect(page.getByText('ciao service start')).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('setup-connecting.png') })
+  await page.route('**/api/onboarding', route => route.fulfill({ json: {
+    schema: 1, revision: 2, installation: { status: 'in_progress', step: 'location' }, workspaces: {},
+  } }))
+  await page.goto('/onboarding')
+  const language = page.locator('#onboarding-language')
+  await expect(language).toHaveValue('it')
+  await expect(language).toHaveAccessibleName('Lingua dell’interfaccia')
+  await page.screenshot({ path: info.outputPath('onboarding-language.png') })
+  await page.setViewportSize({ width: 360, height: 780 })
+  await language.selectOption('de')
+  await expect(language).toHaveAccessibleName('Sprache der Benutzeroberfläche')
+  expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  await page.screenshot({ path: info.outputPath('onboarding-phone.png') })
+})
 
 test('native setup reflows at 200 percent zoom', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })

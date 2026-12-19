@@ -1275,6 +1275,8 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explai
 
 ### Onboarding stages
 
+The bootstrap form and onboarding header share the Settings interface language selector. Auto follows the device. LoginView owns setup restart feedback and slow-start recovery while App keeps monitoring in the background. The local Mac window uses the animated connecting mark and Retry for a lost engine connection; command-line recovery is for browser users running a local service.
+
 The bootstrap login setup offers an optional separate existing notes folder (**Keep my notes in a separate existing folder**). It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 Access configures the approval mode. Bypass is full user access, Claude
