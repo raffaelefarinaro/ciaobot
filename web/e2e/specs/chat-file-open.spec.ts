@@ -229,9 +229,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // recovery share the project store: with Node 22 base develop measured
   // 293,945 and this change measured 294,447, so the budget moves to 295,000.
   // Device language detection and localized Home labels measured 297,330 on
-  // Node 22.23.4, up from 294,953 on 88c6fe332 (+2,377).
+  // Node 22.23.4, up from 294,953 on 88c6fe332 (+2,377). Keeping the phone
+  // sidebar's inline project rename above the keyboard measured 298,036 on CI
+  // on 2026-12-19, so the budget moves to 299,000.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(298_000)
+  expect(compressedHomeBytes).toBeLessThan(299_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
