@@ -645,6 +645,14 @@
                       </div>
                     </template>
                 </details>
+                <details
+                  v-if="connKey === 'claude' && workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length"
+                  id="settings-claude-context-trimming"
+                  class="provider-advanced"
+                >
+                  <summary>{{ t('Advanced') }} · {{ t('Claude context trimming') }}</summary>
+                  <SettingsClaudeTrim />
+                </details>
                 </template>
               </CollapsibleRoot>
               <ProviderInventory v-if="!providerKeys.connections.opencode" :workspace="projectStore.activeWorkspace" />
@@ -669,7 +677,6 @@
           <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
           <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">{{ t('Retry workspaces') }}</button>
         </div>
-        <SettingsClaudeTrim />
       </template>
 
       <!-- The active workspace first, then the registry of every workspace. -->
@@ -3852,10 +3859,8 @@ a.btn-secondary {
   text-align: center;
 }
 
-/* "What this CLI brings": the per-provider MCP and skill chip lists, folded
-   away by default so the providers tab stays scannable. The summary is the whole
-   touch target, so it keeps the 44px minimum. */
-.provider-brings > summary {
+/* CLI inventory and advanced settings share a 44px disclosure target. */
+:is(.provider-brings, .provider-advanced) > summary {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -3865,9 +3870,9 @@ a.btn-secondary {
   cursor: pointer;
   list-style: none;
 }
-.provider-brings > summary::-webkit-details-marker { display: none; }
+:is(.provider-brings, .provider-advanced) > summary::-webkit-details-marker { display: none; }
 /* inline-flex drops the native marker, so draw the disclosure caret. */
-.provider-brings > summary::before {
+:is(.provider-brings, .provider-advanced) > summary::before {
   content: '';
   flex: 0 0 auto;
   width: 6px;
@@ -3878,9 +3883,9 @@ a.btn-secondary {
   transform: rotate(-45deg);
   transition: transform 120ms var(--ease);
 }
-.provider-brings[open] > summary::before { transform: rotate(45deg); }
+:is(.provider-brings, .provider-advanced)[open] > summary::before { transform: rotate(45deg); }
 @media (prefers-reduced-motion: reduce) {
-  .provider-brings > summary::before { transition: none; }
+  :is(.provider-brings, .provider-advanced) > summary::before { transition: none; }
 }
 /* /settings/providers scrolls here; keep the card clear of the pane header. */
 #chat-providers, #install-app, #other-devices, #appearance, #password,
@@ -3915,8 +3920,8 @@ a.btn-secondary {
   color: var(--fg3);
   font-variant-numeric: tabular-nums;
 }
-.provider-brings > summary:hover { color: var(--fg); }
-.provider-brings > summary:focus-visible {
+:is(.provider-brings, .provider-advanced) > summary:hover { color: var(--fg); }
+:is(.provider-brings, .provider-advanced) > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
