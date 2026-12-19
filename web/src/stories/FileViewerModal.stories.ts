@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, screen, userEvent, waitFor } from 'storybook/test'
+import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 import FileViewerModal from '../components/FileViewerModal.vue'
+import { languagePreference } from '../i18n'
 import {
   SB_CHAT_ID,
   SB_CSV_HEADERED,
@@ -232,6 +233,11 @@ export const ImageError: Story = {
 }
 
 export const Folder: Story = {
+  // Load the lazy VueFinder chunk as story setup, before timing DOM interactions.
+  loaders: [async () => {
+    await import('../components/FolderBrowser.vue')
+    return {}
+  }],
   parameters: {
     fixture: {
       routes: [workspaceDirRoute('/notes', syntheticListing('/notes', [
@@ -246,12 +252,17 @@ export const Folder: Story = {
     path: '/notes',
   }),
   play: async () => {
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    // The real FolderBrowser chunk (VueFinder) mounts over the one declared listing.
-    await waitFor(() => {
-      expect(screen.getAllByText('storybook-data.csv').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('storybook-drafts').length).toBeGreaterThan(0)
-    })
+    const dialog = within(await screen.findByRole('dialog'))
+    const file = await dialog.findByText('storybook-data.csv')
+    expect(dialog.getAllByText('storybook-drafts').length).toBeGreaterThan(0)
+    const previous = languagePreference.value
+    try {
+      languagePreference.value = 'fr'
+      expect(await dialog.findByText('Nom')).toBeVisible()
+      expect(file).toBeVisible()
+    } finally {
+      languagePreference.value = previous
+    }
     expect(screen.getByText(/Violations: 0\./)).toBeTruthy()
   },
 }
