@@ -1955,6 +1955,44 @@ function startEditProject(id: string) {
   closeProjectMenu()
 }
 
+// The drawer's context list is its own scroller. With the iOS keyboard up it
+// ends above the keys, so a project row near the bottom needs to be scrolled
+// back into that visible box when the keyboard opens and the drawer shrinks.
+const PROJECT_EDIT_MARGIN = 12
+
+function revealProjectEditor(): void {
+  if (!editingProject.value) return
+  const scroller = contextListEl.value
+  const input = scroller?.querySelector<HTMLElement>('.edit-input')
+  if (!scroller || !input) return
+  const row = input.closest<HTMLElement>('.project-header') ?? input
+  const view = scroller.getBoundingClientRect()
+  const bounds = row.getBoundingClientRect()
+  // The keyboard can leave only about one row of context visible; never pad a
+  // short scroller so hard that the row itself spills past the opposite edge.
+  const margin = Math.min(PROJECT_EDIT_MARGIN, Math.max(0, (view.height - bounds.height) / 2))
+  if (bounds.bottom > view.bottom - margin) {
+    scroller.scrollTop += bounds.bottom - (view.bottom - margin)
+  } else if (bounds.top < view.top + margin) {
+    scroller.scrollTop -= (view.top + margin) - bounds.top
+  }
+}
+
+watch(editingProject, (id, _old, onCleanup) => {
+  if (!id) return
+  const viewport = window.visualViewport
+  // --app-h changes on the same visual-viewport resize; wait for layout so
+  // the scroller's new bounds are what we measure.
+  const reveal = () => { void nextTick(revealProjectEditor) }
+  window.addEventListener('resize', reveal)
+  viewport?.addEventListener('resize', reveal)
+  void nextTick(revealProjectEditor)
+  onCleanup(() => {
+    window.removeEventListener('resize', reveal)
+    viewport?.removeEventListener('resize', reveal)
+  })
+})
+
 async function finishEditProject(event: Event, id: string) {
   const input = event.target as HTMLInputElement
   const field = renameFields.value[0]
@@ -3229,7 +3267,11 @@ async function confirmDeleteChat(chatId: string) {
 @media (max-width: 768px) {
   .sidebar {
     position: fixed;
-    top: 0; left: 0; bottom: 0;
+    top: 0; left: 0;
+    /* Track the visible viewport, not bottom: 0 (the full layout viewport):
+       the iOS keyboard shrinks --app-h, and the drawer's footer and the rows
+       above it must stay reachable rather than sitting behind the keys. */
+    height: var(--app-h, 100dvh);
     z-index: 50;
     width: 84vw;
     min-width: 0;
