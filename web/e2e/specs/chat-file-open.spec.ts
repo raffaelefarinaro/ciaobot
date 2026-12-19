@@ -165,11 +165,14 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // model controls mounted during capture. On 2026-12-17, Node 22 measured
   // 440,975 bytes on 2a23fcd0b and 443,834 on 3d04324e1 (+2,859), so the
   // direct-chat budget moves to 444,000.
+  // Interface language selection and localized labels: Node 22.23.4 measured
+  // 442,372 on 88c6fe332 and 445,336 with localization (+2,964). Non-English
+  // catalogs are lazy and must stay out of the English route.
   const chatBytes = compressedBytes(assets)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
-  expect(chatBytes).toBeLessThan(444_000)
+  expect(chatBytes).toBeLessThan(446_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -224,8 +227,10 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // not to silence a regression. Workflow child routing and queue error
   // recovery share the project store: with Node 22 base develop measured
   // 293,945 and this change measured 294,447, so the budget moves to 295,000.
+  // Device language detection and localized Home labels measured 297,330 on
+  // Node 22.23.4, up from 294,953 on 88c6fe332 (+2,377).
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(295_000)
+  expect(compressedHomeBytes).toBeLessThan(298_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()

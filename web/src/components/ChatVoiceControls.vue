@@ -148,7 +148,7 @@ const emit = defineEmits<{
 const settings = ref(false)
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
 const library = hasVoiceModels()
-const languages = {
+const languages: Record<string, string> = {
   auto: library ? 'Auto (detect reply language)' : 'Auto (device language)', 'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
   'de-DE': 'German', 'fr-FR': 'French', 'es-ES': 'Spanish', 'en-GB': 'English (UK)',
   ...(library ? {
