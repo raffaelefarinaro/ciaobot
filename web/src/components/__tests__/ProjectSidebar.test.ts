@@ -1572,6 +1572,43 @@ describe('ProjectSidebar accessible context menus', () => {
     }
   })
 
+  it('reveals the inline project rename row when the keyboard shrinks the drawer', async () => {
+    const viewport = new EventTarget() as VisualViewport
+    vi.stubGlobal('visualViewport', viewport)
+    const removeViewportListener = vi.spyOn(viewport, 'removeEventListener')
+    const wrapper = await mountSidebar()
+    try {
+      await wrapper.get('[aria-label="Project actions"]').trigger('click')
+      await flushPromises()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
+        .find(button => button.textContent?.trim() === 'Rename')!.click()
+      await vi.waitFor(() => expect(wrapper.find('.edit-input').exists()).toBe(true))
+      await flushPromises()
+
+      const scroller = wrapper.get('.sidebar-context').element as HTMLElement
+      const row = wrapper.get('.edit-input').element.closest<HTMLElement>('.project-header')!
+      scroller.scrollTop = 0
+      scroller.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400)
+      row.getBoundingClientRect = () => new DOMRect(0, 470, 200, 60)
+      viewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      // View bottom is 500: keep the row above it with the 12px margin.
+      expect(scroller.scrollTop).toBe(42)
+
+      row.getBoundingClientRect = () => new DOMRect(0, 80, 200, 60)
+      viewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(scroller.scrollTop).toBe(10)
+
+      await wrapper.get('.edit-input').trigger('keyup', { key: 'Escape' })
+      await flushPromises()
+      expect(removeViewportListener).toHaveBeenCalledWith('resize', expect.any(Function))
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps project actions keyboard-reachable while retaining pointer context placement', async () => {
     const wrapper = await mountSidebar()
     const projectHeader = wrapper.findAll('.project-header')[0]

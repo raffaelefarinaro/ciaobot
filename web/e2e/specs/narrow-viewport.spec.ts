@@ -161,6 +161,16 @@ async function expectKeyboardQuestionReachable(page: import('@playwright/test').
   await page.evaluate(() => { delete (window.visualViewport as unknown as { height?: number }).height; window.visualViewport!.dispatchEvent(new Event('resize')) })
 }
 
+async function mockKeyboardHeight(page: import('@playwright/test').Page, height = 280): Promise<void> {
+  await page.evaluate((value) => {
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, 'height', { configurable: true, value })
+    viewport.dispatchEvent(new Event('resize'))
+  }, height)
+  await expect.poll(() => page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--app-h').trim())).toBe(`${height}px`)
+  await page.waitForTimeout(600)
+}
+
 test.describe('narrow viewport', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `narrow-${testInfo.workerIndex}`)
@@ -228,6 +238,56 @@ test.describe('narrow viewport', () => {
       // The visible 30px face ends on the row's edge, where the cards below end.
       expect(toggle.x + toggle.width - 7).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1)
     }).toPass({ timeout: 5_000 })
+  })
+
+  test('a project rename near the bottom of the drawer stays above the phone keyboard', async ({ page }, info) => {
+    const projects = [
+      { project_id: 'alpha-general', name: 'General', workspace: 'alpha', context: '', order: 0, is_auto: true },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        project_id: `lower-project-${i}`, name: `Lower project ${i}`, workspace: 'alpha', context: '', order: i + 1,
+      })),
+    ]
+    const target = projects[projects.length - 1]
+    const response = await page.request.post('/__fixture__/projects', { data: { projects } })
+    expect(response.ok()).toBe(true)
+    await page.route(`**/api/projects/${target.project_id}`, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      const body = route.request().postDataJSON() as { name: string }
+      await route.fulfill({ json: { ...target, name: body.name } })
+    })
+    await boot(page)
+    const open = page.getByRole('button', { name: /open sidebar|menu/i }).first()
+    if (await open.isVisible().catch(() => false)) await open.click()
+    await expect(page.locator('.project-header')).toHaveCount(projects.length)
+
+    const scroller = page.locator('.sidebar-context')
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const lastRow = page.locator('.project-header').last()
+    await lastRow.getByRole('button', { name: 'Project actions' }).tap()
+    await page.getByRole('menuitem', { name: 'Rename' }).tap()
+    const input = page.locator('.edit-input')
+    await expect(input).toBeFocused()
+
+    await mockKeyboardHeight(page, 380)
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    const box = await input.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.y).toBeGreaterThanOrEqual(0)
+    expect(box!.y + box!.height).toBeLessThanOrEqual(380 + 1)
+    expect(await input.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return hit === el || el.contains(hit)
+    })).toBe(true)
+    await expect(page.locator('.sidebar')).toHaveJSProperty('clientHeight', 380)
+    const footer = page.locator('.workspace-scope-trigger')
+    expect((await footer.boundingBox())!.y + (await footer.boundingBox())!.height).toBeLessThanOrEqual(380 + 1)
+    await page.screenshot({ path: info.outputPath('sidebar-project-rename-keyboard-editing.png') })
+
+    await input.fill('Renamed project')
+    await input.press('Enter')
+    await expect(page.locator('.project-header').last()).toContainText('Renamed project')
+    await page.screenshot({ path: info.outputPath('sidebar-project-rename-keyboard.png') })
   })
 
   test('an open chat does not scroll sideways at 390px', async ({ page }) => {
@@ -642,16 +702,6 @@ const TALL_OPTION_QUESTION = { questions: [{
   options: [{ label: 'A detailed proposal', description: 'FIRST-SENTINEL ' + 'This paragraph contains the terms and rationale that the user must be able to read progressively. '.repeat(80) + ' LAST-SENTINEL' }],
 }] }
 
-
-async function mockKeyboardHeight(page: import('@playwright/test').Page): Promise<void> {
-  await page.evaluate(() => {
-    const viewport = window.visualViewport!
-    Object.defineProperty(viewport, 'height', { configurable: true, value: 280 })
-    viewport.dispatchEvent(new Event('resize'))
-  })
-  await expect.poll(() => page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--app-h').trim())).toBe('280px')
-  await page.waitForTimeout(600)
-}
 
 async function injectQuestion(page: import('@playwright/test').Page, question = QUESTION): Promise<void> {
   const response = await page.request.post('/__fixture__/chat-frame', { data: {
