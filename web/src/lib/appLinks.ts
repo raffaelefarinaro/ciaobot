@@ -1,4 +1,4 @@
-import { EXTENSION_SECTIONS, SETTINGS_NAV } from './settingsNav'
+import { EXTENSION_SECTIONS, SETTINGS_NAV, TAB_ANCHORS } from './settingsNav'
 
 /**
  * Links that point into the app itself rather than out of it.
@@ -43,12 +43,14 @@ const SETTINGS_HREFS = [
   ...SETTINGS_NAV.map(item => item.to),
   '/settings/home',
   '/settings/keyboard',
-  '/settings#settings-keyboard-shortcuts',
-  '/settings/home#install-app',
-  '/settings#install-app',
+  ...TAB_ANCHORS.home.map(hash => `/settings${hash}`),
+  ...Object.entries(TAB_ANCHORS).flatMap(([tab, hashes]) =>
+    hashes.map(hash => `/settings/${tab}${hash}`)),
+  // These sections have their own loading and focus handlers.
+  '/settings/advanced#settings-ciaobot-folder',
   '/settings/providers#chat-providers',
+  '/settings/workspace#workspace-name',
   '/settings/workspace#new-workspace',
-  ...EXTENSION_SECTIONS.map(section => `/settings/extensions#${section.id}`),
   // Pages that became sections (router.ts redirects them). Older chats link to them.
   '/settings/appearance',
   '/settings/access',

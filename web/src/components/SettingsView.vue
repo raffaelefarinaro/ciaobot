@@ -1377,7 +1377,7 @@ import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { EXTENSION_SECTIONS, settingsTabLabel, type ExtensionSectionId } from '../lib/settingsNav'
+import { EXTENSION_SECTIONS, TAB_ANCHORS, settingsTabLabel, type ExtensionSectionId } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
 import { assetOriginClass, assetOriginLabel, commandOrigin, subagentOrigin } from '../lib/assetOrigin'
@@ -1922,13 +1922,6 @@ watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 // mount after the tab flips, so the scroll re-runs on either change. A
 // restart card's button lands on #updates (General) or #restart-host
 // (Advanced); the pages that became sections land on theirs (router.ts).
-const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
-  devices: ['#other-devices', '#password'],
-  advanced: ['#restart-host', '#voice-models', '#settings-source-checkout'],
-  workspace: ['#workspace-health', '#settings-memory-backup'],
-  extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
-}
 // The jump bar scrolls its own section; its hash change must not scroll again.
 let jumpHash = ''
 watch(

@@ -186,7 +186,8 @@ it('keeps a visible exit and explanation when paused or blocked', async () => {
   expect(dock.emitted('submit')).toHaveLength(2)
 })
 
-it('explains per-language playback on Macs with a model library', async () => {
+it('keeps the Mac model picker in Advanced without a competing output override', async () => {
+  vi.stubGlobal('ciaobotSingleVoiceModel', true)
   vi.stubGlobal('webkit', { messageHandlers: { ciaobotVoiceModels: { postMessage: vi.fn() } } })
   const dock = mount(ChatVoiceDock, { props, attachTo: document.body })
   try {
@@ -194,7 +195,7 @@ it('explains per-language playback on Macs with a model library', async () => {
     await flushPromises()
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('Settings → Advanced')
-    expect(dialog.querySelector('option[value="phonon"]')?.textContent).toBe('Phonon · by language')
+    expect(dialog.querySelector('select[aria-label="Output"]')).toBeNull()
     expect(dialog.querySelector('option[value="ja-JP"]')).not.toBeNull()
   } finally {
     dock.unmount()

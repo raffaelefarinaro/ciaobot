@@ -44,6 +44,7 @@ describe('safe markdown rendering', () => {
     const html = renderMarkdown(
       '[Tasks](/tasks) [Automations](/schedules) [Memory](/memory/map) ' +
       '[Settings](/settings) [Workspaces](/settings/workspace) ' +
+      '[Voice models](/settings/advanced#voice-models) ' +
       '[New workspace](/settings/workspace#new-workspace) [Home](/)',
     )
 
@@ -51,6 +52,7 @@ describe('safe markdown rendering', () => {
     expect(html).toContain('<a href="/schedules">Automations</a>')
     expect(html).toContain('<a href="/memory/map">Memory</a>')
     expect(html).toContain('<a href="/settings">Settings</a>')
+    expect(html).toContain('<a href="/settings/advanced#voice-models">Voice models</a>')
     expect(html).toContain('<a href="/settings/workspace">Workspaces</a>')
     expect(html).toContain('<a href="/settings/workspace#new-workspace">New workspace</a>')
     expect(html).toContain('<a href="/">Home</a>')

@@ -925,6 +925,7 @@ export default {
   "Done": "Tamamlandı",
   "Done by agent": "Aracı tamamladı",
   "Download": "İndir",
+  "Download and use": "İndir ve kullan",
   "Download Ciaobot for Mac": "Mac için Ciaobot’u indir",
   "Download failed. Check your connection and free space, then retry.": "İndirme başarısız. Bağlantınızı ve boş alanı kontrol edip tekrar deneyin.",
   "Download for Mac": "Mac için indir",

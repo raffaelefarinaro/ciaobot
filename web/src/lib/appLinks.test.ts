@@ -279,12 +279,18 @@ describe('handleAppLinkClick', () => {
     expect(openTask).not.toHaveBeenCalled()
   })
 
-  it('routes a click on a settings link in place, anchor and all', async () => {
-    const a = anchor('/settings/workspace#new-workspace')
+  it.each([
+    '/settings/workspace#new-workspace',
+    '/settings/advanced#voice-models',
+    '/settings#updates',
+    '/settings/devices#password',
+    '/settings/workspace#workspace-health',
+  ])('routes a click on %s in place, anchor and all', async href => {
+    const a = anchor(href)
     const event = click(a.querySelector('strong')!)
     expect(handleAppLinkClick(event)).toBe(true)
     expect(event.defaultPrevented).toBe(true)
-    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/settings/workspace#new-workspace'))
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(href))
   })
 
   it('handles the click an Enter press on a focused link produces', async () => {

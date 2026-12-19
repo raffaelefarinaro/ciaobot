@@ -52,6 +52,8 @@ final class VoiceModelLibraryTests: XCTestCase {
     func testCatalogAndBoundary() async throws {
         let service = library(VoiceModel.catalog)
         let response = await service.handle(["action": "list"])
+        XCTAssertEqual(response["selectedModel"] as? String, VoiceModel.bundled)
+        XCTAssertEqual(response["hasGlobalChoice"] as? Bool, false)
         let rows = try XCTUnwrap(response["models"] as? [[String: Any]])
         XCTAssertEqual(rows.count, 20)
         XCTAssertEqual(Set(rows.compactMap { $0["id"] as? String }).count, 20)
@@ -65,6 +67,8 @@ final class VoiceModelLibraryTests: XCTestCase {
                        ["phonon-31m-en"])
         XCTAssertNil(VoiceModelLibrary.directory(for: "phonon-31m-en"))
         for request in [
+            ["action": "choose", "model": model.id],
+            ["action": "choose", "model": "apple", "language": "it"],
             ["action": "download", "model": "../other"],
             ["action": "remove", "model": "phonon-31m-en"],
             ["action": "select", "model": "apple", "language": "en-US"],
@@ -74,8 +78,78 @@ final class VoiceModelLibraryTests: XCTestCase {
         ] {
             let result = await service.handle(request)
             XCTAssertEqual(result["error"] as? String, "invalid")
+            XCTAssertEqual(result["selectedModel"] as? String, VoiceModel.bundled)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    func testLegacySelectionsSurviveListingUntilGlobalChoice() async {
+        let service = library(VoiceModel.catalog)
+        let legacy = ["en": "apple", "it": "apple"]
+        UserDefaults(suiteName: suite)!.set(legacy, forKey: "voiceModelSelections")
+        let listed = await service.handle(["action": "list"])
+        XCTAssertEqual(listed["selectedModel"] as? String, "legacy")
+        XCTAssertEqual(listed["hasGlobalChoice"] as? Bool, false)
+        XCTAssertEqual(listed["selections"] as? [String: String], legacy)
+        let chosen = await service.handle(["action": "choose", "model": VoiceModel.bundled])
+        XCTAssertNil(chosen["error"])
+        XCTAssertEqual(chosen["selectedModel"] as? String, VoiceModel.bundled)
+        XCTAssertEqual(chosen["hasGlobalChoice"] as? Bool, true)
+        let apple = await service.handle(["action": "choose", "model": "apple"])
+        XCTAssertNil(apple["error"])
+        let reopened = await library(VoiceModel.catalog).handle(["action": "list"])
+        XCTAssertEqual(reopened["selectedModel"] as? String, "apple")
+        XCTAssertEqual(reopened["hasGlobalChoice"] as? Bool, true)
+        let failed = await service.handle(["action": "download", "model": model.id])
+        XCTAssertEqual(failed["selectedModel"] as? String, "apple")
+    }
+
+    func testSavedChoiceOverridesStaleWebOutputAfterDownloadReplyIsLost() async throws {
+        let service = library(VoiceModel.catalog.filter { $0.id == VoiceModel.bundled } + [model])
+        let defaults = UserDefaults(suiteName: suite)!
+        func route(_ language: String, preview: String? = nil) -> String {
+            SpeechRoute(text: "Test", language: language, output: "apple",
+                        previewModel: preview, defaults: defaults).model
+        }
+        XCTAssertEqual(route("en"), "apple")
+        defaults.set(["en": VoiceModel.bundled], forKey: "voiceModelSelections")
+        let legacy = await service.handle(["action": "list"])
+        XCTAssertEqual(legacy["selectedModel"] as? String, "legacy")
+        XCTAssertEqual(route("en"), "apple")
+        _ = await service.handle(["action": "choose", "model": VoiceModel.bundled])
+        XCTAssertEqual(route("en"), VoiceModel.bundled)
+        try login()
+        try writeCLI("printf abc > \"$8/config.json\"\nprintf 123 > \"$8/model.q8.gguf\"")
+        _ = await service.handle(["action": "download", "model": model.id])
+        XCTAssertEqual(route("it-IT"), model.id)
+        XCTAssertEqual(route("en"), "apple")
+        XCTAssertEqual(route("en", preview: VoiceModel.bundled), VoiceModel.bundled)
+    }
+
+    func testGlobalPlaybackUsesOnlyChosenModelsLanguages() async throws {
+        let id = "phonon-40m-multilingual"
+        let multi = VoiceModel(id: id, languages: VoiceModelLibrary.supportedLanguages[id]!,
+                               revision: model.revision, files: model.files)
+        let service = library([multi, model, VoiceModel.catalog[0]])
+        let defaults = UserDefaults(suiteName: suite)!
+        func playback(_ tag: String) -> String {
+            VoiceModelLibrary.selectedID(language: tag, defaults: defaults)
+        }
+        defaults.set(["it": model.id, "de": "apple"], forKey: "voiceModelSelections")
+        XCTAssertEqual(playback("it-IT"), model.id)
+        XCTAssertEqual(playback("en"), VoiceModel.bundled)
+        let folder = root.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("abc".utf8).write(to: folder.appendingPathComponent("config.json"))
+        try Data("123".utf8).write(to: folder.appendingPathComponent("model.q8.gguf"))
+        let chosen = await service.handle(["action": "choose", "model": id])
+        XCTAssertNil(chosen["error"])
+        for tag in ["en-US", "DE_de", "fr", "es", "pt-BR"] { XCTAssertEqual(playback(tag), id) }
+        XCTAssertEqual(playback("it"), "apple")
+        _ = await service.handle(["action": "choose", "model": "apple"])
+        XCTAssertEqual(playback("en"), "apple")
+        _ = await service.handle(["action": "remove", "model": id])
+        XCTAssertEqual(playback("en"), "apple")
     }
 
     func testCLIStateAndGatedErrorAreRedacted() async throws {
@@ -107,6 +181,11 @@ final class VoiceModelLibraryTests: XCTestCase {
             """)
         let result = await service.handle(["action": "download", "model": model.id])
         XCTAssertNil(result["error"])
+        XCTAssertEqual(result["selectedModel"] as? String, model.id)
+        XCTAssertEqual(result["hasGlobalChoice"] as? Bool, true)
+        let defaults = UserDefaults(suiteName: suite)!
+        XCTAssertEqual(VoiceModelLibrary.selectedID(language: "it", defaults: defaults), model.id)
+        XCTAssertEqual(VoiceModelLibrary.selectedID(language: "en", defaults: defaults), "apple")
         let directory = root.appendingPathComponent(model.id)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)),
                        ["config.json", "model.q8.gguf"])
@@ -123,6 +202,9 @@ final class VoiceModelLibraryTests: XCTestCase {
         XCTAssertEqual((repaired["models"] as? [[String: Any]])?.first?["installed"] as? Bool, true)
         let removed = await service.handle(["action": "remove", "model": model.id])
         XCTAssertNil(removed["error"])
+        XCTAssertEqual(removed["selectedModel"] as? String, VoiceModel.bundled)
+        XCTAssertEqual(removed["hasGlobalChoice"] as? Bool, false)
+        XCTAssertEqual(VoiceModelLibrary.selectedID(language: "en", defaults: defaults), VoiceModel.bundled)
         XCTAssertEqual(removed["selections"] as? [String: String], [:])
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }

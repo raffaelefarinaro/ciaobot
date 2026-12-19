@@ -31,7 +31,7 @@
       <span class="hint" role="status">{{ t(status[cli]) }}</span>
       <button :class="cli === 'ready' ? 'btn-secondary' : 'btn-primary'" class="btn-small" :disabled="busy" @click="emit('recheck')">{{ t('Recheck') }}</button>
       <button v-if="cli === 'ready'" class="btn-primary btn-small" :disabled="busy" @click="emit('download')">
-        {{ downloading ? t('Downloading…') : t('Download') }}
+        {{ downloading ? t('Downloading…') : t('Download and use') }}
       </button>
     </div>
   </div>

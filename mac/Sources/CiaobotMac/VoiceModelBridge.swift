@@ -12,6 +12,9 @@ enum VoiceModelRequest {
         switch action {
         case "list", "terminal", "stop":
             return request.count == 1
+        case "choose":
+            guard request.count == 2, let id = request["model"] else { return false }
+            return id == "apple" || VoiceModelLibrary.supportedLanguages[id] != nil
         case "download", "remove":
             guard request.count == 2, let id = request["model"], id != "phonon-31m-en" else { return false }
             return VoiceModelLibrary.supportedLanguages[id] != nil
@@ -28,24 +31,59 @@ enum VoiceModelRequest {
     }
 }
 
+/// A picker change replaces any pending click and can only spend its own value.
+final class VoiceModelGesture {
+    private let gesture = DocumentClickGesture()
+    private var pickerValue: String?
+
+    func record(pickerValue: String?, generation: Int) {
+        self.pickerValue = pickerValue
+        gesture.record(generation: generation)
+    }
+
+    func consume(_ request: [String: String], generation: Int) -> Bool {
+        guard gesture.isPending(generation: generation) else { return false }
+        defer { clear() }
+        if let pickerValue {
+            return request["action"] == "choose" && request["model"] == pickerValue
+        }
+        return request["action"] != "choose"
+    }
+
+    func clear() {
+        gesture.clear()
+        pickerValue = nil
+    }
+}
+
 /// A local, main-window-only capability. The page can name a catalog entry,
 /// never a file, executable, command line, access token or preview transcript.
 @MainActor
 final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     private weak var coordinator: WebWindow.Coordinator?
-    private let gesture = DocumentClickGesture()
+    private let gesture = VoiceModelGesture()
     private static let intent = "voiceModelIntent"
     private static let refusal = "Voice model request refused."
 
     init(controller: WKUserContentController, coordinator: WebWindow.Coordinator) {
         self.coordinator = coordinator
         super.init()
+        controller.addUserScript(WKUserScript(source: "window.ciaobotSingleVoiceModel = true",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         let world = WKContentWorld.world(name: "VoiceModelSettings")
         controller.add(self, contentWorld: world, name: Self.intent)
         controller.addUserScript(WKUserScript(source: """
             addEventListener('click', event => {
-              if (event.isTrusted && location.pathname === '/settings/advanced') {
+              if (event.isTrusted && location.pathname === '/settings/advanced' &&
+                  !event.target.closest?.('select#voice-model-picker')) {
                 window.webkit.messageHandlers.voiceModelIntent.postMessage('click')
+              }
+            }, true)
+            addEventListener('change', event => {
+              const picker = event.target
+              if (event.isTrusted && location.pathname === '/settings/advanced' &&
+                  picker instanceof HTMLSelectElement && picker.id === 'voice-model-picker') {
+                window.webkit.messageHandlers.voiceModelIntent.postMessage({picker: picker.value})
               }
             }, true)
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
@@ -63,9 +101,11 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.intent, accepts(message), message.body as? String == "click",
+        guard message.name == Self.intent, accepts(message),
               let coordinator, message.webView?.window?.isKeyWindow == true else { return }
-        gesture.record(generation: coordinator.committedDocumentGeneration)
+        let picker = (message.body as? [String: String])?["picker"]
+        guard picker != nil || message.body as? String == "click" else { return }
+        gesture.record(pickerValue: picker, generation: coordinator.committedDocumentGeneration)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -77,11 +117,10 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
         }
         let generation = coordinator.committedDocumentGeneration
         if action != "list" && action != "stop" {
-            guard gesture.isPending(generation: generation), message.webView?.window?.isKeyWindow == true else {
+            guard message.webView?.window?.isKeyWindow == true, gesture.consume(request, generation: generation) else {
                 replyHandler(nil, Self.refusal)
                 return
             }
-            gesture.clear()
         }
         Task { @MainActor [weak self] in
             guard let self, self.accepts(message), generation == coordinator.committedDocumentGeneration else {

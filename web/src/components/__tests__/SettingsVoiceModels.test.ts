@@ -8,6 +8,8 @@ const english = 'phonon-31m-en'
 const multi = 'phonon-40m-multilingual'
 const library = {
   cli: 'missing',
+  selectedModel: english,
+  hasGlobalChoice: false,
   selections: {},
   models: [
     { id: english, installed: true, bytes: 62000000, languages: ['en'] },
@@ -18,6 +20,7 @@ const ready = { ...library, cli: 'ready' }
 const installed = { ...ready, models: library.models.map(m => ({ ...m, installed: true })) }
 
 async function setup(reply: typeof library) {
+  vi.stubGlobal('ciaobotSingleVoiceModel', true)
   const postMessage = vi.fn().mockResolvedValue(reply)
   vi.stubGlobal('webkit', { messageHandlers: { ciaobotVoiceModels: { postMessage } } })
   const wrapper = mount(SettingsVoiceModels)
@@ -31,20 +34,37 @@ async function setup(reply: typeof library) {
   return { postMessage, wrapper, click }
 }
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 
 it('hides the library outside the Mac bridge', () => {
   expect(mount(SettingsVoiceModels).find('#voice-models').exists()).toBe(false)
 })
 
-it('filters native models, guides CLI setup and retries gated access without exposing credentials', async () => {
+it('keeps mixed language settings distinct until a model is chosen', async () => {
+  const { wrapper } = await setup({ ...installed, selectedModel: 'legacy' })
+  expect(wrapper.get('select').element.value).toBe('legacy')
+  expect(wrapper.get('option[value="legacy"]').attributes('disabled')).toBeDefined()
+})
+
+it('shows a completed native download even if the previous page closed with Apple active', async () => {
+  localStorage.setItem('ciao.voice.output', 'apple')
+  const { wrapper } = await setup({ ...installed, selectedModel: multi, hasGlobalChoice: true })
+  expect(wrapper.get('select').element.value).toBe(multi)
+})
+
+it('does not send unsupported choices to older Mac builds', async () => {
+  const { wrapper } = await setup({ ...library, selectedModel: '' })
+  expect(wrapper.find('select').exists()).toBe(false)
+  expect(wrapper.text()).toContain('Update Ciaobot')
+})
+
+it('guides setup only for missing models and retries gated access without exposing credentials', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   const { wrapper, postMessage, click } = await setup(library)
   expect(wrapper.text()).toContain('Apache 2.0')
   expect(wrapper.text()).not.toContain('Remove')
-  await wrapper.get('[aria-label="Filter by language"]').setValue('fr')
-  expect(wrapper.find(`option[value="${english}"]`).exists()).toBe(false)
+  await wrapper.get('select').setValue(multi)
   expect(wrapper.text()).toContain('80 MB')
   expect(wrapper.text()).toContain('CC BY-NC 4.0')
   expect(wrapper.text()).toContain('hf auth login')
@@ -63,16 +83,18 @@ it('filters native models, guides CLI setup and retries gated access without exp
   postMessage.mockResolvedValueOnce(ready)
   await click('Recheck')
   postMessage.mockResolvedValueOnce({ ...ready, error: 'access' })
-  await click('Download')
+  await click('Download and use')
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'download', model: multi })
   expect(wrapper.get('[role="alert"]').text()).toContain('access')
-  postMessage.mockResolvedValueOnce(installed)
-  await click('Download')
+  postMessage.mockResolvedValueOnce({ ...installed, selectedModel: multi })
+  await click('Download and use')
+  expect(wrapper.get('select').element.value).toBe(multi)
   expect(wrapper.text()).toContain('On this Mac')
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 })
 
 it('shows a recoverable failure instead of a blank library after a rejected list', async () => {
+  vi.stubGlobal('ciaobotSingleVoiceModel', true)
   const postMessage = vi.fn().mockRejectedValueOnce(new Error('private details')).mockResolvedValueOnce(library)
   vi.stubGlobal('webkit', { messageHandlers: { ciaobotVoiceModels: { postMessage } } })
   const wrapper = mount(SettingsVoiceModels)
@@ -84,26 +106,22 @@ it('shows a recoverable failure instead of a blank library after a rejected list
   expect(wrapper.text()).toContain('On this Mac')
 })
 
-it('previews and applies only on explicit clicks, confirms removal, and handles rejected requests', async () => {
-  const { wrapper, postMessage, click } = await setup(installed)
-  await wrapper.get('[aria-label="Filter by language"]').setValue('fr')
+it('previews the saved model, confirms removal and handles rejected requests', async () => {
+  const { wrapper, postMessage, click } = await setup({ ...installed, selectedModel: multi })
   let finish!: () => void
   postMessage.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({}) }))
   await click('Preview')
-  expect(postMessage).toHaveBeenLastCalledWith({ action: 'preview', model: multi, language: 'fr' })
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'preview', model: multi, language: 'en' })
   postMessage.mockResolvedValueOnce({})
   await click('Stop')
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'stop' })
   finish()
   await flushPromises()
   expect(wrapper.text()).not.toContain('Stop')
-  postMessage.mockResolvedValueOnce({ ...installed, selections: { fr: multi } })
-  await click('Use for French')
-  expect(postMessage).toHaveBeenLastCalledWith({ action: 'select', model: multi, language: 'fr' })
   await click('Remove')
   pendingConfirm.value!.resolve(false)
   await flushPromises()
-  expect(postMessage).toHaveBeenCalledTimes(4)
+  expect(postMessage).toHaveBeenCalledTimes(3)
   await click('Remove')
   postMessage.mockRejectedValueOnce(new Error('private native details'))
   pendingConfirm.value!.resolve(true)
@@ -112,17 +130,26 @@ it('previews and applies only on explicit clicks, confirms removal, and handles 
   expect(wrapper.get('[role="alert"]').text()).not.toContain('private native details')
 })
 
-it('keeps browsing separate from assigning a multilingual model, Apple or the default', async () => {
-  const { wrapper, postMessage, click } = await setup(installed)
-  await wrapper.get('.pickers label:last-child select').setValue(multi)
-  await wrapper.get('#voice-target').setValue('fr')
-  expect(postMessage).toHaveBeenCalledTimes(1)
-  postMessage.mockResolvedValueOnce({ ...installed, selections: { fr: multi } })
-  await click('Use for French')
-  postMessage.mockResolvedValueOnce({ ...installed, selections: { fr: 'apple' } })
-  await click('Use Apple')
-  expect(postMessage).toHaveBeenLastCalledWith({ action: 'select', model: 'apple', language: 'fr' })
-  await click('Restore default')
-  expect(postMessage).toHaveBeenLastCalledWith({ action: 'select', model: 'default', language: 'fr' })
-  expect(wrapper.text()).toContain('Apple (default)')
+it('uses one picker, applies immediately and rolls back a failed choice', async () => {
+  localStorage.setItem('ciao.voice.output', 'apple')
+  const { wrapper, postMessage } = await setup(installed)
+  expect(wrapper.findAll('select')).toHaveLength(1)
+  const picker = wrapper.get('select')
+  expect(picker.element.value).toBe('apple')
+  postMessage.mockResolvedValueOnce({ ...installed, selectedModel: multi })
+  await picker.setValue(multi)
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: multi })
+  expect(localStorage.getItem('ciao.voice.output')).toBe('phonon')
+  postMessage.mockRejectedValueOnce(new Error('refused'))
+  await picker.setValue(english)
+  await flushPromises()
+  expect(picker.element.value).toBe(multi)
+  postMessage.mockResolvedValueOnce({ ...installed, selectedModel: 'apple' })
+  await picker.setValue('apple')
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: 'apple' })
+  expect(picker.element.value).toBe('apple')
+  expect(wrapper.text()).not.toContain('Use Apple')
+  expect(wrapper.text()).not.toContain('Preview')
 })

@@ -230,7 +230,10 @@ const MemoryMapView = defineAsyncComponent(() => import('./MemoryMapView.vue'))
 const ProjectView = defineAsyncComponent(() => import('./ProjectView.vue'))
 const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
 const TaskBoardView = defineAsyncComponent(() => import('./TaskBoardView.vue'))
-const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'))
+const SettingsView = defineAsyncComponent({
+  loader: () => import('./SettingsView.vue'),
+  errorComponent: chunkError('Settings'),
+})
 const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
 const loadHome = () => import('./HomeSurface.vue')
 const HomeSurface = defineAsyncComponent({

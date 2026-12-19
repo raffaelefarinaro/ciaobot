@@ -925,6 +925,7 @@ export default {
   "Done": "Completato",
   "Done by agent": "Completata dall’agente",
   "Download": "Scarica",
+  "Download and use": "Scarica e usa",
   "Download Ciaobot for Mac": "Scarica Ciaobot per Mac",
   "Download failed. Check your connection and free space, then retry.": "Download non riuscito. Controlla la connessione e lo spazio libero e riprova.",
   "Download for Mac": "Scarica per Mac",

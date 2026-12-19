@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { t } from '../i18n'
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
-import NotificationInboxList from './NotificationInboxList.vue'
+import { chunkError } from './chunkError'
+
+const NotificationInboxList = defineAsyncComponent({
+  loader: () => import('./NotificationInboxList.vue'),
+  loadingComponent: { render: () => h('p', { role: 'status' }, t('Loading…')) },
+  errorComponent: chunkError('Notifications'),
+})
 
 defineOptions({ inheritAttrs: false })
 
