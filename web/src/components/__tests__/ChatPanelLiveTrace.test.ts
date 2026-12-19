@@ -835,6 +835,55 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
+  it('ignores a layout reset to zero but pages when the reader reaches the top', async () => {
+    const { store, messagesEl } = await streamingPanel(false)
+    vi.spyOn(store, 'canLoadOlderByChat', 'get').mockReturnValue({ 'chat-1': true })
+    const older = vi.spyOn(store, 'loadOlderMessages').mockResolvedValue()
+    const scroll = (scrollTop: number) => {
+      stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop })
+      messagesEl.dispatchEvent(new Event('scroll'))
+    }
+    scroll(1500)
+    scroll(0)
+    expect(older).not.toHaveBeenCalled()
+    scroll(1500)
+    messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    scroll(40)
+    expect(older).toHaveBeenCalledWith('chat-1')
+  })
+
+  it('fills a short page within the bottom tolerance so older history stays reachable', async () => {
+    const { store, messagesEl } = await streamingPanel(false)
+    vi.spyOn(store, 'canLoadOlderByChat', 'get').mockReturnValue({ 'chat-1': true })
+    const older = vi.spyOn(store, 'loadOlderMessages').mockResolvedValue()
+    stubMetrics(messagesEl, { scrollHeight: 504, clientHeight: 500, scrollTop: 0 })
+    messagesEl.dispatchEvent(new Event('scroll'))
+    expect(older).toHaveBeenCalledWith('chat-1')
+  })
+
+  it.each([false, true])('recognizes a late upward wheel (intervening turn update: %s)', async update => {
+    const { wrapper, messagesEl, store } = await streamingPanel(false)
+    stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
+    messagesEl.dispatchEvent(new Event('scroll'))
+    messagesEl.scrollTop = 1400
+    messagesEl.dispatchEvent(new Event('scroll'))
+    if (update) await finishTurn(store)
+    messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(messagesEl.scrollTop).toBe(1400)
+    expect(wrapper.find('[aria-label="Scroll to bottom"]').exists()).toBe(true)
+  })
+
+  it('resumes following after an unexplained drop without reader input', async () => {
+    const { messagesEl, store } = await streamingPanel(false)
+    stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
+    messagesEl.dispatchEvent(new Event('scroll'))
+    messagesEl.scrollTop = 1400
+    await finishTurn(store)
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(messagesEl.scrollTop).toBe(messagesEl.scrollHeight)
+  })
+
   async function streamingPanel(readerScrolls = true, expandLive = false) {
     const ctx = await mountPanel()
     ctx.store.messages['chat-1'] = turnMessages().slice(0, 1)
