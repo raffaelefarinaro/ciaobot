@@ -2862,8 +2862,11 @@ function noteReaderScroll() {
 }
 function onReaderWheel(event: WheelEvent) {
   // A downward gesture at the end cannot explain a later drop in scrollTop.
-  if (event.deltaY < 0) noteReaderScroll()
-  else if (event.deltaY > 0) readerScrollUntil = 0
+  if (event.deltaY < 0) {
+    noteReaderScroll()
+    // WebKit can deliver the passive wheel after the resulting scroll.
+    if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
+  } else if (event.deltaY > 0) readerScrollUntil = 0
 }
 // A scrollbar drag scrolls with the pointer held and no wheel or touch event.
 function holdReaderPointer() {
@@ -2886,7 +2889,9 @@ function checkScroll() {
   const movedUp = el.scrollTop < lastScrollTop - 1 && readerIsScrolling()
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
   isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
-  lastScrollTop = el.scrollTop
+  // Keep the last confirmed tail until input explains the displacement or
+  // layout settles. Otherwise a late wheel sees no upward movement.
+  if (atBottom || !isNearBottom.value) lastScrollTop = el.scrollTop
   const collapseKey = pendingCollapseKey.value
   if (collapseKey !== null && !view.isStreaming) {
     if (!isNearBottom.value) {
@@ -2901,8 +2906,11 @@ function checkScroll() {
   onChatScrollReanchor()
   // Paginated history: near the top of a windowed timeline, pull the older
   // page in. The store's loadingOlder flag debounces repeat fires.
-  // The loading skeleton also sits at zero. It is not the top of history.
-  if (!blockingHistoryLoad.value && el.scrollTop <= 80) {
+  // A layout reset can expose zero even after loading ends. While following
+  // the tail, only auto-fill a short, already rendered page.
+  const shortPage = el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + threshold
+  if (!blockingHistoryLoad.value && el.scrollTop <= 80 &&
+      (!isNearBottom.value || (shortPage && el.querySelector('.message')))) {
     const chatId = props.chatId
     if (chatId && store.canLoadOlderByChat[chatId] && !store.isLoadingOlderByChat[chatId]) {
       void loadOlderAnchored()
@@ -2936,13 +2944,31 @@ function scrollToBottom() {
   isNearBottom.value = true
 }
 
+let tailCheckPending = false
 // Scroll after layout when we're already following the tail. Call checkScroll
 // only after scrolling — running it first clears isNearBottom when new content
 // just grew the list (user bubble, streaming indicator, etc.).
 function stickToBottomIfNeeded() {
   // ResizeObserver can run before the scroll event. Give a reader who has
   // already moved upward the same chance to leave the tail in that frame.
-  if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
+  const el = messagesEl.value
+  if (el && el.scrollTop < lastScrollTop - 1) {
+    checkScroll()
+    // A stream update can land between the scroll and the passive wheel.
+    // Give input one frame to arrive before correcting an unexplained drop.
+    if (isNearBottom.value && el.scrollTop < lastScrollTop - 1) {
+      if (!tailCheckPending) {
+        tailCheckPending = true
+        requestAnimationFrame(() => {
+          tailCheckPending = false
+          if (messagesEl.value !== el || !isNearBottom.value) return
+          checkScroll()
+          if (isNearBottom.value) scrollToBottom()
+        })
+      }
+      return
+    }
+  }
   if (!isNearBottom.value) return
   scrollToBottom()
 }
