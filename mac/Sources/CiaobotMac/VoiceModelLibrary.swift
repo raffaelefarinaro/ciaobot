@@ -25,11 +25,20 @@ final class VoiceModelLibrary {
         self.cli = cli
     }
 
+    nonisolated static func globalChoice(in defaults: UserDefaults) -> String? {
+        defaults.object(forKey: key) as? String
+    }
+
     // Playback resolves the directory on its worker queue, never hashing weights on the UI thread.
-    nonisolated static func selectedID(language: String) -> String {
+    nonisolated static func selectedID(language: String, defaults: UserDefaults = .standard) -> String {
         let code = language.lowercased().prefix { $0 != "-" && $0 != "_" }
         let base = code == "nb" ? "no" : String(code)
-        if let id = UserDefaults.standard.dictionary(forKey: key)?[base] as? String,
+        // A single write replaces the old dictionary only on an explicit choice or verified download.
+        let preference = defaults.object(forKey: key)
+        if let id = preference as? String {
+            return supportedLanguages[id]?.contains(base) == true ? id : "apple"
+        }
+        if let id = (preference as? [String: Any])?[base] as? String,
            id == "apple" || supportedLanguages[id]?.contains(base) == true {
             return id
         }
@@ -59,14 +68,20 @@ final class VoiceModelLibrary {
             } else {
                 error = "invalid"
             }
-        } else if action != "list" && action != "select" {
+        } else if action != "list" && action != "select" && action != "choose" {
             error = "invalid"
         }
 
         installed = await Task.detached(priority: .utility) { [catalog, root] in
             Set(catalog.filter { $0.id == VoiceModel.bundled || $0.verifiedDirectory(in: root) != nil }.map(\.id))
         }.value
-        if error == nil && action == "select" {
+        if error == nil && (action == "choose" || action == "download") {
+            if request.count == 2 && (id == "apple" || installed.contains(id)) {
+                defaults.set(id, forKey: Self.key)
+            } else {
+                error = "invalid"
+            }
+        } else if error == nil && action == "select" {
             if catalog.contains(where: { $0.languages.contains(language) }) && (id == "apple" || id == "default"
                 || (installed.contains(id) && model?.languages.contains(language) == true)) {
                 var updated = selections
@@ -76,13 +91,24 @@ final class VoiceModelLibrary {
                 error = "invalid"
             }
         } else if error == nil && action == "remove" {
-            defaults.set(selections.filter { $0.value != id }, forKey: Self.key)
+            if let chosen = defaults.string(forKey: Self.key) {
+                if chosen == id { defaults.removeObject(forKey: Self.key) }
+            } else {
+                defaults.set(selections.filter { $0.value != id }, forKey: Self.key)
+            }
         }
         return snapshot(error: error)
     }
 
     private var selections: [String: String] {
-        (defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]).filter { code, value in
+        // Older clients can still edit one language without changing the others.
+        if let chosen = defaults.string(forKey: Self.key) {
+            let supported = Self.supportedLanguages[chosen] ?? []
+            return Set(catalog.flatMap(\.languages)).reduce(into: [:]) { map, code in
+                map[code] = supported.contains(code) ? chosen : "apple"
+            }
+        }
+        return (defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]).filter { code, value in
             catalog.contains { ($0.id == value || value == "apple") && $0.languages.contains(code) }
         }
     }
@@ -92,7 +118,11 @@ final class VoiceModelLibrary {
             ["id": $0.id, "languages": $0.languages, "bytes": $0.files.reduce(0) { $0 + $1.size },
              "installed": installed.contains($0.id)]
         }
+        let choice = Self.globalChoice(in: defaults)
+        let hasLegacy = defaults.dictionary(forKey: Self.key)?.isEmpty == false
         var response: [String: Any] = ["models": rows, "selections": selections,
+            "selectedModel": choice ?? (hasLegacy ? "legacy" : VoiceModel.bundled),
+            "hasGlobalChoice": choice != nil,
             "cli": error == "login" ? "login" : cli.status, "cliLocation": cli.location]
         response["error"] = error
         return response

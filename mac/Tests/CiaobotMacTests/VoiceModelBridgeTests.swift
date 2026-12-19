@@ -1,13 +1,60 @@
 import XCTest
+import WebKit
 @testable import CiaobotMac
 
 final class VoiceModelBridgeTests: XCTestCase {
+    @MainActor
+    func testSingleModelCapabilityAtDocumentStart() throws {
+        let controller = WKUserContentController()
+        let coordinator = WebWindow.Coordinator(
+            origin: try XCTUnwrap(Origin("https://host.example")), onFailure: nil,
+            downloadFailure: { _ in }, filePanel: { _, completion in completion(nil) },
+            downloadDestination: { _, completion in completion(nil) }, openExternal: { _ in },
+            navigationProfile: .main)
+        _ = VoiceModelBridge(controller: controller, coordinator: coordinator)
+        let marker = try XCTUnwrap(controller.userScripts.first {
+            $0.source.contains("window.ciaobotSingleVoiceModel = true")
+        })
+        XCTAssertEqual(marker.injectionTime, .atDocumentStart)
+        XCTAssertTrue(marker.isForMainFrameOnly)
+    }
+
     func testOnlyStopCanFollowNavigationAwayFromSettings() {
         XCTAssertTrue(VoiceModelRequest.allowed(action: "stop", path: "/chat"))
-        for action in ["list", "preview", "select", "download", "remove", "terminal"] {
+        for action in ["list", "preview", "select", "choose", "download", "remove", "terminal"] {
             XCTAssertFalse(VoiceModelRequest.allowed(action: action, path: "/chat"))
             XCTAssertTrue(VoiceModelRequest.allowed(action: action, path: "/settings/advanced"))
         }
+    }
+
+    func testChooseRequiresOnlyACatalogIDOrApple() {
+        for id in ["apple", VoiceModel.bundled, "phonon-40m-it"] {
+            XCTAssertTrue(VoiceModelRequest.valid(["action": "choose", "model": id]))
+            XCTAssertFalse(VoiceModelRequest.valid(["action": "choose", "model": id, "language": "it"]))
+        }
+        for id in ["default", "", "../unknown"] {
+            XCTAssertFalse(VoiceModelRequest.valid(["action": "choose", "model": id]))
+        }
+    }
+
+    func testPickerGestureIsSingleUseAndBoundToValueAndDocument() {
+        let gesture = VoiceModelGesture()
+        let choice = ["action": "choose", "model": "apple"]
+        gesture.record(pickerValue: nil, generation: 1)
+        XCTAssertFalse(gesture.consume(choice, generation: 1))
+        for action in ["download", "remove", "terminal", "preview", "select"] {
+            gesture.record(pickerValue: "phonon-40m-it", generation: 1)
+            XCTAssertFalse(gesture.consume(["action": action, "model": "phonon-40m-it"], generation: 1))
+        }
+        gesture.record(pickerValue: "phonon-40m-it", generation: 1)
+        XCTAssertFalse(gesture.consume(choice, generation: 1))
+        gesture.record(pickerValue: "apple", generation: 1)
+        XCTAssertFalse(gesture.consume(choice, generation: 2))
+        gesture.record(pickerValue: "apple", generation: 2)
+        XCTAssertTrue(gesture.consume(choice, generation: 2))
+        XCTAssertFalse(gesture.consume(choice, generation: 2))
+        gesture.record(pickerValue: nil, generation: 2)
+        XCTAssertTrue(gesture.consume(["action": "download", "model": "phonon-40m-it"], generation: 2))
     }
 
     func testModelRequestsRejectShellArgumentsPathsAndUnsupportedOperations() {

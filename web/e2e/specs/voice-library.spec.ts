@@ -1,12 +1,60 @@
 import { expect, test } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { boot, COMPOSER, isolate } from '../support/app'
+
+test('a chat link brings Voice models into view in the same window', async ({ page }) => {
+  await isolate(page, 'voice-link')
+  // A missing standalone navigation asset used to leave only a reload button.
+  await page.route(/\/assets\/SettingsSidebarNav-.*\.js$/, route => route.abort())
+  await page.addInitScript(() => {
+    Object.assign(window, { ciaobotSingleVoiceModel: true, webkit: { messageHandlers: { ciaobotVoiceModels: {
+      postMessage: async () => ({ cli: 'ready', selectedModel: 'apple', models: [] }),
+    } } } })
+  })
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    { role: 'user', content: 'Where are voices?', turn_index: 0 },
+    { role: 'assistant', content: '[Voice models](/settings/advanced#voice-models)', turn_index: 0 },
+  ] }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.getByRole('link', { name: 'Voice models' }).click()
+  await expect(page).toHaveURL(/\/settings\/advanced#voice-models$/)
+  await expect(page.locator('#voice-models-title')).toBeInViewport()
+  await expect(page.getByRole('navigation', { name: 'Settings sections' })
+    .getByRole('link', { name: 'Advanced' })).toBeVisible()
+  expect(page.context().pages()).toHaveLength(1)
+})
+
+test('one picker applies Apple and installed models without a second action', async ({ page }, info) => {
+  await isolate(page, 'voice-picker')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.addInitScript(() => {
+    let selectedModel = 'phonon-31m-en'
+    Object.assign(window, { ciaobotSingleVoiceModel: true, webkit: { messageHandlers: { ciaobotVoiceModels: {
+      postMessage: async ({ action, model }: { action: string; model: string }) => {
+        if (action === 'choose') selectedModel = model
+        return { cli: 'ready', selectedModel, models: [
+          { id: 'phonon-31m-en', languages: ['en'], bytes: 65000000, installed: true },
+        ] }
+      },
+    } } } })
+  })
+  await boot(page, '/settings/advanced#voice-models', '#voice-model-picker')
+  const panel = page.locator('#voice-models')
+  const picker = panel.getByRole('combobox')
+  await expect(picker).toHaveValue('phonon-31m-en')
+  await panel.screenshot({ path: info.outputPath('voice-picker.png') })
+  await picker.press('a')
+  await expect(picker).toHaveValue('apple')
+  await expect(panel.getByRole('button', { name: 'Preview' })).toHaveCount(0)
+  await picker.selectOption('phonon-31m-en')
+  await expect(panel.getByRole('button', { name: 'Preview' })).toBeVisible()
+})
 
 test('the model setup guide keeps commands and access links reachable at narrow widths', async ({ page }) => {
   await isolate(page, 'voice-library')
   await page.addInitScript(() => {
     let checks = 0
-    Object.assign(window, { webkit: { messageHandlers: { ciaobotVoiceModels: {
-      postMessage: async () => ({ cli: ++checks === 1 ? 'missing' : 'ready', selections: {}, models: [
+    Object.assign(window, { ciaobotSingleVoiceModel: true, webkit: { messageHandlers: { ciaobotVoiceModels: {
+      postMessage: async () => ({ cli: ++checks === 1 ? 'missing' : 'ready', selectedModel: 'phonon-31m-en', models: [
         { id: 'phonon-31m-en', languages: ['en'], bytes: 65000000, installed: true },
         { id: 'phonon-40m-multilingual', languages: ['en', 'fr', 'de', 'es', 'pt'], bytes: 81000000, installed: false },
       ] }),
@@ -15,10 +63,11 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   await page.setViewportSize({ width: 1280, height: 1050 })
   await boot(page, '/settings/advanced#voice-models', '#voice-models')
   const panel = page.locator('#voice-models')
-  await panel.getByLabel('Filter by language').selectOption('fr')
+  await expect(panel.getByRole('combobox')).toHaveCount(1)
+  await panel.getByRole('combobox').selectOption('phonon-40m-multilingual')
   await expect(panel.getByText('~/.hf-cli/bin/hf auth login')).toBeVisible()
   await expect(panel.getByRole('link', { name: /Open phonon/ })).toHaveAttribute('href', 'https://huggingface.co/gradium/phonon-40m-multilingual')
-  await expect(panel.getByRole('button', { name: 'Download', exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Download and use', exact: true })).toHaveCount(0)
   await expect(panel.getByRole('button', { name: 'Recheck' })).toBeEnabled()
   await page.setViewportSize({ width: 360, height: 780 })
   for (const name of ['Open Terminal', 'Copy install command', 'Copy login command']) {
@@ -28,6 +77,6 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   }
   expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   await panel.getByRole('button', { name: 'Recheck' }).click()
-  await expect(panel.getByRole('button', { name: 'Download', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Download and use', exact: true })).toBeEnabled()
   await expect(panel.getByRole('button', { name: 'Open Terminal' })).toHaveCount(0)
 })

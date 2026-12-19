@@ -966,7 +966,7 @@
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
 import DictationField from './DictationField.vue'
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent } from 'vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1011,7 +1011,7 @@ import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type Automa
 import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
-import { chunkError } from './chunkError'
+import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
@@ -1023,12 +1023,6 @@ import { askPrompt } from '../lib/prompt'
 import { useChatActions } from '../composables/useChatActions'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
-const SettingsSidebarNav = defineAsyncComponent({
-  loader: () => import('./SettingsSidebarNav.vue'),
-  delay: 0,
-  loadingComponent: { render: () => h('div', { class: 'settings-nav-list', role: 'status' }, t('Loading settings navigation…')) },
-  errorComponent: chunkError('Settings navigation', 'settings-nav-list'),
-})
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean

@@ -55,8 +55,8 @@
               <DialogTitle>{{ t('Voice') }}</DialogTitle>
               <DialogClose class="btn-icon done">{{ t('Done') }}</DialogClose>
             </div>
-            <DialogDescription v-if="library">
-              {{ t('Choose voices for each language in Settings → Advanced. Apple output overrides those choices.') }}
+            <DialogDescription v-if="singlePicker">
+              {{ t('Settings') }} → {{ t('Advanced') }} → {{ t('Voice models') }}
             </DialogDescription>
             <DialogDescription v-else>
               {{ t('Apple transcribes speech on this device and reads non-English replies.') }}
@@ -69,7 +69,7 @@
             <div v-if="!dictating" class="row">{{ t('Spoken replies') }}
               <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
             </div>
-            <label class="row">{{ t('Output') }}
+            <label v-if="!singlePicker" class="row">{{ t('Output') }}
               <select v-model="output" :aria-label="t('Output')">
                 <option value="phonon">{{ library ? t('Phonon · by language') : t('Phonon · Toby (English)') }}</option>
                 <option value="apple">Apple</option>
@@ -148,6 +148,7 @@ const emit = defineEmits<{
 const settings = ref(false)
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
 const library = hasVoiceModels()
+const singlePicker = library && (globalThis as { ciaobotSingleVoiceModel?: boolean }).ciaobotSingleVoiceModel === true
 const languages: Record<string, string> = {
   auto: library ? 'Auto (detect reply language)' : 'Auto (device language)', 'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
   'de-DE': 'German', 'fr-FR': 'French', 'es-ES': 'Spanish', 'en-GB': 'English (UK)',

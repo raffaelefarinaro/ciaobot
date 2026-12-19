@@ -183,7 +183,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -243,7 +243,8 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
 
   await page.getByRole('link', { name: 'settings', exact: true }).click()
   await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
-  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
+  await expect(page.locator('.settings-main')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/SettingsView-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)
   expect(optionalRequests.some(path => /\/(?:FileViewerModal|PinnedFilePanel)-/.test(path))).toBe(false)
@@ -335,7 +336,7 @@ for (const action of ['escape', 'focus', 'outside'] as const) {
   })
 }
 
-test('a slow or failed Settings navigation chunk offers confirmed reload', async ({ page }, testInfo) => {
+test('Settings navigation survives a failed page download and the page offers confirmed reload', async ({ page }, testInfo) => {
   await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -346,7 +347,7 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
   const duplicateRequest = new Promise<void>(resolve => { duplicateStarted = resolve })
   let allowReload = false
   let reloadRequests = 0
-  await page.route(/\/assets\/SettingsSidebarNav-.*\.js$/, async route => {
+  await page.route(/\/assets\/SettingsView-.*\.js$/, async route => {
     chunkUrl = route.request().url()
     chunkStarted()
     if (route.request().resourceType() === 'fetch') duplicateStarted()
@@ -361,15 +362,17 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
   try {
     await boot(page)
     await page.getByRole('link', { name: 'settings', exact: true }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Loading settings navigation' })).toBeVisible()
+    const nav = page.getByRole('navigation', { name: 'Settings sections' })
+    await expect(nav).toBeVisible()
     await chunkRequest
     // A second request for the same asset must not escape the failure phase.
     const duplicate = page.evaluate(url => fetch(url).then(() => true, () => false), chunkUrl)
     await duplicateRequest
     release()
     expect(await duplicate).toBe(false)
-    const error = page.getByRole('alert').filter({ hasText: 'Settings navigation could not load' })
+    const error = page.getByRole('alert').filter({ hasText: 'Settings could not load' })
     await expect(error).toBeVisible()
+    await expect(nav).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('settings-nav-error.png') })
     await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
     const dialog = page.getByRole('dialog', { name: 'Reload Ciaobot' })
@@ -379,7 +382,7 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
     await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
     allowReload = true
     await dialog.getByRole('button', { name: 'Reload', exact: true }).click()
-    await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
+    await expect(page.locator('.settings-main')).toBeVisible()
     expect(reloadRequests).toBeGreaterThan(0)
   } finally {
     release()

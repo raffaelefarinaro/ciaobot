@@ -35,6 +35,15 @@ export const EXTENSION_SECTIONS = [
 ] as const
 export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 
+// Settings scrolling and in-app Markdown navigation share these destinations.
+export const TAB_ANCHORS: Record<string, string[]> = {
+  home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
+  devices: ['#other-devices', '#password'],
+  advanced: ['#restart-host', '#voice-models', '#settings-source-checkout'],
+  workspace: ['#workspace-health', '#settings-memory-backup'],
+  extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
+}
+
 // The label of the tab a settings path shows, for the pane header. A path
 // outside the list (an old or unknown tab) falls back to "Settings".
 export function settingsTabLabel(path: string): string {

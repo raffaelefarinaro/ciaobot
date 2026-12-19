@@ -9,15 +9,16 @@ export interface VoiceModel {
 
 export interface VoiceLibrary {
   models: VoiceModel[]
-  selections: Record<string, string>
+  selectedModel?: string
+  hasGlobalChoice?: boolean
   cli: 'missing' | 'login' | 'ready'
   cliLocation?: 'standalone' | 'local' | 'hf' | 'brew' | 'intel'
 }
 
 export type VoiceRequest =
   | { action: 'list' | 'terminal' | 'stop' }
-  | { action: 'download' | 'remove'; model: string }
-  | { action: 'select' | 'preview'; model: string; language: string }
+  | { action: 'choose' | 'download' | 'remove'; model: string }
+  | { action: 'preview'; model: string; language: string }
 
 const errors = {
   access: 'Model access denied. Accept the terms on Hugging Face with the same account you used in Terminal, then retry.',

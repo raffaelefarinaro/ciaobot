@@ -120,6 +120,14 @@ struct SpeechRoute {
     let code: String
     let model: String
 
+    init(text: String, language: String, output: String, previewModel: String?, defaults: UserDefaults = .standard) {
+        // Navigation can drop the download reply before the web client updates its saved output.
+        let useSelection = previewModel != nil || VoiceModelLibrary.globalChoice(in: defaults) != nil
+        self.init(text: text, language: language, output: useSelection ? "phonon" : output) {
+            previewModel ?? VoiceModelLibrary.selectedID(language: $0, defaults: defaults)
+        }
+    }
+
     init(text: String, language: String, output: String, selection: (String) -> String) {
         let detected = language == "auto" ? NLLanguageRecognizer.dominantLanguage(for: text) : nil
         tag = language != "auto" ? language :
@@ -282,9 +290,8 @@ final class ApplePlayback: VoicePlayback {
 
     func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
         self.event = event
-        let route = SpeechRoute(text: speech.parts.joined(separator: " "), language: language, output: output) {
-            previewModel ?? VoiceModelLibrary.selectedID(language: $0)
-        }
+        let route = SpeechRoute(text: speech.parts.joined(separator: " "), language: language,
+                                output: output, previewModel: previewModel)
         guard route.model != "apple" else {
             startApple(speech, language: route.tag, rate: rate)
             return
