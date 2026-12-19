@@ -281,16 +281,14 @@ TRIM_OPTIONS: tuple[TrimOption, ...] = (
     _skill(
         "claude-api",
         "/claude-api skill",
-        "Anthropic API and SDK reference; hide it if you never build on Claude here.",
+        "Anthropic API and SDK reference; its trigger fires on any mention of Claude. Show it if you build on the Claude API here.",
         "skills",
-        default_trimmed=False,
     ),
     _skill(
         "plugin-authoring",
         "/plugin-authoring skill",
-        "Claude Code plugin authoring guide; hide it if you never write plugins here.",
+        "Claude Code mod and plugin authoring guide; Ciaobot chats do not change Claude's interface. Show it if you write plugins here.",
         "skills",
-        default_trimmed=False,
     ),
     _setting(
         "disableArtifact",
