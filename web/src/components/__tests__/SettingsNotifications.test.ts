@@ -56,6 +56,81 @@ describe('SettingsNotifications push controls', () => {
 
 const g = globalThis as Record<string, unknown>
 
+describe('SettingsNotifications in the iOS app', () => {
+  function ios(...states: unknown[]) {
+    const notifications = vi.fn(async (_action: string) => states.shift())
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', notifications })
+    return notifications
+  }
+
+  it('reads without prompting and changes only the native preference', async () => {
+    const request = ios('notDetermined', 'on', 'off')
+    const view = await mountCard()
+    const toggle = () => view.get('[role="switch"]')
+    expect(request.mock.calls).toEqual([['status']])
+    expect(toggle().attributes('aria-checked')).toBe('false')
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(toggle().attributes('aria-checked')).toBe('true')
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Off on this device')
+    expect(request.mock.calls).toEqual([['status'], ['enable'], ['disable']])
+    expect(api.get).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+    expect(Notification.requestPermission).not.toHaveBeenCalled()
+  })
+
+  it('opens iOS Settings after denial and refreshes on return', async () => {
+    const request = ios('off', 'denied', 'denied', 'on')
+    const view = await mountCard()
+    await view.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Blocked by the system')
+    expect(view.get('button').text()).toBe('Open Settings')
+    await view.get('button').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('openSettings')
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(view.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+  })
+
+  it('refreshes if the app resumes before the settings request settles', async () => {
+    let finish!: (state: string) => void
+    const pending = new Promise<string>(resolve => { finish = resolve })
+    const request = ios('denied', pending, 'on')
+    const view = await mountCard()
+    await view.get('button').trigger('click')
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    finish('denied')
+    await flushPromises()
+    expect(request.mock.calls).toEqual([['status'], ['openSettings'], ['status']])
+    expect(view.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+  })
+
+  it('never reports success on an invalid reply and can retry', async () => {
+    ios('on', 'unexpected', 'off')
+    const view = await mountCard()
+    await view.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(view.find('[role="switch"]').exists()).toBe(false)
+    expect(view.get('button').text()).toBe('Retry')
+    await view.get('button').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Off on this device')
+  })
+
+  it('keeps system instructions on older clients without Web Push', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+    const view = await mountCard()
+    expect(view.text()).toContain('Settings → Notifications → Ciaobot')
+    expect(view.find('button').exists()).toBe(false)
+    expect(api.get).not.toHaveBeenCalled()
+  })
+})
+
 function snapshot(over: Record<string, unknown> = {}) {
   return {
     v: 1,

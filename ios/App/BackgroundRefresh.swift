@@ -37,7 +37,7 @@ enum BackgroundRefresh {
                 let key = "\(server.id.uuidString)/\(chat.chatID)/\(chat.lastActivityAt)"
                 current.insert(key)
                 if !seen.contains(key) {
-                    Notifications.postResult(server: server, chatID: chat.chatID, title: chat.title,
+                    await Notifications.postResult(server: server, chatID: chat.chatID, title: chat.title,
                                              snippet: chat.needsInput ? "Ciaobot is waiting for your answer." : "New result.",
                                              workspace: chat.workspace, needsYou: chat.needsInput)
                 }

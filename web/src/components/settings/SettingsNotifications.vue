@@ -11,6 +11,7 @@
             ? t('The Ciaobot app notifies you when a chat replies or needs your answer.')
             : t('Ciaobot notifies you when a chat replies and the browser tab is in the background.') }}
         <a
+          v-if="!iosApp"
           class="settings-help-link"
           href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
           target="_blank"
@@ -22,7 +23,7 @@
          the fix on the line below, and the device action at the row's end. -->
     <div class="notif-rows">
       <div class="notif-row">
-        <span class="notif-key">{{ t('Status') }}</span>
+        <span class="notif-key">{{ iosBridge ? t('Chat notifications') : t('Status') }}</span>
         <div class="notif-value" :class="{ 'notif-value--blocked': macBlocked }" role="status">
           <span class="notif-state">
             <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
@@ -34,7 +35,16 @@
           <p v-else-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</p>
           <p v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
         </div>
-        <span v-if="mac && mac.action === 'toggle'" class="notif-end">
+        <span v-if="iosBridge && iosState" class="notif-end">
+          <button v-if="iosState === 'denied' || iosState === 'unavailable'"
+            type="button" class="btn-secondary btn-small" :disabled="iosBusy"
+            @click="iosAction(iosState === 'denied' ? 'openSettings' : 'status')">
+            {{ iosState === 'denied' ? t('Open Settings') : t('Retry') }}
+          </button>
+          <SettingsSwitch v-else :checked="iosState === 'on'" :busy="iosBusy" :disabled="iosBusy"
+            :aria-label="t('Chat notifications')" @toggle="iosAction(iosState === 'on' ? 'disable' : 'enable')" />
+        </span>
+        <span v-else-if="mac && mac.action === 'toggle'" class="notif-end">
           <SettingsSwitch
             :checked="mac.state === 'on'"
             :busy="macBusy"
@@ -58,6 +68,8 @@
         </span>
       </div>
     </div>
+    <button v-if="iosState === 'on'" type="button" class="btn-secondary btn-small ios-settings"
+      :disabled="iosBusy" @click="iosAction('openSettings')">{{ t('Open Settings') }}</button>
     <!-- Mac without web push: web push in an installed app is the only way a Mac
          gets a Ciaobot notification banner, so offer it as an optional upgrade. -->
     <p v-if="showToggle && isMacDesktop() && !pushEnabledFlag" class="hint notif-note">
@@ -84,6 +96,7 @@ import {
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
 import { isDesktopClient, isIos, isIosClient, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import { iosNotificationBridge, type IosNotificationAction, type IosNotificationState } from '../../lib/iosNotifications'
 import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
 /** Ciaobot for Mac sends its own native notifications, so no Web Push state
@@ -91,6 +104,32 @@ import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 const desktop = isDesktopClient()
 /** The iOS app delivers its own notifications too; WKWebView has no Web Push. */
 const iosApp = isIosClient()
+const iosBridge = iosApp && !desktop ? iosNotificationBridge() : null
+const iosState = ref<IosNotificationState | null>(null)
+const iosBusy = ref(false)
+let iosSeq = 0
+let iosRefreshPending = false
+
+async function iosAction(action: IosNotificationAction) {
+  if (!iosBridge || iosBusy.value) return
+  const ticket = ++iosSeq
+  iosBusy.value = action !== 'status'
+  const state = await iosBridge(action)
+  if (ticket !== iosSeq) return
+  iosState.value = state
+  iosBusy.value = false
+  if (iosRefreshPending) {
+    iosRefreshPending = false
+    void iosAction('status')
+  }
+}
+
+function refreshIos() {
+  if (document.visibilityState !== 'visible') return
+  // Returning from Settings can race the openSettings reply.
+  if (iosBusy.value) iosRefreshPending = true
+  else void iosAction('status')
+}
 const pushSupportedFlag = ref(false)
 const pushEnabledFlag = ref(false)
 const pushPending = ref(false)
@@ -140,6 +179,9 @@ function onVisible() {
   if (document.visibilityState === 'visible') void refreshMac()
 }
 onBeforeUnmount(() => {
+  iosSeq++
+  window.removeEventListener('focus', refreshIos)
+  document.removeEventListener('visibilitychange', refreshIos)
   window.removeEventListener(MAC_APP_SETTINGS_CHANGED, refreshMac)
   document.removeEventListener('visibilitychange', onVisible)
 })
@@ -167,6 +209,15 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
       label: t('Handled by the Mac app'),
       tone: 'off',
       detail: t('Ciaobot for Mac sends notifications itself. Turn them on or off in System Settings → Notifications → Ciaobot.'),
+    }
+  }
+  if (iosBridge) {
+    switch (iosState.value) {
+      case null: return { label: t('Checking…'), tone: 'off', detail: '' }
+      case 'denied': return { label: t('Blocked by the system'), tone: 'warn', detail: '' }
+      case 'unavailable': return { label: t('Unavailable'), tone: 'warn', detail: '' }
+      case 'on': return { label: t('On for this device'), tone: 'ok', detail: '' }
+      default: return { label: t('Off on this device'), tone: 'off', detail: '' }
     }
   }
   if (iosApp) {
@@ -212,7 +263,14 @@ onMounted(async () => {
     }
     return
   }
-  if (iosApp) return
+  if (iosApp) {
+    if (iosBridge) {
+      window.addEventListener('focus', refreshIos)
+      document.addEventListener('visibilitychange', refreshIos)
+      await iosAction('status')
+    }
+    return
+  }
   pushSupportedFlag.value = pushSupported()
   if (isIos() && !isStandalone()) {
     needsIosInstall.value = true
@@ -294,6 +352,7 @@ async function togglePush() {
 }
 .notif-detail { margin: 0; color: var(--fg3); line-height: 1.5; max-width: 72ch; }
 .notif-end { flex: none; margin-left: auto; }
+.ios-settings { align-self: flex-start; min-height: var(--touch); }
 .notif-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); max-width: 72ch; }
 @media (max-width: 600px) {
   .notif-row { flex-wrap: wrap; gap: var(--space-2) var(--space-4); }

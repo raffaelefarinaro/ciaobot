@@ -658,7 +658,7 @@ final class VoiceTests: XCTestCase {
     func testOnlyPairedMainFrameCanUseVoice() {
         let server = ServerOrigin("https://mac.local:8443")!
         func allowed(_ scheme: String, _ host: String, _ port: Int, main: Bool = true) -> Bool {
-            server.allowsVoice(mainFrame: main, scheme: scheme, host: host, port: port)
+            server.allowsBridge(mainFrame: main, scheme: scheme, host: host, port: port)
         }
         XCTAssertTrue(allowed("https", "MAC.local", 8443))
         XCTAssertFalse(allowed("https", "mac.local", 8443, main: false))
@@ -667,7 +667,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(allowed("https", "mac.local.example", 8443))
         let secure = ServerOrigin("https://mac.local")!
         for port in [0, 443] {
-            XCTAssertTrue(secure.allowsVoice(mainFrame: true, scheme: "https", host: "mac.local", port: port))
+            XCTAssertTrue(secure.allowsBridge(mainFrame: true, scheme: "https", host: "mac.local", port: port))
         }
     }
 

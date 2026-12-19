@@ -1,21 +1,107 @@
 import UIKit
 import UserNotifications
 
+enum NotificationAction: String {
+    case status, enable, disable, openSettings
+
+    init?(_ body: Any, active: Bool) {
+        guard let value = body as? String, let action = Self(rawValue: value),
+              action == .status || active else { return nil }
+        self = action
+    }
+}
+
+protocol NotificationCleanup {
+    func removeAllPendingNotificationRequests()
+    func removeAllDeliveredNotifications()
+    func setBadgeCount(_ count: Int, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?)
+}
+
+extension UNUserNotificationCenter: NotificationCleanup {}
+
+struct NotificationPreference {
+    let defaults: UserDefaults
+    private let key = "CiaobotNotificationsDisabled"
+
+    var enabled: Bool {
+        get { !defaults.bool(forKey: key) }
+        nonmutating set { defaults.set(!newValue, forKey: key) }
+    }
+
+    func disable(in center: NotificationCleanup) {
+        enabled = false
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0, withCompletionHandler: nil)
+    }
+
+    func status(_ permission: UNAuthorizationStatus) -> String {
+        guard enabled else { return "off" }
+        switch permission {
+        case .authorized, .provisional, .ephemeral: return "on"
+        case .denied: return "denied"
+        case .notDetermined: return "notDetermined"
+        @unknown default: return "unavailable"
+        }
+    }
+}
+
+@MainActor
 enum Notifications {
+    private static let preference = NotificationPreference(defaults: .standard)
+    static var enabled: Bool { preference.enabled }
     static let resultCategory = "CIAOBOT_RESULT"
     static let needsYouCategory = "CIAOBOT_NEEDS_YOU"
     static let replyAction = "CIAOBOT_REPLY"
     static let openAction = "CIAOBOT_OPEN"
 
+    static func perform(_ action: NotificationAction, active: () -> Bool,
+                        session: () -> SessionVault.Session?, confirm: () async -> Bool) async -> String {
+        let center = UNUserNotificationCenter.current()
+        func status() async -> String {
+            preference.status(await center.notificationSettings().authorizationStatus)
+        }
+        guard action != .status else { return await status() }
+        guard active(), let original = session(), !original.isExpired, !original.value.isEmpty else {
+            return "unavailable"
+        }
+        func stillAuthorized() -> Bool {
+            active() && !original.isExpired && session() == original
+        }
+        let confirmed = await confirm()
+        guard stillAuthorized() else { return "unavailable" }
+        guard confirmed else { return await status() }
+        switch action {
+        case .disable:
+            preference.disable(in: center)
+            return "off"
+        case .enable:
+            preference.enabled = true
+            do { try await promptIfNeeded(active: stillAuthorized) }
+            catch { return "unavailable" }
+        case .openSettings:
+            guard let url = URL(string: UIApplication.openNotificationSettingsURLString),
+                  await UIApplication.shared.open(url) else { return "unavailable" }
+        case .status: break
+        }
+        let result = await status()
+        if action == .enable, result == "on", let id = AppModel.shared.selected?.id,
+           let feed = AppModel.shared.feeds[id] { setBadge(feed.attentionCount) }
+        return result
+    }
+
     static func requestAuthorizationIfNeeded() {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "CiaobotDebugSkipNotificationPrompt") { return }
         #endif
+        Task { try? await promptIfNeeded { true } }
+    }
+
+    private static func promptIfNeeded(active: () -> Bool) async throws {
         let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
-            guard settings.authorizationStatus == .notDetermined else { return }
-            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
-        }
+        guard await center.notificationSettings().authorizationStatus == .notDetermined,
+              enabled, active() else { return }
+        _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
     static func postResult(server: Server, chatID: String, title: String, snippet: String, workspace: String, needsYou: Bool, eventID: String? = nil) {
@@ -28,6 +114,13 @@ enum Notifications {
         content.threadIdentifier = "\(server.id.uuidString)/\(chatID)"
         content.userInfo = ["server": server.id.uuidString, "chat": chatID]
         if let eventID { content.userInfo["event_id"] = eventID }
+        guard enabled else {
+            // Without a system request, willPresent can't hand this event to the page.
+            if !needsYou, eventID != nil {
+                Task { _ = await NotificationCenterDelegate.shared.presentationOptions(content) }
+            }
+            return
+        }
         let request = UNNotificationRequest(identifier: "\(server.id.uuidString)/\(chatID)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -37,6 +130,7 @@ enum Notifications {
     }
 
     static func setBadge(_ count: Int) {
+        guard enabled else { return }
         UNUserNotificationCenter.current().setBadgeCount(count)
     }
 }
@@ -81,7 +175,7 @@ enum ForegroundPresentationPolicy {
 final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationCenterDelegate()
 
-    static func registerCategories() {
+    @MainActor static func registerCategories() {
         let reply = UNTextInputNotificationAction(identifier: Notifications.replyAction, title: "Reply",
                                                   options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         let open = UNNotificationAction(identifier: Notifications.openAction, title: "Answer", options: [.foreground])
@@ -98,19 +192,22 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     }
 
     @MainActor
-    private func presentationOptions(_ content: UNNotificationContent) async -> UNNotificationPresentationOptions {
+    fileprivate func presentationOptions(_ content: UNNotificationContent) async -> UNNotificationPresentationOptions {
         let model = AppModel.shared
         guard content.categoryIdentifier == Notifications.resultCategory,
               let id = ForegroundPresentationPolicy.server(in: content.userInfo),
               let chat = content.userInfo["chat"] as? String,
               let eventID = content.userInfo["event_id"] as? String,
-              let server = model.selected, server.id == id else { return ForegroundPresentationPolicy.shown }
+              let server = model.selected, server.id == id else {
+            return Notifications.enabled ? ForegroundPresentationPolicy.shown : []
+        }
         let acknowledged = await ForegroundPageReceipt.confirmed(eventID: eventID, chatID: chat, title: content.title, body: content.body, origin: server.origin.url) {
             guard ForegroundPresentationPolicy.isShowingInApp(notificationServer: id, model.foregroundSnapshot),
                   let view = model.webViews.loadedView(for: id), let url = view.url, server.origin.matches(url),
                   view.window?.isKeyWindow == true else { return nil }
             return view
         }
+        guard Notifications.enabled else { return [] }
         return ForegroundPresentationPolicy.options(notificationServer: id, model.foregroundSnapshot, acknowledged: acknowledged)
     }
 
@@ -135,8 +232,9 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
            !text.isEmpty {
             do {
                 try await CiaoClient(server: server).sendPrompt(text, chatID: chatID)
-                await Haptic.send.play()
+                Haptic.send.play()
             } catch {
+                guard Notifications.enabled else { return }
                 let content = UNMutableNotificationContent()
                 content.title = "Reply not sent"
                 content.body = error.localizedDescription

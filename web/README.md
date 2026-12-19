@@ -457,6 +457,8 @@ browser supports sharing that file type, alongside the existing Download.
 Safari/iOS may not expose the installed app as a share target; ordinary file
 attachment remains available there. PWA features need HTTPS or localhost.
 
+Inside the iPhone and iPad app, Settings → General → **Notifications** reads the native authorization state and device preference through `ciaobotNative.notifications`. Only enabling can prompt. The card refreshes when the app returns from iOS Settings. Older apps keep their manual Settings instructions; neither version subscribes to Web Push.
+
 Permanent install guidance lives in Settings → General → **Use Ciaobot as an app**
 (`components/settings/SettingsAppInstall.vue`), not in the Home setup reminder:
 that reminder can be closed for good, and its X is the only dismissal control
