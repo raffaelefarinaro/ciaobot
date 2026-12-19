@@ -1,5 +1,5 @@
 <template>
-  <div class="chat-layout" :class="{ 'sidebar-open': !sidebarCollapsed }">
+  <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
       :collapsed="sidebarCollapsed && !sidebarClosing"
@@ -137,7 +137,7 @@
             :class="{ 'home-boot': !store.bootstrapped }"
             :aria-busy="!store.bootstrapped || undefined"
           >
-            <PaneHeader :page-tag="t('Home')" compact-desktop @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader :page-tag="t('Home')" compact-desktop home-server-switcher @open-sidebar="sidebarCollapsed = false" />
             <HomeBootSkeleton v-if="!store.bootstrapped" />
             <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>

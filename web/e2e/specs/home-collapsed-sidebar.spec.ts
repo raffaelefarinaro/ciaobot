@@ -27,22 +27,29 @@ test('Home keeps its mobile drawer toggle', async ({ page }) => {
   await expect(open).toBeVisible()
 })
 
-test('one tap on the iOS sidebar server button opens the native switcher', async ({ page }) => {
+test('iOS Home centers the saved server name and keeps switching out of the sidebar', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await isolate(page, 'ios-sidebar-server')
-  await boot(page)
   let switches = 0
   await page.exposeFunction('switchServerForTest', () => { switches++ })
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     Object.assign(window, {
-      ciaobotNative: { platform: 'ios', switchServer: Reflect.get(window, 'switchServerForTest') },
-      webkit: { messageHandlers: { ciaobot: { postMessage() {} } } },
+      ciaobotNative: {
+        platform: 'ios', serverLabel: async () => 'Studio',
+        switchServer: () => Reflect.get(window, 'switchServerForTest')(),
+      },
     })
   })
-  await page.addScriptTag({ path: '../ios/App/SidebarServer.js' })
-  await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
-  const slot = page.locator('[data-ios-server-slot]')
-  await expect(slot).toBeVisible()
-  await slot.click()
+  await boot(page)
+  const chip = page.locator('[data-ios-home-switcher] .header-center .server-chip')
+  await expect(chip.locator('.server-name')).toHaveText('Studio')
+  await expect.poll(() => chip.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    return Math.abs(box.x + box.width / 2 - innerWidth / 2)
+  })).toBeLessThan(1)
+  await chip.click()
   await expect.poll(() => switches).toBe(1)
+  await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
+  await expect(page.getByRole('button', { name: 'Collapse sidebar', exact: true })).toBeVisible()
+  await expect(page.locator('[data-ios-server-slot]')).toBeHidden()
 })

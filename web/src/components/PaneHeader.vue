@@ -54,7 +54,7 @@
       <!-- The iOS app has no bar of its own: the server chip takes the middle
            of the header. On a phone a titled view needs that row, so there the
            compact tile in the lead stands in for it. -->
-      <NativeServerChip v-if="showServerChip" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
+      <NativeServerChip v-if="showServerChip" :home-picker="homePicker" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
     </div>
     <div class="header-trail">
       <div v-if="$slots.actions" class="header-actions">
@@ -72,10 +72,9 @@
 import { t } from '@/i18n'
 import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
-import { nativeServer } from '../lib/pwaPlatform'
+import { hasNativeServerSwitcher, nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
-// Only older iOS clients publish the in-page switcher.
 const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
 
 const props = withDefaults(defineProps<{
@@ -83,6 +82,7 @@ const props = withDefaults(defineProps<{
   pageTag?: string
   /** Keep the accessible page heading without desktop header chrome. */
   compactDesktop?: boolean
+  homeServerSwitcher?: boolean
   /** A side panel beside a pane that already shows the iOS app's server chip. */
   noServerChip?: boolean
   /** Phones only: Back and the bell move into the view's own overflow menu, so
@@ -99,7 +99,8 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const showServerChip = nativeServer() !== null && !props.noServerChip
+const homePicker = props.homeServerSwitcher && hasNativeServerSwitcher()
+const showServerChip = !props.noServerChip && (homePicker || nativeServer() !== null)
 const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 
@@ -237,6 +238,20 @@ const hasCenter = computed(() => !!props.pageTag || showServerChip)
     border-bottom: 1px solid var(--border);
     grid-template-columns: minmax(0, 1fr) auto 1fr;
     grid-template-rows: auto;
+  }
+}
+/* Home has no trailing actions. Keep the picker centred even when the iPad
+   sidebar is open or a phone has both menu and Back on the left. */
+.pane-header--compact-desktop.pane-header--native .header-center {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
+  max-width: min(48vw, 320px);
+  min-height: 44px;
+}
+@media (min-width: 769px) {
+  .pane-header--compact-desktop.pane-header--native .header-trail {
+    display: none;
   }
 }
 @media (max-width: 768px) {

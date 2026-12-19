@@ -55,8 +55,10 @@ final class WebViewPool: NSObject {
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
-        controller.add(ScriptBridge(serverID: server.id), name: "ciaobot")
-        Self.installNotificationBridge(in: controller, server: server) { [weak self] page in
+        Self.installNativeBridge(in: controller, server: server, homeSwitcher: { available in
+            if available { AppModel.shared.serversWithHomeSwitcher.insert(server.id) }
+            else { AppModel.shared.serversWithHomeSwitcher.remove(server.id) }
+        }) { [weak self] page in
             self?.loadedView(for: server.id) === page && ServerStore.shared.server(id: server.id)?.origin == server.origin
         }
         let voice = VoiceBridge(server: server)
@@ -69,7 +71,7 @@ final class WebViewPool: NSObject {
         controller.addUserScript(WKUserScript(source: VoiceBridge.intentScript,
                                               injectionTime: .atDocumentStart,
                                               forMainFrameOnly: true, in: intentWorld))
-        Self.installScripts(in: controller)
+        controller.addUserScript(WKUserScript(source: Self.noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         // The edge swipe belongs to the PWA, which opens its sidebar with it.
@@ -139,6 +141,7 @@ final class WebViewPool: NSObject {
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
                                                   contentWorld: .world(name: VoiceBridge.intentWorldName))
             controller.removeScriptMessageHandler(forName: "ciaobot")
+            controller.removeScriptMessageHandler(forName: "ciaoServerLabel", contentWorld: .page)
             controller.removeScriptMessageHandler(forName: "ciaoNotifications", contentWorld: .page)
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
         }
@@ -147,20 +150,36 @@ final class WebViewPool: NSObject {
         WKWebsiteDataStore.remove(forIdentifier: serverID) { _ in }
     }
 
-    static func installNotificationBridge(in controller: WKUserContentController, server: Server,
-                                          paired: @escaping (WKWebView) -> Bool) {
-        controller.addScriptMessageHandler(NotificationBridge(server: server, paired: paired),
-                                           contentWorld: .page, name: "ciaoNotifications")
+    static func installNativeBridge(in controller: WKUserContentController, server: Server,
+                                    store: ServerStore = .shared, homeSwitcher: @escaping (Bool) -> Void,
+                                    paired: @escaping (WKWebView) -> Bool) {
+        let bridge = NativeReplyBridge(server: server, store: store, paired: paired)
+        controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoNotifications")
+        controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
+        controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher), name: "ciaobot")
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
-    private static func installScripts(in controller: WKUserContentController) {
-        if let url = Bundle.main.url(forResource: "SidebarServer", withExtension: "js"),
-           let script = try? String(contentsOf: url, encoding: .utf8) {
-            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        }
-        controller.addUserScript(WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    static func notifyServerRename(in page: WKWebView) {
+        page.evaluateJavaScript("window.dispatchEvent(new Event('ciaobot-native-server'))")
     }
+
+    private static let homeSwitcherScript = """
+    (() => {
+      let previous;
+      const update = () => {
+        const homeSwitcher = !!document.querySelector('[data-ios-home-switcher]');
+        if (previous === homeSwitcher) return;
+        previous = homeSwitcher;
+        window.webkit.messageHandlers.ciaobot.postMessage({homeSwitcher});
+      };
+      new MutationObserver(update).observe(document, {
+        childList: true, subtree: true, attributeFilter: ['data-ios-home-switcher']
+      });
+      update();
+    })();
+    """
 
     static func chatID(in url: URL?) -> String? {
         guard let parts = url?.pathComponents, parts.count == 3, parts[1] == "chat", ChatSummary.isValidID(parts[2]) else { return nil }
@@ -193,6 +212,7 @@ final class WebViewPool: NSObject {
         platform: 'ios',
         haptic: (kind) => post({ haptic: String(kind) }),
         switchServer: () => post({ action: 'switchServer' }),
+        serverLabel: async () => window.webkit.messageHandlers.ciaoServerLabel.postMessage(null),
         notifications: async (action) => {
           try { return await window.webkit.messageHandlers.ciaoNotifications.postMessage(action) }
           catch (_) { return 'unavailable' }
@@ -225,11 +245,13 @@ private final class CookieObserver: NSObject, WKHTTPCookieStoreObserver {
 }
 
 @MainActor
-private final class NotificationBridge: NSObject, WKScriptMessageHandlerWithReply {
+private final class NativeReplyBridge: NSObject, WKScriptMessageHandlerWithReply {
     let server: Server
+    let store: ServerStore
     let paired: (WKWebView) -> Bool
-    init(server: Server, paired: @escaping (WKWebView) -> Bool) {
+    init(server: Server, store: ServerStore, paired: @escaping (WKWebView) -> Bool) {
         self.server = server
+        self.store = store
         self.paired = paired
     }
 
@@ -237,14 +259,20 @@ private final class NotificationBridge: NSObject, WKScriptMessageHandlerWithRepl
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let frame = message.frameInfo
         let origin = frame.securityOrigin
-        let model = AppModel.shared
+        let readsLabel = message.name == "ciaoServerLabel"
         guard server.origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: origin.protocol,
                                          host: origin.host, port: origin.port),
               let page = message.webView, paired(page),
               page.url.map(server.origin.matches) == true else {
-            replyHandler("unavailable", nil)
+            replyHandler(readsLabel ? "" : "unavailable", nil)
             return
         }
+        if readsLabel {
+            let saved = store.server(id: server.id)
+            replyHandler(saved?.origin == server.origin ? saved?.label : "", nil)
+            return
+        }
+        let model = AppModel.shared
         func active() -> Bool {
             ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, model.foregroundSnapshot)
                 && paired(page)
@@ -293,20 +321,25 @@ private final class NotificationBridge: NSObject, WKScriptMessageHandlerWithRepl
     }
 }
 
+@MainActor
 private final class ScriptBridge: NSObject, WKScriptMessageHandler {
-    let serverID: UUID
-    init(serverID: UUID) { self.serverID = serverID }
+    let origin: ServerOrigin
+    let paired: (WKWebView) -> Bool
+    let homeSwitcher: (Bool) -> Void
+    init(origin: ServerOrigin, paired: @escaping (WKWebView) -> Bool, homeSwitcher: @escaping (Bool) -> Void) {
+        self.origin = origin
+        self.paired = paired
+        self.homeSwitcher = homeSwitcher
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame,
-              let origin = ServerStore.shared.server(id: serverID)?.origin,
-              message.frameInfo.securityOrigin.host.lowercased() == origin.host,
+        let frame = message.frameInfo
+        let source = frame.securityOrigin
+        guard origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: source.protocol, host: source.host, port: source.port),
+              let page = message.webView, paired(page), page.url.map(origin.matches) == true,
               let body = message.body as? [String: Any] else { return }
-        if let available = body["sidebarServers"] as? Bool {
-            Task { @MainActor in
-                if available { AppModel.shared.sidebarServers.insert(serverID) }
-                else { AppModel.shared.sidebarServers.remove(serverID) }
-            }
+        if let available = body["homeSwitcher"] as? Bool {
+            homeSwitcher(available)
         } else if body["action"] as? String == "switchServer" {
             Task { @MainActor in
                 Haptic.selection.play()

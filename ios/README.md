@@ -144,7 +144,14 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   shows a warning row and blocks Send until you swipe it away, and a file the
   engine refuses fails the send with its name (Send again reuses the chat).
   Nothing is sent without something you shared.
-- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic, switchServer, notifications }`;
+- **Server switcher.** Tap the saved server name at the top center of Home to
+  open the native switcher. `await window.ciaobotNative.serverLabel()` reads the
+  current `Server.label` for the paired web view. Only its matching main-frame
+  origin can read the name. After a rename, that window receives a
+  `ciaobot-native-server` event and can read the label again. The PWA marks its
+  layout with `data-ios-home-switcher` on every route. When the marker is
+  absent, older pages get a centered native button above the web view.
+- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic, switchServer, serverLabel, notifications }`;
   `isIosClient()` hides the browser install and Web Push guidance, and
   `nativeHaptic()` asks for haptics: a tap on send, success on a confirm or an
   archive (warning when the confirm is destructive), the error haptic or a soft

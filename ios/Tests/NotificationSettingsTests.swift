@@ -64,7 +64,8 @@ final class NotificationSettingsTests: XCTestCase {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         var paired = true
-        WebViewPool.installNotificationBridge(in: configuration.userContentController, server: server) { _ in paired }
+        WebViewPool.installNativeBridge(in: configuration.userContentController, server: server,
+                                        homeSwitcher: { _ in }, paired: { _ in paired })
         let page = WKWebView(frame: .zero, configuration: configuration)
         func load(_ url: URL) async throws {
             page.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<iframe srcdoc='hello'></iframe>")
