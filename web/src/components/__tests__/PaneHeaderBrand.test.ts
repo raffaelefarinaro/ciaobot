@@ -141,10 +141,29 @@ describe('PaneHeader page tag, title and controls', () => {
   })
 
   it('retains an accessible Home heading while opting out of desktop chrome', () => {
-    const wrapper = mount(PaneHeader, { props: { pageTag: 'Home', compactDesktop: true } })
+    const wrapper = mount(PaneHeader, { props: { pageTag: 'Home', compactDesktop: true, homeServerSwitcher: true } })
     expect(wrapper.classes()).toContain('pane-header--compact-desktop')
+    expect(wrapper.classes()).not.toContain('pane-header--native')
     expect(wrapper.get('h2').text()).toBe('Home')
     wrapper.unmount()
+  })
+
+  it('opens the current iOS picker from Home alone without legacy server metadata', async () => {
+    const switchServer = vi.fn()
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', switchServer })
+    try {
+      const home = mount(PaneHeader, { props: { pageTag: 'Inizio', compactDesktop: true, homeServerSwitcher: true } })
+      await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe(location.host))
+      expect(home.find('.server-dot').exists()).toBe(false)
+      await home.get('.server-chip').trigger('click')
+      expect(switchServer).toHaveBeenCalledOnce()
+      home.unmount()
+      const settings = mount(PaneHeader, { props: { pageTag: 'Settings' } })
+      expect(settings.classes()).not.toContain('pane-header--native')
+      settings.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps the iOS app server chip in a header row, except in side panels', async () => {
@@ -388,6 +407,7 @@ describe('page tag per view', () => {
     await nextTick()
 
     expect(seen).toEqual([{ pageTag: 'Home' }])
+    expect(wrapper.getComponent(RecordingPaneHeader).attributes()).toHaveProperty('home-server-switcher')
     wrapper.unmount()
   })
 })

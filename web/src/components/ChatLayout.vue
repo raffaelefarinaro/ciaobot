@@ -137,7 +137,7 @@
             :class="{ 'home-boot': !store.bootstrapped }"
             :aria-busy="!store.bootstrapped || undefined"
           >
-            <PaneHeader :page-tag="t('Home')" compact-desktop @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader :page-tag="t('Home')" compact-desktop home-server-switcher @open-sidebar="sidebarCollapsed = false" />
             <HomeBootSkeleton v-if="!store.bootstrapped" />
             <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>

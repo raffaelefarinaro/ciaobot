@@ -170,6 +170,11 @@ export function nativeServer(): NativeServer | null {
   }
 }
 
+export function hasNativeServerSwitcher(): boolean {
+  const native = (globalThis as { ciaobotNative?: { switchServer?: unknown } }).ciaobotNative
+  return isIosClient() && typeof native?.switchServer === 'function'
+}
+
 /** Ask the iOS app to open its server switcher; a no-op everywhere else. */
 export function openNativeServerSwitcher(): void {
   const native = (globalThis as { ciaobotNative?: { switchServer?: () => void } }).ciaobotNative

@@ -1,19 +1,21 @@
 <template>
   <button
-    v-if="server"
+    v-if="server || fallbackHost"
+    data-haptic="none"
     type="button"
     class="server-chip touch-hit"
     :class="{ 'server-chip--compact': compact }"
     :aria-label="label"
     @click="openNativeServerSwitcher()"
   >
-    <span class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
+    <span v-if="server" class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
+    <span v-else class="server-tile server-host" aria-hidden="true">{{ fallbackHost?.[0]?.toUpperCase() }}</span>
     <template v-if="!compact">
-      <span class="server-name">{{ server.label }}</span>
-      <span class="server-dot" :class="`server-dot--${server.status}`" aria-hidden="true" />
+      <span class="server-name">{{ server?.label ?? fallbackHost }}</span>
+      <span v-if="server" class="server-dot" :class="`server-dot--${server.status}`" aria-hidden="true" />
       <svg class="server-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
     </template>
-    <span v-if="server.othersNeedYou > 0" class="server-others" aria-hidden="true" />
+    <span v-if="server && server.othersNeedYou > 0" class="server-others" aria-hidden="true" />
   </button>
 </template>
 
@@ -23,7 +25,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NATIVE_SERVER_EVENT, nativeServer, openNativeServerSwitcher } from '../lib/pwaPlatform'
 
-defineProps<{ compact?: boolean }>()
+const props = defineProps<{ compact?: boolean, fallbackHost?: string }>()
 
 const server = ref(nativeServer())
 const refresh = () => { server.value = nativeServer() }
@@ -34,7 +36,7 @@ const STATUS_WORDS = { live: 'connected', connecting: 'connecting', offline: 'of
 
 const label = computed(() => {
   const s = server.value
-  if (!s) return ''
+  if (!s) return `Server: ${props.fallbackHost}. Switch server`
   const others = s.othersNeedYou > 0 ? `, ${s.othersNeedYou} waiting on other servers` : ''
   return `Server: ${s.label}, ${STATUS_WORDS[s.status]}${others}. Switch server`
 })
@@ -57,6 +59,11 @@ const label = computed(() => {
   font: inherit;
   cursor: pointer;
 }
+.server-chip:not(.server-chip--compact) {
+  box-sizing: border-box;
+  min-height: 44px;
+  margin: 0;
+}
 .server-chip:active { background: color-mix(in srgb, var(--fg) 11%, transparent); }
 .server-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .server-chip--compact {
@@ -76,6 +83,10 @@ const label = computed(() => {
   color: #1a1a2e;
   font-size: 13px;
   font-weight: 700;
+}
+.server-host {
+  background: var(--bg3);
+  color: var(--fg);
 }
 .server-name {
   min-width: 0;

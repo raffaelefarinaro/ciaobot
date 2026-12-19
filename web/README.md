@@ -834,7 +834,9 @@ slot. Their h2 stays in the accessibility tree using visually hidden CSS,
 never `display:none` or an `aria-hidden` ancestor. Actionless headers have no
 layout footprint; an actions slot retains a compact trailing toolbar with the
 page inset (Tasks' New task), including 44px coarse-pointer targets. Closing
-the sidebar restores the full desktop header. Widths ≤768px keep the existing
+the sidebar restores the full desktop header. Home stays compact with either
+sidebar state except in the iOS app, where the native server picker occupies
+the center of the bar. Widths ≤768px keep the existing
 mobile grid/lead/Back, with the bell still limited to ≤767px; item titles,
 detail actions and automation forms are unchanged. Wrap the entire
 ancestor/root/descendant selector in `:global(...)` inside scoped CSS: partial
