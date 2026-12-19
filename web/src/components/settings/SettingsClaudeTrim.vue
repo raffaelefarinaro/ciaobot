@@ -1,12 +1,9 @@
 <template>
-  <div v-if="form && options.length" id="settings-claude-context-trimming" class="card trim-card">
-    <div class="settings-card-header">
-      <p class="section-title">{{ t('Claude context trimming') }}</p>
+  <div v-if="form && options.length" class="trim-card">
+    <div class="trim-body">
       <p class="hint">
         {{ t('Built-in Claude Code tools, bundled skills and features this workspace\'s Claude chats can use. Turn one off to hide it from Claude, so every turn carries less context.') }}
       </p>
-    </div>
-    <div class="trim-body">
       <p class="hint hint--compact trim-scope-note">
         {{ t('Workspace: {name}. Claude chats only; OpenCode chats ignore these. A change takes effect on each chat\'s next turn, when Claude restarts with the new set.').replace('{name}', () => form?.name ?? '') }}
       </p>

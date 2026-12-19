@@ -30,7 +30,14 @@ async function openCard(page: Page, id: string, patches: Array<Record<string, un
     }
     await route.fallback()
   })
-  await boot(page, '/settings/providers', '.trim-card')
+  await boot(page, '/settings/providers', '.provider-advanced > summary')
+  const summary = page.locator('.provider-advanced > summary')
+  await expect(page.locator('.trim-card')).toBeHidden()
+  for (const row of await page.locator('.provider-brings, .provider-advanced').all()) {
+    expect(await row.evaluate(el => el.clientHeight - el.querySelector('summary')!.offsetHeight)).toBeLessThanOrEqual(1)
+  }
+  await summary.press('Enter')
+  await expect(page.locator('.trim-card')).toBeVisible()
 }
 
 test.describe('Claude context trimming card', () => {
@@ -61,6 +68,7 @@ test.describe('Claude context trimming card', () => {
     await page.locator('[data-testid="retry-provider-workspaces"]').locator('..').screenshot({ path: testInfo.outputPath('workspace-error.png') })
     failing = false
     await page.getByRole('button', { name: 'Retry workspaces' }).click()
+    await page.locator('.provider-advanced > summary').click()
     await expect(page.locator('.trim-card')).toBeVisible()
   })
 
@@ -86,7 +94,7 @@ test.describe('Claude context trimming card', () => {
     })
     expect(ring.matches).toBe(true)
     expect(ring.outlineStyle !== 'none' || ring.boxShadow !== 'none', JSON.stringify(ring)).toBe(true)
-    await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-desktop.png') })
+    await page.locator('.provider-advanced').screenshot({ path: testInfo.outputPath('trim-desktop.png') })
 
     await page.keyboard.press('Space')
     await expect(notebook).toHaveAttribute('aria-checked', 'true')
@@ -101,8 +109,9 @@ test.describe('Claude context trimming card', () => {
     const page = await context.newPage()
     try {
       await openCard(page, `trim-m-${testInfo.workerIndex}`, [])
-      await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-mobile.png') })
+      await page.locator('.provider-advanced').screenshot({ path: testInfo.outputPath('trim-mobile.png') })
       const targets = [
+        page.locator('.provider-advanced > summary'),
         page.getByRole('switch', { name: 'Notebook editing' }),
         page.locator('.trim-disclosure > summary').first(),
         page.locator('.trim-reset'),

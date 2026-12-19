@@ -379,7 +379,7 @@ web/
     components/settings/  panels split out of SettingsView.vue (the host's start-at-sign-in row is
                            SettingsEngineLogin.vue; SettingsWorkspaceOverview.vue opens the Workspace page;
                            SettingsWorkspaceModels.vue is its Chats and models card;
-                           SettingsClaudeTrim.vue is the Providers page’s workspace-scoped Claude context trimming card (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
+                           SettingsClaudeTrim.vue holds workspace-scoped context trimming under Providers → Claude Code → Advanced (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
                            SettingsAllWorkspaces.vue is the Workspace page's last card: boxed
                            rows, the short New workspace form and Archived; rows reorder by
                            drag, Alt/Option+Up/Down on the handle, or Move up / Move down in
@@ -1126,7 +1126,7 @@ heading bars and project indentation as the loaded sidebar.
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
-  provider connections and the active workspace's Claude context trimming.
+  provider connections and the active workspace's context trimming in Claude Code’s collapsed Advanced menu.
   The "On this page" navigation is built from the rendered sections in DOM order,
   so it follows that order. The MCP tab is one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"

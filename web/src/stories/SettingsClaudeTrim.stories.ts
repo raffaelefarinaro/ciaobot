@@ -99,7 +99,7 @@ const emptyForm = (): Form => ({ name: 'storybook-alpha', claude_trim: {}, disal
 export const NoOptions: Story = {
   ...trimStory(() => ({ form: emptyForm(), options: [] })),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.queryByText('Claude context trimming')).toBeNull())
+    await waitFor(() => expect(canvas.queryByText('Reset to defaults')).toBeNull())
     expect(canvas.queryByRole('switch')).toBeNull()
   },
 }
@@ -108,7 +108,7 @@ export const NoOptions: Story = {
 export const NoWorkspaceForm: Story = {
   ...trimStory(() => ({ form: null })),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.queryByText('Claude context trimming')).toBeNull())
+    await waitFor(() => expect(canvas.queryByText('Reset to defaults')).toBeNull())
     expect(canvas.queryByRole('switch')).toBeNull()
   },
 }
