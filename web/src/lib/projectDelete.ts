@@ -1,4 +1,5 @@
 import type { ProjectDeleteReport } from './types'
+import { t } from '../i18n'
 
 /**
  * The confirmation text for deleting a project.
@@ -20,18 +21,18 @@ export interface ProjectDeleteTarget {
 }
 
 export function projectDeleteMessage(project: ProjectDeleteTarget, chatCount: number): string {
-  const lines: string[] = [`Delete "${project.name}"?`]
+  const lines: string[] = [t('Delete "{name}"?').replace('{name}', () => project.name)]
   if (project.vault_folder) {
     lines.push(
-      `Its vault folder projects/active/${project.vault_folder}/ is deleted, and the links to its notes are cleaned up.`,
+      t('Its vault folder projects/active/{folder}/ is deleted, and the links to its notes are cleaned up.').replace('{folder}', () => project.vault_folder),
     )
   }
   lines.push(
     chatCount === 1
-      ? 'Its 1 chat is archived.'
-      : `Its ${chatCount} chats are archived.`,
+      ? t('Its 1 chat is archived.')
+      : t('Its {n} chats are archived.').replace('{n}', String(chatCount)),
   )
-  lines.push('This cannot be undone.')
+  lines.push(t('This cannot be undone.'))
   return lines.join('\n\n')
 }
 
@@ -43,21 +44,21 @@ export function projectDeleteMessage(project: ProjectDeleteTarget, chatCount: nu
  */
 export function projectDeleteToastBody(report: ProjectDeleteReport): string {
   if (!report.vault_entry_removed) {
-    return 'The project and its chats are gone.'
+    return t('The project and its chats are gone.')
   }
   const parts = [
     report.removed_notes === 1
-      ? '1 note removed'
-      : `${report.removed_notes} notes removed`,
+      ? t('1 note removed')
+      : t('{n} notes removed').replace('{n}', String(report.removed_notes)),
     report.removed_files === 1
-      ? '1 file removed'
-      : `${report.removed_files} files removed`,
+      ? t('1 file removed')
+      : t('{n} files removed').replace('{n}', String(report.removed_files)),
   ]
   if (report.edited_backlinks.length) {
     parts.push(
       report.edited_backlinks.length === 1
-        ? '1 link cleaned'
-        : `${report.edited_backlinks.length} links cleaned`,
+        ? t('1 link cleaned')
+        : t('{n} links cleaned').replace('{n}', String(report.edited_backlinks.length)),
     )
   }
   return `${parts.join(', ')}.`

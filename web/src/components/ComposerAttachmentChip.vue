@@ -2,12 +2,13 @@
   <span class="comment-chip file-chip" :title="tooltip">
     <AppIcon class="comment-chip-icon" name="doc" :size="14" />
     <span class="file-chip-name">{{ name }}</span>
-    <span v-if="inPlace" class="file-chip-tag">in place</span>
-    <button type="button" class="comment-chip-remove" :disabled="removingDisabled" :aria-label="`Remove ${name}`" title="Remove" @click="emit('remove')">&times;</button>
+    <span v-if="inPlace" class="file-chip-tag">{{ t('in place') }}</span>
+    <button type="button" class="comment-chip-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => name)" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import './composerAttachments.css'

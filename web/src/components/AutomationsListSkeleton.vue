@@ -5,7 +5,7 @@
     next run at the end), so the overview arrives in place rather than as
     generic bars.
   -->
-  <SkeletonLoader label="Loading automations" variant="custom">
+  <SkeletonLoader :label="t('Loading automations')" variant="custom">
     <div class="page-grid automations-page" :class="{ 'page-grid--single': !withRail }">
       <div class="page-main">
         <section class="ov-section automations-skeleton">
@@ -48,6 +48,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import SkeletonLoader from './SkeletonLoader.vue'
 import ListRow from './ListRow.vue'
 

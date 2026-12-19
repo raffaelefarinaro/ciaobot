@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 // Client and formatters for GET /api/stats (the Usage page and Home's Today rows).
 // Every numeric field may be null, so every response goes through normalizeUsageStats.
 import { api } from './api'
@@ -73,7 +75,7 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
     previous: pick(o.previous, COUNT_KEYS),
     managed_note_count: num(obj(o.managed_notes).user),
     daily_messages: list(o.daily_messages).map(obj)
-      .filter(d => typeof d.date === 'string' && DATE_RE.test(d.date))
+      .filter(d => typeof d.date === 'string' && DATE_RE.test(d.date) && Number.isFinite(Date.parse(d.date)))
       .map(d => ({ date: d.date as string, count: num(d.count) })),
     projects: list(o.projects).map(obj)
       .filter(p => str(p.project_id) || str(p.name))
@@ -88,16 +90,19 @@ export async function fetchUsageStats(workspace: string, range: StatsRange): Pro
   return normalizeUsageStats(await api.get<unknown>(`/api/stats?workspace=${encodeURIComponent(workspace)}&range=${range}`), range)
 }
 
-export function formatCount(v: number | null): string { return v === null ? DASH : Math.round(v).toLocaleString('en-US') }
+export function formatCount(v: number | null): string { return v === null ? DASH : Math.round(v).toLocaleString(formatLocale.value) }
 
 /** A daily average: one decimal below 10, so a quiet row reads 0.4 rather than 0. */
 export function formatAverage(v: number | null): string {
   if (v === null) return DASH
-  return Math.abs(v) < 10 ? String(Math.round(v * 10) / 10) : formatCount(v)
+  return Math.abs(v) < 10 ? (Math.round(v * 10) / 10 || 0).toLocaleString(formatLocale.value) : formatCount(v)
 }
 
 export function formatCompact(v: number | null): string {
   if (v === null) return DASH
+  if (!formatLocale.value.startsWith('en')) {
+    return v.toLocaleString(formatLocale.value, { notation: 'compact', maximumFractionDigits: 1 })
+  }
   for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']] as const) {
     if (Math.abs(v) >= size) {
       const scaled = v / size
@@ -110,16 +115,36 @@ export function formatCompact(v: number | null): string {
 export function formatDelta(current: number | null, previous: number | null): string | null {
   if (current === null || previous === null || previous === 0) return null
   const pct = Math.round(((current - previous) / previous) * 100)
-  return pct > 0 ? `+${pct}%` : `${pct === 0 ? 0 : pct}%` // never "-0%"
+  return formatPercent(pct || 0, true) // never "-0%"
 }
 
+export function formatPercent(percent: number, signed = false): string {
+  return (percent / 100).toLocaleString(formatLocale.value, {
+    style: 'percent', signDisplay: signed ? 'exceptZero' : 'auto',
+  })
+}
 
 export type HeatLevel = 0 | 1 | 2 | 3 | 4
 export interface HeatCell { date: string | null; count: number | null; level: HeatLevel }
 export interface ModelShare { model: string; label: string; turns: number | null; percent: number }
 
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+// Reuse the formatter across all 364 cells. The API sends calendar days,
+// so the user's time zone must never shift the date back one day.
+let calendar: { locale: string; day: Intl.DateTimeFormat; month: Intl.DateTimeFormat } | undefined
+function dateFormats() {
+  const locale = formatLocale.value
+  if (calendar?.locale !== locale) {
+    const english = locale.startsWith('en')
+    calendar = {
+      locale,
+      day: new Intl.DateTimeFormat(english ? 'en-GB' : locale, {
+        weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+      }),
+      month: new Intl.DateTimeFormat(english ? 'en-US' : locale, { month: 'short', timeZone: 'UTC' }),
+    }
+  }
+  return calendar
+}
 
 export function heatLevel(count: number | null, max: number): HeatLevel {
   if (count === null || count <= 0 || max <= 0) return 0
@@ -132,8 +157,9 @@ export function weekdayIndex(date: string): number {
 }
 
 export function formatDay(date: string): string {
-  const [y, m, d] = date.split('-').map(Number)
-  return `${WEEKDAYS[weekdayIndex(date)]} ${d} ${MONTHS[m - 1]} ${y}`
+  const formats = dateFormats()
+  const label = formats.day.format(Date.parse(date))
+  return formats.locale.startsWith('en') ? label.replace(',', '').replace('Sept', 'Sep') : label
 }
 
 export function heatmapCells(days: UsageDay[]): HeatCell[] {
@@ -153,7 +179,7 @@ export function heatmapMonths(cells: HeatCell[]): HeatMonth[] {
     const first = cells.slice(start, start + 7).find(c => c.date)
     if (!first?.date) continue
     const month = Number(first.date.slice(5, 7)) - 1
-    if (month !== previous) months.push({ column: start / 7 + 1, label: MONTHS[month]! })
+    if (month !== previous) months.push({ column: start / 7 + 1, label: dateFormats().month.format(Date.parse(first.date)) })
     previous = month
   }
   // A partial first month too close to the next label would collide with it.
@@ -163,8 +189,13 @@ export function heatmapMonths(cells: HeatCell[]): HeatMonth[] {
 
 export function heatCellLabel(cell: HeatCell): string {
   if (!cell.date) return ''
-  const what = cell.count === null ? 'no data' : `${formatCount(cell.count)} message${cell.count === 1 ? '' : 's'}`
+  const what = cell.count === null ? t('no data') : messageCount(cell.count)
   return `${formatDay(cell.date)}: ${what}`
+}
+
+export function messageCount(count: number | null): string {
+  const singular = count === 1 || (count === 0 && formatLocale.value.startsWith('fr'))
+  return (singular ? t('{count} message') : t('{count} messages')).replace('{count}', formatCount(count))
 }
 
 export function barPercent(value: number | null, max: number): string {

@@ -1,3 +1,5 @@
+import { formatLocale } from '../i18n'
+
 /**
  * The Unsure list as `GET /api/memory/unsure` answers it: the lines of
  * `<vault>/Workspace/Unsure.md`, parsed by the engine (`ciao/unsure_list.py`).
@@ -219,7 +221,7 @@ export function foundDate(date: string, now = new Date()): string {
   const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
   if (Number.isNaN(day.getTime())) return ''
   const sameYear = day.getUTCFullYear() === now.getFullYear()
-  return day.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }), timeZone: 'UTC' })
+  return day.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }), timeZone: 'UTC' })
 }
 
 /**

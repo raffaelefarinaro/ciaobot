@@ -1,4 +1,4 @@
-// Pure helpers for reordering the workspace list (All workspaces card).
+import { t } from '../i18n'
 
 /** A copy of `names` with the entry at `from` moved to index `to`. Indices
  * outside the list, or `from === to`, leave the contents unchanged. When
@@ -21,5 +21,6 @@ export function moveName(
 
 /** The polite live-region text after a move; `position` is one-based. */
 export function moveAnnouncement(label: string, position: number, total: number): string {
-  return `Moved ${label} to position ${position} of ${total}`
+  return t('Moved {name} to position {position} of {total}')
+    .replace('{position}', String(position)).replace('{total}', String(total)).replace('{name}', () => label)
 }

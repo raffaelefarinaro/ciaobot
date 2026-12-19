@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
 
 const notices = useHomeNoticeWindows()
@@ -11,7 +12,7 @@ const notices = useHomeNoticeWindows()
     class="home-notice-reopen btn-chip btn-small"
     data-home-notices-reopen
     @click="notices.reopenAll()"
-  >Show {{ notices.closedCount.value }} closed {{ notices.closedCount.value === 1 ? 'notice' : 'notices' }}</button>
+  >{{ notices.closedCount.value === 1 ? t('Show 1 closed notice') : t('Show {n} closed notices').replace('{n}', String(notices.closedCount.value)) }}</button>
 </template>
 
 <style scoped>

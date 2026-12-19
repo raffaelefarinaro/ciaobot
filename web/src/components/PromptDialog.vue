@@ -34,11 +34,11 @@
           <div class="prompt-actions">
             <DialogClose as-child>
               <button class="prompt-action prompt-action--cancel" type="button" @click="cancel">
-                {{ request?.cancelLabel }}
+                {{ t(request?.cancelLabel ?? '') }}
               </button>
             </DialogClose>
             <button class="prompt-action prompt-action--primary" type="submit" :disabled="dictating || !draft.trim()">
-              {{ request?.confirmLabel }}
+              {{ t(request?.confirmLabel ?? '') }}
             </button>
           </div>
         </DialogContent>
@@ -48,6 +48,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DialogClose,
   DialogContent,

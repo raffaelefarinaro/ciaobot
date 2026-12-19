@@ -1,43 +1,44 @@
 <template>
   <div class="setting-row">
     <div class="step-line">
-      <strong class="set-row-title">Download from Hugging Face</strong>
-      <button v-if="cli !== 'ready'" class="btn-secondary btn-small" :disabled="busy" @click="emit('terminal')">Open Terminal</button>
+      <strong class="set-row-title">{{ t('Download from Hugging Face') }}</strong>
+      <button v-if="cli !== 'ready'" class="btn-secondary btn-small" :disabled="busy" @click="emit('terminal')">{{ t('Open Terminal') }}</button>
     </div>
     <ol>
       <li v-if="cli === 'missing'">
-        <strong>Install the Hugging Face CLI</strong>
-        <p class="hint">Run this command in Terminal. <a class="settings-help-link" href="https://huggingface.co/docs/huggingface_hub/guides/cli" target="_blank" rel="noopener noreferrer">Installation guide</a></p>
+        <strong>{{ t('Install the Hugging Face CLI') }}</strong>
+        <p class="hint">{{ t('Run this command in Terminal.') }} <a class="settings-help-link" href="https://huggingface.co/docs/huggingface_hub/guides/cli" target="_blank" rel="noopener noreferrer">{{ t('Installation guide') }}</a></p>
         <div class="command">
           <code>{{ install }}</code>
-          <button class="set-link" aria-label="Copy install command" @click="copy(install)">{{ copied === install ? 'Copied' : 'Copy' }}</button>
+          <button class="set-link" :aria-label="t('Copy install command')" @click="copy(install)">{{ copied === install ? t('Copied') : t('Copy') }}</button>
         </div>
       </li>
       <li v-if="cli !== 'ready'">
-        <strong>Sign in to Hugging Face</strong>
-        <p class="hint">Create a <a class="settings-help-link" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">read token</a>, run this command, then paste the token only at the Terminal prompt.</p>
+        <strong>{{ t('Sign in to Hugging Face') }}</strong>
+        <p class="hint">{{ t('Create a') }} <a class="settings-help-link" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">{{ t('read token') }}</a>{{ t(', run this command, then paste the token only at the Terminal prompt.') }}</p>
         <div class="command">
           <code>{{ login }}</code>
-          <button class="set-link" aria-label="Copy login command" @click="copy(login)">{{ copied === login ? 'Copied' : 'Copy' }}</button>
+          <button class="set-link" :aria-label="t('Copy login command')" @click="copy(login)">{{ copied === login ? t('Copied') : t('Copy') }}</button>
         </div>
-        <p v-if="copyFailed" role="status">Select and copy the command manually.</p>
+        <p v-if="copyFailed" role="status">{{ t('Select and copy the command manually.') }}</p>
       </li>
       <li>
-        <strong>Accept the model terms</strong>
-        <p class="hint"><a class="settings-help-link" :href="`https://huggingface.co/gradium/${model}`" target="_blank" rel="noopener noreferrer">Open {{ model }}</a> with the same account. Review the terms and click <strong>Agree</strong> if prompted.</p>
+        <strong>{{ t('Accept the model terms') }}</strong>
+        <p class="hint"><a class="settings-help-link" :href="`https://huggingface.co/gradium/${model}`" target="_blank" rel="noopener noreferrer">{{ t('Open {model}').replace('{model}', () => model) }}</a> {{ t('with the same account. Review the terms and click') }} <strong>Agree</strong> {{ t('if prompted.') }}</p>
       </li>
     </ol>
     <div class="step-line">
-      <span class="hint" role="status">{{ status[cli] }}</span>
-      <button :class="cli === 'ready' ? 'btn-secondary' : 'btn-primary'" class="btn-small" :disabled="busy" @click="emit('recheck')">Recheck</button>
+      <span class="hint" role="status">{{ t(status[cli]) }}</span>
+      <button :class="cli === 'ready' ? 'btn-secondary' : 'btn-primary'" class="btn-small" :disabled="busy" @click="emit('recheck')">{{ t('Recheck') }}</button>
       <button v-if="cli === 'ready'" class="btn-primary btn-small" :disabled="busy" @click="emit('download')">
-        {{ downloading ? 'Downloading…' : 'Download' }}
+        {{ downloading ? t('Downloading…') : t('Download') }}
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, ref } from 'vue'
 import { writeClipboard } from '../../lib/codeCopy'
 import type { VoiceLibrary } from '../../lib/voiceModels'

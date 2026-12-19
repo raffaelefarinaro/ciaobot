@@ -1,23 +1,24 @@
 <template>
   <section class="home-today" aria-labelledby="home-today-title">
     <div class="home-today-head">
-      <h3 id="home-today-title" class="rail-title">Today</h3>
-      <router-link to="/stats" class="home-today-link">Usage</router-link>
+      <h3 id="home-today-title" class="rail-title">{{ t('Today') }}</h3>
+      <router-link to="/stats" class="home-today-link">{{ t('Usage') }}</router-link>
     </div>
     <dl class="rail-kvs home-today-list">
       <div v-for="row in rows" :key="row.key" class="rail-kv">
-        <dt>{{ row.label }}</dt>
+        <dt>{{ t(row.label) }}</dt>
         <dd>
           <strong>{{ formatCount(row.value) }}</strong>
-          <span v-if="row.avg !== null" class="home-today-avg">avg {{ formatAverage(row.avg) }}</span>
+          <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
         </dd>
       </div>
     </dl>
-    <p class="rail-note">Averages over the last 30 days.</p>
+    <p class="rail-note">{{ t('Averages over the last 30 days.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { fetchUsageStats, formatAverage, formatCount, type UsageToday } from '../lib/usageStats'
 import { useProjectStore } from '../stores/projects'

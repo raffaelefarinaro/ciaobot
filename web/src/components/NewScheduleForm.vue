@@ -2,16 +2,16 @@
   <!-- Same sections, in the same order, as the automation detail page
        (SchedulePanel): creating and reading an automation look alike. The
        parent supplies the .page-grid; this renders its main column and rail. -->
-  <form class="new-form page-main" aria-label="New automation" @submit.prevent="submit">
-    <p v-if="draft" role="status">Draft · no runs scheduled</p>
+  <form class="new-form page-main" :aria-label="t('New automation')" @submit.prevent="submit">
+    <p v-if="draft" role="status">{{ t('Draft · no runs scheduled') }}</p>
     <section class="nsf-sec" aria-labelledby="nsf-prompt-h">
-      <h2 id="nsf-prompt-h" class="nsf-h">Prompt</h2>
-      <p class="nsf-hint">What Ciao does each time this runs.</p>
-      <label class="nsf-command-label" for="nsf-title">Title (optional)</label>
+      <h2 id="nsf-prompt-h" class="nsf-h">{{ t('Prompt') }}</h2>
+      <p class="nsf-hint">{{ t('What Ciao does each time this runs.') }}</p>
+      <label class="nsf-command-label" for="nsf-title">{{ t('Title (optional)') }}</label>
       <DictationField @recording="recording.title = $event">
         <input id="nsf-title" v-model="title" class="nsf-command" maxlength="256" />
       </DictationField>
-      <label class="nsf-command-label" for="nsf-description">Description (optional)</label>
+      <label class="nsf-command-label" for="nsf-description">{{ t('Description (optional)') }}</label>
       <DictationField @recording="recording.description = $event">
         <textarea id="nsf-description" v-model="description" class="nsf-prompt" maxlength="2000" rows="2"></textarea>
       </DictationField>
@@ -21,21 +21,21 @@
           v-model="prompt"
           class="nsf-prompt"
           aria-labelledby="nsf-prompt-h"
-          placeholder="Review the latest project activity and write a concise briefing."
+          :placeholder="t('Review the latest project activity and write a concise briefing.')"
           rows="4"
           required
         ></textarea>
       </DictationField>
       <div v-if="seed?.command" class="nsf-command-field">
-        <p class="nsf-command-label" id="nsf-command-label">Proposed command</p>
+        <p class="nsf-command-label" id="nsf-command-label">{{ t('Proposed command') }}</p>
         <pre class="nsf-command-preview" aria-labelledby="nsf-command-label"><code>{{ seed.command }}</code></pre>
         <label>
           <input v-model="approveCommand" type="checkbox" />
-          Approve this command to run on the host at the scheduled times.
+          {{ t('Approve this command to run on the host at the scheduled times.') }}
         </label>
       </div>
       <div v-else class="nsf-command-field">
-        <label class="nsf-command-label" for="nsf-command">Command (optional)</label>
+        <label class="nsf-command-label" for="nsf-command">{{ t('Command (optional)') }}</label>
         <input
           id="nsf-command"
           v-model="command"
@@ -47,50 +47,47 @@
           placeholder="e.g. git -C docs pull && ./scripts/sync.sh"
           aria-describedby="nsf-command-hint"
         />
-        <p id="nsf-command-hint" class="nsf-hint">Runs first. If it prints nothing and exits 0, no chat is opened.</p>
+        <p id="nsf-command-hint" class="nsf-hint">{{ t('Runs first. If it prints nothing and exits 0, no chat is opened.') }}</p>
       </div>
     </section>
 
     <section class="nsf-sec" aria-labelledby="nsf-when-h">
-      <h2 id="nsf-when-h" class="nsf-h">When</h2>
+      <h2 id="nsf-when-h" class="nsf-h">{{ t('When') }}</h2>
       <div class="nsf-rows">
         <div class="nsf-row">
-          <label class="nsf-k" for="nsf-frequency">Repeats</label>
+          <label class="nsf-k" for="nsf-frequency">{{ t('Repeats') }}</label>
           <div class="nsf-v">
             <select id="nsf-frequency" v-model="frequency">
-              <option v-if="draft" value="" disabled>Select a frequency…</option>
-              <option value="once">Once, then delete it</option>
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-              <option value="monthly">Monthly</option>
-              <option value="interval">Every N minutes</option>
-              <option value="manual">Only when I click Run</option>
+              <option v-if="draft" value="" disabled>{{ t('Select a frequency…') }}</option>
+              <option value="once">{{ t('Once, then delete it') }}</option>
+              <option value="daily">{{ t('Daily') }}</option>
+              <option value="weekly">{{ t('Weekly') }}</option>
+              <option value="monthly">{{ t('Monthly') }}</option>
+              <option value="interval">{{ t('Every N minutes') }}</option>
+              <option value="manual">{{ t('Only when I click Run') }}</option>
             </select>
           </div>
         </div>
         <div v-if="isInterval" class="nsf-row nsf-row--top">
-          <label class="nsf-k" for="nsf-interval">Every</label>
+          <label class="nsf-k" for="nsf-interval">{{ t('Every') }}</label>
           <div class="nsf-v">
             <span class="nsf-inline">
               <input id="nsf-interval" v-model.number="intervalMinutes" class="nsf-num" type="number" min="1" required />
-              <span class="nsf-unit">minutes</span>
+              <span class="nsf-unit">{{ t('minutes') }}</span>
             </span>
             <p class="nsf-note">
-              Counted from the last run, not a time of day. Deliver to a chat to
-              keep one conversation going, or to a project for a fresh chat each
-              time. A run that comes due while the chat is busy is skipped and
-              retried shortly after, never queued.
+              {{ t('Counted from the last run, not a time of day. Deliver to a chat to keep one conversation going, or to a project for a fresh chat each time. A run that comes due while the chat is busy is skipped and retried shortly after, never queued.') }}
             </p>
           </div>
         </div>
         <div v-if="frequency === 'once'" class="nsf-row">
-          <label class="nsf-k" for="nsf-date">On</label>
+          <label class="nsf-k" for="nsf-date">{{ t('Date') }}</label>
           <div class="nsf-v">
             <input id="nsf-date" v-model="runAtDate" type="date" :min="todayDate" required />
           </div>
         </div>
         <div v-if="frequency === 'weekly'" class="nsf-row nsf-row--top">
-          <span id="nsf-days-k" class="nsf-k">On</span>
+          <span id="nsf-days-k" class="nsf-k">{{ t('Days') }}</span>
           <div class="nsf-v">
             <div class="nsf-days" role="group" aria-labelledby="nsf-days-k">
               <button
@@ -99,32 +96,32 @@
                 type="button"
                 class="nsf-day"
                 :aria-pressed="selectedDays.includes(d)"
-                :aria-label="dayNames[d]"
+                :aria-label="t(dayNames[d])"
                 @click="toggleDay(d)"
-              >{{ dayShort[d] }}</button>
+              >{{ t(dayShort[d]) }}</button>
             </div>
-            <p v-if="!selectedDays.length" class="nsf-note">{{ draft ? 'Choose at least one day.' : 'No days picked, so it runs every day.' }}</p>
+            <p v-if="!selectedDays.length" class="nsf-note">{{ draft ? t('Choose at least one day.') : t('No days picked, so it runs every day.') }}</p>
           </div>
         </div>
         <div v-if="frequency === 'monthly'" class="nsf-row">
-          <label class="nsf-k" for="nsf-dom">Day of month</label>
+          <label class="nsf-k" for="nsf-dom">{{ t('Day of month') }}</label>
           <div class="nsf-v">
             <input id="nsf-dom" v-model.number="dayOfMonth" class="nsf-num" type="number" min="1" max="31" placeholder="1–31" />
           </div>
         </div>
         <div v-if="needsTimeOfDay" class="nsf-row">
-          <label class="nsf-k" for="nsf-time">At</label>
+          <label class="nsf-k" for="nsf-time">{{ t('At') }}</label>
           <div class="nsf-v nsf-inline">
             <input id="nsf-time" v-model="time" class="nsf-time" type="time" required />
-            <select v-model="timezone" aria-label="Timezone">
-              <option v-if="draft" value="" disabled>Select a timezone…</option>
+            <select v-model="timezone" :aria-label="t('Timezone')">
+              <option v-if="draft" value="" disabled>{{ t('Select a timezone…') }}</option>
               <option v-if="timezone && !knownTimezones.includes(timezone)" :value="timezone">{{ timezone }}</option>
               <option value="Europe/Zurich">Europe/Zurich</option>
               <option value="Europe/Rome">Europe/Rome</option>
               <option value="UTC">UTC</option>
-              <option value="America/New_York">US East</option>
-              <option value="America/Los_Angeles">US West</option>
-              <option value="Asia/Tokyo">Tokyo</option>
+              <option value="America/New_York">{{ t('US East') }}</option>
+              <option value="America/Los_Angeles">{{ t('US West') }}</option>
+              <option value="Asia/Tokyo">{{ t('Tokyo') }}</option>
             </select>
           </div>
         </div>
@@ -132,19 +129,19 @@
     </section>
 
     <section class="nsf-sec" aria-labelledby="nsf-where-h">
-      <h2 id="nsf-where-h" class="nsf-h">Where it runs</h2>
+      <h2 id="nsf-where-h" class="nsf-h">{{ t('Where it runs') }}</h2>
       <div class="nsf-rows">
         <div class="nsf-row">
-          <label class="nsf-k" for="nsf-workspace">Workspace</label>
+          <label class="nsf-k" for="nsf-workspace">{{ t('Workspace') }}</label>
           <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace" :disabled="!!seed?.command">
             <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">{{ workspace.name }}</option>
           </select><span v-else>{{ workspaceLabel }}</span></div>
         </div>
         <div class="nsf-row">
-          <label class="nsf-k" for="nsf-target">Deliver to</label>
+          <label class="nsf-k" for="nsf-target">{{ t('Deliver to') }}</label>
           <div class="nsf-v">
             <select id="nsf-target" v-model="contextKey" :disabled="!!seed?.command">
-              <option value="" disabled>Select a target…</option>
+              <option value="" disabled>{{ t('Select a target…') }}</option>
               <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                 <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
                   {{ ctx.label || ctx.key }}
@@ -154,12 +151,12 @@
           </div>
         </div>
         <div class="nsf-row nsf-row--top">
-          <span class="nsf-k">Model</span>
+          <span class="nsf-k">{{ t('Model') }}</span>
           <div v-if="!inheritsChatModel" class="nsf-v">
-            <select v-if="draft" v-model="modelChoice" aria-label="Model choice">
-              <option value="" disabled>Select a model choice…</option>
-              <option value="default">Use workspace default</option>
-              <option value="custom">Choose a model</option>
+            <select v-if="draft" v-model="modelChoice" :aria-label="t('Model choice')">
+              <option value="" disabled>{{ t('Select a model choice…') }}</option>
+              <option value="default">{{ t('Use workspace default') }}</option>
+              <option value="custom">{{ t('Choose a model') }}</option>
             </select>
             <div ref="modelRegion" class="nsf-model">
             <ModelSelector
@@ -167,30 +164,29 @@
               :key="draft ? destinationWorkspace : store.modelTransition"
               :model-value="model"
               :sections="scheduleModelSections"
-              :placeholder="draft ? 'Choose a model' : inheritedModelLabel"
+              :placeholder="draft ? t('Choose a model') : inheritedModelLabel"
               :empty-placeholder="inheritedModelLabel"
               v-on="{ select: modelSelectionHandler(store.modelTransition, destinationWorkspace) }"
             />
             </div>
-            <p v-if="draft && localModelError" role="alert">Automation models unavailable: {{ localModelError }} <button type="button" @click="loadLocalModels">Retry</button></p>
-            <p v-else-if="draft && localModelLoading" role="status">Loading automation models…</p>
-            <p v-else-if="draft" class="nsf-note">Choose the workspace default or a model.</p>
-            <p v-else-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
-              <button type="button" class="btn-small" aria-label="Retry workspace list for automation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+            <p v-if="draft && localModelError" role="alert">{{ t('Automation models unavailable:') }} {{ localModelError }} <button type="button" @click="loadLocalModels">{{ t('Retry') }}</button></p>
+            <p v-else-if="draft && localModelLoading" role="status">{{ t('Loading automation models…') }}</p>
+            <p v-else-if="draft" class="nsf-note">{{ t('Choose the workspace default or a model.') }}</p>
+            <p v-else-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">{{ t('Workspace list unavailable.') }}
+              <button type="button" class="btn-small" :aria-label="t('Retry workspace list for automation models')" @click="projectStore.fetchWorkspaces()">{{ t('Retry') }}</button>
             </p>
-            <p v-else-if="!store.modelWorkspaceEligible" role="status" aria-label="Automation models" aria-live="polite">Automation models unavailable until this workspace is registered.</p>
-            <p v-else-if="store.modelError" role="alert" aria-label="Automation models">Automation models unavailable: {{ store.modelError }}
-              <template v-if="store.modelStale"> Previously loaded models may be out of date.</template>
-              <button type="button" class="btn-small" aria-label="Retry automation models" @click="store.fetchModels()">Retry</button>
+            <p v-else-if="!store.modelWorkspaceEligible" role="status" :aria-label="t('Automation models')" aria-live="polite">{{ t('Automation models unavailable until this workspace is registered.') }}</p>
+            <p v-else-if="store.modelError" role="alert" :aria-label="t('Automation models')">{{ t('Automation models unavailable:') }} {{ store.modelError }}
+              <template v-if="store.modelStale"> {{ t('Previously loaded models may be out of date.') }}</template>
+              <button type="button" class="btn-small" :aria-label="t('Retry automation models')" @click="store.fetchModels()">{{ t('Retry') }}</button>
             </p>
-            <p v-else role="status" aria-label="Automation models" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? 'Loading automation models; previous models may be out of date.' : 'Loading automation models…') : store.modelEmpty ? 'No models listed; availability is unknown.' : store.models ? 'Automation models loaded. Availability may be incomplete.' : 'Automation models not loaded.' }}</p>
-            <p class="nsf-note">Uses {{ workspaceLabel }}'s default unless you pick another.</p>
+            <p v-else role="status" :aria-label="t('Automation models')" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? t('Loading automation models; previous models may be out of date.') : t('Loading automation models…')) : store.modelEmpty ? t('No models listed; availability is unknown.') : store.models ? t('Automation models loaded. Availability may be incomplete.') : t('Automation models not loaded.') }}</p>
+            <p class="nsf-note">{{ t('Uses {workspace}\'s default unless you pick another.').replace('{workspace}', () => workspaceLabel) }}</p>
           </div>
           <div v-else class="nsf-v">
-            From the chat
+            {{ t('From the chat') }}
             <p class="nsf-note">
-              Every run uses the target chat's own model and mode. Change the
-              chat's model to change this automation's.
+              {{ t('Every run uses the target chat\'s own model and mode. Change the chat\'s model to change this automation\'s.') }}
             </p>
           </div>
         </div>
@@ -198,29 +194,28 @@
     </section>
 
     <section class="nsf-sec" aria-labelledby="nsf-results-h">
-      <h2 id="nsf-results-h" class="nsf-h">Results</h2>
+      <h2 id="nsf-results-h" class="nsf-h">{{ t('Results') }}</h2>
       <div class="nsf-rows">
         <div class="nsf-row nsf-row--top">
-          <span id="nsf-archive-k" class="nsf-k">Afterwards</span>
+          <span id="nsf-archive-k" class="nsf-k">{{ t('Afterwards') }}</span>
           <div v-if="supportsAutoArchive" class="nsf-v">
             <div class="nsf-seg" role="radiogroup" aria-labelledby="nsf-archive-k">
               <label :class="{ on: archivePolicy === 'manual' }">
                 <input v-model="archivePolicy" type="radio" name="nsf-archive" value="manual" />
-                Keep the chat
+                {{ t('Keep the chat') }}
               </label>
               <label :class="{ on: archivePolicy === 'auto' }">
                 <input v-model="archivePolicy" type="radio" name="nsf-archive" value="auto" />
-                Archive if nothing to judge
+                {{ t('Archive if nothing to judge') }}
               </label>
             </div>
             <p class="nsf-note">
-              Archive runs a short check first. Chats with proposals, decisions or
-              warnings stay visible.
+              {{ t('Archive runs a short check first. Chats with proposals, decisions or warnings stay visible.') }}
             </p>
           </div>
           <div v-else class="nsf-v">
-            Kept in the chat
-            <p class="nsf-note">Runs land in one existing chat, so the conversation is kept and never auto-archived.</p>
+            {{ t('Kept in the chat') }}
+            <p class="nsf-note">{{ t('Runs land in one existing chat, so the conversation is kept and never auto-archived.') }}</p>
           </div>
         </div>
       </div>
@@ -228,15 +223,15 @@
 
     <div class="nsf-foot">
       <p v-if="submitError" role="alert">{{ submitError }}</p>
-      <p v-if="dictating" class="nsf-hint" role="status">Stop dictation to create the automation.</p>
-      <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">Cancel</button>
-      <button type="submit" class="btn-primary" :disabled="!canSubmit">Create automation</button>
+      <p v-if="dictating" class="nsf-hint" role="status">{{ t('Stop dictation to create the automation.') }}</p>
+      <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">{{ t('Cancel') }}</button>
+      <button type="submit" class="btn-primary" :disabled="!canSubmit">{{ t('Create automation') }}</button>
     </div>
   </form>
 
-  <aside class="page-rail" aria-label="Preview">
+  <aside class="page-rail" :aria-label="t('Preview')">
     <section class="rail-section">
-      <h2 class="rail-title">Preview</h2>
+      <h2 class="rail-title">{{ t('Preview') }}</h2>
       <div class="rail-kvs">
         <div v-for="row in previewRows" :key="row.label" class="rail-kv">
           <span>{{ row.label }}</span><strong>{{ row.value }}</strong>
@@ -249,6 +244,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '../i18n'
 import DictationField from './DictationField.vue'
 import { ref, computed, onMounted, watch, nextTick, onScopeDispose } from 'vue'
 import { useTaskStore } from '../stores/tasks'
@@ -318,7 +314,7 @@ async function loadLocalModels() {
     const response = await api.get<ModelsResponse>(`/api/models?${new URLSearchParams({ workspace: destinationWorkspace.value })}`)
     if (generation === localGeneration) localModels.value = response
   } catch {
-    if (generation === localGeneration) localModelError.value = 'Could not load models.'
+    if (generation === localGeneration) localModelError.value = t('Could not load models.')
   } finally {
     if (generation === localGeneration) localModelLoading.value = false
   }
@@ -386,7 +382,7 @@ const activeWorkspaceConfig = computed(() =>
 )
 const workspaceLabel = computed(() => {
   const name = props.draft ? destinationWorkspace.value : projectStore.activeWorkspace
-  return name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Workspace'
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : t('Workspace')
 })
 const inheritedModelLabel = computed(() => {
   const workspace = activeWorkspaceConfig.value
@@ -442,7 +438,7 @@ const contextGroups = computed(() => {
     key: `proj:${p.project_id}`,
     label: p.name,
   }))
-  if (projItems.length) groups.push({ label: 'Projects (new chat per run)', items: projItems })
+  if (projItems.length) groups.push({ label: t('Projects (new chat per run)'), items: projItems })
   // Fixed web chats
   const webItems: { key: string; label: string }[] = []
   for (const p of projects) {
@@ -450,7 +446,7 @@ const contextGroups = computed(() => {
       webItems.push({ key: `web:${c.chat_id}`, label: `${p.name} / ${c.title}` })
     }
   }
-  if (webItems.length) groups.push({ label: 'Fixed Web Chat', items: webItems })
+  if (webItems.length) groups.push({ label: t('Fixed Web Chat'), items: webItems })
   return groups
 })
 
@@ -521,12 +517,12 @@ function nextRuns(count: number): Date[] {
   return out
 }
 function runLabel(day: Date): string {
-  const wd = dayShort[WEEKDAY_KEYS[day.getUTCDay()]]
+  const wd = t(dayShort[WEEKDAY_KEYS[day.getUTCDay()]])
   const [y, m, d] = wallNow(timezone.value).date.split('-').map(Number)
   const within = (day.getTime() - Date.UTC(y, m - 1, d)) / 86400000
   const date = within >= 0 && within < 7
     ? wd
-    : `${wd} ${day.getUTCDate()} ${day.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })}`
+    : `${wd} ${day.getUTCDate()} ${day.toLocaleString(formatLocale.value, { month: 'short', timeZone: 'UTC' })}`
   return `${date} ${time.value}`
 }
 const targetLabel = computed(() => {
@@ -537,31 +533,31 @@ const targetLabel = computed(() => {
   return null
 })
 const previewRows = computed(() => {
-  if (!frequency.value) return [{ label: 'Runs', value: 'Pick a frequency' }]
-  if (props.draft && frequency.value === 'weekly' && !selectedDays.value.length) return [{ label: 'Runs', value: 'Pick days' }]
-  if (props.draft && frequency.value === 'monthly' && !dayOfMonth.value) return [{ label: 'Runs', value: 'Pick a day of month' }]
-  if (props.draft && needsTimeOfDay.value && !timezone.value) return [{ label: 'Runs', value: 'Pick a timezone' }]
-  if (frequency.value === 'manual') return [{ label: 'Runs', value: 'When you click Run' }]
+  if (!frequency.value) return [{ label: t('Runs'), value: t('Pick a frequency') }]
+  if (props.draft && frequency.value === 'weekly' && !selectedDays.value.length) return [{ label: t('Runs'), value: t('Pick days') }]
+  if (props.draft && frequency.value === 'monthly' && !dayOfMonth.value) return [{ label: t('Runs'), value: t('Pick a day of month') }]
+  if (props.draft && needsTimeOfDay.value && !timezone.value) return [{ label: t('Runs'), value: t('Pick a timezone') }]
+  if (frequency.value === 'manual') return [{ label: t('Runs'), value: t('When you click Run') }]
   if (isInterval.value) {
     const n = intervalMinutes.value
-    return [{ label: 'Runs', value: n && n > 0 ? `Every ${n} min` : 'Set the interval' }]
+    return [{ label: t('Runs'), value: n && n > 0 ? t('Every {n} min').replace('{n}', String(n)) : t('Set the interval') }]
   }
-  if (!time.value) return [{ label: 'Next run', value: 'Pick a time' }]
-  if (frequency.value === 'once' && !runAtDate.value) return [{ label: 'Runs', value: 'Pick a date' }]
+  if (!time.value) return [{ label: t('Next run'), value: t('Pick a time') }]
+  if (frequency.value === 'once' && !runAtDate.value) return [{ label: t('Runs'), value: t('Pick a date') }]
   const runs = nextRuns(2)
-  if (!runs.length) return [{ label: 'Next run', value: '—' }]
-  const rows = [{ label: frequency.value === 'once' ? 'Runs' : 'Next run', value: runLabel(runs[0]) }]
-  if (runs[1]) rows.push({ label: 'Then', value: runLabel(runs[1]) })
+  if (!runs.length) return [{ label: t('Next run'), value: '—' }]
+  const rows = [{ label: frequency.value === 'once' ? t('Runs') : t('Next run'), value: runLabel(runs[0]) }]
+  if (runs[1]) rows.push({ label: t('Then'), value: runLabel(runs[1]) })
   return rows
 })
 const previewNote = computed(() => {
   const target = targetLabel.value
   const where = !target
-    ? 'Pick where it delivers.'
+    ? t('Pick where it delivers.')
     : target.fixedChat
-      ? `Each run continues ${target.label}.`
-      : `Each run opens a new chat in ${target.label}.`
-  return needsTimeOfDay.value ? `Times are ${timezone.value}. ${where}` : where
+      ? t('Each run continues {target}.').replace('{target}', () => target.label)
+      : t('Each run opens a new chat in {target}.').replace('{target}', () => target.label)
+  return needsTimeOfDay.value ? `${t('Times are {zone}.').replace('{zone}', () => timezone.value)} ${where}` : where
 })
 
 async function submit() {
@@ -633,7 +629,7 @@ async function submit() {
   archivePolicy.value = 'manual'
   emit('created')
   } catch (error) {
-    submitError.value = error instanceof Error ? error.message : 'Could not create automation.'
+    submitError.value = error instanceof Error ? error.message : t('Could not create automation.')
   } finally {
     submitting.value = false
   }
@@ -648,8 +644,8 @@ const initialSnapshot = snapshot()
 async function requestClose(): Promise<boolean> {
   if (submitting.value) return false
   if (props.draft && snapshot() !== initialSnapshot
-    && !await askConfirm('Discard your local edits? The original draft will remain available to reopen.', {
-      title: 'Discard local edits', confirmLabel: 'Discard edits', destructive: true,
+    && !await askConfirm(t('Discard your local edits? The original draft will remain available to reopen.'), {
+      title: t('Discard local edits'), confirmLabel: t('Discard edits'), destructive: true,
     })) return false
   return true
 }

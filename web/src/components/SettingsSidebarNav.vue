@@ -1,5 +1,5 @@
 <template>
-  <nav class="settings-nav-list" aria-label="Settings sections">
+  <nav class="settings-nav-list" :aria-label="t('Settings sections')">
     <template v-for="group in SETTINGS_NAV_GROUPS" :key="group.id">
       <div class="settings-nav-group" role="group" :aria-labelledby="`settings-nav-heading-${group.id}`">
         <h2
@@ -10,7 +10,7 @@
           <template v-if="group.label !== null">{{ group.label }}</template>
           <template v-else>
             <span class="workspace-scope-mark" aria-hidden="true">{{ mark }}</span>
-            <span class="settings-nav-heading-name">{{ label || 'Workspace' }}</span>
+            <span class="settings-nav-heading-name">{{ label || t('Workspace') }}</span>
           </template>
         </h2>
         <div :class="group.id === 'workspace' ? 'settings-nav-workspace-items' : 'settings-nav-engine-items'">
@@ -33,7 +33,7 @@
       </div>
     </template>
     <div class="settings-nav-group settings-resources" role="group" aria-labelledby="settings-nav-heading-resources">
-      <h2 id="settings-nav-heading-resources" class="sidebar-list-label settings-nav-heading">Help &amp; resources</h2>
+      <h2 id="settings-nav-heading-resources" class="sidebar-list-label settings-nav-heading">{{ t('Help & resources') }}</h2>
       <SidebarRow v-for="item in SETTINGS_RESOURCES" :key="item.href" :href="item.href" :text="item.label">
         <AppIcon name="external-link" :size="14" class="resource-icon" />
       </SidebarRow>
@@ -42,6 +42,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -55,7 +56,7 @@ const housekeeping = useHousekeepingStore()
 const healthSignal = computed(() => {
   const count = housekeeping.healthIssueCount
   if (!count) return undefined
-  return count === 1 ? '1 health issue' : `${count} health issues`
+  return count === 1 ? t('1 health issue') : `${count} ${t('health issues')}`
 })
 </script>
 

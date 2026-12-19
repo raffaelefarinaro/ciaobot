@@ -13,7 +13,7 @@
           @escape-key-down="onEscapeKeyDown"
         >
           <DialogTitle as="p" class="confirm-title">
-            {{ request?.title }}
+            {{ t(request?.title ?? '') }}
           </DialogTitle>
           <DialogDescription as="p" class="confirm-message">
             {{ request?.message }}
@@ -32,7 +32,7 @@
                 type="button"
                 @click="cancel"
               >
-                {{ request?.cancelLabel }}
+                {{ t(request?.cancelLabel ?? '') }}
               </button>
             </DialogClose>
             <a
@@ -43,7 +43,7 @@
               target="_blank"
               rel="noopener noreferrer"
               @click="accept"
-            >{{ request.confirmLabel }}</a>
+            >{{ t(request.confirmLabel) }}</a>
             <button
               v-else
               ref="confirmButton"
@@ -53,7 +53,7 @@
               type="button"
               @click="accept"
             >
-              {{ request?.confirmLabel }}
+              {{ t(request?.confirmLabel ?? '') }}
             </button>
           </div>
         </DialogContent>
@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DialogClose,
   DialogContent,

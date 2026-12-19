@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import NotificationInboxList from './NotificationInboxList.vue'
@@ -24,6 +25,12 @@ const headingEl = ref<HTMLElement | null>(null)
 const pos = ref({ top: 0, left: 0 })
 
 const partial = computed(() => inbox.overall === 'stale' || inbox.overall === 'unavailable')
+const bellLabel = computed(() => {
+  const label = inbox.count === 0 ? t('Notifications, none')
+    : inbox.count === 1 ? t('Notifications, 1 item')
+    : t('Notifications, {count} items').replace('{count}', String(inbox.count))
+  return inbox.overall === 'ready' ? label : `${label}. ${t('Some sources could not be fully checked')}`
+})
 
 const GAP = 8
 const WIDTH = 380
@@ -125,10 +132,10 @@ defineExpose({ open, close })
     v-bind="$attrs"
     type="button"
     class="notif-bell touch-hit"
-    title="Notifications"
+    :title="t('Notifications')"
     aria-haspopup="dialog"
     :aria-expanded="isOpen ? 'true' : 'false'"
-    :aria-label="inbox.accessibleName"
+    :aria-label="bellLabel"
     @click="toggle"
   >
     <!-- The count and ring hang off the icon, not the button: on coarse pointers
@@ -150,7 +157,7 @@ defineExpose({ open, close })
       v-if="isOpen"
       ref="dialogEl"
       role="dialog"
-      aria-label="Notifications"
+      :aria-label="t('Notifications')"
       class="notif-popover"
       :class="`notif-popover--${variant}`"
       :style="style"
@@ -159,12 +166,12 @@ defineExpose({ open, close })
       @focusout="onFocusout"
     >
       <header class="notif-popover-head">
-        <h2 ref="headingEl" tabindex="-1" class="notif-popover-title">Notifications</h2>
+        <h2 ref="headingEl" tabindex="-1" class="notif-popover-title">{{ t('Notifications') }}</h2>
         <span v-if="inbox.count > 0" class="notif-popover-count">{{ inbox.count }}</span>
         <button
           type="button"
           class="notif-popover-close"
-          aria-label="Close notifications"
+          :aria-label="t('Close notifications')"
           @click="close(true)"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"

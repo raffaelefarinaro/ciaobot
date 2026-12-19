@@ -5,7 +5,7 @@
         v-if="source.kind === 'chat'"
         class="rvs-chip"
         :to="`/chat/${source.id}`"
-        :aria-label="`Open the chat ${source.id}`"
+        :aria-label="t('Open the chat {id}').replace('{id}', () => source.id)"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>
         {{ source.id }}
@@ -14,7 +14,7 @@
         v-else-if="source.kind === 'note' && fileOf(source.path)"
         type="button"
         class="rvs-chip"
-        :aria-label="`Open the note ${source.path}`"
+        :aria-label="t('Open the note {path}').replace('{path}', () => source.path)"
         :title="source.path"
         @click="open(source.path)"
       >
@@ -27,7 +27,7 @@
         :href="source.url"
         target="_blank"
         rel="noopener noreferrer"
-        :aria-label="`Open ${source.url} in a new tab`"
+        :aria-label="t('Open {url} in a new tab').replace('{url}', () => source.url)"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6" /><path d="M20 4l-9 9" /><path d="M18 14v6H4V6h6" /></svg>
         {{ source.url }}
@@ -38,6 +38,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { RouterLink } from 'vue-router'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { resolveUnder, sourceKey, type ReviewSource } from '../lib/reviewQueue'

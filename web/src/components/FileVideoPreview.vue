@@ -1,12 +1,12 @@
 <template>
   <div v-if="failed" class="video-error" role="alert">
-    Could not play this video. Try downloading it to open in another player.
+    {{ t('Could not play this video. Try downloading it to open in another player.') }}
   </div>
   <video
     v-else
     class="file-video"
     :src="src"
-    :aria-label="`Video: ${filename}`"
+    :aria-label="`${t('Video')}: ${filename}`"
     controls
     playsinline
     preload="metadata"
@@ -15,6 +15,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{ filePath: string; filename: string; reloadToken: number }>()

@@ -7,14 +7,15 @@
     :disabled="disabled"
     :labelled-by="labelledBy"
     :described-by="describedBy"
-    empty-label="Unknown"
-    empty-description="choose a mode"
+    :empty-label="t('Unknown')"
+    :empty-description="t('choose a mode')"
     trigger-class="permission-mode-trigger"
     @select="onPick"
   />
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import MenuSelect from './MenuSelect.vue'
 import { isBridgeMode, PERMISSION_MODE_COPY, type BridgeMode } from '../lib/permissionModes'
@@ -33,8 +34,8 @@ const emit = defineEmits<{ select: [mode: BridgeMode] }>()
 
 const options = computed(() => props.modes.map(mode => ({
   value: mode,
-  label: PERMISSION_MODE_COPY[mode].name,
-  description: PERMISSION_MODE_COPY[mode].allows,
+  label: t(PERMISSION_MODE_COPY[mode].name),
+  description: t(PERMISSION_MODE_COPY[mode].allows),
 })))
 
 function onPick(value: string): void {

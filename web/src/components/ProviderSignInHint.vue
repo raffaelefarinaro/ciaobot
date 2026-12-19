@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { t } from '../i18n'
 import { api } from '../lib/api'
 import HostTerminalButton from './HostTerminalButton.vue'
 import { useRunInTerminal } from '../composables/useRunInTerminal'
@@ -21,6 +22,7 @@ const emit = defineEmits<{ (e: 'action'): void }>()
 
 const connection = ref<ProviderConnection | null>(null)
 const loadError = ref('')
+const errorDetail = ref('')
 const loading = ref(false)
 const copied = ref(false)
 const terminal = useRunInTerminal()
@@ -30,13 +32,15 @@ async function onToggle(event: Event) {
   if (!(event.target as HTMLDetailsElement).open || connection.value || loading.value) return
   loading.value = true
   loadError.value = ''
+  errorDetail.value = ''
   try {
     const res = await api.get<ProviderConfigSettings>('/api/settings/providers')
     const row = res.connections?.[props.provider]
     if (row?.command) connection.value = row
     else loadError.value = 'Could not find the sign-in command for this provider.'
   } catch (e) {
-    loadError.value = `Could not look up the sign-in command: ${(e as Error)?.message || e}`
+    loadError.value = 'Could not look up the sign-in command:'
+    errorDetail.value = String((e as Error)?.message || e)
   } finally {
     loading.value = false
   }
@@ -68,25 +72,29 @@ async function copy() {
 
 <template>
   <details class="signin-hint" @toggle="onToggle">
-    <summary class="signin-hint-summary">How to sign in again</summary>
+    <summary class="signin-hint-summary">{{ t('How to sign in again') }}</summary>
     <div class="signin-hint-body">
-      <p v-if="loading" class="signin-hint-status">Looking up the sign-in command…</p>
-      <p v-else-if="loadError" class="signin-hint-status" role="alert">{{ loadError }} Settings → Providers has the provider's sign-in button.</p>
+      <p v-if="loading" class="signin-hint-status">{{ t('Looking up the sign-in command…') }}</p>
+      <p v-else-if="loadError" class="signin-hint-status" role="alert">
+        {{ t(loadError) }} {{ errorDetail }} {{ t("Settings → Providers has the provider's sign-in button.") }}
+      </p>
       <ol v-else-if="connection" class="signin-hint-steps">
-        <li v-if="chatId">Open a terminal on the computer running Ciaobot. From any device, Run in this chat's terminal does this for you: the chat's terminal runs on that computer.</li>
-        <li v-else>On the computer running Ciaobot, open a terminal (Terminal on a Mac), or use Run in Terminal below when you are on that computer.</li>
+        <li v-if="chatId">{{ t("Open a terminal on the computer running Ciaobot. From any device, Run in this chat's terminal does this for you: the chat's terminal runs on that computer.") }}</li>
+        <li v-else>{{ t('On the computer running Ciaobot, open a terminal (Terminal on a Mac), or use Run in Terminal below when you are on that computer.') }}</li>
         <li>
-          Paste this command, press Enter and finish signing in{{ connection.label ? ` to ${connection.label}` : '' }} in the browser window it opens:
+          {{ connection.label
+            ? t('Paste this command, press Enter and finish signing in to {provider} in the browser window it opens:').replace('{provider}', () => connection?.label || '')
+            : t('Paste this command, press Enter and finish signing in when the browser opens:') }}
           <div class="signin-hint-cmd">
             <code>{{ connection.command }}</code>
-            <button class="btn-small" type="button" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
-            <button v-if="chatId" class="btn-small signin-hint-run" type="button" :disabled="terminal.busy.value" @click="runInTerminal">Run in this chat's terminal</button>
+            <button class="btn-small" type="button" @click="copy">{{ copied ? t('Copied') : t('Copy') }}</button>
+            <button v-if="chatId" class="btn-small signin-hint-run" type="button" :disabled="terminal.busy.value" @click="runInTerminal">{{ t("Run in this chat's terminal") }}</button>
             <HostTerminalButton v-if="connection.terminal_action" :action="connection.terminal_action" variant="small" />
           </div>
-          <p v-if="runNote" class="signin-hint-status" role="status">{{ runNote }}</p>
+          <p v-if="runNote" class="signin-hint-status" role="status">{{ t(runNote) }}</p>
         </li>
         <li>
-          Come back here and click <strong>{{ actionLabel }}</strong>.
+          {{ t('Come back here and click') }} <strong>{{ actionLabel }}</strong>.
           <button
             class="btn-small signin-hint-action"
             type="button"

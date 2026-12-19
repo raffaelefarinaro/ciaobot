@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * The first message of a delegated chat, drawn as what was handed over.
  *
@@ -33,20 +34,20 @@ const instructionsHtml = computed(() =>
 </script>
 
 <template>
-  <section class="task-handover" aria-label="Task handed over">
-    <p class="task-handover-label">Task handed over</p>
+  <section class="task-handover" :aria-label="t('Task handed over')">
+    <p class="task-handover-label">{{ t('Task handed over') }}</p>
     <h3 v-if="handover.title" class="task-handover-title">{{ handover.title }}</h3>
     <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
     <div v-if="descriptionHtml" class="task-handover-description" v-html="descriptionHtml"></div>
-    <p v-else class="task-handover-empty">No description.</p>
-    <div v-if="instructionsHtml" class="task-handover-instructions" role="group" aria-label="Your instructions">
-      <p class="task-handover-label">Your instructions</p>
+    <p v-else class="task-handover-empty">{{ t('No description.') }}</p>
+    <div v-if="instructionsHtml" class="task-handover-instructions" role="group" :aria-label="t('Your instructions')">
+      <p class="task-handover-label">{{ t('Your instructions') }}</p>
       <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
       <div class="task-handover-instructions-text" v-html="instructionsHtml"></div>
     </div>
     <details class="task-handover-raw">
-      <summary>Show what the agent received</summary>
-      <pre tabindex="0" role="region" aria-label="Prompt the agent received">{{ prompt }}</pre>
+      <summary>{{ t('Show what the agent received') }}</summary>
+      <pre tabindex="0" role="region" :aria-label="t('Prompt the agent received')">{{ prompt }}</pre>
     </details>
   </section>
 </template>

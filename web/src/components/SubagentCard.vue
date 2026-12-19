@@ -31,7 +31,7 @@
       <span class="subagent-card-count">{{ stepsLabel }}</span>
     </button>
     <div v-if="expanded" :id="panelId" class="subagent-card-body">
-      <div v-if="earlierCount > 0" class="subagent-card-more">+{{ earlierCount }} earlier</div>
+      <div v-if="earlierCount > 0" class="subagent-card-more">{{ t('+{n} earlier').replace('{n}', String(earlierCount)) }}</div>
       <template v-for="(step, j) in shownSteps" :key="j">
         <div v-if="step.kind === 'activity'" class="activity-line">{{ step.line }}</div>
         <button
@@ -45,12 +45,13 @@
           <span class="subagent-card-file-name">{{ step.file_path }}</span>
         </button>
       </template>
-      <div v-if="moreCount > 0" class="subagent-card-more">+{{ moreCount }} more</div>
+      <div v-if="moreCount > 0" class="subagent-card-more">{{ t('+{n} more').replace('{n}', String(moreCount)) }}</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * One subagent call as a collapsible card in the activity trace.
  *
@@ -88,12 +89,12 @@ watch(() => props.active, (active) => {
 
 const title = computed(() => subagentTitle(props.card))
 const stateLabel = computed(() => {
-  if (shownState.value === 'running') return 'Running'
-  return shownState.value === 'done' ? 'Done' : 'Failed'
+  if (shownState.value === 'running') return t('Running')
+  return shownState.value === 'done' ? t('Done') : t('Failed')
 })
 const stepsLabel = computed(() => {
   const count = props.card.step_count
-  return `${count} step${count === 1 ? '' : 's'}`
+  return count === 1 ? t('1 step') : t('{n} steps').replace('{n}', String(count))
 })
 // At most SUBAGENT_STEP_LIMIT rows. A history card keeps its first steps and
 // counts the rest after them; a live card follows its newest steps, so a long

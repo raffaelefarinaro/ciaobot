@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
@@ -58,44 +59,44 @@ async function open(row: NotificationRow, ev: MouseEvent) {
       role="status"
       data-testid="inbox-unavailable"
       class="notif-unavailable"
-    >That item is no longer available. The list has been refreshed.</p>
+    >{{ t('That item is no longer available. The list has been refreshed.') }}</p>
 
     <p role="status" data-testid="inbox-summary" class="notif-summary">
       <template v-if="inbox.count > 0">
-        {{ inbox.count }} {{ inbox.count === 1 ? 'item needs' : 'items need' }} a look.<template
+        {{ inbox.count === 1 ? t('1 item needs a look.') : t('{count} items need a look.').replace('{count}', String(inbox.count)) }}<template
           v-if="inbox.overall !== 'ready'"
-        > Some sources could not be fully checked.</template>
+        > {{ t('Some sources could not be fully checked') }}.</template>
       </template>
       <template v-else-if="inbox.allClear">
-        <span data-testid="inbox-empty-clear">You're all caught up.</span>
+        <span data-testid="inbox-empty-clear">{{ t('You\'re all caught up.') }}</span>
       </template>
       <template v-else-if="inbox.overall === 'checking'">
-        <span data-testid="inbox-empty-checking">Checking your sources...</span>
+        <span data-testid="inbox-empty-checking">{{ t('Checking your sources...') }}</span>
       </template>
       <template v-else-if="inbox.overall === 'unavailable'">
-        <span data-testid="inbox-empty-unavailable">Some sources could not be checked, so nothing is confirmed clear.</span>
+        <span data-testid="inbox-empty-unavailable">{{ t('Some sources could not be checked, so nothing is confirmed clear.') }}</span>
       </template>
       <template v-else>
-        <span data-testid="inbox-empty-stale">Nothing was found at the last check, but some sources are out of date.</span>
+        <span data-testid="inbox-empty-stale">{{ t('Nothing was found at the last check, but some sources are out of date.') }}</span>
       </template>
     </p>
 
-    <ul v-if="inbox.sources.some(s => s.status !== 'ready')" aria-label="Source status" class="notif-sources">
+    <ul v-if="inbox.sources.some(s => s.status !== 'ready')" :aria-label="t('Source status')" class="notif-sources">
       <template v-for="source in inbox.sources" :key="source.source">
         <li v-if="source.status !== 'ready'" :data-testid="`source-${source.source}`" class="notif-source">
-          <span v-if="source.status === 'checking'">{{ source.label }}: checking...</span>
-          <span v-else-if="source.status === 'stale'">{{ source.label }}: showing the last successful check{{
+          <span v-if="source.status === 'checking'">{{ t(source.label) }}: {{ t('checking...') }}</span>
+          <span v-else-if="source.status === 'stale'">{{ t(source.label) }}: {{ t('showing the last successful check') }}{{
             source.lastSuccessAt ? ' ' + formatRelative(source.lastSuccessAt) : ''
-          }}. Could not refresh.</span>
-          <span v-else>{{ source.label }}: could not be checked.</span>
+          }}. {{ t('Could not refresh.') }}</span>
+          <span v-else>{{ t(source.label) }}: {{ t('could not be checked.') }}</span>
           <button
             v-if="source.status !== 'checking'"
             type="button"
             class="notif-retry"
-            :aria-label="`Retry checking ${source.label}`"
+            :aria-label="t('Retry checking {source}').replace('{source}', () => t(source.label))"
             :disabled="inbox.refreshing"
             @click="inbox.retry(source.source)"
-          >Retry</button>
+          >{{ t('Retry') }}</button>
         </li>
       </template>
     </ul>
@@ -103,7 +104,7 @@ async function open(row: NotificationRow, ev: MouseEvent) {
     <template v-for="section in inbox.sections" :key="section.section">
       <section v-if="section.rows.length > 0" :aria-labelledby="`notif-h-${section.section}`" class="notif-section">
         <h3 :id="`notif-h-${section.section}`">
-          {{ section.title }} <span class="notif-section-count">{{ section.rows.length }}</span>
+          {{ t(section.title) }} <span class="notif-section-count">{{ section.rows.length }}</span>
         </h3>
         <ul class="notif-list">
           <li v-for="row in section.rows" :key="row.key" :data-testid="`row-${row.key}`">
@@ -118,10 +119,10 @@ async function open(row: NotificationRow, ev: MouseEvent) {
               <span class="notif-meta">
                 <template v-if="row.unread">
                   <span class="notif-unread" aria-hidden="true"></span>
-                  <span class="sr-only">Unread</span>
+                  <span class="sr-only">{{ t('Unread') }}</span>
                 </template>
                 <time v-if="row.timestamp" :datetime="row.timestamp">{{ formatRelative(row.timestamp) }}</time>
-                <span v-if="row.freshness === 'stale'" class="notif-stale">May be out of date</span>
+                <span v-if="row.freshness === 'stale'" class="notif-stale">{{ t('May be out of date') }}</span>
               </span>
             </RouterLink>
           </li>

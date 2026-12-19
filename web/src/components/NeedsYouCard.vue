@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * A needs-you card: something this chat is blocked on until the user acts
  * (a device-code sign-in, a command to run, a setting to change).
@@ -44,7 +45,17 @@ const notice = ref('')
 let disposed = false
 
 const shownAction = computed(() => confirmingCommand.value ?? props.action)
-const copy = computed(() => actionCopy(shownAction.value))
+const copy = computed(() => {
+  const action = shownAction.value
+  const text = actionCopy(action)
+  if (!text) return null
+  return {
+    ...text,
+    title: action.kind === 'request_input' && action.input?.question != null ? text.title : t(text.title),
+    why: action.params.note === text.why || action.error === text.why ? text.why : t(text.why),
+    meta: t(text.meta),
+  }
+})
 const body = computed(() => NEEDS_YOU_BODIES[props.action.kind] ?? null)
 const busy = computed(() => Boolean(confirmingCommand.value)
   || shownAction.value.state === 'working' || shownAction.value.state === 'waiting')
@@ -178,7 +189,7 @@ onBeforeUnmount(() => {
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending || bodyPending"
           @click="continueChat()"
-        >{{ copy.primaryLabel }}</button>
+        >{{ t(copy.primaryLabel) }}</button>
         <button
           v-if="!HIDE_DISMISS[action.kind]"
           ref="dismissEl"
@@ -186,13 +197,13 @@ onBeforeUnmount(() => {
           class="needs-you-btn needs-you-btn--quiet"
           :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : shownAction.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? t('Dismiss') : shownAction.state === 'done' ? t('Done') : t('Not now') }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>
 
-    <p v-if="notice" class="needs-you-card-notice" role="status">{{ notice }}</p>
-    <p v-if="errorMessage" class="needs-you-card-error" role="alert">{{ errorMessage }}</p>
+    <p v-if="notice" class="needs-you-card-notice" role="status">{{ t(notice) }}</p>
+    <p v-if="errorMessage" class="needs-you-card-error" role="alert">{{ t(errorMessage) }}</p>
 
     <span class="needs-you-card-live sr-only" aria-live="polite">{{ liveText }}</span>
   </section>

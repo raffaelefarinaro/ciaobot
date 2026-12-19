@@ -15,7 +15,7 @@
         class="compose"
         :data-workspace-color="workspaceColor"
         role="dialog"
-        aria-label="Add comment"
+        :aria-label="t('Add comment')"
         :style="{ top: placed.top + 'px', left: placed.left + 'px', maxHeight: `${viewportH - topPad}px` }"
         @mousedown.stop
         @keydown="onKeydown"
@@ -26,8 +26,8 @@
             ref="inputEl"
             v-model="text"
             class="compose-input"
-            aria-label="Comment"
-            :placeholder="mic?.inline ? 'Dictating…' : 'Add a note for Ciao'"
+            :aria-label="t('Comment')"
+            :placeholder="mic?.inline ? t('Dictating…') : t('Add a note for Ciao')"
             :rows="images.length && viewportH < 300 ? 1 : 3"
             @compositionstart="mic?.startComposition()"
             @compositionend.capture="mic?.finishComposition()"
@@ -39,7 +39,7 @@
             <button
               class="compose-image-remove"
               @click="emit('removeImage', i)"
-              title="Remove"
+              :title="t('Remove')"
               type="button"
             >&times;</button>
           </span>
@@ -47,7 +47,7 @@
       </div>
       <div class="compose-actions">
         <input ref="upload" type="file" accept="image/*" multiple hidden @change="onUpload" />
-        <button type="button" class="compose-attach" title="Upload images" aria-label="Upload images"
+        <button type="button" class="compose-attach" :title="t('Upload images')" :aria-label="t('Upload images')"
           @mousedown.prevent @click="upload?.click()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
         </button>
@@ -62,14 +62,14 @@
           @submit="emit('save')"
         />
         <div class="compose-submit">
-          <button class="compose-btn" @click="cancel" type="button">Cancel</button>
+          <button class="compose-btn" @click="cancel" type="button">{{ t('Cancel') }}</button>
           <button
             class="compose-btn primary"
             :disabled="!mic?.inline && !text.trim()"
             @mousedown.prevent
             @click="save"
             type="button"
-          >Add comment</button>
+          >{{ t('Add comment') }}</button>
         </div>
       </div>
       </div>
@@ -78,6 +78,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // Shared floating compose popover for selection comments.
 // Used by ChatPanel, FileViewerModal, and PinnedFilePanel so the UI stays
 // identical. Anchor is viewport-fixed (Teleport to body). The selection quote

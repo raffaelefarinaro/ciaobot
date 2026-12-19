@@ -1,5 +1,5 @@
 <template>
-  <main ref="root" class="quick-entry" aria-label="New chat">
+  <main ref="root" class="quick-entry" :aria-label="t('New chat')">
     <!-- The panel floats over other apps with no window chrome, so a quiet
          wordmark says whose it is. The image's alt is its one accessible name;
          nothing here takes focus. -->
@@ -15,17 +15,18 @@
       @created="onCreated"
     />
     <p v-else-if="state === 'loadFailed'" role="alert" class="quick-entry-alert">
-      Could not load your projects.
-      <button type="button" class="btn-small" @click="start">Try again</button>
+      {{ t('Could not load your projects.') }}
+      <button type="button" class="btn-small" @click="start">{{ t('Try again') }}</button>
     </p>
     <p v-else-if="state === 'unreachable'" role="alert" class="quick-entry-alert">
-      Ciaobot isn't reachable right now.
-      <button type="button" class="btn-small" @click="start">Try again</button>
+      {{ t('Ciaobot isn\'t reachable right now.') }}
+      <button type="button" class="btn-small" @click="start">{{ t('Try again') }}</button>
     </p>
   </main>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // The quick entry page (/quick): Home's composer alone, for Ciaobot for Mac's
 // New Chat panel. It runs on the main window's data store, so it never reuses
 // fetchAll or any persisting store writer: it writes no ciao-* localStorage key.

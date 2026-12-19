@@ -21,7 +21,7 @@
               class="chat-title-row"
               :class="{ 'chat-title-row--rail': !editingTitle, 'chat-title-row--editing': editingTitle }"
               :rail="!editingTitle"
-              :close-label="beside ? 'Close side chat' : 'Close chat'"
+              :close-label="beside ? t('Close side chat') : t('Close chat')"
               @close="$emit('close')"
             >
               <DictationField v-if="editingTitle" :key="chat.chat_id" ref="titleDictation">
@@ -41,7 +41,7 @@
                 ref="titleRailRef"
                 class="title-rail"
                 :items="headerItems"
-                group-label="Chats in this workspace"
+                :group-label="t('Chats in this workspace')"
                 :current-id="chat.chat_id"
                 :busy="titleRail.switching.value"
                 @select="onTitleRailSelect"
@@ -74,8 +74,8 @@
           class="btn-icon work-inspector-trigger work-inspector-trigger--header"
           :aria-expanded="inspectorOpen"
           :aria-controls="domId('chat-work-rail')"
-          aria-label="Show chat details"
-          title="Show chat details"
+          :aria-label="t('Show chat details')"
+          :title="t('Show chat details')"
           @click="toggleWorkDetails"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -87,12 +87,12 @@
           type="button"
           class="btn-icon chat-archive-btn"
           :class="{ 'chat-archive-btn--icon': !isWidePane }"
-          :title="ARCHIVE_ACTION_LABEL"
-          :aria-label="ARCHIVE_ACTION_LABEL"
+          :title="t(ARCHIVE_ACTION_LABEL)"
+          :aria-label="t(ARCHIVE_ACTION_LABEL)"
           @click="doArchive"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
-          <span class="chat-archive-label">Archive</span>
+          <span class="chat-archive-label">{{ t('Archive') }}</span>
         </button>
         <!-- On phones ⋯ also carries the sidebar's chat actions. -->
         <ChatHeaderMoreMenu
@@ -123,8 +123,8 @@
       class="btn-icon work-inspector-trigger"
       :aria-expanded="false"
       :aria-controls="domId('chat-work-rail')"
-      aria-label="Show chat details"
-      title="Show chat details"
+      :aria-label="t('Show chat details')"
+      :title="t('Show chat details')"
       @click="toggleWorkDetails"
     >
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -144,7 +144,7 @@
          rail shown the same sentence sits at its top instead. -->
     <p v-if="memoryPassOrigin && !railShown && !inspectorOpen" class="chat-origin-note">
       <AppIcon class="chat-origin-note-icon" name="spark" :size="16" />
-      <span>Memory insight for <button type="button" class="chat-origin-link" @click="openMemoryPassSource">{{ memoryPassOrigin.title }}</button>.</span>
+      <span>{{ t('Memory insight for') }} <button type="button" class="chat-origin-link" @click="openMemoryPassSource">{{ memoryPassOrigin.title }}</button>.</span>
     </p>
 
     <!-- Messages + comment sidebar -->
@@ -167,7 +167,7 @@
           class="history-skeleton-stack"
           role="status"
           aria-live="polite"
-          aria-label="Loading conversation"
+          :aria-label="t('Loading conversation')"
           aria-busy="true"
         >
           <div class="skel-msg skel-msg--assistant" aria-hidden="true">
@@ -195,10 +195,10 @@
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
-        <h2 :id="domId('chat-empty-title')">Automation run failed</h2>
+        <h2 :id="domId('chat-empty-title')">{{ t('Automation run failed') }}</h2>
         <p class="chat-empty-context">{{ chat.last_error }}</p>
         <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
-          Open automation
+          {{ t('Open automation') }}
         </router-link>
       </section>
       <section
@@ -206,16 +206,18 @@
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
-        <h2 :id="domId('chat-empty-title')">Start with a request</h2>
+        <h2 :id="domId('chat-empty-title')">{{ t('Start with a request') }}</h2>
         <p class="chat-empty-context">
-          This chat gets {{ project?.name ? `${project.name}'s` : "the project's" }} context.
+          {{ project?.name
+            ? t("This chat gets {project}'s context.").replace('{project}', () => project!.name)
+            : t("This chat gets the project's context.") }}
           <button
             type="button"
             class="chat-empty-knowledge"
             @click="openProjectKnowledge"
-          >See what Ciao knows</button>
+          >{{ t('See what Ciao knows') }}</button>
         </p>
-        <div class="chat-empty-starters" aria-label="Suggested first requests">
+        <div class="chat-empty-starters" :aria-label="t('Suggested first requests')">
           <button
             v-for="starter in starterPrompts"
             :key="starter"
@@ -291,15 +293,15 @@
                     :key="img"
                     type="button"
                     class="message-image-link"
-                    :aria-label="`Open image ${ii + 1}`"
-                    title="Open image"
+                    :aria-label="t('Open image {n}').replace('{n}', String(ii + 1))"
+                    :title="t('Open image')"
                     @click="openMessageImage(img)"
                   >
                     <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
                     <span class="message-image-label">Image {{ ii + 1 }}</span>
                   </button>
                 </div>
-                <ul v-if="userAttachments(item.msg.content).length" class="message-files" aria-label="Attached files">
+                <ul v-if="userAttachments(item.msg.content).length" class="message-files" :aria-label="t('Attached files')">
                   <li v-for="(f, fi) in userAttachments(item.msg.content)" :key="fi" class="message-file" :title="f.path || f.name">
                     <AppIcon class="message-file-icon" name="doc" :size="14" />
                     <span class="message-file-name">{{ f.name }}</span>
@@ -313,7 +315,7 @@
               <div v-if="item.msg.unattended && !item.msg.origin" class="message-meta">
                 <span
                   class="unattended-mark"
-                  title="Sent automatically by an automation"
+                  :title="t('Sent automatically by an automation')"
                 >&#10227; auto</span>
               </div>
             </div>
@@ -327,13 +329,13 @@
               <button
                 type="button"
                 class="message-action-btn"
-                :title="copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy'"
-                :aria-label="copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy message'"
+                :title="copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy')"
+                :aria-label="copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy message')"
                 @click="copyMessageText(item.msg.content, `user-${i}`)"
               >
                 <svg v-if="copiedMessageKey === `user-${i}`" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                 <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>
-                <span>{{ copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy' }}</span>
+                <span>{{ copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy') }}</span>
               </button>
               </template>
             </div>
@@ -367,31 +369,31 @@
                   :disabled="!recoveryForError(i) || view.isStreaming"
                   :title="retryBlockedReason(i) || undefined"
                   @click="retryFromError(i)"
-                >Retry</button>
+                >{{ t('Retry') }}</button>
                 <!-- See errorBubbleAction for which fix a known error gets. -->
                 <button
                   v-if="errorBubbleAction(i, item.msg.content) === 'retry-hourly'"
                   class="retry-btn fix-btn"
                   :disabled="!recoveryForError(i) || view.isStreaming"
                   @click="retryHourlyFromError(i)"
-                >Retry every hour</button>
+                >{{ t('Retry every hour') }}</button>
                 <button
                   v-else-if="errorBubbleAction(i, item.msg.content) === 'switch-model'"
                   class="retry-btn fix-btn"
                   :disabled="view.isStreaming || !recoveryForError(i)"
                   @click="openRecoveryPicker(i)"
-                >Switch model</button>
+                >{{ t('Switch model') }}</button>
                 <button
                   v-else-if="errorBubbleAction(i, item.msg.content) === 'fix'"
                   class="retry-btn fix-btn"
                   @click="openFixChat(i)"
-                >Fix this error</button>
+                >{{ t('Fix this error') }}</button>
               </div>
               <p v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)" class="retry-note">{{ retryNote(i) }}</p>
               <ProviderSignInHint
                 v-if="!hasPendingRetry && isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
                 :provider="chat.provider"
-                action-label="Retry"
+                :action-label="t('Retry')"
                 :action-disabled="view.isStreaming || !recoveryForError(i)"
                 :chat-id="chat.chat_id"
                 @action="retryFromError(i)"
@@ -423,7 +425,7 @@
                   @click.stop="toggleOutputs(i)"
                 >
                   <span class="outputs-chevron" aria-hidden="true">{{ openOutputs[i] ? '▾' : '▸' }}</span>
-                  <span class="outputs-label">Outputs</span>
+                  <span class="outputs-label">{{ t('Outputs') }}</span>
                   <span class="outputs-count">&middot; {{ item.outputs.length }} {{ item.outputs.length === 1 ? 'file' : 'files' }}</span>
                   <span class="sr-only">, {{ openOutputs[i] ? 'expanded' : 'collapsed' }}</span>
                 </button>
@@ -446,39 +448,39 @@
               <button
                 type="button"
                 class="message-action-btn"
-                :title="copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy'"
-                :aria-label="copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy message'"
+                :title="copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy')"
+                :aria-label="copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy message')"
                 @click="copyMessageText(item.msg.content, `assistant-${i}`)"
               >
                 <svg v-if="copiedMessageKey === `assistant-${i}`" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                 <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>
-                <span>{{ copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy' }}</span>
+                <span>{{ copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy') }}</span>
               </button>
               <button
                 type="button"
                 class="message-action-btn"
                 :class="{ 'message-action-btn--busy': forkLoadingKey === `assistant-${i}` }"
-                :title="forkLoadingKey === `assistant-${i}` ? 'Forking…' : 'Fork conversation from here'"
-                aria-label="Fork conversation from here"
+                :title="forkLoadingKey === `assistant-${i}` ? t('Forking…') : t('Fork conversation from here')"
+                :aria-label="t('Fork conversation from here')"
                 :disabled="forkLoadingKey !== null"
                 @click.stop="forkConversation(item.msg, `assistant-${i}`)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/></svg>
-                <span>{{ forkLoadingKey === `assistant-${i}` ? 'Forking…' : 'Fork' }}</span>
+                <span>{{ forkLoadingKey === `assistant-${i}` ? t('Forking…') : t('Fork') }}</span>
               </button>
               <button
                 v-if="voice.canRead"
                 type="button"
                 class="message-action-btn"
                 :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
-                :aria-label="voice.playing === voiceKey(item) ? 'Stop reading' : 'Listen to message'"
+                :aria-label="voice.playing === voiceKey(item) ? t('Stop reading') : t('Listen to message')"
                 @click.stop="readAnswer($event, item)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect v-if="voice.playing === voiceKey(item)" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
                   <path v-else d="M3 9h4l5-4v14l-5-4H3ZM16 8q4 4 0 8m3-11q7 7 0 14"/>
                 </svg>
-                <span>{{ voice.playing === voiceKey(item) ? 'Stop' : 'Listen' }}</span>
+                <span>{{ voice.playing === voiceKey(item) ? t('Stop') : t('Listen') }}</span>
               </button>
               <span v-if="!voice.open && voice.progress && voice.playing === voiceKey(item)" role="status">
                 {{ voice.progress }}
@@ -528,10 +530,10 @@
         class="message-wrap"
         role="alert"
       >
-        The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
-        <button type="button" class="retry-btn" @click="checkUnknownRecovery">Check recovery status</button>
-        <button type="button" class="retry-btn" @click="stopObservedRecovery">Stop observed recovery</button>
-        <button v-if="!store.recoveryOutcomeStorageUnavailable" type="button" class="retry-btn" @click="acknowledgeUnknownRecovery">I checked the chat</button>
+        {{ t('The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.') }}
+        <button type="button" class="retry-btn" @click="checkUnknownRecovery">{{ t('Check recovery status') }}</button>
+        <button type="button" class="retry-btn" @click="stopObservedRecovery">{{ t('Stop observed recovery') }}</button>
+        <button v-if="!store.recoveryOutcomeStorageUnavailable" type="button" class="retry-btn" @click="acknowledgeUnknownRecovery">{{ t('I checked the chat') }}</button>
       </div>
       <!-- The stored reason does not prove that a transcript error owns this schedule. -->
       <div v-if="retryPending && chat.retry" class="message-wrap injected-prompt-wrap">
@@ -575,7 +577,7 @@
         >
           <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
           <ActivityGlyph kind="working" />
-          <span class="trace-label">Working</span>
+          <span class="trace-label">{{ t('Working') }}</span>
           <span class="live-preview" aria-live="polite" aria-atomic="true">
             <Transition name="live-step" mode="out-in">
               <span :key="liveStepIdentity" class="live-preview-text" :aria-hidden="liveStepPreview === LIVE_STEP_PLACEHOLDER ? 'true' : undefined">{{ liveStepPreview }}</span>
@@ -626,7 +628,7 @@
                 :aria-expanded="liveUpdateExpanded"
                 :aria-controls="domId('live-update-body')"
                 @click="toggleLiveUpdate"
-              >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+              >{{ liveUpdateExpanded ? t('Show less') : t('Show more') }}</button>
             </div>
           </div>
         </div>
@@ -695,7 +697,7 @@
                   :aria-expanded="thinkingExpanded"
                   @click.stop="toggleThinking"
                 >
-                  <span>{{ thinkingExpanded ? 'Thought' : 'Thought (collapsed)' }}</span>
+                  <span>{{ thinkingExpanded ? t('Thought') : t('Thought (collapsed)') }}</span>
                 </button>
                 <div v-if="thinkingExpanded" class="trace-text trace-thinking" v-html="renderMarkdown(entry.content)"></div>
               </div>
@@ -719,7 +721,7 @@
                 :aria-expanded="thinkingExpanded"
                 @click.stop="toggleThinking"
               >
-                <span>{{ thinkingExpanded ? 'Thinking' : 'Thinking (collapsed)' }}</span>
+                <span>{{ thinkingExpanded ? t('Thinking') : t('Thinking (collapsed)') }}</span>
               </button>
               <div v-if="thinkingExpanded" class="trace-text trace-thinking trace-streaming" v-html="liveThinkingHtml"></div>
             </div>
@@ -732,7 +734,7 @@
       </div>
       </ChatLiveTurn>
       <!-- Share Working's row so a wake changes the status in place. -->
-      <div v-else-if="hasRunningWork" class="background-activity" role="status">Background work running</div>
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">{{ t('Background work running') }}</div>
 
       <div ref="scrollAnchor"></div>
 
@@ -746,10 +748,10 @@
           @mousedown.prevent
           @click="openCommentForSelection()"
           type="button"
-          title="Comment on this selection"
+          :title="t('Comment on this selection')"
         >
           <AppIcon class="chat-comment-trigger-icon" name="comment" />
-          Comment
+          {{ t('Comment') }}
         </button>
 
       </Teleport>
@@ -801,8 +803,8 @@
         v-if="showScrollBtn"
         class="scroll-to-bottom-btn"
         @click="scrollToBottom"
-        title="Scroll to bottom"
-        aria-label="Scroll to bottom"
+        :title="t('Scroll to bottom')"
+        :aria-label="t('Scroll to bottom')"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
       </button>
@@ -815,16 +817,16 @@
     <div v-if="questionCardVisible" ref="questionCardEl" class="question-card question-form-card">
       <div class="question-card-header">
         <AppIcon class="question-card-icon" name="question" :size="18" />
-        <span class="question-card-title">The model has a question</span>
-        <button class="question-card-dismiss" :disabled="questionSubmitting" @click="dismissQuestions" title="Dismiss">&times;</button>
+        <span class="question-card-title">{{ t('The model has a question') }}</span>
+        <button class="question-card-dismiss" :disabled="questionSubmitting" @click="dismissQuestions" :title="t('Dismiss')">&times;</button>
       </div>
-      <div class="question-form-body" role="region" aria-label="Question details" tabindex="0">
-      <p v-if="activeQuestions[0]?.stale" class="question-card-note">The engine restarted. Your answer will be sent as a message.</p>
+      <div class="question-form-body" role="region" :aria-label="t('Question details')" tabindex="0">
+      <p v-if="activeQuestions[0]?.stale" class="question-card-note">{{ t('The engine restarted. Your answer will be sent as a message.') }}</p>
       <template v-for="(q, qi) in activeQuestions" :key="qi">
         <div v-if="isQuestionActive(qi, q)" class="question-block">
           <div class="question-block-header">
           <span v-if="q.header" class="question-block-chip">{{ q.header }}</span>
-          <span v-if="q.multiSelect" class="question-block-multi">multi-select</span>
+          <span v-if="q.multiSelect" class="question-block-multi">{{ t('multi-select') }}</span>
         </div>
         <div v-if="q.question || !q.header" class="question-block-prompt">
           {{ questionPromptLabel(q, qi) }}
@@ -862,7 +864,7 @@
           <input
             :type="q.isSecret ? 'password' : questionInputType(q)"
             class="question-other"
-            placeholder="Other (free text)"
+            :placeholder="t('Other (free text)')"
             :disabled="questionSubmitting"
             :minlength="q.minLength"
             :maxlength="q.maxLength"
@@ -885,9 +887,9 @@
       <div v-if="questionError" class="question-card-error">{{ questionError }}</div>
       </div>
       <div class="question-card-actions">
-        <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
+        <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">{{ t('Cancel') }}</button>
         <button class="btn-primary btn-small" type="button" :disabled="dictatingAnswer || questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
-          {{ questionSubmitting ? 'Sending…' : 'Send answer' }}
+          {{ questionSubmitting ? t('Sending…') : t('Send answer') }}
         </button>
       </div>
     </div>
@@ -901,7 +903,7 @@
     <div v-if="activeCapabilityQuestions.length" class="question-card capability-card">
       <div class="question-card-header">
         <span class="question-card-icon">&#128444;</span>
-        <span class="question-card-title">This model can't see images</span>
+        <span class="question-card-title">{{ t('This model can\'t see images') }}</span>
         <span class="capability-countdown">{{ capabilityRemaining(activeCapabilityQuestions[0]) }}s</span>
       </div>
       <div
@@ -915,7 +917,7 @@
           :disabled="capabilityExpired(q)"
           :active-models="[q.current_model]"
           searchable
-          placeholder="Pick a vision model..."
+          :placeholder="t('Pick a vision model...')"
           @select="(val) => handleCapabilityPickerSelect(q, val)"
         />
       </div>
@@ -925,7 +927,7 @@
           type="button"
           :disabled="capabilityExpired(activeCapabilityQuestions[0])"
           @click="cancelCapability(activeCapabilityQuestions[0])"
-        >Cancel</button>
+        >{{ t('Cancel') }}</button>
       </div>
     </div>
 
@@ -958,21 +960,21 @@
             <dd>{{ f.value }}</dd>
           </template>
         </dl>
-        <pre v-else-if="p.tool_input" class="permission-input" tabindex="0" :aria-label="p.shell_command ? 'Exact shell command awaiting approval' : 'Permission request details'">{{ p.shell_command ? p.tool_input : formatToolInput(p.tool_input) }}</pre>
-        <div v-if="p.shell_command" class="permission-cwd"><span>Working directory</span><code>{{ p.shell_cwd || 'Unknown' }}</code></div>
+        <pre v-else-if="p.tool_input" class="permission-input" tabindex="0" :aria-label="p.shell_command ? t('Exact shell command awaiting approval') : t('Permission request details')">{{ p.shell_command ? p.tool_input : formatToolInput(p.tool_input) }}</pre>
+        <div v-if="p.shell_command" class="permission-cwd"><span>{{ t('Working directory') }}</span><code>{{ p.shell_cwd || t('Unknown') }}</code></div>
         <div class="permission-actions">
           <button
             class="btn-deny"
             :aria-keyshortcuts="permissionShortcut('deny') || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, false, 'User denied', p.session_id || '')"
-          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>Deny</button>
+          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>{{ t('Deny') }}</button>
           <button
             class="btn-approve"
             :aria-keyshortcuts="permissionShortcut('approve') || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, true, '', p.session_id || '')"
-          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>Approve</button>
+          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>{{ t('Approve') }}</button>
         </div>
         <div v-if="permissionErrorFor(p.request_id, p.session_id)" class="question-card-error">{{ permissionErrorFor(p.request_id, p.session_id) }}</div>
       </div>
@@ -985,29 +987,29 @@
 
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
-        <span class="queued-label">{{ draft.rejection ? 'Not sent' : 'Send unconfirmed' }}</span>
+        <span class="queued-label">{{ draft.rejection ? t('Not sent') : t('Send unconfirmed') }}</span>
         <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
         <div v-if="draft.images?.length" class="queued-images">
           <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
         </div>
       </div>
-      <span class="unsent-reason">{{ draft.rejection || 'Check the conversation before sending this again.' }}</span>
+      <span class="unsent-reason">{{ draft.rejection || t('Check the conversation before sending this again.') }}</span>
       <div class="queued-controls">
-        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">Retry send</button>
-        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">Dismiss</button>
+        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">{{ t('Retry send') }}</button>
+        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">{{ t('Dismiss') }}</button>
       </div>
     </div>
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
       <div v-if="!view.isStreaming && waitingIds.length >= 2 && !view.currentQueued.some(q => q.settling)" class="queued-head">
-        <span class="queued-count">{{ view.currentQueued.length }} queued</span>
+        <span class="queued-count">{{ t('{n} queued').replace('{n}', String(view.currentQueued.length)) }}</span>
         <button
           type="button"
           class="queued-send-all"
-          title="Request to send these together now"
+          :title="t('Request to send these together now')"
           @click="sendNow($event, waitingIds)"
-        >Send all now</button>
+        >{{ t('Send all now') }}</button>
       </div>
       <div
         v-for="(q, i) in view.currentQueued"
@@ -1021,17 +1023,17 @@
             <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
-          <span v-if="q.settling" class="queued-state" role="status">Waiting for the agent to finish replying</span>
-          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
+          <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
         </div>
         <div class="queued-actions">
           <button
             v-if="!q.settling && (q.waiting || !view.isStreaming)"
             type="button"
             class="queued-send-now"
-            :title="view.isStreaming ? 'Run after this reply' : 'Request to send this message now'"
+            :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
             @click="sendNow($event, [q.id])"
-          >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
+          >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
           <QueuedMessageMenu
             :streaming="view.isStreaming && !q.settling"
             :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
@@ -1070,13 +1072,13 @@
             class="dock-pill"
             :class="{ 'dock-pill--blocking': item.blocking }"
           >{{ item.label }}</span>
-          <span v-if="dockExpanded && !dockDeferred.length" class="dock-pill">collapse</span>
+          <span v-if="dockExpanded && !dockDeferred.length" class="dock-pill">{{ t('collapse') }}</span>
         </span>
       </button>
     </div>
 
     <!-- @-mention picker (textarea version: inserts plain backend-facing text) -->
-    <div v-if="showMentionPicker" class="commands-picker mention-picker" role="listbox" aria-label="Mentions">
+    <div v-if="showMentionPicker" class="commands-picker mention-picker" role="listbox" :aria-label="t('Mentions')">
       <div
         v-for="(item, i) in filteredMentions"
         :key="`${item.kind}:${item.insertText}`"
@@ -1111,7 +1113,7 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <p class="archived-notice-text">This chat is archived.</p>
+          <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
             <!-- The memory pass this chat spawned, if one did. The pass lives in
                  a project the sidebar hides, so this is the durable way back to
@@ -1121,9 +1123,9 @@
               class="btn-small archive-memory-pass-btn"
               type="button"
               @click="openMemoryPass"
-            >Open memory pass</button>
+            >{{ t('Open memory pass') }}</button>
             <button class="btn-primary btn-small continue-chat-btn" type="button" @click="continueChat" :disabled="isContinuing">
-              {{ isContinuing ? 'Continuing…' : heldSettledTask ? 'Continue the task in a new chat' : 'Continue in new chat' }}
+              {{ isContinuing ? t('Continuing…') : heldSettledTask ? t('Continue the task in a new chat') : t('Continue in new chat') }}
             </button>
           </div>
         </div>
@@ -1139,7 +1141,7 @@
             'voice-dock': voiceDockOpen,
           }"
           :role="voiceDockOpen ? 'group' : undefined"
-          :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? 'Dictation' : 'Voice mode') : undefined"
+          :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
           <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
           <!-- Staged attachments. Images, chat comments and file comments share one
@@ -1184,7 +1186,7 @@
                 <span class="comment-chip-quote">"{{ truncate(c.selection, 40) }}"</span>
                 <span class="comment-chip-note">{{ truncate(c.comment, 40) }}</span>
               </button>
-              <button class="comment-chip-remove" @click.stop.prevent="deleteChatComment(c.id)" title="Remove">&times;</button>
+              <button class="comment-chip-remove" @click.stop.prevent="deleteChatComment(c.id)" :title="t('Remove')">&times;</button>
             </span>
             <span v-for="c in view.pendingComments" :key="`fc-${c.id}`" class="comment-chip">
               <AppIcon class="comment-chip-icon" name="doc" :size="14" />
@@ -1200,7 +1202,7 @@
                 </span>
                 <span class="comment-chip-note">{{ truncate(c.comment, 40) }}</span>
               </button>
-              <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" title="Remove">&times;</button>
+              <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" :title="t('Remove')">&times;</button>
             </span>
           </div>
           <div ref="voiceTextTarget" class="voice-text-target"></div>
@@ -1210,7 +1212,7 @@
             v-model="inputText"
             v-live-ink="liveInk"
             class="chat-input"
-            :placeholder="voice.inline ? 'Dictating…' : inputPlaceholder"
+            :placeholder="voice.inline ? t('Dictating…') : inputPlaceholder"
             rows="1"
             @compositionstart="startComposition"
             @compositionend.capture="finishComposition"
@@ -1226,7 +1228,7 @@
             ref="composerBarEl"
             tabindex="-1"
             role="group"
-            aria-label="Message composer"
+            :aria-label="t('Message composer')"
           >
             <!-- The model picker's trigger lives in the composer, where the next
                  message is written, as on Home. The selector itself (thinking
@@ -1251,16 +1253,18 @@
             >
               <template v-if="isRecoveryPicker" #header>
                 <div class="model-picker-recovery">
-                  <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
+                  <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">{{ t('Continue with the current model') }}</p>
                   <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
-                    Choose the current model to {{ recoveryContext?.mode === 'continue' ? 'send “continue”' : 'retry the original request' }}; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
+                    {{ recoveryContext?.mode === 'continue'
+                      ? t('Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.')
+                      : t('Choose the current model to retry the original request; this may incur usage charges. Model and Thinking changes are unavailable during recovery.') }}
                   </p>
                 </div>
               </template>
               <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
                 <div class="picker-footer-groups">
                   <div v-if="showThinkingLevels" class="thinking-levels">
-                    <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
+                    <span :id="domId('thinking-levels-label')" class="thinking-levels__label">{{ t('Thinking') }}</span>
                     <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
                       <button
                         v-for="level in ['', ...filteredThinkingLevels]"
@@ -1272,7 +1276,7 @@
                         :disabled="isRecoveryPicker || modeWritePending"
                         @click="selectThinking(level)"
                       >
-                        {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
+                        {{ level ? t(level.charAt(0).toUpperCase() + level.slice(1)) : t('Auto') }}
                       </button>
                     </div>
                     <!-- A narrow footer swaps the segments for a menu button, so
@@ -1287,7 +1291,7 @@
                     />
                   </div>
                   <div v-if="!isRecoveryPicker" class="permission-modes">
-                    <span :id="domId('permission-mode-label')" class="thinking-levels__label">Permission mode</span>
+                    <span :id="domId('permission-mode-label')" class="thinking-levels__label">{{ t('Permission mode') }}</span>
                     <PermissionModeMenu
                       :model-value="chat.mode"
                       :modes="permissionModes"
@@ -1296,14 +1300,14 @@
                       :described-by="domId('permission-mode-note')"
                       @select="selectPermissionMode"
                     />
-                    <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">Current mode is unknown.</p>
+                    <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">{{ t('Current mode is unknown.') }}</p>
                     <!-- One calm line; the full rule is the control's description
                          and the line's tooltip. -->
-                    <p class="permission-modes__note" :title="MODE_CHANGE_NOTE">
-                      <span aria-hidden="true">Applies to your next message, not a reply already running.</span>
-                      <span :id="domId('permission-mode-note')" class="sr-only">{{ MODE_CHANGE_NOTE }}</span>
+                    <p class="permission-modes__note" :title="t(MODE_CHANGE_NOTE)">
+                      <span aria-hidden="true">{{ t('Applies to your next message, not a reply already running.') }}</span>
+                      <span :id="domId('permission-mode-note')" class="sr-only">{{ t(MODE_CHANGE_NOTE) }}</span>
                     </p>
-                    <p v-if="modeWritePending" class="permission-modes__status" role="status">Saving permission mode… Sending from this composer is paused.</p>
+                    <p v-if="modeWritePending" class="permission-modes__status" role="status">{{ t('Saving permission mode… Sending from this composer is paused.') }}</p>
                   </div>
                 </div>
               </template>
@@ -1328,7 +1332,7 @@
               :shells="runningWork.shells"
               :now="nowTs"
             />
-            <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
+            <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> {{ t('send') }}</span>
             <template v-if="!voiceDockOpen">
               <!-- While streaming: empty composer → stop; any draft → queue. -->
               <ChatVoiceButtons
@@ -1406,15 +1410,15 @@
       :aria-labelledby="domId('chat-work-rail-title')"
     >
       <div class="chat-rail-head">
-        <h2 :id="domId('chat-work-rail-title')" class="rail-title">Chat details</h2>
+        <h2 :id="domId('chat-work-rail-title')" class="rail-title">{{ t('Chat details') }}</h2>
         <button
           ref="railHideButton"
           type="button"
           class="btn-icon chat-rail-hide"
           aria-expanded="true"
           :aria-controls="domId('chat-work-rail')"
-          aria-label="Hide chat details"
-          title="Close chat details"
+          :aria-label="t('Hide chat details')"
+          :title="t('Close chat details')"
           @click="closeDetails"
         ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
@@ -1424,7 +1428,7 @@
            memory pass is distilling. Cadence and controls live on the
            automation's own page. -->
       <section v-if="originShown" class="cd-section cd-block chat-rail-origin" :aria-labelledby="domId('chat-rail-origin')">
-        <div class="cd-head"><h3 :id="domId('chat-rail-origin')" class="cd-heading">Origin</h3></div>
+        <div class="cd-head"><h3 :id="domId('chat-rail-origin')" class="cd-heading">{{ t('Origin') }}</h3></div>
         <div class="cd-rows">
           <router-link
             v-for="s in chatSchedules"
@@ -1434,8 +1438,8 @@
           >
             <AppIcon class="cd-icon" name="clock" />
             <span class="cd-main">
-              <span class="cd-primary">{{ s.title || 'Automation' }}</span>
-              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : 'Automation' }}</span>
+              <span class="cd-primary">{{ s.title || t('Automation') }}</span>
+              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : t('Automation') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
@@ -1446,7 +1450,7 @@
             <AppIcon class="cd-icon" name="spark" />
             <span class="cd-main">
               <span class="cd-primary">{{ memoryPassOrigin.title }}</span>
-              <span class="cd-detail">Memory insight</span>
+              <span class="cd-detail">{{ t('Memory insight') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </button>
@@ -1456,16 +1460,16 @@
            them, repository or not: Terminal, and Browse files (the folder
            browser at the chat's workspace folder). -->
       <section class="cd-section cd-block chat-rail-open" :aria-labelledby="domId('chat-rail-open')">
-        <div class="cd-head"><h3 :id="domId('chat-rail-open')" class="cd-heading">Open</h3></div>
+        <div class="cd-head"><h3 :id="domId('chat-rail-open')" class="cd-heading">{{ t('Open') }}</h3></div>
         <div class="cd-rows">
           <div class="chat-rail-terminal">
             <BrowserTerminalButton :chat-id="chat.chat_id" variant="row" />
           </div>
-          <button type="button" class="cd-row cd-row--link chat-rail-browse" aria-label="Browse files" @click="openWorkspaceFolder">
+          <button type="button" class="cd-row cd-row--link chat-rail-browse" :aria-label="t('Browse files')" @click="openWorkspaceFolder">
             <AppIcon class="cd-icon" name="folder" />
             <span class="cd-main">
-              <span class="cd-primary">Browse files</span>
-              <span class="cd-detail">Folders in this workspace</span>
+              <span class="cd-primary">{{ t('Browse files') }}</span>
+              <span class="cd-detail">{{ t('Folders in this workspace') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </button>
@@ -1498,7 +1502,7 @@
       </div>
       <section v-if="railTools.length" class="cd-section cd-block chat-rail-tools" :aria-labelledby="domId('chat-rail-tools')">
         <div class="cd-head">
-          <h3 :id="domId('chat-rail-tools')" class="cd-heading">Skills and MCP</h3>
+          <h3 :id="domId('chat-rail-tools')" class="cd-heading">{{ t('Skills and MCP') }}</h3>
           <span class="cd-count">{{ railTools.length }}</span>
         </div>
         <div class="cd-rows">
@@ -1506,7 +1510,7 @@
             <AppIcon class="cd-icon" :name="tool.kind === 'skill' ? 'skill' : 'plug'" />
             <span class="cd-main">
               <span class="cd-primary">{{ tool.name }}</span>
-              <span class="cd-detail">{{ tool.kind === 'skill' ? 'Skill' : 'MCP server' }}</span>
+              <span class="cd-detail">{{ tool.kind === 'skill' ? t('Skill') : t('MCP server') }}</span>
             </span>
             <span v-if="tool.count > 1" class="cd-trail cd-value" :title="`${tool.count} calls`">×{{ tool.count }}</span>
           </div>
@@ -1517,11 +1521,11 @@
           class="cd-action cd-more"
           :aria-expanded="railShowAll.tools"
           @click="railShowAll.tools = !railShowAll.tools"
-        >{{ railShowAll.tools ? 'Show fewer' : `Show all ${railTools.length}` }}</button>
+        >{{ railShowAll.tools ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railTools.length)) }}</button>
       </section>
       <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
         <div class="cd-head">
-          <h3 :id="domId('chat-rail-files')" class="cd-heading">Files</h3>
+          <h3 :id="domId('chat-rail-files')" class="cd-heading">{{ t('Files') }}</h3>
           <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
         </div>
         <div v-if="railFiles.length" class="cd-rows">
@@ -1546,8 +1550,8 @@
           class="cd-action cd-more"
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
-        >{{ railShowAll.files ? 'Show fewer' : `Show all ${railFiles.length}` }}</button>
-        <p v-else-if="!railFiles.length" class="cd-empty">None yet.</p>
+        >{{ railShowAll.files ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railFiles.length)) }}</button>
+        <p v-else-if="!railFiles.length" class="cd-empty">{{ t('None yet.') }}</p>
       </section>
     </aside>
     </div>
@@ -1556,7 +1560,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, defineAsyncComponent, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { t } from '../i18n'
+import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
@@ -1629,7 +1634,6 @@ import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
 import type { TaskAttemptActionResponse } from '../lib/types'
-import TaskHandoverCard from './TaskHandoverCard.vue'
 import { parseTaskHandover, type TaskHandover } from '../lib/taskHandover'
 import InjectedPromptCard from './InjectedPromptCard.vue'
 import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, sameErrorMessage, type InjectedPrompt } from '../lib/injectedPrompt'
@@ -1694,6 +1698,17 @@ import { renumberImageRefs } from '../composables/useComposerInputs'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Only chats opened from a task need the handover disclosure. The original
+// message stays readable if the optional chunk is unavailable.
+const TaskHandoverCard = defineAsyncComponent({
+  loader: () => import('./TaskHandoverCard.vue'),
+  errorComponent: {
+    inheritAttrs: false,
+    props: ['prompt'],
+    setup: props => () => h('div', { class: 'message user' }, props.prompt),
+  },
+})
 
 // Only discussion chats need the memory finding lookup in their details rail.
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
@@ -1910,18 +1925,18 @@ function openAttachPicker(): void {
   attachInput.value?.click()
 }
 const primaryActionTitle = computed(() => {
-  if (showStopAction.value) return 'Stop'
-  if (modeWritePending.value) return 'Wait for the permission mode to save'
-  if (uploadsInFlight.value) return 'Wait for the upload to finish'
-  if (view.isStreaming) return 'Queue message (sends when current turn finishes)'
-  return 'Send'
+  if (showStopAction.value) return t('Stop')
+  if (modeWritePending.value) return t('Wait for the permission mode to save')
+  if (uploadsInFlight.value) return t('Wait for the upload to finish')
+  if (view.isStreaming) return t('Queue message (sends when current turn finishes)')
+  return t('Send')
 })
 const primaryActionLabel = computed(() => {
-  if (showStopAction.value) return 'Stop generation'
-  if (modeWritePending.value) return 'Wait for the permission mode to save'
-  if (uploadsInFlight.value) return 'Wait for the upload to finish'
-  if (view.isStreaming) return 'Queue message'
-  return 'Send message'
+  if (showStopAction.value) return t('Stop generation')
+  if (modeWritePending.value) return t('Wait for the permission mode to save')
+  if (uploadsInFlight.value) return t('Wait for the upload to finish')
+  if (view.isStreaming) return t('Queue message')
+  return t('Send message')
 })
 function primaryAction() {
   if (showStopAction.value) {
@@ -2178,7 +2193,7 @@ const chatSchedules = computed(() => {
 const injectedSchedule = computed<{ id: string; title: string } | null>(() => {
   const linked = chatSchedules.value[0]
   const id = linked?.schedule_id || chat.value.schedule_id || ''
-  return id ? { id, title: linked?.title || chat.value.schedule_title || 'Automation' } : null
+  return id ? { id, title: linked?.title || chat.value.schedule_title || t('Automation') } : null
 })
 
 // ── Action dock ─────────────────────────────────────────────────────
@@ -3365,7 +3380,7 @@ function capabilitySectionsFor(q: { current_model: string; candidates: Array<{ i
   for (const c of visionCandidates) labelMap[c.id] = c.label
   const sections: import('../lib/modelSections').ModelSection[] = []
   if (current) {
-    sections.push({ key: 'current', label: 'Current model — can’t see images', models: [current], disabled: true })
+    sections.push({ key: 'current', label: t('Current model — can’t see images'), models: [current], disabled: true })
   }
   if (visionCandidates.length) {
     const bucketSection = chatModelSections.value.find(s => s.key === capabilitySectionForBucket(bucket))
@@ -3478,7 +3493,7 @@ const filteredThinkingLevels = computed(() => {
 // The same levels for the narrow footer's menu button: '' is Auto.
 const thinkingMenuOptions = computed(() => ['', ...filteredThinkingLevels.value].map(level => ({
   value: level,
-  label: level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto',
+  label: level ? t(level.charAt(0).toUpperCase() + level.slice(1)) : t('Auto'),
 })))
 
 const showThinkingLevels = computed(() => {
@@ -3510,9 +3525,11 @@ const chipModelLabel = computed(() => modelName(modelsResponse.value, activeBuck
 
 const inputPlaceholder = computed(() => {
   const comments = view.pendingChatComments.length + view.pendingComments.length
-  if (comments) return `Reply — ${comments} comment${comments === 1 ? '' : 's'} will be sent with it`
-  if (view.isStreaming) return 'Reply — it is queued until Ciaobot finishes'
-  return 'Reply to Ciaobot'
+  if (comments) return comments === 1
+    ? t('Reply — 1 comment will be sent with it')
+    : t('Reply — {n} comments will be sent with it').replace('{n}', String(comments))
+  if (view.isStreaming) return t('Reply — it is queued until Ciaobot finishes')
+  return t('Reply to Ciaobot')
 })
 const keyboard = useKeyboardSettings()
 const touchKeyboard = () => typeof window !== 'undefined'
@@ -4348,7 +4365,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
   const snapshot = buildForkSnapshot(view.activeMessages, message)
   if (!snapshot) {
     store.pushErrorToast(
-      'Could not fork conversation',
+      t('Could not fork conversation'),
       'This answer is no longer available as a fork point.',
     )
     return
@@ -4360,7 +4377,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     inputEl.value?.focus()
   } catch (error) {
     store.pushErrorToast(
-      'Could not fork conversation',
+      t('Could not fork conversation'),
       error instanceof Error ? error.message : String(error),
     )
   } finally {
@@ -4427,8 +4444,11 @@ const liveStepLabel = computed(() => {
   if (hasLiveThinking.value) return ''
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
-  if (last.kind === 'filecard' && last.file_path) return `Editing ${fileCardBasename(last.file_path)}`
-  if (last.kind === 'schedule') return last.card.action === 'create' ? 'Created a schedule' : 'Updated a schedule'
+  if (last.kind === 'filecard' && last.file_path) {
+    const name = fileCardBasename(last.file_path)
+    return t('Editing {name}').replace('{name}', () => name)
+  }
+  if (last.kind === 'schedule') return last.card.action === 'create' ? t('Created a schedule') : t('Updated a schedule')
   if (last.kind !== 'tool') return ''
   return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
 })
@@ -4461,7 +4481,7 @@ const activeSubagentCard = computed(() => {
 const activeSubagentStep = computed(() => {
   const step = activeSubagentCard.value?.steps.at(-1)
   if (!step) return ''
-  if (step.kind === 'file') return `Editing ${fileCardBasename(step.file_path)}`
+  if (step.kind === 'file') return t('Editing {name}').replace('{name}', () => fileCardBasename(step.file_path))
   return describeToolStep(step.line)
 })
 // "Subagent · <step>"; with several subagents in the turn, its description names it.
@@ -4470,26 +4490,26 @@ const activeSubagentPreview = computed(() => {
   const step = activeSubagentStep.value
   if (!card || !step) return ''
   const cards = view.currentTimeline.filter(entry => entry.kind === 'subagent').length
-  const who = cards > 1 && card.description ? card.description : 'Subagent'
+  const who = cards > 1 && card.description ? card.description : t('Subagent')
   return `${who} · ${step}`
 })
 const liveWaitingPreview = computed(() => {
   if (activeSubagentPreview.value) return activeSubagentPreview.value
   const agents = runningWork.value.agents.length
-  if (agents) return agents === 1 ? 'Waiting for background agent…' : `Waiting for ${agents} background agents…`
-  if (view.currentSubagentActivity) return 'Waiting for subagent…'
+  if (agents) return agents === 1 ? t('Waiting for background agent…') : t('Waiting for {n} background agents…').replace('{n}', String(agents))
+  if (view.currentSubagentActivity) return t('Waiting for subagent…')
   const shells = runningWork.value.shells.length
-  if (shells) return shells === 1 ? 'Waiting for background shell…' : `Waiting for ${shells} background shells…`
-  return 'Waiting…'
+  if (shells) return shells === 1 ? t('Waiting for background shell…') : t('Waiting for {n} background shells…').replace('{n}', String(shells))
+  return t('Waiting…')
 })
 const liveStepPreview = computed(() => {
-  if (hasLiveThinking.value) return 'Thinking…'
+  if (hasLiveThinking.value) return t('Thinking…')
   if (liveIsWaiting.value) return liveWaitingPreview.value
-  if (view.currentStreamingText) return 'Writing response…'
+  if (view.currentStreamingText) return t('Writing response…')
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  return 'Thinking…'
+  return t('Thinking…')
 })
 // Key the selected activity, not its rendered description: IDs distinguish
 // repeated same-label tools, and the line index covers providers with no IDs.
@@ -5447,29 +5467,29 @@ function errorHasActions(errorIdx: number, content: string): boolean {
 // Why the error card's Retry cannot run now, or '' when it can. Shown under the
 // card and as the button's title, so a disabled Retry is never a silent no-op.
 function retryBlockedReason(errorIdx: number): string {
-  if (view.isStreaming) return 'Retry is available when the current turn ends.'
-  if (store.recoveryInFlight.has(chat.value.chat_id)) return 'Retry in progress…'
+  if (view.isStreaming) return t('Retry is available when the current turn ends.')
+  if (store.recoveryInFlight.has(chat.value.chat_id)) return t('Retry in progress…')
   if (recoveryForError(errorIdx)) return ''
-  if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
+  if (recoveryChecking.value) return t('Checking this failure before Retry is offered…')
   if (recoverySentWithoutSession.value) {
-    return 'The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.'
+    return t('The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.')
   }
-  return 'Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.'
+  return t('Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.')
 }
 // What the error card's Retry will send, for the line under the card.
 function retryNote(errorIdx: number): string {
   const ready = recoveryForError(errorIdx)
   if (!ready) return retryBlockedReason(errorIdx)
-  if (ready.mode === 'replay') return 'The session ended. Retrying the original request may repeat work.'
+  if (ready.mode === 'replay') return t('The session ended. Retrying the original request may repeat work.')
   return ready.mode === 'resend'
-    ? 'The request never reached the agent. Retry sends the original request again.'
-    : 'Retry sends “continue”, not the original request. The provider may no longer have the session.'
+    ? t('The request never reached the agent. Retry sends the original request again.')
+    : t('Retry sends “continue”, not the original request. The provider may no longer have the session.')
 }
 async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
   if (ready.mode === 'continue') return store.continueRecovery(ready.chatId, ready.failureId, true)
   if (ready.mode === 'replay') {
-    if (!await askConfirm('The original request will run in a new session. Any actions already taken could happen twice.', {
-      title: 'Retry the original request?', confirmLabel: 'Retry request',
+    if (!await askConfirm(t('The original request will run in a new session. Any actions already taken could happen twice.'), {
+      title: t('Retry the original request?'), confirmLabel: t('Retry request'),
     })) return
     if (chat.value?.chat_id !== ready.chatId || chat.value.failure_id !== ready.failureId
         || chat.value.archived || view.isStreaming || hasPendingRetry.value
@@ -5563,7 +5583,7 @@ async function tryRetryNow() {
     return
   }
   if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
-    title: 'Run scheduled prompt?', confirmLabel: 'Run scheduled prompt',
+    title: 'Run scheduled prompt?', confirmLabel: t('Run scheduled prompt'),
   })) return
   if (chat.value?.chat_id !== chatId) return
   try { await store.tryChatRetryNow(chatId, scheduleId) }
@@ -5579,8 +5599,8 @@ async function stopRetry() {
       store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.')
       return
     }
-    if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
-      title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
+    if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
+      title: 'Stop scheduled prompt?', confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id !== chatId) return
     stopFocusPending = true
@@ -5600,7 +5620,7 @@ async function stopObservedRecovery() {
     }
     const recoveryId = status.recovery_id
     if (!await askConfirm('Stop the currently observed continuation schedule? An in-flight or replaced recovery cannot be stopped here.', {
-      title: 'Stop continuation?', confirmLabel: 'Stop trying',
+      title: 'Stop continuation?', confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id === chatId) {
       stopFocusPending = true
@@ -5682,7 +5702,7 @@ async function selectPermissionMode(mode: BridgeMode) {
     await store.updateChat(chatId, { mode })
   } catch (e) {
     store.pushErrorToast(
-      'Could not change permission mode',
+      t('Could not change permission mode'),
       `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
     )
   }

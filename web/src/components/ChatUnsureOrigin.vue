@@ -3,25 +3,26 @@
     :to="{ path: memorySectionPath('queue'), query: { section: 'unsure', discussion: chatId, workspace } }">
     <AppIcon class="cd-icon" name="spark" />
     <span class="cd-main">
-      <span class="cd-primary">Open finding</span>
-      <span class="cd-detail">Unsure discussion</span>
+      <span class="cd-primary">{{ t('Open finding') }}</span>
+      <span class="cd-detail">{{ t('Unsure discussion') }}</span>
     </span>
     <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
   </router-link>
   <div v-else class="cd-row">
     <AppIcon class="cd-icon" name="spark" />
     <span class="cd-main">
-      <span class="cd-primary">Unsure discussion</span>
+      <span class="cd-primary">{{ t('Unsure discussion') }}</span>
       <span v-if="!archived" class="cd-detail" role="status">
-        {{ state === 'checking' ? 'Checking the original finding…'
-          : state === 'unavailable' ? 'Could not check the original finding'
-            : 'Original finding no longer linked' }}
+        {{ state === 'checking' ? t('Checking the original finding…')
+          : state === 'unavailable' ? t('Could not check the original finding')
+            : t('Original finding no longer linked') }}
       </span>
     </span>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { memorySectionPath } from '../stores/memoryMap'

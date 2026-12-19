@@ -1,23 +1,22 @@
 <template>
-  <div v-if="form && options.length" class="card trim-card">
+  <div v-if="form && options.length" id="settings-claude-context-trimming" class="card trim-card">
     <div class="settings-card-header">
-      <p class="section-title">Claude context trimming</p>
+      <p class="section-title">{{ t('Claude context trimming') }}</p>
       <p class="hint">
-        Built-in Claude Code tools, bundled skills and features this workspace's Claude chats can use.
-        Turn one off to hide it from Claude, so every turn carries less context.
+        {{ t('Built-in Claude Code tools, bundled skills and features this workspace\'s Claude chats can use. Turn one off to hide it from Claude, so every turn carries less context.') }}
       </p>
     </div>
     <div class="trim-body">
       <p class="hint hint--compact trim-scope-note">
-        Workspace: {{ form.name }}. Claude chats only; OpenCode chats ignore these. A change takes effect on each chat's next turn, when Claude restarts with the new set.
+        {{ t('Workspace: {name}. Claude chats only; OpenCode chats ignore these. A change takes effect on each chat\'s next turn, when Claude restarts with the new set.').replace('{name}', () => form?.name ?? '') }}
       </p>
       <section v-for="group in groups" :key="group.id" class="trim-group" :aria-labelledby="`trim-group-${group.id}`">
         <details v-if="group.collapsible" class="trim-disclosure">
-          <summary :id="`trim-group-${group.id}`">{{ group.label }} · {{ hidden(group.options) }} of {{ group.options.length }} hidden</summary>
-          <p v-if="claudeTrimGroupNote(group.id)" class="hint hint--compact trim-group-note">{{ claudeTrimGroupNote(group.id) }}</p>
+          <summary :id="`trim-group-${group.id}`">{{ t(group.label) }} · {{ t('{count} of {total} hidden').replace('{count}', String(hidden(group.options))).replace('{total}', String(group.options.length)) }}</summary>
+          <p v-if="claudeTrimGroupNote(group.id)" class="hint hint--compact trim-group-note">{{ t(claudeTrimGroupNote(group.id)) }}</p>
           <template v-for="option in group.options" :key="option.key">
             <div class="settings-switch-row set-subrow trim-row">
-              <span :id="`${claudeTrimDomId(option.key)}-label`" class="ws-label set-subrow-label">{{ option.label }}</span>
+              <span :id="`${claudeTrimDomId(option.key)}-label`" class="ws-label set-subrow-label">{{ t(option.label) }}</span>
               <button
                 class="settings-switch"
                 type="button"
@@ -28,21 +27,21 @@
                 :disabled="saving"
                 @click="toggle(option)"
               >
-                <span class="switch-word">{{ enabled(option) ? 'On' : 'Off' }}</span>
+                <span class="switch-word">{{ enabled(option) ? t('On') : t('Off') }}</span>
                 <span class="switch-track" aria-hidden="true"></span>
               </button>
             </div>
             <p :id="`${claudeTrimDomId(option.key)}-hint`" class="hint hint--compact set-subrow-hint">
-              {{ option.reason }}
+              {{ t(option.reason) }}
             </p>
           </template>
         </details>
         <template v-else>
-          <p :id="`trim-group-${group.id}`" class="subsection-title trim-group-title">{{ group.label }}</p>
-          <p v-if="claudeTrimGroupNote(group.id)" class="hint hint--compact trim-group-note">{{ claudeTrimGroupNote(group.id) }}</p>
+          <p :id="`trim-group-${group.id}`" class="subsection-title trim-group-title">{{ t(group.label) }}</p>
+          <p v-if="claudeTrimGroupNote(group.id)" class="hint hint--compact trim-group-note">{{ t(claudeTrimGroupNote(group.id)) }}</p>
           <template v-for="option in group.options" :key="option.key">
             <div class="settings-switch-row set-subrow trim-row">
-              <span :id="`${claudeTrimDomId(option.key)}-label`" class="ws-label set-subrow-label">{{ option.label }}</span>
+              <span :id="`${claudeTrimDomId(option.key)}-label`" class="ws-label set-subrow-label">{{ t(option.label) }}</span>
               <button
                 class="settings-switch"
                 type="button"
@@ -53,18 +52,18 @@
                 :disabled="saving"
                 @click="toggle(option)"
               >
-                <span class="switch-word">{{ enabled(option) ? 'On' : 'Off' }}</span>
+                <span class="switch-word">{{ enabled(option) ? t('On') : t('Off') }}</span>
                 <span class="switch-track" aria-hidden="true"></span>
               </button>
             </div>
             <p :id="`${claudeTrimDomId(option.key)}-hint`" class="hint hint--compact set-subrow-hint">
-              {{ option.reason }}
+              {{ t(option.reason) }}
             </p>
           </template>
         </template>
       </section>
       <label class="settings-field set-subrow trim-extra">
-        <span class="ws-label set-subrow-label">Extra denied tools</span>
+        <span class="ws-label set-subrow-label">{{ t('Extra denied tools') }}</span>
         <input
           :id="`trim-extra-tools-${form.name}`"
           class="routine-input set-subrow-control"
@@ -78,23 +77,24 @@
         />
       </label>
       <p :id="`trim-extra-tools-hint-${form.name}`" class="hint hint--compact set-subrow-hint">
-        Comma-separated, added on top of the switches above: <code>mcp__server</code> blocks one MCP server, <code>Bash</code> one tool.
+        {{ t('Comma-separated, added on top of the switches above:') }} <code>mcp__server</code> {{ t('blocks one MCP server,') }} <code>Bash</code> {{ t('one tool.') }}
       </p>
       <div class="trim-actions">
-        <button type="button" class="btn-small trim-reset" :disabled="!hasOverrides || saving" @click="resetTrim">Reset to defaults</button>
+        <button type="button" class="btn-small trim-reset" :disabled="!hasOverrides || saving" @click="resetTrim">{{ t('Reset to defaults') }}</button>
       </div>
-      <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ workspacesResult }}</p>
-      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Overview.</p>
+      <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ t(workspacesResult) }}</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">{{ t('The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.') }}</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">{{ t('Save changes applies to the workspace draft, including edits made in Overview.') }}</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
-        <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? 'Saving...' : 'Save changes' }}</button>
-        <button type="button" class="btn-small workspace-discard" :disabled="saving" @click="discardWorkspace(form.name)">Discard</button>
+        <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? t('Saving...') : t('Save changes') }}</button>
+        <button type="button" class="btn-small workspace-discard" :disabled="saving" @click="discardWorkspace(form.name)">{{ t('Discard') }}</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 // Providers > "Claude context trimming": which Claude Code harness
 // tools, bundled skills and features this workspace's Claude chats leave out,
 // plus extra denied tools. It edits the same workspace draft as Overview.

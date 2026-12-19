@@ -11,6 +11,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
+import * as i18n from '../../i18n'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { readChatDraft, writeChatDraft } from '../../lib/chatDrafts'
@@ -140,7 +141,7 @@ async function mountLayout(
   const wrapper = mount(ChatLayout, {
     attachTo: document.body,
     global: {
-      plugins: [router],
+      plugins: [router, i18n.installI18n],
       stubs: {
         ProjectSidebar: EmptyStub,
         ProjectView: EmptyStub,
@@ -693,6 +694,37 @@ describe('composer focus on opening a chat', () => {
     await nextTick()
     expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toContain('Review the latest project notes')
     wrapper.unmount()
+  })
+
+  test('localizes chat controls while preserving starters, drafts and message content', async () => {
+    const translate = vi.spyOn(i18n, 't')
+    const { wrapper, store } = await mountLayout()
+    const previous = i18n.languagePreference.value
+    try {
+      i18n.languagePreference.value = 'it'
+      await vi.waitFor(() => expect(wrapper.get('.chat-empty-state h2').text()).toBe('Inizia con una richiesta'))
+      const prompt = 'Review the latest project notes and flag what needs a decision'
+      const starter = wrapper.get('.chat-empty-starter')
+      expect(starter.text()).toBe(prompt)
+      await starter.trigger('click')
+      const draft = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+      expect(draft.element.value).toBe(prompt)
+      expect(translate).not.toHaveBeenCalledWith(prompt)
+
+      store.messages[CHAT_ID] = [
+        { role: 'user', content: 'Send', images: ['photo.png'], timestamp: '2026-11-13T09:00:05Z' },
+        { role: 'assistant', content: 'Copy', timestamp: '2026-11-13T09:00:06Z' },
+      ]
+      await flushPromises()
+      expect(wrapper.get('.message-image-label').text()).toBe('Image 1')
+      expect(wrapper.get('.message.user .message-content').text()).toContain('Send')
+      expect(wrapper.get('.message.assistant .message-content').text()).toBe('Copy')
+      expect(wrapper.get('[aria-label="Copia messaggio"]').text()).toBe('Copia')
+      expect(draft.element.value).toBe(prompt)
+    } finally {
+      i18n.languagePreference.value = previous
+      wrapper.unmount()
+    }
   })
 
   test('opens the project knowledge context from an empty chat', async () => {

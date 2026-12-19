@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * The browser terminal's pane: the surface a person actually touches.
  *
@@ -108,9 +109,13 @@ const isMobile = ref(false)
  */
 const isTile = computed(() => props.inTile && !isMobile.value)
 
-const hostLabel = computed(() => store.status?.host || 'unknown host')
-const platformLabel = computed(() => store.status?.platform || 'unknown platform')
-const folderLabel = computed(() => store.activeSession?.folder || 'no folder')
+const keyboardHint = computed(() =>
+  t('Press {keys} to come back to these controls, or use {close} to leave the terminal — the shell keeps running.')
+    .split(/\{keys\}|\{close\}/),
+)
+const hostLabel = computed(() => store.status?.host || t('unknown host'))
+const platformLabel = computed(() => store.status?.platform || t('unknown platform'))
+const folderLabel = computed(() => store.activeSession?.folder || t('no folder'))
 /**
  * The truncation notice says what actually happened: the engine's ring of
  * output lost its beginning, so the screen was cleared and the replay
@@ -118,7 +123,7 @@ const folderLabel = computed(() => store.activeSession?.folder || 'no folder')
  * cannot rebuild a screen it no longer holds.
  */
 const truncatedMessage = computed(() => (store.truncated
-  ? 'The engine\'s output buffer was truncated, so the terminal was cleared and replayed from the start of what is left. A truncated buffer cannot rebuild the full screen.'
+  ? t('The engine\'s output buffer was truncated, so the terminal was cleared and replayed from the start of what is left. A truncated buffer cannot rebuild the full screen.')
   : ''))
 
 // ── The screen ──────────────────────────────────────────────────────────
@@ -309,10 +314,10 @@ async function takeover(): Promise<void> {
 
 function sessionState(session: TerminalSessionInfo): string {
   if (session.exited) {
-    return session.exit_code === null ? 'ended' : `ended (${session.exit_code})`
+    return session.exit_code === null ? t('ended') : `${t('ended')} (${session.exit_code})`
   }
-  if (session.attached) return 'attached'
-  return 'running'
+  if (session.attached) return t('attached')
+  return t('running')
 }
 
 // ── Keyboard ────────────────────────────────────────────────────────────
@@ -457,13 +462,13 @@ onBeforeUnmount(() => {
       'terminal-pane--drawer': !isTile,
       'terminal-pane--tile': isTile,
     }"
-    aria-label="Terminal"
+    :aria-label="t('Terminal')"
     @keydown.capture="onPaneKeydownCapture"
     @keydown="onPaneKeydown"
   >
     <header class="tp-head">
       <div class="tp-titles">
-        <h2 class="tp-title">Terminal</h2>
+        <h2 class="tp-title">{{ t('Terminal') }}</h2>
         <p class="tp-status">
           <span class="tp-status-item">{{ hostLabel }}</span>
           <span class="tp-status-item tp-status-folder" :title="folderLabel">{{ folderLabel }}</span>
@@ -471,22 +476,21 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <!-- Close sits top right, where the pinned file tile keeps its own. -->
-      <button ref="closeButtonEl" type="button" class="btn-icon tp-close" title="Close terminal" aria-label="Close" @click="closePane">
+      <button ref="closeButtonEl" type="button" class="btn-icon tp-close" :title="t('Close terminal')" :aria-label="t('Close')" @click="closePane">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </header>
 
     <p class="tp-warning">
-      This is a shell on the engine's machine, not a sandbox: what runs here
-      acts on the engine's files as the engine's user.
+      {{ t('This is a shell on the engine\'s machine, not a sandbox: what runs here acts on the engine\'s files as the engine\'s user.') }}
     </p>
     <p v-if="truncatedMessage" class="tp-truncated" role="status">{{ truncatedMessage }}</p>
     <p v-if="store.capacityError" class="tp-error" role="alert">{{ store.capacityError }}</p>
     <p v-if="store.error" class="tp-error" role="alert">{{ store.error }}</p>
 
     <template v-if="store.status?.available !== false">
-      <nav class="tp-sessions" aria-label="Terminal sessions">
-        <div class="tp-tabs" role="tablist" aria-label="Terminal sessions">
+      <nav class="tp-sessions" :aria-label="t('Terminal sessions')">
+        <div class="tp-tabs" role="tablist" :aria-label="t('Terminal sessions')">
           <div v-for="session in store.sessions" :key="session.session_id" class="tp-tab-wrap">
             <button type="button" class="tp-tab" role="tab"
               :aria-selected="session.session_id === store.activeSession?.session_id"
@@ -496,26 +500,26 @@ onBeforeUnmount(() => {
               <span class="tp-session-folder">{{ folderName(session.folder) }}</span>
               <span class="tp-session-state">{{ sessionState(session) }}</span>
             </button>
-            <button type="button" class="btn-icon tp-session-end" :aria-label="`End terminal session ${session.folder}`" title="End session" :disabled="store.ending" @click="end(session)">×</button>
+            <button type="button" class="btn-icon tp-session-end" :aria-label="t('End terminal session {folder}').replace('{folder}', () => session.folder)" :title="t('End session')" :disabled="store.ending" @click="end(session)">×</button>
           </div>
-          <button type="button" class="btn-icon tp-new" aria-label="New terminal session" :title="store.creating ? 'Starting…' : 'New session'" :aria-expanded="offersChoice ? choosing : undefined" :disabled="store.creating || store.sessions.length >= 4" @click="create">+</button>
+          <button type="button" class="btn-icon tp-new" :aria-label="t('New terminal session')" :title="store.creating ? t('Starting…') : t('New session')" :aria-expanded="offersChoice ? choosing : undefined" :disabled="store.creating || store.sessions.length >= 4" @click="create">+</button>
         </div>
         <div v-if="store.phase === 'takeover'" class="tp-takeover" role="alert">
-          <p class="tp-takeover-text">Another connection took over this terminal session.</p>
-          <button type="button" class="btn-small tp-takeover-button" @click="takeover">Take over</button>
+          <p class="tp-takeover-text">{{ t('Another connection took over this terminal session.') }}</p>
+          <button type="button" class="btn-small tp-takeover-button" @click="takeover">{{ t('Take over') }}</button>
         </div>
       </nav>
       <div class="tp-body">
       <div class="tp-surface-wrap">
         <div ref="surfaceEl" class="tp-surface" @click="focusScreen"></div>
         <p v-if="store.phase === 'connecting' || store.phase === 'reconnecting'" class="tp-phase" role="status">
-          Connecting to the terminal…
+          {{ t('Connecting to the terminal…') }}
         </p>
         <p v-else-if="store.phase === 'ended'" class="tp-phase" role="status">
-          This session has ended. Its output stays on the engine until the session is removed.
+          {{ t('This session has ended. Its output stays on the engine until the session is removed.') }}
         </p>
-        <div v-if="showChooser" class="tp-chooser" role="group" aria-label="Where to open the shell">
-          <p class="tp-chooser-title">Open a shell in</p>
+        <div v-if="showChooser" class="tp-chooser" role="group" :aria-label="t('Where to open the shell')">
+          <p class="tp-chooser-title">{{ t('Open a shell in') }}</p>
           <div class="tp-chooser-options">
             <button
               v-for="choice in store.locations"
@@ -526,17 +530,18 @@ onBeforeUnmount(() => {
               :disabled="store.creating || store.sessions.length >= 4"
               @click="createIn(choice)"
             >
-              <span class="tp-chooser-label">{{ LOCATION_LABELS[choice.location] }}</span>
+              <span class="tp-chooser-label">{{ t(LOCATION_LABELS[choice.location]) }}</span>
               <span class="tp-chooser-folder">{{ folderName(choice.folder) }}</span>
             </button>
           </div>
-          <button v-if="store.activeSession" type="button" class="btn-small tp-chooser-cancel" @click="choosing = false">Cancel</button>
+          <button v-if="store.activeSession" type="button" class="btn-small tp-chooser-cancel" @click="choosing = false">{{ t('Cancel') }}</button>
         </div>
         <p v-else-if="!store.activeSession && store.creating" class="tp-phase" role="status">
-          Starting a shell…
+          {{ t('Starting a shell…') }}
         </p>
         <p v-else-if="!store.activeSession" class="tp-phase" role="status">
-          No shell is open for this {{ store.target && 'workspace' in store.target ? 'workspace' : store.target && 'projectId' in store.target ? 'project' : 'chat' }} yet.
+          {{ store.target && 'workspace' in store.target ? t('No shell is open for this workspace yet.')
+            : store.target && 'projectId' in store.target ? t('No shell is open for this project yet.') : t('No shell is open for this chat yet.') }}
         </p>
       </div>
 
@@ -548,12 +553,9 @@ onBeforeUnmount(() => {
     </template>
 
     <p class="tp-hint">
-      The terminal keeps the keyboard while it has focus: Escape, Tab, the
-      arrows, Ctrl+C and Ctrl+D go to the shell.
-      <span class="tp-hint-touch">On a touch screen, the keys under the terminal send them.</span>
-      Press
-      <kbd>Shift</kbd>+<kbd>Tab</kbd> to come back to these controls, or use
-      <strong>Close</strong> to leave the terminal — the shell keeps running.
+      {{ t('The terminal keeps the keyboard while it has focus: Escape, Tab, the arrows, Ctrl+C and Ctrl+D go to the shell.') }}
+      <span class="tp-hint-touch">{{ t('On a touch screen, the keys under the terminal send them.') }}</span>
+      {{ keyboardHint[0] }}<kbd>Shift</kbd>+<kbd>Tab</kbd>{{ keyboardHint[1] }}<strong>{{ t('Close') }}</strong>{{ keyboardHint[2] }}
     </p>
   </section>
 </template>

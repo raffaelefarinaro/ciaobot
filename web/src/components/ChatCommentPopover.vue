@@ -18,7 +18,7 @@
         ref="popEl"
         class="pop"
         role="dialog"
-        aria-label="Comment"
+        :aria-label="t('Comment')"
         :style="{ top: popover.top + 'px', left: popover.left + 'px' }"
         @mousedown.stop
         @mouseenter="onPopoverEnter"
@@ -28,8 +28,8 @@
         <div v-if="comment.selection" class="pop-quote">“{{ comment.selection.length > 60 ? `${comment.selection.slice(0, 57)}…` : comment.selection }}”</div>
         <div class="pop-note">{{ comment.comment }}</div>
         <div class="pop-actions">
-          <button type="button" class="pop-btn-edit" @click.stop="onEdit">Edit</button>
-          <button type="button" class="pop-btn-remove" @click.stop="onDelete">Delete</button>
+          <button type="button" class="pop-btn-edit" @click.stop="onEdit">{{ t('Edit') }}</button>
+          <button type="button" class="pop-btn-remove" @click.stop="onDelete">{{ t('Delete') }}</button>
         </div>
       </div>
     </FocusScope>
@@ -37,6 +37,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // Read popover for a commented span in the chat transcript.
 //
 // This owns its popover state rather than taking it as a prop, and that is the

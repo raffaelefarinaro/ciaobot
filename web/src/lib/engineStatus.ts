@@ -145,6 +145,11 @@ export function createEngineMonitor(opts: EngineMonitorOptions) {
     failures = 0
     decisiveFailures = 0
   }
+  function confirmAlive() {
+    clearOutage()
+    lastSeenAt = Date.now()
+    if (state === 'unreachable' || state === 'updating') set('ready')
+  }
   async function runProbe(): Promise<void> {
     const result = await probe()
     if (result === 'ready' || result === 'booting' || result === 'auth_required') {
@@ -157,10 +162,7 @@ export function createEngineMonitor(opts: EngineMonitorOptions) {
     // socket proves liveness on its own, and a live engine means the path is
     // the problem, not the computer.
     if (opts.isAlive?.()) {
-      clearOutage()
-      lastSeenAt = Date.now()
-      // Lift the curtain if it was up.
-      if (state === 'unreachable' || state === 'updating') set('ready')
+      confirmAlive()
       return
     }
     failures += 1
@@ -194,6 +196,7 @@ export function createEngineMonitor(opts: EngineMonitorOptions) {
     }, delay)
   }
   return {
+    confirmAlive,
     start() { if (!stopped) return; stopped = false; schedule() },
     stop() { stopped = true; if (timer) clearTimeout(timer); timer = null },
     /** Probe now (Retry button); resolves after the state is updated. */

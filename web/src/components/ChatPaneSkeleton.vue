@@ -3,7 +3,7 @@
     class="chat-pane-skeleton"
     role="status"
     aria-live="polite"
-    aria-label="Loading conversation"
+    :aria-label="t('Loading conversation')"
     aria-busy="true"
   >
     <!-- The pane header this surface will grow into: a title bar with a rule
@@ -39,6 +39,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // The placeholder for a chat pane that is on its way but not here yet.
 //
 // Two gaps used to leave the pane blank (#1651): the lazy `ChatPanel` chunk

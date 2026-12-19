@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { t } from '../i18n'
 import {
   barPercent,
   busiestHour,
   formatCount,
+  formatPercent,
   heatCellLabel,
   heatmapCells,
   heatmapMonths,
+  messageCount,
   modelShares,
   topProjects,
 } from '../lib/usageStats'
@@ -33,26 +36,27 @@ const hourMax = computed(() => Math.max(0, ...hours.value.map(v => v ?? 0)))
 const hoursLabel = computed(() => {
   const busiest = busiestHour(hours.value)
   return busiest === null
-    ? 'Messages by hour of day, none in this period'
-    : `Messages by hour of day, busiest at ${String(busiest).padStart(2, '0')}:00`
+    ? t('Messages by hour of day, none in this period')
+    : t('Messages by hour of day, busiest at {time}').replace('{time}', `${String(busiest).padStart(2, '0')}:00`)
 })
 const models = computed(() => modelShares(props.stats?.models ?? []))
 const period = computed(() => periodText(props.rangeDays))
+const messagesCaption = computed(() => t('Messages sent, {period}.').replace('{period}', period.value))
 
 function hourTitle(h: number, v: number | null): string {
-  return `${String(h).padStart(2, '0')}:00 · ${formatCount(v)} messages`
+  return `${String(h).padStart(2, '0')}:00 · ${messageCount(v)}`
 }
 </script>
 
 <template>
   <div class="usage-breakdown">
     <section class="usage-card" aria-labelledby="usage-activity-title">
-      <h3 id="usage-activity-title" class="usage-card-title">Activity</h3>
+      <h3 id="usage-activity-title" class="usage-card-title">{{ t('Activity') }}</h3>
       <div v-if="cells.length" ref="heatScroll" class="usage-heat-scroll" tabindex="0" :style="{ '--usage-weeks': weeks }">
         <div class="usage-heat-months" aria-hidden="true">
           <span v-for="m in months" :key="m.column" :style="{ gridColumnStart: m.column }">{{ m.label }}</span>
         </div>
-        <ol class="usage-heat" role="list" aria-label="Messages per day, last 52 weeks">
+        <ol class="usage-heat" role="list" :aria-label="t('Messages per day, last 52 weeks')">
           <li
             v-for="(cell, i) in cells"
             :key="cell.date ?? `pad-${i}`"
@@ -65,11 +69,18 @@ function hourTitle(h: number, v: number | null): string {
           />
         </ol>
       </div>
-      <p v-else class="usage-caption">No activity recorded yet.</p>
-      <p class="usage-legend" aria-hidden="true"><span class="usage-legend-scale">Less <span v-for="l in 5" :key="l" class="usage-heat-cell usage-legend-swatch" :data-level="l - 1" /> More</span> <span>· messages per day, last 52 weeks</span></p>
+      <p v-else class="usage-caption">{{ t('No activity recorded yet.') }}</p>
+      <p class="usage-legend" aria-hidden="true">
+        <span class="usage-legend-scale">
+          {{ t('Less') }}
+          <span v-for="l in 5" :key="l" class="usage-heat-cell usage-legend-swatch" :data-level="l - 1" />
+          {{ t('More messages') }}
+        </span>
+        <span>· {{ t('Messages per day, last 52 weeks') }}</span>
+      </p>
     </section>
     <section class="usage-card" aria-labelledby="usage-projects-title">
-      <h3 id="usage-projects-title" class="usage-card-title">Projects</h3>
+      <h3 id="usage-projects-title" class="usage-card-title">{{ t('Projects') }}</h3>
       <ul v-if="projects.length" class="usage-bars" role="list">
         <li v-for="p in projects" :key="p.project_id || p.name" class="usage-bar">
           <span class="usage-bar-name" :title="p.name">{{ p.name }}</span>
@@ -77,29 +88,29 @@ function hourTitle(h: number, v: number | null): string {
           <span class="usage-bar-value">{{ formatCount(p.messages) }}</span>
         </li>
       </ul>
-      <p v-else class="usage-caption">No project activity in this period.</p>
-      <p class="usage-caption">Messages sent, {{ period }}.</p>
+      <p v-else class="usage-caption">{{ t('No project activity in this period.') }}</p>
+      <p class="usage-caption">{{ messagesCaption }}</p>
     </section>
     <div class="usage-pair">
       <section class="usage-card usage-card--fill" aria-labelledby="usage-hours-title">
-        <h3 id="usage-hours-title" class="usage-card-title">When you work</h3>
+        <h3 id="usage-hours-title" class="usage-card-title">{{ t('When you work') }}</h3>
         <div class="usage-hours" role="img" :aria-label="hoursLabel">
           <span v-for="(v, h) in hours" :key="h" class="usage-hour" :style="{ height: barPercent(v, hourMax) }" :title="hourTitle(h, v)" />
         </div>
         <div class="usage-hours-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
-        <p class="usage-caption">Messages sent, {{ period }}.</p>
+        <p class="usage-caption">{{ messagesCaption }}</p>
       </section>
       <section class="usage-card" aria-labelledby="usage-models-title">
-        <h3 id="usage-models-title" class="usage-card-title">Models used</h3>
+        <h3 id="usage-models-title" class="usage-card-title">{{ t('Models used') }}</h3>
         <ul v-if="models.length" class="usage-bars" role="list">
           <li v-for="m in models" :key="m.model" class="usage-bar">
             <span class="usage-bar-name" :title="m.model">{{ m.label }}</span>
             <span class="usage-bar-track" aria-hidden="true"><span class="usage-bar-fill" :style="{ width: `${m.percent}%` }" /></span>
-            <span class="usage-bar-value">{{ m.percent }}%</span>
+            <span class="usage-bar-value">{{ formatPercent(m.percent) }}</span>
           </li>
         </ul>
-        <p v-else class="usage-caption">No model turns in this period.</p>
-        <p class="usage-caption">Share of turns, {{ period }}.</p>
+        <p v-else class="usage-caption">{{ t('No model turns in this period.') }}</p>
+        <p class="usage-caption">{{ t('Share of turns, {period}.').replace('{period}', period) }}</p>
       </section>
     </div>
   </div>

@@ -41,14 +41,6 @@ enum PhononPlayback {
     }
 }
 
-extension ServerOrigin {
-    func allowsVoice(mainFrame: Bool, scheme: String, host: String, port: Int) -> Bool {
-        let standard = isSecure ? 443 : 80
-        return mainFrame && scheme == self.scheme && host.lowercased() == self.host
-            && (port == 0 ? standard : port) == (self.port ?? standard)
-    }
-}
-
 /// A microphone start needs a trusted gesture or foreground AppIntent. Only a real transcript can
 /// authorize a conversational follow-up; playback alone never grants capture.
 struct VoiceActivation {
@@ -636,7 +628,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let frame = message.frameInfo
         let origin = frame.securityOrigin
-        guard server.origin.allowsVoice(mainFrame: frame.isMainFrame, scheme: origin.protocol,
+        guard server.origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: origin.protocol,
                                         host: origin.host, port: origin.port),
               let page = message.webView, visible(page) else { return }
         let foreground = page.window?.windowScene?.activationState == .foregroundActive

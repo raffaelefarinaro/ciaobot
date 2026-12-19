@@ -1,29 +1,29 @@
 <template>
   <div class="device-row">
     <div>
-      <h3 class="section-title">Start at sign-in</h3>
+      <h3 class="section-title">{{ t('Start at sign-in') }}</h3>
       <p id="mac-login-detail" class="hint">{{ loginDetail }}</p>
     </div>
     <SettingsSwitch
       v-if="loginEnabled !== null"
-      aria-label="Start at sign-in"
+      :aria-label="t('Start at sign-in')"
       aria-describedby="mac-login-detail"
       :checked="loginEnabled" :disabled="!!pending" :busy="pending === 'setStartAtSignIn'"
       @toggle="write('setStartAtSignIn', !loginEnabled)"
     />
     <button v-else-if="typeof login?.retry === 'boolean'" class="btn-small" type="button" :disabled="!!pending"
       @click="write('setStartAtSignIn', login.retry)">
-      {{ login.retry ? 'Set up sign-in' : 'Try turning off again' }}
+      {{ login.retry ? t('Set up sign-in') : t('Try turning off again') }}
     </button>
   </div>
   <div class="device-row">
     <div>
-      <h3 class="section-title">Show in menu bar</h3>
+      <h3 class="section-title">{{ t('Show in menu bar') }}</h3>
       <p id="mac-menu-bar-detail" class="hint">{{ menuBarDetail }}</p>
     </div>
     <SettingsSwitch
       v-if="showInMenuBar !== null"
-      aria-label="Show in menu bar"
+      :aria-label="t('Show in menu bar')"
       aria-describedby="mac-menu-bar-detail"
       :checked="showInMenuBar" :disabled="!!pending" :busy="pending === 'setShowInMenuBar'"
       @toggle="write('setShowInMenuBar', !showInMenuBar)"
@@ -31,12 +31,12 @@
   </div>
   <div v-if="shortcut" class="device-row">
     <div>
-      <h3 class="section-title">New chat shortcut</h3>
+      <h3 class="section-title">{{ t('New chat shortcut') }}</h3>
       <p id="mac-new-chat-shortcut-detail" class="hint">{{ shortcutDetail }}</p>
     </div>
     <!-- Plain buttons, not SettingsRadioGroup: its arrow keys select without a
          click, and the Mac app refuses an action without a trusted click. -->
-    <div class="device-choices" role="group" aria-label="New chat shortcut" aria-describedby="mac-new-chat-shortcut-detail">
+    <div class="device-choices" role="group" :aria-label="t('New chat shortcut')" aria-describedby="mac-new-chat-shortcut-detail">
       <button
         v-for="choice in shortcut.choices" :key="choice.id"
         type="button" class="btn-small"
@@ -49,6 +49,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   MAC_APP_SETTINGS_CHANGED, readMacAppSettings, requestMacDevicePreference, requestMacNewChatShortcut,
@@ -67,22 +68,22 @@ const showInMenuBar = computed(() => snapshot.value?.showInMenuBar ?? null)
 const shortcut = computed(() => snapshot.value?.newChatShortcut ?? null)
 const shortcutDetail = computed(() => {
   if (!shortcut.value?.available) return 'macOS refused this shortcut; another app has registered it.'
-  if (shortcut.value.selected === 'off') return 'Off. Use New Chat… in the Ciaobot menu.'
-  return 'Opens a new chat over any app.'
+  if (shortcut.value.selected === 'off') return t('Off. Use New Chat… in the Ciaobot menu.')
+  return t('Opens a new chat over any app.')
 })
 const loginDetail = computed(() => {
-  if (!loaded.value) return 'Checking macOS login items…'
+  if (!loaded.value) return t('Checking macOS login items…')
   if (login.value?.detail) return login.value.detail
   return login.value
-    ? 'Open Ciaobot when you log in to macOS.'
+    ? t('Open Ciaobot when you log in to macOS.')
     : 'Check Start at Login in the Ciaobot menu bar settings if available.'
 })
 const menuBarDetail = computed(() => {
-  if (!loaded.value) return 'Checking the Mac app…'
-  if (showInMenuBar.value === null) return 'This setting is unavailable in this version of the Mac app.'
+  if (!loaded.value) return t('Checking the Mac app…')
+  if (showInMenuBar.value === null) return t('This setting is unavailable in this version of the Mac app.')
   return showInMenuBar.value
-    ? 'Keep Ciaobot in the menu bar for quick access.'
-    : 'You can reopen Ciaobot from the Dock.'
+    ? t('Keep Ciaobot in the menu bar for quick access.')
+    : t('You can reopen Ciaobot from the Dock.')
 })
 
 function preferenceLabel(value: boolean | null): string {

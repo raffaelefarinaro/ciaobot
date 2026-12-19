@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, t } from '../i18n'
 import { onBeforeUnmount, onMounted, provide, ref, shallowRef } from 'vue'
 import { VueFinder, contextMenuItems, ContextMenuIds, type DirEntry, type ItemDclickEvent } from 'vuefinder'
 import 'vuefinder/dist/vuefinder.css'
@@ -20,7 +21,11 @@ const props = withDefaults(defineProps<{ initialPath?: string; chatId?: string }
 const emit = defineEmits<{ (e: 'navigate', path: string): void; (e: 'open-file', path: string): void }>()
 
 // Without the plugin installed, VueFinder's settings modal reads these from inject().
-provide('VueFinderOptions', { i18n: {}, locale: 'en' })
+const translations = import.meta.glob('/node_modules/vuefinder/dist/locales/{en,it,de,fr,es,tr}.js')
+provide('VueFinderOptions', {
+  i18n: Object.fromEntries(Object.entries(translations).map(([path, load]) => [path.split('/').pop()!.split('.')[0], load])),
+  locale: locale.value,
+})
 // Folder double-click navigates through the menu's `open` item, so the list is cut, never emptied.
 const menuItems = contextMenuItems.filter(item => item.id === ContextMenuIds.open || item.id === ContextMenuIds.refresh)
 
@@ -82,10 +87,11 @@ function onPathChange(vfPath: string): void {
 
 <template>
   <div class="folder-browser" @dragenter.capture.prevent.stop @dragover.capture.prevent.stop @drop.capture.prevent.stop>
-    <p v-if="error" class="fbr-error" role="alert">{{ error }}</p>
+    <p v-if="error" class="fbr-error" role="alert">{{ t(error) }}</p>
     <template v-else-if="driver">
-      <p v-if="truncated" class="fbr-note" role="status">Showing the first {{ shownCount }} items.</p>
+      <p v-if="truncated" class="fbr-note" role="status">{{ t('Showing the first {count} items.').replace('{count}', () => String(shownCount)) }}</p>
       <VueFinder
+        :locale="locale"
         :id="FOLDER_BROWSER_ID"
         :driver="driver"
         :features="FOLDER_BROWSER_FEATURES"
@@ -97,7 +103,7 @@ function onPathChange(vfPath: string): void {
         :on-path-change="onPathChange"
       />
     </template>
-    <p v-else class="fbr-loading" role="status">Loading…</p>
+    <p v-else class="fbr-loading" role="status">{{ t('Loading…') }}</p>
   </div>
 </template>
 

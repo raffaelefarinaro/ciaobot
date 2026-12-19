@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * The retry half of a failed turn's error card: when the next try is due, how
  * many have run, and the three things the reader can do about it. It draws
@@ -23,12 +24,12 @@ const props = defineProps<{
 defineEmits<{ (e: 'continue'): void; (e: 'try-now'): void; (e: 'stop'): void; (e: 'fix'): void }>()
 
 const title = computed(() => {
-  if (props.retry.manual_only) return 'Waiting for you to retry this draft'
-  if (isProviderAuthError(props.retry.last_error)) return 'Signed out — retrying this turn'
-  if (props.retry.kind === 'quota') return 'Retrying this turn'
+  if (props.retry.manual_only) return t('Waiting for you to retry this draft')
+  if (isProviderAuthError(props.retry.last_error)) return t('Signed out — retrying this turn')
+  if (props.retry.kind === 'quota') return t('Retrying this turn')
   const seconds = props.retry.interval_seconds || 0
-  if (seconds && seconds < 3600) return 'Retrying this turn shortly'
-  return 'Retrying this turn every hour'
+  if (seconds && seconds < 3600) return t('Retrying this turn shortly')
+  return t('Retrying this turn every hour')
 })
 
 const nextTry = computed(() => {
@@ -43,22 +44,22 @@ const nextTry = computed(() => {
     <div class="retry-state-text">
       <div class="retry-state-title">{{ title }}</div>
       <div class="retry-state-meta">
-        <span v-if="nextTry">Next try {{ nextTry }}</span>
-        <span v-if="retry.attempts"> · {{ retry.attempts }} attempt{{ retry.attempts === 1 ? '' : 's' }}</span>
+        <span v-if="nextTry">{{ t('Next try {time}').replace('{time}', nextTry) }}</span>
+        <span v-if="retry.attempts"> · {{ retry.attempts === 1 ? t('1 attempt') : t('{n} attempts').replace('{n}', String(retry.attempts)) }}</span>
       </div>
     </div>
     <div class="retry-state-actions">
-      <button v-if="retry.mode === 'continue_recovery'" type="button" class="btn-small" :disabled="streaming || !recoveryReady" @click="$emit('continue')">Continue with...</button>
-      <button type="button" class="btn-small" :disabled="streaming || (retry.mode === 'continue_recovery' ? !recoveryReady : !retry.schedule_id)" @click="$emit('try-now')">{{ retry.manual_only ? 'Retry now' : retry.mode === 'continue_recovery' ? 'Try now' : 'Run scheduled prompt' }}</button>
-      <button type="button" class="btn-small" :disabled="retry.mode !== 'continue_recovery' && !retry.schedule_id" @click="$emit('stop')">Stop trying</button>
-      <button v-if="canFix" type="button" class="retry-state-fix" @click="$emit('fix')">Fix this error</button>
+      <button v-if="retry.mode === 'continue_recovery'" type="button" class="btn-small" :disabled="streaming || !recoveryReady" @click="$emit('continue')">{{ t('Continue with...') }}</button>
+      <button type="button" class="btn-small" :disabled="streaming || (retry.mode === 'continue_recovery' ? !recoveryReady : !retry.schedule_id)" @click="$emit('try-now')">{{ retry.manual_only ? t('Retry now') : retry.mode === 'continue_recovery' ? t('Try now') : t('Run scheduled prompt') }}</button>
+      <button type="button" class="btn-small" :disabled="retry.mode !== 'continue_recovery' && !retry.schedule_id" @click="$emit('stop')">{{ t('Stop trying') }}</button>
+      <button v-if="canFix" type="button" class="retry-state-fix" @click="$emit('fix')">{{ t('Fix this error') }}</button>
     </div>
-    <p v-if="retry.mode !== 'continue_recovery' && !retry.schedule_id" class="retry-state-meta">Running or stopping this schedule is unavailable until its identity can be verified. It may still run at the scheduled time.</p>
-    <p v-if="retry.mode === 'continue_recovery' && !recoveryReady" class="retry-state-meta">Continue is unavailable until this failure and its history are verified. The schedule may still run.</p>
+    <p v-if="retry.mode !== 'continue_recovery' && !retry.schedule_id" class="retry-state-meta">{{ t('Running or stopping this schedule is unavailable until its identity can be verified. It may still run at the scheduled time.') }}</p>
+    <p v-if="retry.mode === 'continue_recovery' && !recoveryReady" class="retry-state-meta">{{ t('Continue is unavailable until this failure and its history are verified. The schedule may still run.') }}</p>
     <ProviderSignInHint
       v-if="isProviderAuthError(retry.last_error)"
       :provider="provider"
-      action-label="Try now"
+      :action-label="t('Try now')"
       :action-disabled="streaming || (retry.mode === 'continue_recovery' ? !recoveryReady : !retry.schedule_id)"
       :chat-id="chatId"
       @action="$emit('try-now')"

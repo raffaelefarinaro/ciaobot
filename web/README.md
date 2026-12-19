@@ -1,5 +1,18 @@
 # PWA frontend
 
+**Settings → General → Interface language** follows the browser’s ordered
+language preferences by default. English, Italian, German, French, Spanish
+and Turkish are supported. Selecting a language stores the override in this
+browser across workspaces; Auto clears it. The interface choice leaves chat
+content, voice preferences, time zones and API payloads alone.
+
+Use `t('English source')` from `src/i18n` in a template, computed value or
+event handler. Keep user text and identifiers separate. Put translations in
+each language file under `src/i18n/catalogs/`. Each language loads on demand.
+The English source is the fallback while translations load and for missing
+entries. Use `formatLocale.value` for displayed numbers and dates; keep
+machine-readable dates and protocol values independent of the UI locale.
+
 Usage offers Today and Yesterday as local calendar days, plus the existing rolling
 ranges; comparisons use the preceding calendar day or equally long period.
 Its activity heatmap remains a fixed 52-week window. Chats and messages include
@@ -443,6 +456,8 @@ logout clears pending shares. The file viewer offers native Share where the
 browser supports sharing that file type, alongside the existing Download.
 Safari/iOS may not expose the installed app as a share target; ordinary file
 attachment remains available there. PWA features need HTTPS or localhost.
+
+Inside the iPhone and iPad app, Settings → General → **Notifications** reads the native authorization state and device preference through `ciaobotNative.notifications`. Only enabling can prompt. The card refreshes when the app returns from iOS Settings. Older apps keep their manual Settings instructions; neither version subscribes to Web Push.
 
 Permanent install guidance lives in Settings → General → **Use Ciaobot as an app**
 (`components/settings/SettingsAppInstall.vue`), not in the Home setup reminder:
@@ -1165,6 +1180,7 @@ establish:
 
 | Spec | What only a real browser can decide |
 | --- | --- |
+| `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
@@ -1260,6 +1276,8 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explai
 
 
 ### Onboarding stages
+
+The bootstrap form and onboarding header share the Settings interface language selector. Auto follows the device. LoginView owns setup restart feedback and slow-start recovery while App keeps monitoring in the background. The local Mac window uses the animated connecting mark and Retry for a lost engine connection; command-line recovery is for browser users running a local service.
 
 The bootstrap login setup offers an optional separate existing notes folder (**Keep my notes in a separate existing folder**). It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 

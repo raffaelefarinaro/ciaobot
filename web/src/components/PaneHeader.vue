@@ -16,7 +16,7 @@
          pair is out of sight): the menu button, then Back when there is
          in-app history to go back to. -->
     <div class="header-lead">
-      <button class="header-hamburger touch-hit" aria-label="Open sidebar" @click="$emit('open-sidebar')">
+      <button class="header-hamburger touch-hit" :aria-label="t('Open sidebar')" @click="$emit('open-sidebar')">
         <!-- 18px at stroke 2, the size and weight every other icon in this header
              and in the sidebar uses (see the .btn-icon block below). At 22px and
              stroke 2.2 it read as a heavier glyph than the actions it shares the
@@ -50,7 +50,7 @@
            the automations list) so those pages keep the one heading their pane
            header used to give them, and a plain <span> where a title already
            names the page. -->
-      <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ pageTag }}</component>
+      <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ t(pageTag) }}</component>
       <!-- The iOS app has no bar of its own: the server chip takes the middle
            of the header. On a phone a titled view needs that row, so there the
            compact tile in the lead stands in for it. -->
@@ -69,6 +69,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
 import { nativeServer } from '../lib/pwaPlatform'

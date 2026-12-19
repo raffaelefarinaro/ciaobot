@@ -3,22 +3,22 @@
   <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" />
   <div v-if="workspacesLoaded && workspacesError" class="card">
     <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
-    <button type="button" class="btn-small" data-testid="retry-overview-workspaces" @click="fetchWorkspacesList()">Retry workspaces</button>
+    <button type="button" class="btn-small" data-testid="retry-overview-workspaces" @click="fetchWorkspacesList()">{{ t('Retry workspaces') }}</button>
   </div>
   <template v-if="workspacesLoaded && form">
-    <div class="card">
+    <div id="settings-workspace" class="card">
       <div class="settings-card-header">
         <div class="overview-title">
           <WorkspaceTile :name="form.name" />
-          <p class="section-title">Workspace</p>
+          <p class="section-title">{{ t('Workspace') }}</p>
         </div>
         <p class="hint">
-          Name and colour for this workspace.
+          {{ t('Name and colour for this workspace.') }}
         </p>
       </div>
       <div class="overview-body">
         <label class="settings-field set-subrow">
-          <span class="ws-label set-subrow-label">Name</span>
+          <span class="ws-label set-subrow-label">{{ t('Name') }}</span>
           <input
             id="workspace-name-input"
             class="routine-input set-subrow-control"
@@ -27,9 +27,9 @@
             :aria-describedby="`workspace-name-hint-${form.name}`"
           />
         </label>
-        <p :id="`workspace-name-hint-${form.name}`" class="hint hint--compact set-subrow-hint">Letters, numbers, dashes, underscores.</p>
+        <p :id="`workspace-name-hint-${form.name}`" class="hint hint--compact set-subrow-hint">{{ t('Letters, numbers, dashes, underscores.') }}</p>
         <div class="set-subrow">
-          <span class="ws-label set-subrow-label" :id="`workspace-color-${form.name}`">Accent</span>
+          <span class="ws-label set-subrow-label" :id="`workspace-color-${form.name}`">{{ t('Accent') }}</span>
           <WorkspaceColorPicker
             v-model="form.color"
             class="set-subrow-control"
@@ -46,28 +46,29 @@
 
     <SettingsSharedBrains />
 
-    <div v-if="workspaceArchivable(form.name)" class="card">
+    <div v-if="workspaceArchivable(form.name)" id="settings-archive-this-workspace" class="card">
       <div class="settings-card-header">
-        <p class="section-title">Archive this workspace</p>
+        <p class="section-title">{{ t('Archive this workspace') }}</p>
         <p class="hint">
-          Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspace.
+          {{ t('Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspace.') }}
         </p>
       </div>
       <div class="action-row settings-actions">
         <button
           type="button"
           class="btn-small settings-menu-item--caution"
-          :aria-label="`Archive workspace ${form.name}`"
+          :aria-label="t('Archive workspace {name}').replace('{name}', form.name)"
           :disabled="archivingWorkspace === form.name"
           @click="archiveWorkspace(form.name)"
-        >{{ archivingWorkspace === form.name ? 'Archiving...' : 'Archive workspace' }}</button>
+        >{{ archivingWorkspace === form.name ? t('Archiving...') : t('Archive workspace') }}</button>
       </div>
     </div>
   </template>
-  <div v-else-if="workspacesLoaded && !workspacesError" class="card"><p class="hint">This workspace is not in the registry.</p></div>
+  <div v-else-if="workspacesLoaded && !workspacesError" class="card"><p class="hint">{{ t('This workspace is not in the registry.') }}</p></div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { inject } from 'vue'
 import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'

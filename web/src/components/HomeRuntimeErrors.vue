@@ -1,22 +1,23 @@
 <template>
   <div v-if="summary?.count" class="runtime-errors">
     <p class="docked-row-title">
-      {{ summary.count === 1 ? '1 engine error' : `${summary.count} engine errors` }}
+      {{ summary.count === 1 ? t('1 engine error') : t('{n} engine errors').replace('{n}', String(summary.count)) }}
     </p>
     <p v-if="summary.workspace !== projects.activeWorkspace" class="docked-row-detail">
-      Opens a draft in your primary workspace.
+      {{ t('Opens a draft in your primary workspace.') }}
     </p>
     <div class="runtime-errors-actions">
       <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="checkErrors">
-        {{ pending ? 'Opening chat…' : 'Check errors' }}
+        {{ pending ? t('Opening chat…') : t('Check errors') }}
       </button>
-      <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="dismiss">Dismiss</button>
+      <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="dismiss">{{ t('Dismiss') }}</button>
     </div>
     <p v-if="error" class="docked-row-detail" role="alert">{{ error }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
@@ -44,7 +45,7 @@ async function dismiss(): Promise<void> {
     const report = await api.post<RuntimeIssues>('/api/runtime-issues/dismiss')
     if (mounted) summary.value = report
   } catch {
-    if (mounted) error.value = 'Could not dismiss these errors. Try again.'
+    if (mounted) error.value = t('Could not dismiss these errors. Try again.')
   } finally {
     pending.value = false
   }
@@ -78,7 +79,7 @@ async function checkErrors(): Promise<void> {
     })
   } catch {
     if (stillOnHome(originWorkspace) || stillOnHome(workspace)) {
-      error.value = 'Could not open the troubleshooting draft. Try again.'
+      error.value = t('Could not open the troubleshooting draft. Try again.')
     }
   } finally {
     pending.value = false

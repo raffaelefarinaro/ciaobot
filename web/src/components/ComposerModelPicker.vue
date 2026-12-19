@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 import marks from './providerMarks.svg?no-inline'
@@ -62,7 +63,7 @@ let selectorLoad: Promise<void> | null = null
 
 const title = computed(() => {
   const parts = [props.providerLabel, props.modelLabel, props.thinkingLabel].filter(Boolean)
-  return parts.length ? parts.join(' · ') : 'Loading model…'
+  return parts.length ? parts.join(' · ') : t('Loading model…')
 })
 const label = computed(() => [props.modelLabel, props.thinkingLabel].filter(Boolean).join(' · '))
 
@@ -179,7 +180,7 @@ onBeforeUnmount(() => {
         <use :href="`${marks}#${provider}`" />
       </svg>
       <span v-else-if="providerLabel" class="composer-chip-provider">{{ providerLabel }}</span>
-      <span v-if="label || !providerLabel" class="composer-chip-label">{{ label || 'Loading model…' }}</span>
+      <span v-if="label || !providerLabel" class="composer-chip-label">{{ label || t('Loading model…') }}</span>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
     </button>
     <component
@@ -191,7 +192,7 @@ onBeforeUnmount(() => {
       :active-models="activeModels"
       :sections="sections"
       :filter-section="filterSection"
-      placeholder="Model"
+      :placeholder="t('Model')"
       placement="top-start"
       :labelled-by="labelledBy"
       :described-by="describedBy"

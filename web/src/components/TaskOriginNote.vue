@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * Where a chat's tasks come from: the board task it works on, and the board
  * tasks it is linked to.
@@ -70,11 +71,11 @@ const superseded = computed(() => {
 })
 
 const statusWords = computed(() => {
-  const t = task.value
-  if (!t) return ''
-  if (t.status === 'done') return 'Done'
-  if (superseded.value) return 'A newer attempt holds this task'
-  return taskAttemptLabel(t.attempt_state, t.attempt_outcome, t.attempt_detail)
+  const current = task.value
+  if (!current) return ''
+  if (current.status === 'done') return t('Done')
+  if (superseded.value) return t('A newer attempt holds this task')
+  return t(taskAttemptLabel(current.attempt_state, current.attempt_outcome, current.attempt_detail))
 })
 
 const pillTone = computed(() => {
@@ -206,14 +207,14 @@ function submitNote(): void {
       <a class="cd-row cd-row--link task-origin-link" :href="`/tasks/${taskId}`" @click="onTaskLink($event, taskId)">
         <AppIcon class="cd-icon" name="task" />
         <span class="cd-main">
-          <span class="cd-primary cd-primary--wrap task-origin-title">{{ task ? (task.title || taskId) : 'A task on the board' }}</span>
-          <span class="cd-detail cd-detail--wrap task-origin-detail">Delegated task<template v-if="statusWords"> · <span class="task-origin-status" :class="pillTone">{{ statusWords }}</span></template></span>
+          <span class="cd-primary cd-primary--wrap task-origin-title">{{ task ? (task.title || taskId) : t('A task on the board') }}</span>
+          <span class="cd-detail cd-detail--wrap task-origin-detail">{{ t('Delegated task') }}<template v-if="statusWords"> · <span class="task-origin-status" :class="pillTone">{{ statusWords }}</span></template></span>
         </span>
         <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
       </a>
       <div v-if="noteOpen || canApprove || canMarkDone || approveError" class="task-origin-controls">
         <template v-if="noteOpen">
-          <label class="task-origin-note-label" :for="resolutionId">How was it completed? <span class="task-origin-optional">(optional)</span></label>
+          <label class="task-origin-note-label" :for="resolutionId">{{ t('How was it completed?') }} <span class="task-origin-optional">{{ t('(optional)') }}</span></label>
           <DictationField @recording="recording = $event">
             <textarea
               :id="resolutionId"
@@ -221,20 +222,20 @@ function submitNote(): void {
               v-model="noteDraft"
               class="task-origin-note"
               rows="3"
-              placeholder="What worked, and how did you check it?"
+              :placeholder="t('What worked, and how did you check it?')"
               :disabled="approving"
             ></textarea>
           </DictationField>
-          <p v-if="recording" class="task-origin-conseq" role="status">Stop dictation to complete the task.</p>
-          <p class="task-origin-conseq">{{ canApprove ? 'Marks the task done and archives this chat.' : 'Closes the task and archives this chat. The transcript stays in your vault.' }}</p>
+          <p v-if="recording" class="task-origin-conseq" role="status">{{ t('Stop dictation to complete the task.') }}</p>
+          <p class="task-origin-conseq">{{ canApprove ? t('Marks the task done and archives this chat.') : t('Closes the task and archives this chat. The transcript stays in your vault.') }}</p>
           <div class="task-origin-actions">
             <button
               type="button"
               class="btn-small btn-primary"
               :disabled="approving || recording"
               @click="submitNote()"
-            >{{ approving ? 'Saving…' : (canApprove ? 'Approve Done' : 'Mark done and archive') }}</button>
-            <button type="button" class="btn-small task-origin-cancel" :disabled="approving" @click="cancelClosure">Cancel</button>
+            >{{ approving ? t('Saving…') : (canApprove ? t('Approve Done') : t('Mark done and archive')) }}</button>
+            <button type="button" class="btn-small task-origin-cancel" :disabled="approving" @click="cancelClosure">{{ t('Cancel') }}</button>
           </div>
         </template>
         <button
@@ -245,7 +246,7 @@ function submitNote(): void {
           :disabled="approving"
           :aria-label="`Approve the result of ${task!.title} and mark it done`"
           @click="beginClosure"
-        >Approve Done</button>
+        >{{ t('Approve Done') }}</button>
         <button
           v-else-if="canMarkDone"
           ref="closureButton"
@@ -254,7 +255,7 @@ function submitNote(): void {
           :disabled="approving"
           :aria-label="`Mark ${task!.title} done and archive this chat`"
           @click="beginClosure"
-        >Mark done…</button>
+        >{{ t('Mark done…') }}</button>
         <p v-if="approveError" class="task-origin-error" role="alert">{{ approveError }}</p>
       </div>
     </template>
@@ -268,7 +269,7 @@ function submitNote(): void {
       <AppIcon class="cd-icon" name="task" />
       <span class="cd-main">
         <span class="cd-primary cd-primary--wrap task-origin-title">{{ linked.title || linked.id }}</span>
-        <span class="cd-detail task-origin-detail">Linked task</span>
+        <span class="cd-detail task-origin-detail">{{ t('Linked task') }}</span>
       </span>
       <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
     </a>

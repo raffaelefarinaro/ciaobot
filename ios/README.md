@@ -98,7 +98,18 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
-- **No banner for a confirmed on-screen result.** The active, uncovered page of the notification’s server must confirm a visible toast for the same event ID within 500 ms. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
+- **Notification settings.** `await window.ciaobotNative.notifications(action)`
+  accepts `status`, `enable`, `disable` or `openSettings` from the paired main
+  frame. Changes and opening Settings require the active, visible server, a
+  current signed-in session and confirmation in a native alert. Cancelling
+  returns the unchanged status. The result is `off` for
+  a local opt-out, otherwise `on` (including provisional permission), `denied`,
+  `notDetermined` or `unavailable` if the operation cannot be performed.
+  `enable` can prompt; `openSettings` opens the app’s iOS notification settings.
+  Read `status` again on return. The preference defaults to enabled for existing
+  and new installs and covers every server on this device. Disabling clears
+  queued and delivered notifications and the icon badge; in-app toasts and widgets continue.
+- **No banner for a confirmed on-screen result.** With notifications enabled, the active, uncovered page of the notification’s server must confirm a visible toast for the same event ID within 500 ms. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
 - **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Medium and large Chats widgets fit whole rows between the header and footer. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
   circular, rectangular) use the app's own tiers, words and glyphs — needs you,
   unread, working, earlier, with the sidebar's alert triangle, unread eye and
@@ -133,7 +144,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   shows a warning row and blocks Send until you swipe it away, and a file the
   engine refuses fails the send with its name (Send again reuses the chat).
   Nothing is sent without something you shared.
-- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic }`;
+- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic, switchServer, notifications }`;
   `isIosClient()` hides the browser install and Web Push guidance, and
   `nativeHaptic()` asks for haptics: a tap on send, success on a confirm or an
   archive (warning when the confirm is destructive), the error haptic or a soft

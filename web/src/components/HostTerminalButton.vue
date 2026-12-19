@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onMounted, ref } from 'vue'
 import { useHostTerminal } from '../composables/useHostTerminal'
 import { apiErrorMessage, errorPayload } from '../lib/errorMessage'
@@ -28,7 +29,7 @@ const done = ref('')
 const error = ref('')
 
 const visible = computed(() => (props.action ? canRun(props.action) : available.value))
-const resolvedLabel = computed(() => props.label ?? (props.action ? 'Run in Terminal' : 'Open in Terminal'))
+const resolvedLabel = computed(() => props.label ?? (props.action ? t('Run in Terminal') : t('Open in Terminal')))
 
 onMounted(ensureCapabilities)
 
@@ -71,8 +72,8 @@ async function launch() {
       :aria-busy="pending"
       :aria-label="ariaLabel"
       @click="launch"
-    >{{ pending ? 'Opening…' : resolvedLabel }}</button>
-    <span v-if="done" class="host-terminal-status" role="status">Opened in {{ done }}</span>
+    >{{ pending ? t('Opening…') : resolvedLabel }}</button>
+    <span v-if="done" class="host-terminal-status" role="status">{{ t('Opened in {app}').replace('{app}', () => done) }}</span>
     <span v-if="error" class="host-terminal-error" role="alert">{{ error }}</span>
   </span>
 </template>

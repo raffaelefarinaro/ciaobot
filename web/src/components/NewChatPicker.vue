@@ -12,15 +12,15 @@
           @open-auto-focus="onOpenAutoFocus"
           @escape-key-down="onEscapeKeyDown"
         >
-          <DialogTitle as="p" class="newchat-title">New chat</DialogTitle>
+          <DialogTitle as="p" class="newchat-title">{{ t('New chat') }}</DialogTitle>
           <DialogDescription as="p" class="newchat-hint">
-            Pick a project in {{ workspaceName }}.
-            <kbd>1</kbd>–<kbd>9</kbd> switch workspace.
+            {{ t('Pick a project in {workspace}.').replace('{workspace}', () => workspaceName) }}
+            <kbd>1</kbd>–<kbd>9</kbd> {{ t('switch workspace.') }}
           </DialogDescription>
           <div
             class="newchat-options"
             role="listbox"
-            aria-label="Choose a project for the new chat"
+            :aria-label="t('Choose a project for the new chat')"
           >
             <button
               v-for="item in projectItems"
@@ -47,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import {
   DialogContent,
   DialogDescription,

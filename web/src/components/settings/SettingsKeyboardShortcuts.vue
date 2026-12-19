@@ -1,14 +1,14 @@
 <template>
   <section class="card keyboard-settings" aria-labelledby="keyboard-shortcuts-title">
     <div class="settings-card-header">
-      <h2 id="keyboard-shortcuts-title" class="section-title">Keyboard shortcuts</h2>
-      <p class="hint">Choose how to send messages and browse the bindings shared by devices connected to this Ciaobot engine.</p>
+      <h2 id="keyboard-shortcuts-title" class="section-title">{{ t('Keyboard shortcuts') }}</h2>
+      <p class="hint">{{ t('Choose how to send messages and browse the bindings shared by devices connected to this Ciaobot engine.') }}</p>
     </div>
-    <h3 class="send-heading">Sending messages</h3>
+    <h3 class="send-heading">{{ t('Sending messages') }}</h3>
     <label class="shortcut-send-setting">
       <span>
-        <span class="shortcut-setting-name">Send a message with</span>
-        <span class="hint">On touch keyboards, Enter always inserts a new line.</span>
+        <span class="shortcut-setting-name">{{ t('Send a message with') }}</span>
+        <span class="hint">{{ t('On touch keyboards, Enter always inserts a new line.') }}</span>
       </span>
       <select :value="settings.keyboard_send_mode" :disabled="pending || !!captureId" @change="setSendMode">
         <option value="modifier">{{ modifier }} + Enter</option>
@@ -16,59 +16,66 @@
       </select>
     </label>
     <p class="hint">
-      {{ settings.keyboard_send_mode === 'enter' ? 'Shift + Enter' : 'Enter' }} inserts a new line on a physical keyboard.
-      To save a comment or file edit, use {{ modifier }} + Enter.
+      {{ t('{key} inserts a new line on a physical keyboard. To save a comment or file edit, use {modifier} + Enter.')
+        .replace('{key}', settings.keyboard_send_mode === 'enter' ? 'Shift + Enter' : 'Enter')
+        .replace('{modifier}', modifier) }}
     </p>
     <div class="shortcut-send-setting shortcut-heading">
       <div>
-        <h3>Shortcut bindings</h3>
-        <p class="hint">Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.</p>
+        <h3>{{ t('Shortcut bindings') }}</h3>
+        <p class="hint">{{ t('Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.') }}</p>
       </div>
-      <label>Show keys for
+      <label>{{ t('Show keys for') }}
         <select v-model="platform" :disabled="!!captureId">
-          <option value="mac-app">Mac app</option>
-          <option value="mac">Mac browser</option>
+          <option value="mac-app">{{ t('Mac app') }}</option>
+          <option value="mac">{{ t('Mac browser') }}</option>
           <option value="pc">Windows / Linux</option>
         </select>
       </label>
     </div>
     <details v-for="group in shortcutGroups" :key="group.title" class="shortcut-disclosure" @toggle="onGroupToggle($event, group.ids)">
       <summary>
-        <span>{{ group.title }} <small>{{ group.ids.length }}</small></span>
-        <span class="hint">{{ group.detail }}</span>
+        <span>{{ t(group.title) }} <small>{{ group.ids.length }}</small></span>
+        <span class="hint">{{ t(group.detail) }}</span>
       </summary>
       <div class="shortcut-setting-list">
         <div v-for="id in group.ids" :key="id" class="shortcut-setting-row">
-          <span class="shortcut-setting-name">{{ SHORTCUT_LABELS[id] }}</span>
-          <kbd aria-live="polite">{{ captureId === id ? 'Press a shortcut…' : displayBinding(effectiveBinding(settings, id, previewProfile), platform !== 'pc') }}</kbd>
+          <span class="shortcut-setting-name">{{ shortcutLabel(id) }}</span>
+          <kbd aria-live="polite">{{ captureId === id ? t('Press a shortcut…') : displayBinding(effectiveBinding(settings, id, previewProfile), platform !== 'pc') }}</kbd>
           <div class="shortcut-actions">
             <button class="btn-small" type="button" :disabled="pending || (!!captureId && captureId !== id)"
-              :aria-label="`${captureId === id ? 'Cancel' : 'Change'}: ${SHORTCUT_LABELS[id]}`"
+              :aria-label="`${captureId === id ? t('Cancel') : t('Change')}: ${shortcutLabel(id)}`"
               @click="changeBinding(id)" @blur="cancelCapture(id)">
-              {{ captureId === id ? 'Cancel' : 'Change' }}
+              {{ captureId === id ? t('Cancel') : t('Change') }}
             </button>
             <button class="btn-small" type="button" :disabled="pending || !!captureId"
-              :aria-label="`${settings.keyboard_shortcuts[id] === 'disabled' ? 'Enable' : 'Turn off'}: ${SHORTCUT_LABELS[id]}`"
-              @click="toggleBinding(id)">{{ settings.keyboard_shortcuts[id] === 'disabled' ? 'Enable' : 'Turn off' }}</button>
+              :aria-label="`${settings.keyboard_shortcuts[id] === 'disabled' ? t('Enable') : t('Turn off')}: ${shortcutLabel(id)}`"
+              @click="toggleBinding(id)">{{ settings.keyboard_shortcuts[id] === 'disabled' ? t('Enable') : t('Turn off') }}</button>
             <button class="btn-small" type="button" :disabled="pending || !!captureId || settings.keyboard_shortcuts[id] === undefined"
-              :aria-label="`Reset: ${SHORTCUT_LABELS[id]}`" @click="resetBinding(id)">Reset</button>
+              :aria-label="`${t('Reset')}: ${shortcutLabel(id)}`" @click="resetBinding(id)">{{ t('Reset') }}</button>
           </div>
         </div>
       </div>
     </details>
-    <p class="hint shortcut-note">Shortcuts already owned by the browser stay with the browser.</p>
-    <button class="btn-small shortcut-note" type="button" :disabled="pending || !!captureId" @click="restoreDefaults">Restore all defaults</button>
+    <p class="hint shortcut-note">{{ t('Shortcuts already owned by the browser stay with the browser.') }}</p>
+    <button class="btn-small shortcut-note" type="button" :disabled="pending || !!captureId" @click="restoreDefaults">{{ t('Restore all defaults') }}</button>
     <p v-if="captureError || error" class="action-result" role="alert">{{ captureError || error }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { bindingFromEvent, currentShortcutProfile, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId, type ShortcutProfile } from '../../lib/keyboardShortcuts'
 import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]
+function shortcutLabel(id: ShortcutId): string {
+  return id.startsWith('workspace')
+    ? t('Switch to workspace {number}').replace('{number}', id.slice('workspace'.length))
+    : t(SHORTCUT_LABELS[id])
+}
 const shortcutGroups: { title: string; detail: string; ids: ShortcutId[] }[] = [
   { title: 'Chats', detail: 'Start, move between and close chats.', ids: ['newChat', 'archiveChat', 'modelPicker', 'closeChat', 'previousChat', 'nextChat', 'recentChats'] },
   { title: 'Sidebar and text size', detail: 'Show the sidebar and adjust the text.', ids: ['toggleSidebar', 'fontIncrease', 'fontDecrease'] },

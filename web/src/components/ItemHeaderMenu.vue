@@ -32,7 +32,7 @@
             <DropdownMenuSeparator class="item-menu-sep item-menu-nav" />
             <DropdownMenuItem as-child class="item-menu-nav" @select="requestSheet">
               <button type="button">
-                <span class="item-menu-label">Notifications</span>
+                <span class="item-menu-label">{{ t('Notifications') }}</span>
                 <span v-if="inbox.count > 0" class="item-menu-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
@@ -53,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /*
  * The ⋯ menu of an open item's header (an automation, a task). The host puts
  * `DropdownMenuItem as-child` buttons in the slot; a button that mirrors a
@@ -89,7 +90,7 @@ const bell = ref<InstanceType<typeof NotificationBell> | null>(null)
 let sheetRequested = false
 
 const triggerLabel = computed(() => (
-  inbox.count > 0 ? `${props.label}, ${inbox.count} unread notifications` : props.label
+  inbox.count > 0 ? `${props.label}, ${t('{count} unread notifications').replace('{count}', String(inbox.count))}` : props.label
 ))
 
 // Choosing Notifications closes the menu. Reka would then return focus to the

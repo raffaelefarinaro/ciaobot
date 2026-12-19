@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 // Renders a self-contained .html artifact: the sandboxed frame plus a
 // Preview/Code toggle. Shared by PinnedFilePanel and FileViewerModal so the
 // frame attributes and the toggle live in one place instead of being pasted
@@ -201,21 +202,21 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 
 <template>
   <div class="hav">
-    <div class="hav-toolbar" role="group" aria-label="Artifact view">
+    <div class="hav-toolbar" role="group" :aria-label="t('Artifact view')">
       <button
         type="button"
         class="hav-tab"
         :class="{ active: view === 'preview' }"
         :aria-pressed="view === 'preview'"
         @click="emit('update:view', 'preview')"
-      >Preview</button>
+      >{{ t('Preview') }}</button>
       <button
         type="button"
         class="hav-tab"
         :class="{ active: view === 'code' }"
         :aria-pressed="view === 'code'"
         @click="emit('update:view', 'code')"
-      >Code</button>
+      >{{ t('Code') }}</button>
     </div>
 
     <!-- `v-if` rather than `v-show`: leaving the frame mounted keeps the
@@ -225,14 +226,14 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
-      :title="`Artifact preview: ${filePath}`"
+      :title="`${t('Artifact preview')}: ${filePath}`"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
       loading="lazy"
     ></iframe>
 
     <template v-else>
-      <div v-if="sourceLoading" class="hav-note">Loading source…</div>
+      <div v-if="sourceLoading" class="hav-note">{{ t('Loading source…') }}</div>
       <div v-else-if="sourceError" class="hav-note hav-note-error">{{ sourceError }}</div>
       <pre v-else class="hav-code"><code><span
         v-for="(line, i) in sourceLines"

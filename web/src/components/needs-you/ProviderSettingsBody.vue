@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
@@ -51,13 +52,13 @@ onBeforeUnmount(() => { disposed = true })
     class="needs-you-btn needs-you-btn--primary"
     href="https://claude.ai/settings/connectors" target="_blank" rel="noopener noreferrer"
     :aria-disabled="disabled || undefined" @click="disabled && $event.preventDefault()"
-  >Open Claude.ai account settings</a>
+  >{{ t('Open Claude.ai account settings') }}</a>
   <template v-else>
-    <p v-if="!loaded">Checking available settings…</p>
-    <p v-else-if="!host">Continue on the computer running Ciaobot.</p>
+    <p v-if="!loaded">{{ t('Checking available settings…') }}</p>
+    <p v-else-if="!host">{{ t('Continue on the computer running Ciaobot.') }}</p>
     <ProviderMcpButton v-else-if="connection?.mcp_command" :connection="connection"
       :workspace="action.params.workspace" :authorize="authorize" :is-current="current" :disabled="disabled"
       @pending="emit('pending', $event)" />
-    <p v-else>Provider MCP settings are unavailable. Open Settings → Extensions → MCP servers on the computer running Ciaobot.</p>
+    <p v-else>{{ t('Provider MCP settings are unavailable. Open Settings → Extensions → MCP servers on the computer running Ciaobot.') }}</p>
   </template>
 </template>

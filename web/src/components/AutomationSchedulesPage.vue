@@ -1,12 +1,12 @@
 <template>
   <div class="page-grid automations-page">
     <div class="page-main">
-      <h2 class="sr-only" tabindex="-1" data-page-heading>Schedules</h2>
+      <h2 class="sr-only" tabindex="-1" data-page-heading>{{ t('Schedules') }}</h2>
 
       <!-- Only slots that never ran are safe to start in bulk. -->
       <section v-if="recoverable.length || restartable.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
         <div class="ov-head">
-          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />{{ recoverable.length ? 'Needs attention' : 'Needs a rerun' }}</h2>
+          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />{{ recoverable.length ? t('Needs attention') : t('Needs a rerun') }}</h2>
           <button
             v-if="restartable.length"
             type="button"
@@ -14,27 +14,27 @@
             :disabled="runningAllMissed || restartable.every(runBlocked)"
             :aria-busy="runningAllMissed"
             @click.stop="emit('run-all-missed')"
-          >{{ runningAllMissed ? 'Starting…' : recoverable.length ? 'Run missed' : 'Run all' }}</button>
+          >{{ runningAllMissed ? t('Starting…') : recoverable.length ? t('Run missed') : t('Run all') }}</button>
         </div>
         <p v-if="restartable.length" class="ov-intro automations-missed-text">{{ missedSentence }}</p>
         <div v-for="{ s, chat } in recoverable" :key="s.schedule_id" class="recovery-row">
           <ListRow :to="chat ? `/chat/${chat.chat_id}` : `/schedules/${s.schedule_id}`" :text="scheduleTitle(s)">
-            <template #sub>{{ s.last_status === 'retrying' ? 'Retrying automatically' : 'Last run failed' }}</template>
-            <template #end>{{ chat ? 'Open run chat' : 'View routine' }}</template>
+            <template #sub>{{ s.last_status === 'retrying' ? t('Retrying automatically') : t('Last run failed') }}</template>
+            <template #end>{{ chat ? t('Open run chat') : t('View routine') }}</template>
           </ListRow>
           <button
             v-if="s.last_status !== 'retrying'"
             type="button" class="btn-small" :disabled="runBlocked(s)"
             :aria-label="`Run again: ${scheduleTitle(s)}`"
             @click="emit('run-again', s)"
-          >Run again</button>
+          >{{ t('Run again') }}</button>
         </div>
       </section>
 
       <section v-if="groups.system.length" class="ov-section" aria-labelledby="ov-system-title">
         <div class="ov-head ov-head--stacked">
-          <h2 id="ov-system-title">System routines</h2>
-          <p class="ov-intro">Ciaobot's own upkeep. These routines run automatically.</p>
+          <h2 id="ov-system-title">{{ t('System routines') }}</h2>
+          <p class="ov-intro">{{ t('Ciaobot\'s own upkeep. These routines run automatically.') }}</p>
         </div>
         <AutomationListRow v-for="s in groups.system" :key="s.schedule_id" :schedule="s" />
       </section>
@@ -42,25 +42,23 @@
       <section class="ov-section" aria-labelledby="ov-routines-title">
         <div class="ov-head ov-head--stacked ov-head--action">
           <div class="ov-head-text">
-            <h2 id="ov-routines-title">Your routines</h2>
-            <p v-if="groups.routines.length" class="ov-intro">Sorted by next run. Paused ones last.</p>
+            <h2 id="ov-routines-title">{{ t('Your routines') }}</h2>
+            <p v-if="groups.routines.length" class="ov-intro">{{ t('Sorted by next run. Paused ones last.') }}</p>
           </div>
-          <button type="button" class="btn-primary automations-new" @click="emit('new')">New routine</button>
+          <button type="button" class="btn-primary automations-new" @click="emit('new')">{{ t('New routine') }}</button>
         </div>
         <AutomationListRow v-for="s in groups.routines" :key="s.schedule_id" :schedule="s" />
         <div v-if="!groups.routines.length" class="ov-empty automations-empty">
-          <p class="automations-empty-title">No routines yet</p>
+          <p class="automations-empty-title">{{ t('No routines yet') }}</p>
           <p>
-            A routine runs a prompt for you on a schedule: at a time of day, every
-            few minutes, or once. Each run opens a new chat in a project, or
-            continues one chat you pick. Start one with New routine.
+            {{ t('A routine runs a prompt for you on a schedule: at a time of day, every few minutes, or once. Each run opens a new chat in a project, or continues one chat you pick. Start one with New routine.') }}
           </p>
         </div>
       </section>
     </div>
 
     <aside class="page-rail">
-      <DockedWindow id="ov-recent-title" title="Recent runs">
+      <DockedWindow id="ov-recent-title" :title="t('Recent runs')">
         <div v-if="recentRuns.length" class="docked-list docked-list--end">
           <RouterLink
             v-for="r in recentRuns"
@@ -69,16 +67,17 @@
             class="docked-row"
           >
             <span class="docked-row-title">{{ r.title }}</span>
-            <span class="docked-row-detail automations-run-when">{{ relativeWhen(r.lastRunAt) }}<template v-if="projects.isChatStreaming(r.chatId)"> · running</template></span>
+            <span class="docked-row-detail automations-run-when">{{ relativeWhen(r.lastRunAt) }}<template v-if="projects.isChatStreaming(r.chatId)"> {{ t('· running') }}</template></span>
           </RouterLink>
         </div>
-        <p v-else class="automations-rail-empty">No recent run chats available.</p>
+        <p v-else class="automations-rail-empty">{{ t('No recent run chats available.') }}</p>
       </DockedWindow>
     </aside>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import ActivityGlyph from './ActivityGlyph.vue'

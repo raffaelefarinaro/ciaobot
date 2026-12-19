@@ -1,23 +1,23 @@
 <template>
   <div v-if="!workspacesLoaded" class="card">
-    <SettingsListSkeleton label="Loading workspaces" variant="archived" :count="3" />
+    <SettingsListSkeleton :label="t('Loading workspaces')" variant="archived" :count="3" />
   </div>
   <div v-else-if="workspacesError" class="card">
     <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
-    <button class="btn-small" type="button" @click="retryWorkspaces">Retry workspaces</button>
+    <button class="btn-small" type="button" @click="retryWorkspaces">{{ t('Retry workspaces') }}</button>
   </div>
-  <div v-else class="card">
+  <div v-else id="settings-all-workspaces" class="card">
     <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
     <div class="settings-card-header settings-card-header--split">
       <div>
-        <p class="section-title">All workspaces</p>
+        <p class="section-title">{{ t('All workspaces') }}</p>
         <p class="hint">
-          Each workspace keeps its own projects, chats, memory and model defaults. Add, reorder or archive them here.
+          {{ t('Each workspace keeps its own projects, chats, memory and model defaults. Add, reorder or archive them here.') }}
         </p>
       </div>
       <div class="settings-card-header-actions">
         <button class="btn-small" :aria-expanded="showNewWorkspace" @click="showNewWorkspace = !showNewWorkspace">
-          {{ showNewWorkspace ? 'Cancel' : 'New workspace' }}
+          {{ showNewWorkspace ? t('Cancel') : t('New workspace') }}
         </button>
       </div>
     </div>
@@ -25,25 +25,25 @@
     <div v-if="showNewWorkspace" id="new-workspace" class="workspace-card workspace-card--new settings-form-panel">
       <div class="workspace-card-header">
         <div>
-          <p class="workspace-title">New workspace</p>
+          <p class="workspace-title">{{ t('New workspace') }}</p>
           <p class="hint hint--compact">
-            Saved to <code>.runtime/workspaces.json</code> and applied immediately. Claude context trimming is set afterwards in Settings › Providers, once the new workspace is open.
+            {{ t('Saved to') }} <code>.runtime/workspaces.json</code> {{ t('and applied immediately. Claude context trimming is set afterwards in Settings › Providers, once the new workspace is open.') }}
           </p>
         </div>
       </div>
       <div class="settings-field-grid">
-        <label class="settings-field"><span class="ws-label">Name</span>
-          <input class="routine-input" v-model="newWorkspaceForm.name" :disabled="workspacesSaving === 'new'" placeholder="letters, numbers, dashes, underscores" />
+        <label class="settings-field"><span class="ws-label">{{ t('Name') }}</span>
+          <input class="routine-input" v-model="newWorkspaceForm.name" :disabled="workspacesSaving === 'new'" :placeholder="t('letters, numbers, dashes, underscores')" />
         </label>
         <div class="settings-field settings-field--wide">
-          <span class="ws-label" id="new-workspace-color-label">Accent color</span>
+          <span class="ws-label" id="new-workspace-color-label">{{ t('Accent color') }}</span>
           <WorkspaceColorPicker
             v-model="newWorkspaceForm.color"
             labelledby="new-workspace-color-label"
             :disabled="workspacesSaving === 'new'"
           />
         </div>
-        <label class="settings-field"><span class="ws-label">{{ workspaceProviderFieldLabel }}</span>
+        <label class="settings-field"><span class="ws-label">{{ t(workspaceProviderFieldLabel) }}</span>
           <select class="routine-input workspace-select" v-model="newWorkspaceForm.default_provider" :disabled="workspacesSaving === 'new'">
             <option v-for="provider in workspaceProviderOptions" :key="provider.value" :value="provider.value">
               {{ provider.label }}
@@ -52,9 +52,9 @@
         </label>
       </div>
       <div class="action-row settings-actions">
-        <button class="set-link set-link--quiet" type="button" :disabled="workspacesSaving === 'new'" @click="showNewWorkspace = false">Cancel</button>
+        <button class="set-link set-link--quiet" type="button" :disabled="workspacesSaving === 'new'" @click="showNewWorkspace = false">{{ t('Cancel') }}</button>
         <button class="btn-primary btn-small" @click="createNewWorkspace" :disabled="workspacesSaving === 'new'">
-          {{ workspacesSaving === 'new' ? 'Creating...' : 'Create and open' }}
+          {{ workspacesSaving === 'new' ? t('Creating...') : t('Create and open') }}
         </button>
       </div>
     </div>
@@ -79,7 +79,7 @@
           class="workspace-row-handle"
           draggable="true"
           :data-workspace-handle="form.name"
-          :aria-label="`Reorder ${workspaceLabel(form.name)}. Alt plus arrow up or down moves it.`"
+          :aria-label="t('Reorder {name}. Alt plus arrow up or down moves it.').replace('{name}', workspaceLabel(form.name))"
           @keydown="onHandleKeydown(form.name, $event)"
           @dragstart="onRowDragStart(form.name, $event)"
           @dragend="onRowDragEnd"
@@ -88,9 +88,9 @@
         <div class="workspace-row-main">
           <div class="workspace-row-heading">
             <p class="workspace-title">{{ form.name }}</p>
-            <span v-if="form.name === primaryWorkspace" class="set-tag">Main workspace</span>
-            <span v-if="form.name === activeWorkspaceName" class="workspace-row-current">Current</span>
-            <span v-if="index < 9" class="workspace-row-key">Key {{ index + 1 }}</span>
+            <span v-if="form.name === primaryWorkspace" class="set-tag">{{ t('Main workspace') }}</span>
+            <span v-if="form.name === activeWorkspaceName" class="workspace-row-current">{{ t('Current') }}</span>
+            <span v-if="index < 9" class="workspace-row-key">{{ t('Key {number}').replace('{number}', String(index + 1)) }}</span>
           </div>
           <p class="set-row-sub">{{ workspaceSummary(form) }}</p>
         </div>
@@ -99,10 +99,10 @@
             v-if="form.name !== activeWorkspaceName"
             type="button"
             class="set-link"
-            :aria-label="`Settings for workspace ${form.name}`"
+            :aria-label="t('Settings for workspace {name}').replace('{name}', form.name)"
             @click="openWorkspaceSettings(form.name)"
-          >Settings</button>
-          <button v-else type="button" class="set-link" :aria-label="`Settings for current workspace ${form.name}`" @click="openWorkspaceSettings(form.name)">Settings</button>
+          >{{ t('Settings') }}</button>
+          <button v-else type="button" class="set-link" :aria-label="t('Settings for current workspace {name}').replace('{name}', form.name)" @click="openWorkspaceSettings(form.name)">{{ t('Settings') }}</button>
           <DropdownMenuRoot
             :open="settingsMenu === `ws:${form.name}`"
             :modal="false"
@@ -112,7 +112,8 @@
               <button
                 type="button"
                 class="set-menu-btn"
-                :aria-label="`Actions for workspace ${form.name}`"
+                :aria-label="t('Actions for workspace {name}').replace('{name}', form.name)"
+                :data-workspace-actions="form.name"
                 :disabled="archivingWorkspace === form.name"
               >&middot;&middot;&middot;</button>
             </DropdownMenuTrigger>
@@ -128,8 +129,8 @@
                   <button
                     type="button"
                     class="settings-menu-item"
-                    :aria-label="`Rename workspace ${form.name}`"
-                  >Rename</button>
+                    :aria-label="t('Rename workspace {name}').replace('{name}', form.name)"
+                  >{{ t('Rename') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   v-if="form.name !== pinnedFirst"
@@ -140,8 +141,8 @@
                   <button
                     type="button"
                     class="settings-menu-item"
-                    :aria-label="`Move workspace ${form.name} up`"
-                  >Move up</button>
+                    :aria-label="t('Move workspace {name} up').replace('{name}', form.name)"
+                  >{{ t('Move up') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   v-if="form.name !== pinnedFirst"
@@ -152,15 +153,15 @@
                   <button
                     type="button"
                     class="settings-menu-item"
-                    :aria-label="`Move workspace ${form.name} down`"
-                  >Move down</button>
+                    :aria-label="t('Move workspace {name} down').replace('{name}', form.name)"
+                  >{{ t('Move down') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="workspaceArchivable(form.name)" as-child @select="archiveWorkspace(form.name)">
                   <button
                     type="button"
                     class="settings-menu-item settings-menu-item--caution"
-                    :aria-label="`Archive workspace ${form.name}`"
-                  >{{ archivingWorkspace === form.name ? 'Archiving...' : 'Archive' }}</button>
+                    :aria-label="t('Archive workspace {name}').replace('{name}', form.name)"
+                  >{{ archivingWorkspace === form.name ? t('Archiving...') : t('Archive') }}</button>
                 </DropdownMenuItem>
               </div>
             </DropdownMenuContent>
@@ -169,19 +170,19 @@
       </div>
     </div>
 
-    <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
+    <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ resultText }}</div>
 
     <section class="archived-workspaces" aria-labelledby="archived-workspaces-title">
-      <p id="archived-workspaces-title" class="subsection-title">Archived workspaces</p>
+      <p id="archived-workspaces-title" class="subsection-title">{{ t('Archived workspaces') }}</p>
       <p class="hint hint--compact">
-        Archived workspaces keep every file in <code>.archived-workspaces/</code> in the Ciaobot folder. Ciaobot does not read their notes or memory until you restore them.
+        {{ t('Archived workspaces keep every file in') }} <code>.archived-workspaces/</code> {{ t('in the Ciaobot folder. Ciaobot does not read their notes or memory until you restore them.') }}
       </p>
-      <SettingsListSkeleton v-if="archivedLoading && !archivedWorkspaces.length" label="Loading archived workspaces" variant="archived" :count="2" />
+      <SettingsListSkeleton v-if="archivedLoading && !archivedWorkspaces.length" :label="t('Loading archived workspaces')" variant="archived" :count="2" />
       <div v-else-if="archivedLoadError" class="action-result action-result--error" role="alert">
         {{ archivedLoadError }}
-        <button class="btn-small" type="button" @click="fetchArchivedWorkspaces">Retry</button>
+        <button class="btn-small" type="button" @click="fetchArchivedWorkspaces">{{ t('Retry') }}</button>
       </div>
-      <p v-else-if="!archivedWorkspaces.length" class="hint archived-empty">No archived workspaces.</p>
+      <p v-else-if="!archivedWorkspaces.length" class="hint archived-empty">{{ t('No archived workspaces.') }}</p>
       <ul v-if="archivedWorkspaces.length" class="archived-list">
         <li
           v-for="item in archivedWorkspaces"
@@ -191,7 +192,7 @@
           <div class="archived-item-text">
             <p class="workspace-title">{{ item.name }}</p>
             <p class="hint hint--compact">
-              Archived {{ formatArchivedAt(item.archived_at) }} &middot; <code>{{ item.path }}</code>
+              {{ t('Archived') }} {{ formatArchivedAt(item.archived_at) }} &middot; <code>{{ item.path }}</code>
             </p>
             <p v-if="!item.restorable && item.blocked_reason" class="hint hint--warn hint--compact">
               {{ item.blocked_reason }}
@@ -200,10 +201,10 @@
           <button
             class="btn-small"
             type="button"
-            :aria-label="`Restore workspace ${item.name}`"
+            :aria-label="t('Restore workspace {name}').replace('{name}', item.name)"
             :disabled="!item.restorable || restoringArchiveId === item.id"
             @click="restoreWorkspace(item)"
-          >{{ restoringArchiveId === item.id ? 'Restoring...' : 'Restore' }}</button>
+          >{{ restoringArchiveId === item.id ? t('Restoring...') : t('Restore') }}</button>
         </li>
       </ul>
     </section>
@@ -211,6 +212,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, inject, nextTick, ref } from 'vue'
 import {
   DropdownMenuContent,
@@ -311,6 +313,9 @@ const pinnedFirst = computed<string | null>(() => {
 })
 
 const ORDER_ERROR_PREFIX = 'Could not save the workspace order'
+const resultText = computed(() => workspacesResult.value.startsWith(`${ORDER_ERROR_PREFIX}:`)
+  ? t(ORDER_ERROR_PREFIX) + workspacesResult.value.slice(ORDER_ERROR_PREFIX.length)
+  : workspacesResult.value)
 
 // Queued so a held Alt+Arrow computes each step from the order the previous
 // one left behind (or restored, when its save failed).
@@ -354,7 +359,7 @@ async function renameWorkspace(name: string): Promise<void> {
   renaming = false
   if (!opened) {
     await nextTick()
-    document.querySelector<HTMLElement>(`[aria-label="Actions for workspace ${name}"]`)?.focus()
+    document.querySelector<HTMLElement>(`[data-workspace-actions="${CSS.escape(name)}"]`)?.focus()
   }
 }
 

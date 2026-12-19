@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * A task's progress notes, newest first: each a bubble that names who wrote it
  * and when, with its links live. Shared by the board's editor and the chat-side
@@ -19,7 +20,7 @@ defineProps<{
 </script>
 
 <template>
-  <ol class="task-notes" aria-label="Progress notes, newest first">
+  <ol class="task-notes" :aria-label="t('Progress notes, newest first')">
     <li
       v-for="item in updates"
       :key="item.id"
@@ -27,8 +28,8 @@ defineProps<{
       :data-actor="item.actor === 'agent' ? 'agent' : 'user'"
     >
       <div class="task-note-meta">
-        <span class="task-note-author">{{ item.actor === 'agent' ? 'Agent' : 'You' }}</span>
-        <span class="task-note-when">{{ formatCompletedAt(item.recorded_at) || 'No time recorded' }}<template v-if="item.edited_at"> · edited</template></span>
+        <span class="task-note-author">{{ item.actor === 'agent' ? t('Agent') : t('You') }}</span>
+        <span class="task-note-when">{{ formatCompletedAt(item.recorded_at) || t('No time recorded') }}<template v-if="item.edited_at"> · {{ t('edited') }}</template></span>
         <slot name="actions" :note="item" />
       </div>
       <template v-if="editingId === item.id">

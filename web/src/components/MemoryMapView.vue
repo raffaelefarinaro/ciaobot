@@ -2,7 +2,7 @@
   <div class="memory-map">
     <!-- The sections are listed in the sidebar (like Settings' tabs), so the
          header only names where you are: no mode switch, no tab row. -->
-    <PaneHeader :page-tag="route.params.section === 'review' ? 'Memory · Legacy review' : `Memory · ${SECTION_LABELS[mm.section]}`" @open-sidebar="emit('open-sidebar')" />
+    <PaneHeader :page-tag="route.params.section === 'review' ? t('Memory · Legacy review') : `${t('Memory')} · ${t(SECTION_LABELS[mm.section])}`" @open-sidebar="emit('open-sidebar')" />
 
     <!-- Categories is configuration, not a queue: no always-loaded budget rail
          beside it, and one column for the whole list and its drawer. -->
@@ -18,10 +18,10 @@
     <div v-else-if="mm.section === 'queue'" class="mm-review-wrap">
       <div class="page-grid mm-review-grid" :class="{ 'page-grid--single': queueSection !== 'unsure' }">
         <div class="page-main">
-          <div class="mm-queue-switch" role="group" aria-label="Queue sections">
-            <button type="button" :aria-pressed="queueSection === 'unsure'" @click="selectQueueSection('unsure')"><span aria-hidden="true">{{ queueSection === 'unsure' ? '✓ ' : '' }}</span>Unsure</button>
-            <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>Proposals</button>
-            <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>Captured activity</button>
+          <div class="mm-queue-switch" role="group" :aria-label="t('Queue sections')">
+            <button type="button" :aria-pressed="queueSection === 'unsure'" @click="selectQueueSection('unsure')"><span aria-hidden="true">{{ queueSection === 'unsure' ? '✓ ' : '' }}</span>{{ t('Unsure') }}</button>
+            <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>{{ t('Proposals') }}</button>
+            <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>{{ t('Captured activity') }}</button>
           </div>
           <MemoryUnsurePanel
             v-show="queueSection === 'unsure'"
@@ -33,7 +33,7 @@
           <ManagedMemoryQueue v-if="queueSection === 'managed'" />
           <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />
         </div>
-        <aside v-if="queueSection === 'unsure'" class="page-rail mm-review-rail" aria-label="About the Unsure list">
+        <aside v-if="queueSection === 'unsure'" class="page-rail mm-review-rail" :aria-label="t('About the Unsure list')">
           <MemoryUnsureRail />
           <MemoryGuideBudget />
         </aside>
@@ -46,7 +46,7 @@
         <div class="page-main">
           <MemoryChangesPanel />
         </div>
-        <aside class="page-rail mm-review-rail" aria-label="This week's changes">
+        <aside class="page-rail mm-review-rail" :aria-label="t('This week\'s changes')">
           <MemoryChangesRail />
         </aside>
       </div>
@@ -58,7 +58,7 @@
         <div class="page-main">
           <MemoryCarePanel />
         </div>
-        <aside class="page-rail mm-review-rail" aria-label="About the daily care run">
+        <aside class="page-rail mm-review-rail" :aria-label="t('About the daily care run')">
           <MemoryCareRail />
         </aside>
       </div>
@@ -72,37 +72,37 @@
     <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!selectedMapNote, 'mm-body--dragging-detail': isDraggingDetail }">
       <div class="mm-surface">
         <div v-if="!mm.loading && !mm.loadError" class="mm-toolbar">
-          <div class="mm-seg" role="group" aria-label="View">
+          <div class="mm-seg" role="group" :aria-label="t('View')">
             <button
               type="button"
               :class="{ active: mm.view === 'graph' }"
               :aria-pressed="mm.view === 'graph'"
-              title="Show the vault as a graph"
+              :title="t('Show the vault as a graph')"
               @click="setMapView('graph')"
-            >Graph</button>
+            >{{ t('Graph') }}</button>
             <button
               type="button"
               :class="{ active: mm.view === 'list' }"
               :aria-pressed="mm.view === 'list'"
-              title="Show the vault as a sortable list"
+              :title="t('Show the vault as a sortable list')"
               @click="setMapView('list')"
-            >List</button>
+            >{{ t('List') }}</button>
           </div>
           <select
             id="mm-orphan-filter"
             v-model="mm.orphanFilter"
             class="mm-filter"
-            aria-label="Which notes to show"
-            title="Filter by links and citations in the loaded map"
+            :aria-label="t('Which notes to show')"
+            :title="t('Filter by links and citations in the loaded map')"
           >
-            <option value="all">All notes</option>
-            <option value="hide">Linked only</option>
-            <option value="only">Orphans only</option>
+            <option value="all">{{ t('All notes') }}</option>
+            <option value="hide">{{ t('Linked only') }}</option>
+            <option value="only">{{ t('Orphans only') }}</option>
           </select>
-          <p class="mm-toolbar-stats" aria-label="Map counts">
-            <span title="Notes shown after filters"><strong>{{ visibleMapNodes.length.toLocaleString() }}</strong> {{ visibleMapNodes.length === 1 ? 'note' : 'notes' }}</span>
-            <span title="Links and citations across the loaded map, before filters"><strong>{{ mapLinkCount.toLocaleString() }}</strong> {{ mapLinkCount === 1 ? 'link' : 'links' }}</span>
-            <span title="Notes with no links or citations in the loaded map, before filters"><strong>{{ mm.mapUnlinkedCount.toLocaleString() }}</strong> unlinked</span>
+          <p class="mm-toolbar-stats" :aria-label="t('Map counts')">
+            <span :title="t('Notes shown after filters')"><strong>{{ visibleMapNodes.length.toLocaleString(formatLocale) }}</strong> {{ visibleMapNodes.length === 1 ? t('note') : t('notes') }}</span>
+            <span :title="t('Links and citations across the loaded map, before filters')"><strong>{{ mapLinkCount.toLocaleString(formatLocale) }}</strong> {{ mapLinkCount === 1 ? t('link') : t('links') }}</span>
+            <span :title="t('Notes with no links or citations in the loaded map, before filters')"><strong>{{ mm.mapUnlinkedCount.toLocaleString(formatLocale) }}</strong> {{ t('unlinked') }}</span>
             <!-- The number is the one figure worth acting on: pressing it
                  narrows the map and the list to those notes, pressing it again
                  brings the rest back. -->
@@ -112,26 +112,26 @@
               class="mm-toolbar-stale mm-stat-btn"
               :class="{ active: mm.staleFilter }"
               :aria-pressed="mm.staleFilter"
-              :aria-label="`${mm.staleNotes.length.toLocaleString()} due for review: ${mm.staleFilter ? 'show all notes' : 'show only these notes'}`"
-              :title="mm.staleFilter ? 'Show all notes' : 'Show only notes due for Workspace care. Recently reviewed notes are excluded.'"
+              :aria-label="`${mm.staleNotes.length.toLocaleString(formatLocale)} ${t('due for review')}: ${t(mm.staleFilter ? 'show all notes' : 'show only these notes')}`"
+              :title="mm.staleFilter ? t('Show all notes') : t('Show only notes due for Workspace care. Recently reviewed notes are excluded.')"
               @click="mm.toggleStaleFilter()"
-            ><strong>{{ mm.staleNotes.length.toLocaleString() }}</strong> due for review</button>
+            ><strong>{{ mm.staleNotes.length.toLocaleString(formatLocale) }}</strong> {{ t('due for review') }}</button>
             <!-- A recently reviewed note can still have overdue or undated facts. -->
             <span
               v-if="mm.entryStaleNotes.length"
               class="mm-toolbar-entries"
-              title="Notes with overdue or unverified facts, even if Care recently reviewed the note. Open a note to see which facts."
-            ><strong>{{ mm.entryStaleNotes.length.toLocaleString() }}</strong> with flagged facts</span>
+              :title="t('Notes with overdue or unverified facts, even if Care recently reviewed the note. Open a note to see which facts.')"
+            ><strong>{{ mm.entryStaleNotes.length.toLocaleString(formatLocale) }}</strong> {{ t('with flagged facts') }}</span>
           </p>
         </div>
         <div v-if="!mm.loading && !mm.loadError && (sharedLoading || sharedError || partialMap)" class="mm-brain-notice">
-          <span role="status">{{ sharedLoading ? 'Loading shared brains…' : sharedError ? 'Could not load shared brains.' : 'Partial map: some shared notes or citations may be missing.' }}</span>
-          <button v-if="sharedError" type="button" @click="loadSharedGraph(store.activeWorkspace)">Retry</button>
+          <span role="status">{{ sharedLoading ? t('Loading shared brains…') : sharedError ? t('Could not load shared brains.') : t('Partial map: some shared notes or citations may be missing.') }}</span>
+          <button v-if="sharedError" type="button" @click="loadSharedGraph(store.activeWorkspace)">{{ t('Retry') }}</button>
         </div>
-        <SkeletonLoader v-if="mm.loading" label="Loading vault graph" variant="graph" />
+        <SkeletonLoader v-if="mm.loading" :label="t('Loading vault graph')" variant="graph" />
         <div v-else-if="mm.loadError" class="mm-empty">{{ mm.loadError }}</div>
         <template v-else-if="mm.view === 'graph'">
-        <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" aria-label="Vault graph">
+        <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" :aria-label="t('Vault graph')">
           <canvas
             ref="canvasEl"
             :class="{ 'mm-canvas--node-hover': !!hoveredNode }"
@@ -147,10 +147,10 @@
           />
           <!-- One bordered group of named controls, so zoom reads as a tool
                rather than three loose glyphs over the drawing. -->
-          <div class="mm-zoom-controls" role="group" aria-label="Zoom">
-            <button type="button" title="Zoom in" aria-label="Zoom in" @click="zoom(1.25)">+</button>
-            <button type="button" title="Zoom out" aria-label="Zoom out" @click="zoom(0.8)">−</button>
-            <button type="button" title="Fit the whole graph" aria-label="Fit the whole graph" @click="resetCamera(true)">⤢</button>
+          <div class="mm-zoom-controls" role="group" :aria-label="t('Zoom')">
+            <button type="button" :title="t('Zoom in')" :aria-label="t('Zoom in')" @click="zoom(1.25)">+</button>
+            <button type="button" :title="t('Zoom out')" :aria-label="t('Zoom out')" @click="zoom(0.8)">−</button>
+            <button type="button" :title="t('Fit the whole graph')" :aria-label="t('Fit the whole graph')" @click="resetCamera(true)">⤢</button>
           </div>
           <div
             v-if="hoveredNode"
@@ -159,16 +159,16 @@
           >{{ qualifiedTitle(hoveredNode) }}</div>
           <!-- How to work the drawing, over its bottom edge. -->
           <p class="mm-canvas-note">
-            <span class="mm-legend-stale" aria-hidden="true"></span>Due for review ·
-            <template v-if="visibleCitations.length"><span class="mm-legend-citation" aria-hidden="true"></span>Note citation · </template>
-            <template v-if="zoomedOut">Hover or tap a note to name it, zoom in for titles, or use List to work by keyboard.</template>
-            <template v-else>Click a note to open it and light up its neighbours. Drag to pan.</template>
+            <span class="mm-legend-stale" aria-hidden="true"></span>{{ t('Due for review ·') }}
+            <template v-if="visibleCitations.length"><span class="mm-legend-citation" aria-hidden="true"></span>{{ t('Note citation ·') }} </template>
+            <template v-if="zoomedOut">{{ t('Hover or tap a note to name it, zoom in for titles, or use List to work by keyboard.') }}</template>
+            <template v-else>{{ t('Click a note to open it and light up its neighbours. Drag to pan.') }}</template>
           </p>
         </div>
         </template>
-        <div v-else class="mm-list-wrap" tabindex="0" role="region" aria-label="Vault notes list">
+        <div v-else class="mm-list-wrap" tabindex="0" role="region" :aria-label="t('Vault notes list')">
           <details v-if="hasBrains" class="mm-map-relationships" @toggle="relationshipsOpen = ($event.target as HTMLDetailsElement).open">
-            <summary>Sources and relationships</summary>
+            <summary>{{ t('Sources and relationships') }}</summary>
             <template v-if="relationshipsOpen">
               <ul>
                 <li>{{ localSource }}</li>
@@ -176,15 +176,15 @@
                   {{ brain.name }} · {{ brainStatus(brain) }}
                 </li>
               </ul>
-              <h3>Note citations</h3>
-              <p v-if="!visibleCitations.length">No citations between the notes shown.</p>
+              <h3>{{ t('Note citations') }}</h3>
+              <p v-if="!visibleCitations.length">{{ t('No citations between the notes shown.') }}</p>
               <ul v-else>
                 <li v-for="edge in visibleCitations" :key="JSON.stringify([edge.source, edge.target])">
                   {{ edgeDescription(edge, '→') }}
                 </li>
               </ul>
-              <h3>Links within each source</h3>
-              <p v-if="!visibleInternalEdges.length">No links between the notes shown.</p>
+              <h3>{{ t('Links within each source') }}</h3>
+              <p v-if="!visibleInternalEdges.length">{{ t('No links between the notes shown.') }}</p>
               <ul v-else>
                 <li v-for="edge in visibleInternalEdges" :key="JSON.stringify([edge.source, edge.target])">
                   {{ edgeDescription(edge, '—') }}
@@ -199,23 +199,23 @@
               <tr>
                 <th :aria-sort="ariaSort('title')">
                   <button type="button" class="mm-sort" @click="setSort('title')">
-                    Name<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('title') }}</span>
+                    {{ t('Name') }}<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('title') }}</span>
                   </button>
                 </th>
                 <th :aria-sort="ariaSort('type')">
                   <button type="button" class="mm-sort" @click="setSort('type')">
-                    Type<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('type') }}</span>
+                    {{ t('Type') }}<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('type') }}</span>
                   </button>
                 </th>
-                <th class="th-plain">Tags</th>
+                <th class="th-plain">{{ t('Tags') }}</th>
                 <th :aria-sort="ariaSort('degree')">
                   <button type="button" class="mm-sort" @click="setSort('degree')">
-                    Links<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('degree') }}</span>
+                    {{ t('Links') }}<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('degree') }}</span>
                   </button>
                 </th>
                 <th :aria-sort="ariaSort('age')">
-                  <button type="button" class="mm-sort" title="Age since the note’s updated date or last file change" @click="setSort('age')">
-                    Age<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('age') }}</span>
+                  <button type="button" class="mm-sort" :title="t('Age since the note’s updated date or last file change')" @click="setSort('age')">
+                    {{ t('Age') }}<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('age') }}</span>
                   </button>
                 </th>
               </tr>
@@ -237,7 +237,7 @@
                     class="mm-title-btn"
                     :data-mm-return="n.id"
                     :aria-pressed="mm.selectedId === n.id"
-                    :aria-label="`${brainByNote.has(n.id) ? 'View' : 'Open'} ${qualifiedTitle(n)}`"
+                    :aria-label="`${brainByNote.has(n.id) ? t('View') : t('Open')} ${qualifiedTitle(n)}`"
                     @click.stop="activateRow(n, $event)"
                   ><span class="dot" :style="{ background: colorForNode(n) }" />{{ n.title }}</button>
                   <span v-if="hasBrains" class="mm-note-source">{{ sourceName(n.id) }}</span>
@@ -245,7 +245,7 @@
                 <td class="muted">{{ categoryLabelFor(n) }}</td>
                 <td class="muted mm-tags">{{ n.tags.slice(0, 4).join(', ') }}</td>
                 <td class="deg-n">{{ mm.mapDegreeOf(n) }}</td>
-                <td class="mm-age" :class="{ 'stale-age': n.stale }">{{ mm.ageLabelOf(n) || '—' }}<span v-if="n.stale" class="stale-flag" title="Unverified past the review horizon">Needs review</span></td>
+                <td class="mm-age" :class="{ 'stale-age': n.stale }">{{ mm.ageLabelOf(n) || '—' }}<span v-if="n.stale" class="stale-flag" :title="t('Unverified past the review horizon')">{{ t('Needs review') }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -256,7 +256,7 @@
       <div
         v-if="selectedMapNote && !isNarrow"
         class="mm-tile-gutter"
-        title="Drag to resize"
+        :title="t('Drag to resize')"
         aria-hidden="true"
         @mousedown="startDetailDrag"
       ></div>
@@ -267,7 +267,7 @@
         :style="isNarrow ? undefined : { width: detailWidth + 'px' }"
         role="dialog"
         :aria-modal="isNarrow ? 'true' : undefined"
-        :aria-label="`Details for ${qualifiedTitle(selectedMapNote)}`"
+        :aria-label="t('Details for {title}').split('{title}').join(qualifiedTitle(selectedMapNote))"
       >
         <PinnedFilePanel
           v-if="mm.selectedNode"
@@ -276,13 +276,13 @@
           :key="mm.selectedNode.id"
           :file-path="mm.selectedNode.id"
           in-memory-map
-          close-label="Close note"
+          :close-label="t('Close note')"
           @close="closeDetail"
         >
           <template #lead>
             <div v-if="mm.selectedNode.stale" class="mm-tile-stale" role="note">
               <p>
-                <strong>Due for review. Note age: {{ staleAgeWords(mm.selectedNode) }}.</strong>
+                <strong>{{ t('Due for review. Note age:') }} {{ staleAgeWords(mm.selectedNode) }}.</strong>
                 {{ staleRuleWords(mm.selectedNode) }}
               </p>
             </div>
@@ -300,7 +300,7 @@
               role="note"
             >
               <p class="mm-tile-entries-head">
-                <strong>Facts inside this note</strong>
+                <strong>{{ t('Facts inside this note') }}</strong>
                 — {{ entryCoverageWords(mm.selectedNode.entryCoverage) }}
               </p>
               <ul v-if="mm.selectedNode.entryCoverage.stale_entries.length" class="mm-tile-entry-list">
@@ -316,47 +316,47 @@
                     v-if="entry.fact_id"
                     type="button"
                     class="btn-small"
-                    :aria-label="`Confirm: ${entry.excerpt}`"
+                    :aria-label="`${t('Confirm')}: ${entry.excerpt}`"
                     :disabled="!!confirmingFact || notePanel?.isBusyAuthoring || mm.loadedWorkspace !== store.activeWorkspace"
                     @click="confirmFact(entry.fact_id)"
-                  >{{ confirmingFact === entry.fact_id ? 'Saving…' : 'Confirm' }}</button>
-                  <span v-else class="mm-hint">Use Edit to review the full entry and its verification date.</span>
+                  >{{ confirmingFact === entry.fact_id ? t('Saving…') : t('Confirm') }}</button>
+                  <span v-else class="mm-hint">{{ t('Use Edit to review the full entry and its verification date.') }}</span>
                 </li>
               </ul>
               <p v-if="mm.selectedNode.entryCoverage.more_stale_entries" class="mm-hint">
-                And {{ mm.selectedNode.entryCoverage.more_stale_entries }} more.
+                {{ t('And {n} more.').replace('{n}', String(mm.selectedNode.entryCoverage.more_stale_entries)) }}
               </p>
               <p class="mm-fact-status" role="status" tabindex="-1" ref="factStatusEl">{{ factStatus }}</p>
             </div>
           </template>
           <template #after>
             <section class="mm-tile-links" aria-labelledby="mm-tile-links-title">
-              <h3 id="mm-tile-links-title">Linked notes <span>{{ mm.neighborsOf(mm.selectedNode.id).length }}</span></h3>
-              <p v-if="!mm.neighborsOf(mm.selectedNode.id).length" class="mm-hint">Nothing links here, and it links nowhere.</p>
+              <h3 id="mm-tile-links-title">{{ t('Linked notes') }} <span>{{ mm.neighborsOf(mm.selectedNode.id).length }}</span></h3>
+              <p v-if="!mm.neighborsOf(mm.selectedNode.id).length" class="mm-hint">{{ t('Nothing links here, and it links nowhere.') }}</p>
               <button
                 v-for="nb in mm.neighborsOf(mm.selectedNode.id)"
                 :key="nb.id"
                 type="button"
                 class="mm-tile-link"
                 :data-mm-return="nb.id"
-                :aria-label="`Show ${nb.title} on the map`"
+                :aria-label="t('Show {title} on the map').split('{title}').join(nb.title)"
                 @click="openNeighbor(nb.id, $event)"
               >
                 <span class="dot" :style="{ background: colorForNode(nb) }" />
                 <span class="mm-tile-link-title">{{ nb.title }}</span>
-                <small>{{ nb.degree }} {{ nb.degree === 1 ? 'link' : 'links' }}</small>
+                <small>{{ nb.degree }} {{ nb.degree === 1 ? t('link') : t('links') }}</small>
               </button>
               <button type="button" class="mm-delete-btn" :disabled="deletingNote" @click="deleteNote(mm.selectedNode.id)">
-                {{ deletingNote ? 'Deleting…' : 'Delete note' }}
+                {{ deletingNote ? t('Deleting…') : t('Delete note') }}
               </button>
             </section>
           </template>
         </PinnedFilePanel>
         <section v-else class="mm-shared-note">
-          <button type="button" class="mm-tile-link" @click="closeDetail">Close note</button>
+          <button type="button" class="mm-tile-link" @click="closeDetail">{{ t('Close note') }}</button>
           <h2>{{ selectedMapNote.title }}</h2>
-          <p>{{ sourceName(selectedMapNote.id) }} · {{ categoryLabelFor(selectedMapNote) }} · Read-only</p>
-          <h3 v-if="selectedRelationships.length">Relationships on this map</h3>
+          <p>{{ sourceName(selectedMapNote.id) }} · {{ categoryLabelFor(selectedMapNote) }} {{ t('· Read-only') }}</p>
+          <h3 v-if="selectedRelationships.length">{{ t('Relationships on this map') }}</h3>
           <ul v-if="selectedRelationships.length">
             <li v-for="edge in selectedRelationships" :key="JSON.stringify([edge.source, edge.target, edge.citation])">
               {{ edgeDescription(edge, edge.citation ? '→' : '—') }}
@@ -369,6 +369,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import PaneHeader from './PaneHeader.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -471,18 +472,18 @@ async function loadSharedGraph(workspace: string) {
 const hasBrains = computed(() => Boolean(sharedGraph.value?.brains.length))
 const partialMap = computed(() => sharedGraph.value?.citations_truncated
   || sharedGraph.value?.brains.some(brain => brain.status === 'available' && brain.truncated))
-const localSource = computed(() => `Local vault · ${store.activeWorkspace}`)
+const localSource = computed(() => `${t('Local vault')} · ${store.activeWorkspace}`)
 const brainByNote = computed(() => new Map(
   (sharedGraph.value?.brains ?? []).flatMap(brain => brain.nodes.map(note => [note.id, brain] as const)),
 ))
 const linkedBrainIds = computed(() => new Set(sharedGraph.value?.connections
   .filter(edge => edge.source === store.activeWorkspace).map(edge => edge.target)))
 function brainStatus(brain: SharedMapBrain) {
-  if (brain.status === 'disabled') return 'Disabled in Settings'
-  const linked = linkedBrainIds.value.has(brain.id) ? 'Linked in Settings' : 'Shared'
-  if (brain.status === 'unavailable') return `${linked} · Unavailable`
-  if (brain.truncated) return `${linked} · Partial scan`
-  return brain.nodes.length ? `${linked} · Read-only` : `${linked} · No notes found`
+  if (brain.status === 'disabled') return t('Disabled in Settings')
+  const linked = linkedBrainIds.value.has(brain.id) ? t('Linked in Settings') : t('Shared')
+  if (brain.status === 'unavailable') return `${linked} · ${t('Unavailable')}`
+  if (brain.truncated) return `${linked} · ${t('Partial scan')}`
+  return brain.nodes.length ? `${linked} · ${t('Read-only')}` : `${linked} · ${t('No notes found')}`
 }
 function sourceName(id: string) {
   return brainByNote.value.get(id)?.name ?? localSource.value
@@ -685,7 +686,7 @@ async function confirmFact(factId: string) {
       await api.post(`/api/memory/confirm-fact?workspace=${encodeURIComponent(workspace)}`, { path, fact_id: factId })
     } catch (err) {
       if ((err as { status?: number })?.status !== 409) {
-        if (stillOpen()) factStatus.value = 'Could not confirm this fact. Try again.'
+        if (stillOpen()) factStatus.value = t('Could not confirm this fact. Try again.')
         return
       }
       conflict = true
@@ -694,7 +695,7 @@ async function confirmFact(factId: string) {
     if (stillOpen()) panel?.refreshAfterWrite?.()
     const refreshed = await mm.loadGraph(workspace, { background: true })
     if (!stillOpen()) return
-    factStatus.value = conflict ? 'The note changed. Review it before confirming.' : 'Fact confirmed.'
+    factStatus.value = conflict ? t('The note changed. Review it before confirming.') : t('Fact confirmed.')
     if (refreshed === false) factStatus.value += ' Reopen the map to refresh the list.'
     await nextTick()
     if (document.activeElement === document.body) factStatusEl.value?.focus({ preventScroll: true })
@@ -707,14 +708,14 @@ const deletingNote = ref(false)
 async function deleteNote(id: string) {
   if (deletingNote.value) return
   const title = mm.nodesById.get(id)?.title || id
-  if (!await askConfirm(`Delete "${title}"? This permanently removes the note file and cannot be undone.`, {
-    title: 'Delete note', confirmLabel: 'Delete note', destructive: true,
+  if (!await askConfirm(t('Delete "{title}"? This permanently removes the note file and cannot be undone.').replace('{title}', () => title), {
+    title: t('Delete note'), confirmLabel: t('Delete note'), destructive: true,
   })) return
   deletingNote.value = true
   try {
     await mm.deleteNote(id)
   } catch (err) {
-    store.pushErrorToast('Could not delete note', err instanceof Error ? err.message : 'Could not delete note')
+    store.pushErrorToast(t('Could not delete note'), err instanceof Error ? err.message : t('Could not delete note'))
   } finally {
     deletingNote.value = false
   }
@@ -1713,8 +1714,8 @@ function entryCoverageWords(cov: MemoryGraphEntryCoverage): string {
  * from the one this is making.
  */
 function entryReasonWords(entry: MemoryGraphEntryFinding): string {
-  if (entry.reason === 'no-stamp') return 'No verification date'
-  if (entry.reason === 'unusable-stamp') return 'Check on record is not a usable date'
+  if (entry.reason === 'no-stamp') return t('No verification date')
+  if (entry.reason === 'unusable-stamp') return t('Check on record is not a usable date')
   if (entry.reason === 'aged' && entry.own_date) {
     return entry.last_verified
       ? `Checked ${entry.last_verified} — ${entry.detail}`

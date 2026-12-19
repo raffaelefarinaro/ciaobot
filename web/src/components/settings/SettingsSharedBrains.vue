@@ -1,21 +1,21 @@
 <template>
-  <div class="card">
+  <div id="settings-shared-brains" class="card">
     <div class="settings-card-header">
-      <p class="section-title">Shared brains</p>
-      <p class="hint">{{ SHARED_BRAIN_PRIVACY }}</p>
+      <p class="section-title">{{ t('Shared brains') }}</p>
+      <p class="hint">{{ t(SHARED_BRAIN_PRIVACY) }}</p>
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!brains && !loadError" label="Checking the shared brains" variant="brains" :count="2" />
+    <SettingsListSkeleton v-if="!brains && !loadError" :label="t('Checking the shared brains')" variant="brains" :count="2" />
 
     <!-- First-load failure: the error and a retry, never a guessed list. -->
     <template v-else-if="!brains">
       <p class="action-result action-result--error" role="alert">
-        Could not read the shared brains: {{ loadError }}
+        {{ t('Could not read the shared brains:') }} {{ t(loadError) }}
       </p>
       <div class="action-row settings-actions">
         <button type="button" class="btn-secondary btn-small" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking...' : 'Try again' }}
+          {{ loading ? t('Checking...') : t('Try again') }}
         </button>
       </div>
     </template>
@@ -23,14 +23,14 @@
     <template v-else>
       <div v-if="listStale" class="hint hint--warn" role="alert">
         <p class="shared-brain-stale">
-          Could not refresh the list: {{ loadError }}. Showing the last known list. Adding and removing wait until it is read again.
+          {{ t('Could not refresh the list: {error}. Showing the last known list. Adding and removing wait until it is read again.').replace('{error}', () => t(loadError)) }}
         </p>
         <button type="button" class="btn-secondary btn-small" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking...' : 'Try again' }}
+          {{ loading ? t('Checking...') : t('Try again') }}
         </button>
       </div>
 
-      <ul v-if="brains.length" class="shared-brain-list" aria-label="Linked shared brains">
+      <ul v-if="brains.length" class="shared-brain-list" :aria-label="t('Linked shared brains')">
         <li v-for="brain in brains" :key="brain.name" class="shared-brain-row">
           <div class="shared-brain-head">
             <p class="shared-brain-name">{{ brain.name }}</p>
@@ -40,108 +40,109 @@
                 class="set-link"
                 :disabled="saving || listStale"
                 :aria-pressed="brain.enabled ? 'true' : 'false'"
-                :aria-label="`${brain.enabled ? 'Turn off' : 'Turn on'} ${brain.name}`"
+                :aria-label="`${brain.enabled ? t('Turn off') : t('Turn on')} ${brain.name}`"
                 @click="toggleBrain(brain)"
-              >{{ brain.enabled ? 'Turn off' : 'Turn on' }}</button>
+              >{{ brain.enabled ? t('Turn off') : t('Turn on') }}</button>
               <button
                 type="button"
                 class="set-link"
                 :disabled="saving || listStale"
-                :aria-label="`Remove ${brain.name}`"
+                :aria-label="t('Remove {name}').replace('{name}', () => brain.name)"
                 @click="removeBrain(brain)"
-              >Remove</button>
+              >{{ t('Remove') }}</button>
             </div>
           </div>
           <p v-if="!brain.enabled" class="hint hint--compact shared-brain-off">
-            Off: chats and the memory pass leave this brain out. It stays registered.
+            {{ t('Off: chats and the memory pass leave this brain out. It stays registered.') }}
           </p>
           <p v-if="brain.kind === 'git'" class="shared-brain-identity">{{ brain.identity }}</p>
           <p class="shared-brain-path">{{ brain.path }}</p>
-          <p class="shared-brain-kind">{{ kindLabel(brain) }}</p>
+          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }}</p>
           <p
             class="shared-brain-status"
             :class="`shared-brain-status--${statusOf(brain).tone}`"
           >
             {{ statusOf(brain).text }}
           </p>
-          <p v-if="statusOf(brain).detail" class="hint hint--compact">{{ statusOf(brain).detail }}</p>
+          <p v-if="statusOf(brain).detail" class="hint hint--compact">{{ t(statusOf(brain).detail) }}</p>
           <p v-if="brain.kind !== 'folder'" class="hint hint--compact">
-            <span v-if="brain.branch">Branch {{ brain.branch }}</span>
+            <span v-if="brain.branch">{{ t('Branch') }} {{ brain.branch }}</span>
             <span v-if="brain.branch"> · </span>
-            <span v-if="brain.head">Checked-out commit {{ brain.head }}</span>
-            <span v-else>Checked-out commit unknown</span>
-            <span v-if="brain.dirty"> · Local changes</span>
+            <span v-if="brain.head">{{ t('Checked-out commit') }} {{ brain.head }}</span>
+            <span v-else>{{ t('Checked-out commit unknown') }}</span>
+            <span v-if="brain.dirty"> · {{ t('Local changes') }}</span>
           </p>
         </li>
       </ul>
-      <p v-else class="hint">No shared brains are linked to this workspace yet.</p>
+      <p v-else class="hint">{{ t('No shared brains are linked to this workspace yet.') }}</p>
 
-      <p v-if="saveError" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ saveError }}</p>
+      <p v-if="saveError" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ t(saveError) }}</p>
 
       <div v-if="brains.length < MAX_SHARED_BRAINS" class="shared-brain-form">
         <form v-if="candidate" class="shared-brain-review" @submit.prevent="linkFolder">
           <div ref="review" tabindex="-1">
-            <p class="shared-brain-name">Name from folder: {{ candidate.name }}</p>
+            <p class="shared-brain-name">{{ t('Name from folder:') }} {{ candidate.name }}</p>
             <p class="shared-brain-path">{{ candidate.path }}</p>
           </div>
           <template v-if="candidate.sync">
-            <p class="hint hint--compact">Git checkout · {{ automaticUpdates ? 'Automatic updates on link' : 'Local only by default' }}</p>
+            <p class="hint hint--compact">{{ t('Git checkout') }} · {{ automaticUpdates ? t('Automatic updates on link') : t('Local only by default') }}</p>
             <label class="shared-brain-sync">
               <input v-model="automaticUpdates" type="checkbox" :disabled="saving || listStale" />
               <span>
-                Automatically pull Git updates
-                <span class="hint">Ciaobot will contact <strong>{{ candidate.sync.origin }}</strong> now and about every 30 minutes, and fast-forward this checkout when safe.</span>
+                {{ t('Automatically pull Git updates') }}
+                <span class="hint">{{ t('Ciaobot will contact') }} <strong>{{ candidate.sync.origin }}</strong> {{ t('now and about every 30 minutes, and fast-forward this checkout when safe.') }}</span>
               </span>
             </label>
           </template>
           <p v-else class="hint hint--compact">
-            {{ candidate.kind === 'git' ? 'Git checkout' : candidate.kind === 'git_metadata' ? 'Git metadata found' : 'Folder' }} · Local only.
+            {{ candidate.kind === 'git' ? t('Git checkout') : candidate.kind === 'git_metadata' ? t('Git metadata found') : t('Folder') }} · {{ t('Local only.') }}
             {{ candidate.sync_unavailable }}
           </p>
           <div class="action-row settings-actions">
             <button type="submit" class="btn-small" :disabled="saving || listStale">
-              {{ saving ? 'Linking…' : 'Link folder' }}
+              {{ saving ? t('Linking…') : t('Link folder') }}
             </button>
             <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="openPicker">
-              Change folder
+              {{ t('Change folder') }}
             </button>
-            <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="closePicker">Cancel</button>
+            <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="closePicker">{{ t('Cancel') }}</button>
           </div>
         </form>
         <template v-else-if="picking">
-          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">Choose a folder on the computer running Ciaobot.</p>
+          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">{{ t('Choose a folder on the computer running Ciaobot.') }}</p>
           <DirectoryNavigation :listing="folderListing" :loading="browsing" :disabled="inspecting" @navigate="browse" />
           <form class="shared-brain-direct" @submit.prevent="browse(directPath, true)">
             <label>
-              <span class="hint">Or enter an absolute folder path</span>
+              <span class="hint">{{ t('Or enter an absolute folder path') }}</span>
               <input v-model="directPath" class="routine-input" type="text" autocomplete="off" spellcheck="false" />
             </label>
-            <button type="submit" class="btn-secondary btn-small" :disabled="!directPath || browsing || inspecting">Open path</button>
+            <button type="submit" class="btn-secondary btn-small" :disabled="!directPath || browsing || inspecting">{{ t('Open path') }}</button>
           </form>
-          <p v-if="pickerError" class="action-result action-result--error" role="alert">{{ pickerError }}</p>
+          <p v-if="pickerError" class="action-result action-result--error" role="alert">{{ t(pickerError) }}</p>
           <div class="action-row settings-actions">
             <button
               type="button"
               class="btn-small"
               :disabled="!folderListing || browsing || inspecting || Boolean(browseError) || listStale"
               @click="inspectFolder"
-            >{{ inspecting ? 'Checking folder…' : 'Use this folder' }}</button>
-            <button v-if="browseError" type="button" class="btn-secondary btn-small" @click="browse(browseError)">Try again</button>
-            <button type="button" class="btn-secondary btn-small" @click="closePicker">Cancel</button>
+            >{{ inspecting ? t('Checking folder…') : t('Use this folder') }}</button>
+            <button v-if="browseError" type="button" class="btn-secondary btn-small" @click="browse(browseError)">{{ t('Try again') }}</button>
+            <button type="button" class="btn-secondary btn-small" @click="closePicker">{{ t('Cancel') }}</button>
           </div>
         </template>
         <div v-else class="action-row settings-actions">
-          <button ref="choose" type="button" class="btn-small" :disabled="saving || listStale" @click="openPicker">Choose folder</button>
+          <button ref="choose" type="button" class="btn-small" :disabled="saving || listStale" @click="openPicker">{{ t('Choose folder') }}</button>
         </div>
       </div>
       <p v-else ref="atLimit" class="hint hint--compact" role="status" tabindex="-1">
-        You can connect up to {{ MAX_SHARED_BRAINS }} shared brains. Remove one to add another.
+        {{ t('You can connect up to {count} shared brains. Remove one to add another.').replace('{count}', String(MAX_SHARED_BRAINS)) }}
       </p>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DirectoryNavigation, { type DirectoryListing } from '../DirectoryNavigation.vue'
 import { api } from '../../lib/api'
@@ -188,7 +189,11 @@ let pickerTicket = 0
 let workspaceEpoch = 0
 
 function statusOf(brain: SharedBrainState) {
-  return sharedBrainStatus(brain)
+  const status = sharedBrainStatus(brain)
+  const text = status.text.startsWith('Updated ')
+    ? t('Updated {time}').replace('{time}', () => status.text.slice('Updated '.length))
+    : t(status.text)
+  return { ...status, text }
 }
 
 /** The rows a save sends, preserving the kind returned by the engine. */
@@ -369,8 +374,8 @@ async function removeBrain(brain: SharedBrainState): Promise<void> {
   if (saving.value || listStale.value) return
   const epoch = workspaceEpoch
   const ok = await askConfirm(
-    `Disconnect ${brain.name}? Only this brain is disconnected. The folder, the other shared brains and your private notes are left untouched.`,
-    { title: 'Disconnect this shared brain?', confirmLabel: 'Remove', destructive: true },
+    t('Disconnect {name}? Only this brain is disconnected. The folder, the other shared brains and your private notes are left untouched.').replace('{name}', () => brain.name),
+    { title: t('Disconnect this shared brain?'), confirmLabel: t('Remove'), destructive: true },
   )
   if (!ok || epoch !== workspaceEpoch || saving.value || listStale.value) return
   const rows = currentRows().filter((row) => row.path !== brain.path)

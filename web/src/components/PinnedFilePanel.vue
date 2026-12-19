@@ -8,8 +8,8 @@
             v-if="returnFolder && kind !== 'folder'"
             type="button"
             class="btn-icon pfp-back-btn"
-            :aria-label="`Back to ${returnFolderName}`"
-            :title="`Back to ${returnFolderName}`"
+            :aria-label="t('Back to {folder}').split('{folder}').join(returnFolderName)"
+            :title="t('Back to {folder}').split('{folder}').join(returnFolderName)"
             @click="backToFolder"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
@@ -26,15 +26,15 @@
           v-if="!plainTextDisplay && (kind === 'text' || (kind === 'html' && htmlView === 'code' && sourceLoaded)) && !isEditingText"
           class="pfp-edit-btn"
           @click="startEditingText"
-          title="Edit"
-          aria-label="Edit"
+          :title="t('Edit')"
+          :aria-label="t('Edit')"
           :disabled="loading || !!error || writePending"
-        >Edit</button>
+        >{{ t('Edit') }}</button>
         <!-- File utilities share one menu, like the file viewer modal, instead
              of a row of look-alike icons. -->
         <DropdownMenuRoot :modal="false">
           <DropdownMenuTrigger as-child>
-            <button type="button" class="btn-icon" aria-label="More file actions" title="More">
+            <button type="button" class="btn-icon" :aria-label="t('More file actions')" :title="t('More')">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
             </button>
           </DropdownMenuTrigger>
@@ -42,29 +42,29 @@
             <DropdownMenuContent as-child align="end" :side-offset="6" :collision-padding="8">
               <div class="pfp-actions-menu">
                 <DropdownMenuItem as-child @select="refresh">
-                  <button type="button">Refresh</button>
+                  <button type="button">{{ t('Refresh') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem as-child @select.prevent="copyPath">
-                  <button type="button">{{ copyState === 'ok' ? 'Copied' : 'Copy path' }}</button>
+                  <button type="button">{{ copyState === 'ok' ? t('Copied') : t('Copy path') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="kind !== 'folder'" as-child @select="showInFolder">
-                  <button type="button">Show in folder</button>
+                  <button type="button">{{ t('Show in folder') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="downloadHref" as-child>
-                  <a :href="downloadHref" download>Download</a>
+                  <a :href="downloadHref" download>{{ t('Download') }}</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canOpenExternally" as-child :disabled="loading || !!error || openExternalState === 'loading'" @select="openExternally">
-                  <button type="button">{{ openExternalState === 'ok' ? 'Opened' : 'Open in default app' }}</button>
+                  <button type="button">{{ openExternalState === 'ok' ? t('Opened') : t('Open in default app') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="memoryPath && !inMemoryMap" as-child @select="void openInMemoryMap()">
-                  <button type="button">Open in memory map</button>
+                  <button type="button">{{ t('Open in memory map') }}</button>
                 </DropdownMenuItem>
               </div>
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
         <!-- Close sits last, where a window's close lives; the tile is a window. -->
-        <button class="btn-icon close-btn" :class="{ 'desktop-only': !inMemoryMap }" @click="$emit('close')" :title="closeLabel || (kind === 'folder' ? 'Unpin folder' : 'Unpin file')" :aria-label="closeLabel || (kind === 'folder' ? 'Unpin folder' : 'Unpin file')" :disabled="closeDisabled" :aria-disabled="closeDisabled">
+        <button class="btn-icon close-btn" :class="{ 'desktop-only': !inMemoryMap }" @click="$emit('close')" :title="closeLabel || (kind === 'folder' ? t('Unpin folder') : t('Unpin file'))" :aria-label="closeLabel || (kind === 'folder' ? t('Unpin folder') : t('Unpin file'))" :disabled="closeDisabled" :aria-disabled="closeDisabled">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </template>
@@ -74,7 +74,7 @@
         <!-- A host's own context for the file (the memory map's stale-note
              callout), above the document. -->
         <slot name="lead" />
-        <div v-if="loading" class="pfp-skeleton" role="status" aria-live="polite" aria-label="Loading file" aria-busy="true">
+        <div v-if="loading" class="pfp-skeleton" role="status" aria-live="polite" :aria-label="t('Loading file')" aria-busy="true">
           <div class="pfp-skeleton-meta" aria-hidden="true">
             <span class="pfp-skeleton-pill pfp-skeleton-pill--type"></span>
             <span class="pfp-skeleton-pill pfp-skeleton-pill--status"></span>
@@ -112,9 +112,9 @@
         />
         <div v-else-if="error" class="pfp-error">
           <template v-if="downloadHref">
-            {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
-            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">Display anyway</button>
-            <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
+            {{ error === 'Unsupported file type.' ? t('No preview available for this file.') : error }}
+            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">{{ t('Display anyway') }}</button>
+            <a class="file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </template>
           <template v-else>{{ error }}</template>
         </div>
@@ -127,13 +127,13 @@
           @error="onImageError"
         />
         <div v-else-if="kind === 'pdf' && pptxNeedsLibreoffice" class="pfp-libreoffice-notice hint hint--warn">
-          <strong>LibreOffice is required to preview PowerPoint files.</strong>
+          <strong>{{ t('LibreOffice is required to preview PowerPoint files.') }}</strong>
           <span v-if="libreofficeInstallError"> {{ libreofficeInstallError }}</span>
-          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           <button
             class="btn-primary btn-small"
             @click="installLibreofficeInChat"
-          >Install in Chat</button>
+          >{{ t('Install in Chat') }}</button>
         </div>
         <iframe
           v-else-if="kind === 'pdf'"
@@ -187,9 +187,9 @@
             </DictationField>
             <div v-if="editError" class="pfp-error">{{ editError }}</div>
             <div class="pfp-edit-actions">
-              <button class="btn-small" type="button" @click="cancelEditingText" :disabled="editSaving">Cancel</button>
+              <button class="btn-small" type="button" @click="cancelEditingText" :disabled="editSaving">{{ t('Cancel') }}</button>
               <button class="btn-primary btn-small" type="button" @click="saveEdits" :disabled="dictatingEdit || editSaving">
-                {{ editSaving ? 'Saving…' : 'Save' }}
+                {{ editSaving ? t('Saving…') : t('Save') }}
               </button>
             </div>
           </div>
@@ -197,15 +197,15 @@
           <template v-else>
             <!-- Document properties from YAML frontmatter: a quiet header in
                  the document's own measure, not a card of uppercase pills. -->
-            <section v-if="metadata.frontmatter" class="pfp-meta" aria-label="Document properties">
+            <section v-if="metadata.frontmatter" class="pfp-meta" :aria-label="t('Document properties')">
               <div class="pfp-meta-line">
                 <span class="pfp-meta-kind">
                   <template v-if="metadata.type">{{ humanizeVaultMetadata(metadata.type) }}</template>
                   <template v-if="metadata.type && metadata.status"> · </template>
                   <span v-if="metadata.status" class="pfp-meta-status" :class="`pfp-meta-status--${metadata.status}`">{{ humanizeVaultMetadata(metadata.status) }}</span>
                 </span>
-                <span v-if="metadata.updated" class="pfp-meta-date">Updated {{ metadata.updated }}</span>
-                <span v-else-if="metadata.created" class="pfp-meta-date">Created {{ metadata.created }}</span>
+                <span v-if="metadata.updated" class="pfp-meta-date">{{ t('Updated') }} {{ metadata.updated }}</span>
+                <span v-else-if="metadata.created" class="pfp-meta-date">{{ t('Created') }} {{ metadata.created }}</span>
               </div>
               <p v-if="metadata.showName" class="pfp-meta-name" :title="metadata.name">{{ metadata.name }}</p>
               <p v-if="metadata.summary" class="pfp-meta-summary">{{ metadata.summary }}</p>
@@ -319,7 +319,7 @@
           ref="commentPopEl"
           class="pfp-comment-pop"
           role="dialog"
-          aria-label="Comment"
+          :aria-label="t('Comment')"
           tabindex="-1"
           :style="{ top: commentPopover.top + 'px', left: commentPopover.left + 'px' }"
           @mousedown.stop
@@ -327,14 +327,14 @@
           @mouseleave="onPopoverLeave"
           @keydown="onPfpKeydown"
         >
-          <div v-if="commentLineLabel(popoverComment)" class="pfp-pop-quote">{{ fileBasenameForPop }} · line {{ commentLineLabel(popoverComment) }}</div>
+          <div v-if="commentLineLabel(popoverComment)" class="pfp-pop-quote">{{ fileBasenameForPop }} {{ t('· line') }} {{ commentLineLabel(popoverComment) }}</div>
           <div v-if="popoverComment.images?.length" class="pfp-sidebar-card-images">
             <img v-for="img in popoverComment.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="card-image-thumb" @click.stop />
           </div>
           <div class="pfp-sidebar-card-note">{{ popoverComment.comment }}</div>
           <div class="pfp-pop-actions">
-            <button type="button" class="pfp-sidebar-card-edit" @click.stop="editFromPopover(popoverComment)">Edit</button>
-            <button type="button" class="pfp-sidebar-card-remove" @click.stop="deleteFromPopover(popoverComment.id)">Delete</button>
+            <button type="button" class="pfp-sidebar-card-edit" @click.stop="editFromPopover(popoverComment)">{{ t('Edit') }}</button>
+            <button type="button" class="pfp-sidebar-card-remove" @click.stop="deleteFromPopover(popoverComment.id)">{{ t('Delete') }}</button>
           </div>
         </div>
       </FocusScope>
@@ -347,16 +347,17 @@
         @mousedown.prevent
         @click="onCommentTriggerClick"
         type="button"
-        :title="isCsv ? 'Comment on this cell' : 'Comment on this selection'"
+        :title="isCsv ? t('Comment on this cell') : t('Comment on this selection')"
       >
         <svg class="pfp-comment-trigger-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>
-        Comment
+        {{ t('Comment') }}
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import DictationField from './DictationField.vue'
 import {
   DropdownMenuContent,
@@ -421,8 +422,8 @@ async function openInMemoryMap(): Promise<void> {
   // away `editBuffer` and any comment draft with it. Ask first, the same way
   // FileViewerModal's version awaits its guarded `close()`.
   if (isBusyAuthoring.value && !await askConfirm(
-    'You have unsaved changes in this file. Are you sure you want to leave?',
-    { title: 'Discard unsaved changes?', confirmLabel: 'Discard and open map', destructive: true },
+    t('You have unsaved changes in this file. Are you sure you want to leave?'),
+    { title: t('Discard unsaved changes?'), confirmLabel: t('Discard and open map'), destructive: true },
   )) return
   // Recorded only once the user has accepted: the focus request outlives this
   // panel, so requesting it before the prompt would leave the map jumping to
@@ -712,8 +713,8 @@ async function loadSource(force = false): Promise<void> {
     )
     if (!resp.ok) {
       sourceError.value = resp.status === 413
-        ? 'Source is too large to show (>2 MB).'
-        : `Failed to load source (HTTP ${resp.status}).`
+        ? t('Source is too large to show (>2 MB).')
+        : t('Failed to load source (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
     content.value = await resp.text()
@@ -762,7 +763,7 @@ async function saveEdits(): Promise<void> {
       body: JSON.stringify(body),
     })
     if (!resp.ok) {
-      editError.value = `Save failed (HTTP ${resp.status}).`
+      editError.value = t('Save failed (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
     content.value = editBuffer.value
@@ -800,7 +801,7 @@ async function openExternally(): Promise<void> {
     return
   }
   openExternalState.value = ''
-  projectsStore.pushErrorToast('Could not open file', result.error)
+  projectsStore.pushErrorToast(t('Could not open file'), result.error)
 }
 
 // Set when an auto-reload was skipped because the user had unsaved work open;
@@ -981,7 +982,7 @@ function onMdClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
   if (handleAppLinkClick(e)) return
-  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast('Could not open file', m))) return
+  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast(t('Could not open file'), m))) return
 
   const fileLink = target.closest('a.file-link') as HTMLAnchorElement | null
   if (fileLink) {

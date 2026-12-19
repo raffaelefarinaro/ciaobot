@@ -44,6 +44,7 @@ vi.mock('../../lib/engineStatus', async (importOriginal) => {
         start: engine.start,
         stop: engine.stop,
         retry: engine.retry,
+        confirmAlive: () => opts.onChange('ready'),
         get state() {
           return 'ready'
         },
@@ -96,6 +97,25 @@ afterEach(() => {
 })
 
 describe('engine offline screen wiring', () => {
+  it('leaves setup in charge of its own restart and recovery controls', async () => {
+    const wrapper = await mountApp({
+      'router-view': {
+        inject: ['setupRestarting', 'setupEngineAlive'],
+        template: '<button @click="if (setupRestarting) setupEngineAlive(); setupRestarting = !setupRestarting" />',
+      },
+    })
+    await wrapper.get('button').trigger('click')
+    engine.onChange?.('unreachable')
+    await nextTick()
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
+    engine.onChange?.('unreachable')
+    await nextTick()
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('hides while the engine answers and the startup view still owns the screen', async () => {
     const wrapper = await mountApp()
     expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)

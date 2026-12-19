@@ -33,6 +33,20 @@ beforeEach(() => {
 })
 
 describe('engine offline screen', () => {
+  it('keeps the Mac app reconnecting without asking for terminal commands', () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    try {
+      const view = mountView()
+      expect(view.find('.ciao-mark').exists()).toBe(true)
+      expect(view.text()).toContain('Connecting to Ciaobot')
+      expect(view.text()).not.toContain('ciao service')
+      expect(view.text()).not.toContain("isn't running")
+      expect(view.get('button').text()).toBe('Retry')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('names the terminal commands when the engine is on this computer', () => {
     // On loopback the fix is a command, so it is shown verbatim rather than
     // described.

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import DictationField from '../DictationField.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../../stores/projects'
@@ -20,7 +21,9 @@ const store = useProjectStore()
 const items = ref<OnboardingSummaryItem[]>([])
 // Only what needs a look is listed; a ready or deliberately deferred row is noise.
 const left = computed(() => items.value.filter(item => item.state === 'deferred').length)
-const attention = computed(() => items.value.filter(item => item.state === 'attention' || item.state === 'unknown'))
+const attention = computed(() => items.value
+  .filter(item => item.state === 'attention' || item.state === 'unknown')
+  .map(item => ({ ...item, value: t(item.value) })))
 const loading = ref(true)
 const readError = ref('')
 const prompt = ref('')
@@ -185,54 +188,54 @@ defineExpose({ refresh: loadSummary })
 <template>
   <OnboardingStack as="div" gap="2xl" class="finish-stage">
     <OnboardingStack as="section" aria-labelledby="ready-title">
-      <h2 id="ready-title">You're set</h2>
-      <p v-if="!loading && attention.length" class="hint">These could use a look before you rely on them.</p>
-      <p v-else-if="!loading" class="hint">Nothing needs attention.<template v-if="left"> {{ left === 1 ? '1 item was' : `${left} items were` }} left for later.</template></p>
+      <h2 id="ready-title">{{ t('You\'re set') }}</h2>
+      <p v-if="!loading && attention.length" class="hint">{{ t('These could use a look before you rely on them.') }}</p>
+      <p v-else-if="!loading" class="hint">{{ t('Nothing needs attention.') }} <template v-if="left">{{ left === 1 ? t('1 item was left for later.') : t('{count} items were left for later.').replace('{count}', String(left)) }}</template></p>
       <OnboardingSummary :items="attention" :loading="loading" />
     </OnboardingStack>
 
     <!-- An adopted folder already has its own work; the short journey skips the first task. -->
     <OnboardingStack v-if="context.journey !== 'short'" as="section" aria-labelledby="first-task-title">
-      <h2 id="first-task-title">Start with a real task</h2>
-      <p class="hint">Ask for something you actually want. It opens a new chat and sends your text as the first message.</p>
+      <h2 id="first-task-title">{{ t('Start with a real task') }}</h2>
+      <p class="hint">{{ t('Ask for something you actually want. It opens a new chat and sends your text as the first message.') }}</p>
       <form @submit.prevent="submit">
-        <label for="first-task">What should Ciaobot help with?</label>
+        <label for="first-task">{{ t('What should Ciaobot help with?') }}</label>
         <DictationField @recording="recording = $event">
           <textarea id="first-task" v-model="prompt" rows="3" :disabled="sending" />
         </DictationField>
-        <p v-if="recording" class="hint" role="status">Stop dictation to start the task.</p>
-        <div><OnboardingButton type="submit" variant="primary" :disabled="recording || sending || !prompt.trim()">{{ sending ? 'Starting…' : 'Start task' }}</OnboardingButton></div>
+        <p v-if="recording" class="hint" role="status">{{ t('Stop dictation to start the task.') }}</p>
+        <div><OnboardingButton type="submit" variant="primary" :disabled="recording || sending || !prompt.trim()">{{ sending ? t('Starting…') : t('Start task') }}</OnboardingButton></div>
       </form>
-      <p v-if="sendError" class="error" role="alert">{{ sendError }}</p>
-      <p v-if="sent" role="status">Task sent in a new chat.</p>
+      <p v-if="sendError" class="error" role="alert">{{ t(sendError) }}</p>
+      <p v-if="sent" role="status">{{ t('Task sent in a new chat.') }}</p>
     </OnboardingStack>
 
     <details class="tips">
-      <summary>Tips</summary>
+      <summary>{{ t('Tips') }}</summary>
       <OnboardingStack gap="xl" class="tips-body">
-        <p><strong>Dictation</strong> — In the Mac and iPhone apps, tap the microphone to dictate on device. Choose Edit to review your words before sending.</p>
+        <p><strong>{{ t('Dictation') }}</strong> — {{ t('In the Mac and iPhone apps, tap the microphone to dictate on device. Choose Edit to review your words before sending.') }}</p>
         <OnboardingStack as="section" aria-labelledby="tools-title">
-          <h3 id="tools-title">Tools to pair with Ciaobot</h3>
+          <h3 id="tools-title">{{ t('Tools to pair with Ciaobot') }}</h3>
           <p class="hint">
-            Optional, independent tools — nothing is installed or changed here.
-            <a href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">See the guide</a>.
+            {{ t('Optional, independent tools — nothing is installed or changed here.') }}
+            <a href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('See the guide') }}</a>.
           </p>
           <ul>
-            <li><strong>Keeping the host awake</strong> — KeepingYouAwake (macOS); use the system power settings on Linux.</li>
-            <li><strong>An agent browser</strong> — ego lite, for pages without an API.</li>
-            <li><strong>Usage left</strong> — OpenUsage, to see a subscription limit coming.</li>
+            <li><strong>{{ t('Keeping the host awake') }}</strong> — {{ t('KeepingYouAwake (macOS); use the system power settings on Linux.') }}</li>
+            <li><strong>{{ t('An agent browser') }}</strong> — {{ t('ego lite, for pages without an API.') }}</li>
+            <li><strong>{{ t('Usage left') }}</strong> — {{ t('OpenUsage, to see a subscription limit coming.') }}</li>
           </ul>
         </OnboardingStack>
 
         <OnboardingStack as="section" aria-labelledby="video-title">
-          <h3 id="video-title">See chat, archive and memory</h3>
+          <h3 id="video-title">{{ t('See chat, archive and memory') }}</h3>
           <video
             controls
             preload="none"
             poster="https://www.raffaelefarinaro.com/ciaobot/assets/img/archive-poster.webp"
           >
             <source src="https://www.raffaelefarinaro.com/ciaobot/assets/img/archive.mp4" type="video/mp4">
-            Your browser cannot play this video.
+            {{ t('Your browser cannot play this video.') }}
           </video>
         </OnboardingStack>
       </OnboardingStack>

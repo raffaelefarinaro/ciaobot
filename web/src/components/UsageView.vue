@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { t } from '../i18n'
 import PaneHeader from './PaneHeader.vue'
 import UsageBreakdown from './UsageBreakdown.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -20,7 +21,7 @@ const projects = useProjectStore()
 const range = ref<StatsRange>(30)
 const stats = ref<UsageStats | null>(null)
 const loading = ref(false)
-const error = ref('')
+const error = ref<string | null>(null)
 const answered = ref(false)
 // Only the latest request may write, so a slow earlier answer cannot overwrite a newer range.
 let requestId = 0
@@ -28,14 +29,14 @@ let requestId = 0
 async function load() {
   const id = ++requestId
   loading.value = true
-  error.value = ''
+  error.value = null
   try {
     const next = await fetchUsageStats(projects.activeWorkspace, range.value)
     if (id === requestId) stats.value = next
   } catch (e) {
     if (id === requestId) {
       stats.value = null
-      error.value = errorMessage(e, 'The engine did not answer.')
+      error.value = errorMessage(e, '')
     }
   } finally {
     if (id === requestId) { loading.value = false; answered.value = true }
@@ -73,20 +74,20 @@ const kpis = computed(() => KPIS.map(k => {
   const delta = formatDelta(current, previous)
   return {
     key: k.key,
-    label: k.label,
+    label: t(k.label),
     value: k.compact ? formatCompact(current) : formatCount(current),
-    delta: delta ? `${delta} vs ${periodLabel(range.value)}` : '',
+    delta: delta ? t('{delta} vs {period}').replace('{delta}', delta).replace('{period}', periodLabel(range.value)) : '',
   }
 }))
 </script>
 
 <template>
   <div class="usage-view">
-    <PaneHeader page-tag="Usage" @open-sidebar="emit('open-sidebar')" />
+    <PaneHeader :page-tag="t('Usage')" @open-sidebar="emit('open-sidebar')" />
     <div class="page-grid page-grid--single usage-grid">
       <div class="page-main" :aria-busy="loading ? 'true' : undefined">
-        <p class="usage-lede">Chats and messages include recorded schedules, loops and webhooks, as well as your own activity.</p>
-        <div class="usage-range" role="group" aria-label="Range">
+        <p class="usage-lede">{{ t('Chats and messages include recorded schedules, loops and webhooks, as well as your own activity.') }}</p>
+        <div class="usage-range" role="group" :aria-label="t('Range')">
           <button
             v-for="r in STATS_RANGES"
             :key="r"
@@ -96,11 +97,11 @@ const kpis = computed(() => KPIS.map(k => {
             @click="selectRange(r)"
           >{{ rangeLabel(r) }}</button>
         </div>
-        <div v-if="error" class="usage-error" role="alert">
-          <p>Could not load usage. {{ error }}</p>
-          <button type="button" class="usage-retry" @click="load">Try again</button>
+        <div v-if="error !== null" class="usage-error" role="alert">
+          <p>{{ t('Could not load usage.') }} {{ error || t('The engine did not answer.') }}</p>
+          <button type="button" class="usage-retry" @click="load">{{ t('Try again') }}</button>
         </div>
-        <SkeletonLoader v-if="firstLoad" label="Loading usage" variant="custom">
+        <SkeletonLoader v-if="firstLoad" :label="t('Loading usage')" variant="custom">
           <section class="usage-totals">
             <div class="usage-kpis">
               <div v-for="n in 7" :key="n" class="usage-kpi">
@@ -135,10 +136,10 @@ const kpis = computed(() => KPIS.map(k => {
         </SkeletonLoader>
         <template v-else>
         <p v-if="stats?.managed_note_count != null" class="usage-lede">
-          User-confirmed memory notes: {{ formatCount(stats.managed_note_count) }}
+          {{ t('User-confirmed memory notes:') }} {{ formatCount(stats.managed_note_count) }}
         </p>
         <section class="usage-totals" aria-labelledby="usage-totals-title">
-          <h3 id="usage-totals-title" class="sr-only">Totals</h3>
+          <h3 id="usage-totals-title" class="sr-only">{{ t('Totals') }}</h3>
           <dl class="usage-kpis">
             <div v-for="kpi in kpis" :key="kpi.key" class="usage-kpi">
               <dt class="usage-kpi-label">{{ kpi.label }}</dt>

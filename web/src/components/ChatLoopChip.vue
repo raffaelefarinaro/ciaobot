@@ -29,10 +29,10 @@
               {{ scheduleTitle(s) }} · {{ loopSummary(s, Date.now()) }}
             </DropdownMenuLabel>
             <DropdownMenuItem as-child @select="openLoop(s.schedule_id)">
-              <button type="button" class="chat-loop-menu__item">Open in Automations</button>
+              <button type="button" class="chat-loop-menu__item">{{ t('Open in Automations') }}</button>
             </DropdownMenuItem>
             <DropdownMenuItem as-child @select="(event: Event) => onStop(event, s.schedule_id)">
-              <button type="button" class="chat-loop-menu__item chat-loop-menu__item--stop" :disabled="stopping">Stop loop</button>
+              <button type="button" class="chat-loop-menu__item chat-loop-menu__item--stop" :disabled="stopping">{{ t('Stop loop') }}</button>
             </DropdownMenuItem>
           </template>
           <p v-if="stopError" class="chat-loop-menu__error" role="alert">{{ stopError }}</p>
@@ -43,6 +43,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /*
  * The composer-bar chip for a chat's own loops (lib/loops.ts). A loop is a
  * model-made, bounded interval automation that runs inside this chat; the chip

@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { t } from '@/i18n'
 import { focusAfterNoticeClose, useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
 
-defineProps<{ title: string; noticeKey: string; blocking?: boolean; closeLabel?: string }>()
+const props = defineProps<{ title: string; noticeKey: string; blocking?: boolean; closeLabel?: string }>()
+const closeText = computed(() => props.closeLabel || t('Close {title} window').replace('{title}', () => props.title))
 const emit = defineEmits<{ close: [] }>()
 const notices = useHomeNoticeWindows()
 
@@ -16,7 +19,7 @@ async function close(key: string) {
   <article class="home-notice-window" :class="{ 'home-notice-window--blocking': blocking }" data-home-notice-window>
     <header class="home-notice-header">
       <h2 class="home-notice-title">{{ title }}</h2>
-      <button type="button" class="btn-icon home-notice-close" :aria-label="closeLabel || `Close ${title} window`" :title="closeLabel || `Close ${title} window`" @click="close(noticeKey)">
+      <button type="button" class="btn-icon home-notice-close" :aria-label="closeText" :title="closeText" @click="close(noticeKey)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </header>

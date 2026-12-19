@@ -4,25 +4,26 @@
     <DictationWave v-else-if="!editing && (dictating || showMic || progressAudio)"
       :levels="muted ? [] : levels.mic" :output-only="progressAudio"
       :output="phase === 'speaking' || progressAudio ? levels.output : undefined" />
-    <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" aria-label="Transcript"
+    <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" :aria-label="t('Transcript')"
       :value="caption" autocorrect="off" autocapitalize="off" spellcheck="false"
       @input="emit('update:caption', ($event.target as HTMLTextAreaElement).value)" />
     <component v-else :is="canExtend ? 'button' : 'div'" class="transcript"
-      :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
-      :class="{ capturing }" :title="canExtend ? 'Keep talking before sending' : undefined"
+      :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? t('Keep talking') : undefined"
+      :class="{ capturing }" :title="canExtend ? t('Keep talking before sending') : undefined"
       @keydown="scrollCaption"
       @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
       @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
       @click="canExtend && !$event.detail && emit('extend')">
-      <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
+      <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">{{ t('Mic paused') }}</span></span>
       <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite"
         :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
-      <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
+      <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
     </component>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import DictationWave from './DictationWave.vue'
@@ -71,7 +72,7 @@ const progressAudio = computed(() => props.phase === 'thinking' && props.levels.
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
 const visibleCaption = computed(() => {
-  if (micPaused.value) return 'Unmute to continue.'
+  if (micPaused.value) return t('Unmute to continue.')
   if (props.phase === 'thinking' && !progressAudio.value) return ''
   return props.caption.trim()
 })
@@ -137,11 +138,11 @@ function followCaption() {
 }
 watch(visibleCaption, followCaption, { flush: 'post' })
 useResizeObserver(captionEl, followCaption)
-const status = computed(() => micPaused.value ? 'Microphone muted' : ({
-  listening: 'Listening…',
-  dictating: props.followUp ? 'Dictating follow-up…' : 'Dictating…', thinking: 'Thinking ',
-  speaking: preparing.value ? 'Preparing ' : 'Speaking…',
-  paused: 'Paused', error: 'Voice unavailable',
+const status = computed(() => micPaused.value ? t('Microphone muted') : ({
+  listening: t('Listening…'),
+  dictating: props.followUp ? t('Dictating follow-up…') : t('Dictating…'), thinking: `${t('Thinking')} `,
+  speaking: preparing.value ? `${t('Preparing')} ` : t('Speaking…'),
+  paused: t('Paused'), error: t('Voice unavailable'),
 })[props.phase])
 
 </script>

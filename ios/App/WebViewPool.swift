@@ -2,6 +2,14 @@ import SafariServices
 import SwiftUI
 import WebKit
 
+extension ServerOrigin {
+    func allowsBridge(mainFrame: Bool, scheme: String, host: String, port: Int) -> Bool {
+        let standard = isSecure ? 443 : 80
+        return mainFrame && scheme == self.scheme && host.lowercased() == self.host
+            && (port == 0 ? standard : port) == (self.port ?? standard)
+    }
+}
+
 /// One web view per server, each with its own persistent website data store,
 /// so every server keeps its own sign-in and switching back is instant.
 @MainActor
@@ -48,6 +56,9 @@ final class WebViewPool: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
         controller.add(ScriptBridge(serverID: server.id), name: "ciaobot")
+        Self.installNotificationBridge(in: controller, server: server) { [weak self] page in
+            self?.loadedView(for: server.id) === page && ServerStore.shared.server(id: server.id)?.origin == server.origin
+        }
         let voice = VoiceBridge(server: server)
         voices[server.id] = voice
         controller.add(voice, name: "ciaoVoice")
@@ -128,6 +139,7 @@ final class WebViewPool: NSObject {
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
                                                   contentWorld: .world(name: VoiceBridge.intentWorldName))
             controller.removeScriptMessageHandler(forName: "ciaobot")
+            controller.removeScriptMessageHandler(forName: "ciaoNotifications", contentWorld: .page)
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
         }
         observers[serverID] = nil
@@ -135,12 +147,18 @@ final class WebViewPool: NSObject {
         WKWebsiteDataStore.remove(forIdentifier: serverID) { _ in }
     }
 
+    static func installNotificationBridge(in controller: WKUserContentController, server: Server,
+                                          paired: @escaping (WKWebView) -> Bool) {
+        controller.addScriptMessageHandler(NotificationBridge(server: server, paired: paired),
+                                           contentWorld: .page, name: "ciaoNotifications")
+        controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
     private static func installScripts(in controller: WKUserContentController) {
         if let url = Bundle.main.url(forResource: "SidebarServer", withExtension: "js"),
            let script = try? String(contentsOf: url, encoding: .utf8) {
             controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
-        controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
@@ -167,7 +185,6 @@ final class WebViewPool: NSObject {
     })();
     """
 
-    /// The page can ask for a haptic and can tell it runs in the iOS app.
     /// Only a fixed vocabulary is accepted; nothing else crosses the bridge.
     private static let bridgeScript = """
     (() => {
@@ -176,7 +193,12 @@ final class WebViewPool: NSObject {
         platform: 'ios',
         haptic: (kind) => post({ haptic: String(kind) }),
         switchServer: () => post({ action: 'switchServer' }),
-      });      document.documentElement.classList.add('ciaobot-ios');
+        notifications: async (action) => {
+          try { return await window.webkit.messageHandlers.ciaoNotifications.postMessage(action) }
+          catch (_) { return 'unavailable' }
+        },
+      });
+      document.documentElement.classList.add('ciaobot-ios');
     })();
     """
 }
@@ -198,6 +220,75 @@ private final class CookieObserver: NSObject, WKHTTPCookieStoreObserver {
             }
             let session = match.map { SessionVault.Session(value: $0.value, expires: $0.expiresDate) }
             Task { @MainActor in AppModel.shared.sessionChanged(session, for: server.id) }
+        }
+    }
+}
+
+@MainActor
+private final class NotificationBridge: NSObject, WKScriptMessageHandlerWithReply {
+    let server: Server
+    let paired: (WKWebView) -> Bool
+    init(server: Server, paired: @escaping (WKWebView) -> Bool) {
+        self.server = server
+        self.paired = paired
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let frame = message.frameInfo
+        let origin = frame.securityOrigin
+        let model = AppModel.shared
+        guard server.origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: origin.protocol,
+                                         host: origin.host, port: origin.port),
+              let page = message.webView, paired(page),
+              page.url.map(server.origin.matches) == true else {
+            replyHandler("unavailable", nil)
+            return
+        }
+        func active() -> Bool {
+            ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, model.foregroundSnapshot)
+                && paired(page)
+                && page.window?.isKeyWindow == true && !page.isLoading
+                && page.window?.windowScene?.activationState == .foregroundActive
+                && page.url.map(server.origin.matches) == true
+        }
+        guard let action = NotificationAction(message.body, active: active()) else {
+            replyHandler("unavailable", nil)
+            return
+        }
+        Task { @MainActor in
+            let result = await Notifications.perform(action, active: active, session: {
+                SessionVault.session(serverID: self.server.id)
+            }) {
+                await self.confirm(action, on: page)
+            }
+            replyHandler(result, nil)
+        }
+    }
+
+    // WKScriptMessage has no public user-activation flag. Require a tap outside
+    // web content so even an authenticated page cannot change another server's
+    // notification delivery using a scripted click.
+    private func confirm(_ action: NotificationAction, on page: WKWebView) async -> Bool {
+        guard let presenter = page.window?.rootViewController, presenter.presentedViewController == nil,
+              presenter.viewIfLoaded?.window === page.window else { return false }
+        let title: String
+        let button: String
+        switch action {
+        case .enable: (title, button) = ("Turn on chat notifications?", "Turn On")
+        case .disable: (title, button) = ("Turn off chat notifications?", "Turn Off")
+        case .openSettings: (title, button) = ("Open iOS notification settings?", "Open Settings")
+        case .status: return false
+        }
+        var message = "Notification settings apply to all Ciaobot servers on this device."
+        if action == .disable { message += " This also clears existing notifications and the app badge." }
+        return await withCheckedContinuation { reply in
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: button, style: action == .disable ? .destructive : .default) { _ in
+                reply.resume(returning: true)
+            })
+            presenter.present(alert, animated: true)
         }
     }
 }

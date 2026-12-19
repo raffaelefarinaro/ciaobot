@@ -76,8 +76,12 @@ def _section(text: str, heading: str) -> str:
 def _settings_tab_labels() -> set[str]:
     """The labels the settings sidebar renders."""
     nav = (REPO / "web" / "src" / "lib" / "settingsNav.ts").read_text(encoding="utf-8")
-    labels = set(re.findall(r"label: '([^']+)'", nav))
-    assert labels, "settingsNav.ts no longer parses into tab labels"
+    # Read the English source strings of route entries, excluding group names,
+    # extension anchors and external resources that also have labels.
+    labels = set(re.findall(r"to: '/settings[^']*', get label\(\) \{ return t\('([^']+)'\)", nav))
+    assert len(labels) == len(re.findall(r"to: '/settings", nav)) > 0, (
+        "each settings route must expose its English label"
+    )
     return labels
 
 
@@ -86,9 +90,9 @@ def _terminal_button_label() -> str:
     button = (REPO / "web" / "src" / "components" / "BrowserTerminalButton.vue").read_text(
         encoding="utf-8"
     )
-    labels = re.findall(r">([^<>{}]*?)</button>", button)
-    assert labels, "BrowserTerminalButton.vue no longer carries a button label"
-    return str(labels[0]).strip()
+    labels = re.findall(r">\{\{ t\('([^']+)'\) \}\}</button>", button)
+    assert len(labels) == 1, "expected one translated terminal button label"
+    return str(labels[0])
 
 
 def _inventory_command_names(monkeypatch: pytest.MonkeyPatch) -> set[str]:

@@ -1,7 +1,7 @@
 <template>
   <DropdownMenuRoot :modal="false">
     <DropdownMenuTrigger as-child>
-      <button ref="trigger" type="button" class="btn-icon queued-more" aria-label="More queued message actions">
+      <button ref="trigger" type="button" class="btn-icon queued-more" :aria-label="t('More queued message actions')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>
         </svg>
@@ -10,12 +10,12 @@
     <DropdownMenuPortal>
       <DropdownMenuContent as-child side="top" align="end" :side-offset="4" :collision-padding="8">
         <div class="queued-menu">
-          <DropdownMenuItem @select="choose('edit')">Edit message</DropdownMenuItem>
-          <DropdownMenuItem v-if="canMoveUp" @select="choose('up')">Move up</DropdownMenuItem>
-          <DropdownMenuItem v-if="canMoveDown" @select="choose('down')">Move down</DropdownMenuItem>
+          <DropdownMenuItem @select="choose('edit')">{{ t('Edit message') }}</DropdownMenuItem>
+          <DropdownMenuItem v-if="canMoveUp" @select="choose('up')">{{ t('Move up') }}</DropdownMenuItem>
+          <DropdownMenuItem v-if="canMoveDown" @select="choose('down')">{{ t('Move down') }}</DropdownMenuItem>
           <DropdownMenuSeparator class="queued-menu-divider" />
-          <DropdownMenuItem v-if="streaming" @select="choose('interrupt')">Stop reply &amp; send now</DropdownMenuItem>
-          <DropdownMenuItem class="danger" @select="choose('remove')">Remove message</DropdownMenuItem>
+          <DropdownMenuItem v-if="streaming" @select="choose('interrupt')">{{ t('Stop reply & send now') }}</DropdownMenuItem>
+          <DropdownMenuItem class="danger" @select="choose('remove')">{{ t('Remove message') }}</DropdownMenuItem>
         </div>
       </DropdownMenuContent>
     </DropdownMenuPortal>
@@ -23,6 +23,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref } from 'vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 

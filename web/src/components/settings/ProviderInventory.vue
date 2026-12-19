@@ -1,10 +1,10 @@
 <template>
-  <section class="inventory" aria-label="OpenCode configured providers">
-    <p class="hint inventory-note">OpenCode lists configured providers without checking their credentials.</p>
-    <p v-if="!inventory" class="hint">Provider inventory unavailable on this engine.</p>
-    <p v-else-if="inventory.status === 'unknown'" class="hint inventory-notice">OpenCode could not report its configured providers.</p>
-    <p v-else-if="inventory.status === 'partial'" class="hint inventory-notice">Some providers may be missing from this inventory.</p>
-    <p v-else-if="!inventory.providers.length" class="hint">No configured providers reported.</p>
+  <section class="inventory" :aria-label="t('OpenCode configured providers')">
+    <p class="hint inventory-note">{{ t('OpenCode lists configured providers without checking their credentials.') }}</p>
+    <p v-if="!inventory" class="hint">{{ t('Provider inventory unavailable on this engine.') }}</p>
+    <p v-else-if="inventory.status === 'unknown'" class="hint inventory-notice">{{ t('OpenCode could not report its configured providers.') }}</p>
+    <p v-else-if="inventory.status === 'partial'" class="hint inventory-notice">{{ t('Some providers may be missing from this inventory.') }}</p>
+    <p v-else-if="!inventory.providers.length" class="hint">{{ t('No configured providers reported.') }}</p>
     <ul v-if="inventory && inventory.status !== 'unknown' && inventory.providers.length" class="inventory-list set-list">
       <CollapsibleRoot
         v-for="provider in inventory.providers"
@@ -19,16 +19,16 @@
               <span class="set-row-title">{{ provider.name }}</span>
               <span class="set-tag inventory-id">{{ provider.id }}</span>
             </div>
-            <p class="set-row-sub inventory-status">{{ provider.auth_types.map(methodLabel).join(', ') }} · Configured</p>
+            <p class="set-row-sub inventory-status">{{ provider.auth_types.map(methodLabel).join(', ') }} · {{ t('Configured') }}</p>
           </div>
           <CollapsibleTrigger
             v-if="command"
             class="set-link set-link--quiet provider-action provider-disclosure"
-            :aria-label="`Reconnect ${provider.name} (${provider.id})`"
-          >Reconnect</CollapsibleTrigger>
+            :aria-label="t('Reconnect {provider}').replace('{provider}', () => `${provider.name} (${provider.id})`)"
+          >{{ t('Reconnect') }}</CollapsibleTrigger>
         </div>
         <CollapsibleContent v-if="command">
-          <SignInGuidance :workspace="workspace" :command="command" :note="note" :context="`${provider.name} (${provider.id})`" />
+          <SignInGuidance :workspace="workspace" :command="command" :note="t(note)" :context="`${provider.name} (${provider.id})`" />
         </CollapsibleContent>
       </CollapsibleRoot>
     </ul>
@@ -37,16 +37,17 @@
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M8 3v10M3 8h10" />
         </svg>
-        Connect provider
+        {{ t('Connect provider') }}
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <SignInGuidance :workspace="workspace" :command="command" :note="note" context="a provider" />
+        <SignInGuidance :workspace="workspace" :command="command" :note="t(note)" :context="t('a provider')" />
       </CollapsibleContent>
     </CollapsibleRoot>
   </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import SignInGuidance from './ProviderSignInGuidance.vue'
 
@@ -68,7 +69,10 @@ defineProps<{ inventory?: ProviderInventoryData, workspace: string, command?: st
 const note = "Run this command yourself on the engine's computer and choose the provider in OpenCode. The command does not preselect one. OpenCode must be installed and available on your PATH."
 
 function methodLabel(method: string): string {
-  return ({ oauth: 'OAuth', api_key: 'API key', environment: 'Environment', unknown: 'Unknown' } as Record<string, string>)[method] || 'Unknown'
+  if (method === 'oauth') return 'OAuth'
+  if (method === 'api_key') return t('API key')
+  if (method === 'environment') return t('Environment')
+  return t('Unknown')
 }
 </script>
 

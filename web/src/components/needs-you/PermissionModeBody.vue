@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `permission_mode` needs-you card: the mode now, the mode asked
  * for, the agent's reason and the Start control. The card owns Not now and
@@ -64,10 +65,10 @@ async function start(): Promise<void> {
 <template>
   <div ref="bodyEl" class="needs-you-perm">
     <template v-if="action.state !== 'done'">
-      <p class="needs-you-perm-line"><span class="needs-you-perm-label">Now</span> {{ nowLabel }}</p>
-      <p class="needs-you-perm-line"><span class="needs-you-perm-label">Requested</span> {{ requestedLabel }}</p>
-      <p v-if="note" class="needs-you-perm-note">Agent's reason: {{ note }}</p>
-      <p v-if="isBypass" class="needs-you-perm-warn">Every command and file edit runs without asking you first.</p>
+      <p class="needs-you-perm-line"><span class="needs-you-perm-label">{{ t('Now') }}</span> {{ nowLabel }}</p>
+      <p class="needs-you-perm-line"><span class="needs-you-perm-label">{{ t('Requested') }}</span> {{ requestedLabel }}</p>
+      <p v-if="note" class="needs-you-perm-note">{{ t('Agent\'s reason:') }} {{ note }}</p>
+      <p v-if="isBypass" class="needs-you-perm-warn">{{ t('Every command and file edit runs without asking you first.') }}</p>
 
       <button
         v-if="copy?.primaryLabel"
@@ -75,7 +76,7 @@ async function start(): Promise<void> {
         class="needs-you-btn needs-you-btn--primary"
         :disabled="starting"
         @click="start"
-      >{{ copy.primaryLabel }}</button>
+      >{{ t(copy.primaryLabel) }}</button>
     </template>
   </div>
 </template>

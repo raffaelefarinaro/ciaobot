@@ -4,27 +4,27 @@
       <DialogOverlay class="chat-search-backdrop" />
       <DialogContent class="chat-search" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
         <div class="chat-search-header">
-          <DialogTitle class="chat-search-title">Search chats</DialogTitle>
-          <button type="button" class="btn-icon chat-search-close" aria-label="Close" @click="close"><AppIcon name="close" :size="18" /></button>
+          <DialogTitle class="chat-search-title">{{ t('Search chats') }}</DialogTitle>
+          <button type="button" class="btn-icon chat-search-close" :aria-label="t('Close')" @click="close"><AppIcon name="close" :size="18" /></button>
         </div>
-        <DialogDescription class="chat-search-help">Search saved conversations in {{ workspace }}.</DialogDescription>
-        <label class="sr-only" for="chat-search-input">Title or conversation text</label>
+        <DialogDescription class="chat-search-help">{{ t('Search saved conversations in {workspace}.').replace('{workspace}', () => workspace) }}</DialogDescription>
+        <label class="sr-only" for="chat-search-input">{{ t('Title or conversation text') }}</label>
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
             id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
-            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
+            :placeholder="t('Title or conversation text')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
             :aria-expanded="items.length > 0" :aria-controls="items.length ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
           />
-          <button v-if="query" type="button" class="btn-icon chat-search-clear" aria-label="Clear search" :disabled="askBusy" @click="clearSearch"><AppIcon name="close" /></button>
+          <button v-if="query" type="button" class="btn-icon chat-search-clear" :aria-label="t('Clear search')" :disabled="askBusy" @click="clearSearch"><AppIcon name="close" /></button>
         </div>
         <div class="chat-search-body">
-        <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ status }}</p>
+        <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ t(status).replace('{n}', String(items.length)) }}</p>
         <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
-        <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">Try again</button>
-        <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" aria-label="Matching chats">
+        <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
+        <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="t('Matching chats')">
           <li
             v-for="(item, index) in items" :id="optionId(index)" :key="item.chat_id" role="option" class="chat-search-result"
             :class="{ 'chat-search-result--active': index === activeIndex }" :aria-selected="index === activeIndex"
@@ -33,13 +33,13 @@
             <span class="chat-search-result-title"><template v-for="(part, i) in highlight(item.title)" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
             <span v-if="item.project_title || item.archived" class="chat-search-meta">
               <span v-if="item.project_title" class="chat-search-project">{{ item.project_title }}</span>
-              <span v-if="item.archived" class="chat-search-chip">Archived</span>
+              <span v-if="item.archived" class="chat-search-chip">{{ t('Archived') }}</span>
             </span>
             <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
           </li>
         </ul>
-        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? 'Opening draft…' : 'Ask Ciaobot to look' }}</button>
-        <p v-if="skippedLarge" class="chat-search-help">Some large transcripts were skipped. A title match may still appear.</p>
+        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
+        <p v-if="skippedLarge" class="chat-search-help">{{ t('Some large transcripts were skipped. A title match may still appear.') }}</p>
         </div>
       </DialogContent>
     </DialogPortal>
@@ -47,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -140,7 +141,7 @@ async function run(cursor: string | null = null) {
       cursor = result.next_cursor
     } while (cursor)
     if (items.value.length) {
-      status.value = items.value.length === 1 ? '1 result' : `${items.value.length} results`
+      status.value = items.value.length === 1 ? '1 result' : '{n} results'
     } else {
       status.value = skippedLarge.value
         ? 'No literal matches in the chats searched. Ask Ciaobot to look for related conversations using your workspace’s model.'

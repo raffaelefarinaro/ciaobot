@@ -3,6 +3,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import MemoryQueueQuestion from '../MemoryQueueQuestion.vue'
+import { installI18n, languagePreference } from '../../i18n'
 
 const question = 'Should we keep the prep notes as a historical reference?'
 const choices = [
@@ -11,6 +12,27 @@ const choices = [
 ]
 
 describe('MemoryQueueQuestion', () => {
+  it('switches languages in place without translating the question, choices or draft', async () => {
+    const previous = languagePreference.value
+    const wrapper = mount(MemoryQueueQuestion, {
+      props: { question: 'Notes', choices: [{ id: 'a', label: 'Edit' }], submit: vi.fn() },
+      global: { plugins: [installI18n] },
+    })
+    try {
+      await wrapper.get('textarea').setValue('Save')
+      languagePreference.value = 'it'
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.get('legend').text()).toBe('Scegli una risposta')
+      expect(wrapper.get('h4').text()).toBe('Notes')
+      expect(wrapper.get('fieldset label').text()).toBe('Edit')
+      expect(wrapper.get('textarea').element.value).toBe('Save')
+    } finally {
+      languagePreference.value = previous
+      wrapper.unmount()
+    }
+  })
+
   it('sends a choice and optional context without offering approval', async () => {
     const submit = vi.fn().mockResolvedValue(undefined)
     const wrapper = mount(MemoryQueueQuestion, { props: { question, choices, submit } })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useTaskStore } from '../../stores/tasks'
 import type { OnboardingStageProps, StageState } from '../../lib/onboarding'
@@ -39,7 +40,7 @@ const saved = ref<{ time: string; zone: string } | null>(null)
 const pendingWrite = computed(() =>
   !!routine.value && !!saved.value && (time.value !== saved.value.time || timezone.value !== saved.value.zone),
 )
-const currentTiming = computed(() => [saved.value?.time, saved.value?.zone].filter(Boolean).join(' ') || 'an unknown time')
+const currentTiming = computed(() => [saved.value?.time, saved.value?.zone].filter(Boolean).join(' ') || t('an unknown time'))
 const proposalTiming = computed(() => [time.value, timezone.value].filter(Boolean).join(' '))
 const proposalUsesBrowserTimezone = computed(() => !!timezone.value && timezone.value === browserTimezone)
 const loading = computed(() => !loaded.value && !routine.value && !error.value)
@@ -211,45 +212,45 @@ defineExpose({ refresh: load, save })
 <template>
   <OnboardingStack as="section" gap="xl" class="care-stage" aria-labelledby="care-title">
     <OnboardingStack>
-      <h2 id="care-title">When should Workspace care run?</h2>
-      <p class="hint">Workspace care is a daily tidy-up for this workspace: it re-reads recent notes and finished tasks and updates memory. It runs only while Ciaobot is running on this computer, and a missed time is caught up when Ciaobot starts again.</p>
-      <p v-if="loading" role="status" class="hint">Reading the care schedule…</p>
+      <h2 id="care-title">{{ t('When should Workspace care run?') }}</h2>
+      <p class="hint">{{ t('Workspace care is a daily tidy-up for this workspace: it re-reads recent notes and finished tasks and updates memory. It runs only while Ciaobot is running on this computer, and a missed time is caught up when Ciaobot starts again.') }}</p>
+      <p v-if="loading" role="status" class="hint">{{ t('Reading the care schedule…') }}</p>
       <p v-else-if="!routine && draftUnavailable" class="error" role="alert">
-        This workspace no longer has a care schedule.
-        <template v-if="proposalTiming">Your unsaved time ({{ proposalTiming }}) was not saved.</template>
-        <template v-else>Your unsaved change was not saved.</template>
+        {{ t('This workspace no longer has a care schedule.') }}
+        <template v-if="proposalTiming">{{ t('Your unsaved time ({time}) was not saved.').replace('{time}', () => proposalTiming) }}</template>
+        <template v-else>{{ t('Your unsaved change was not saved.') }}</template>
       </p>
-      <p v-else-if="!routine && !error" role="status" class="hint">No Workspace care routine is installed for this workspace, so there is no schedule to change. Nothing was created.</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <p v-else-if="!routine && !error" role="status" class="hint">{{ t('No Workspace care routine is installed for this workspace, so there is no schedule to change. Nothing was created.') }}</p>
+      <p v-if="error" class="error" role="alert">{{ t(error) }}</p>
     </OnboardingStack>
     <template v-if="routine">
       <section class="current" aria-labelledby="care-current">
-        <h3 id="care-current">Current schedule</h3>
-        <p>{{ routine.enabled ? 'Daily at' : 'Paused. It is set for' }} {{ currentTiming }}<template v-if="routine.enabled"> (on)</template><template v-else>; nothing runs until you turn it on in Automations.</template></p>
+        <h3 id="care-current">{{ t('Current schedule') }}</h3>
+        <p>{{ (routine.enabled ? t('Daily at {time} (on)') : t('Paused. It is set for {time}; nothing runs until you turn it on in Automations.')).replace('{time}', () => currentTiming) }}</p>
         <div v-if="unverified" class="unverified-block">
-          <p class="unverified" role="status">Unverified: the latest schedule could not be read. Reload it before saving.</p>
-          <OnboardingButton class="reload-schedule" :disabled="saving" @click="reloadStored">Reload schedule</OnboardingButton>
+          <p class="unverified" role="status">{{ t('Unverified: the latest schedule could not be read. Reload it before saving.') }}</p>
+          <OnboardingButton class="reload-schedule" :disabled="saving" @click="reloadStored">{{ t('Reload schedule') }}</OnboardingButton>
         </div>
       </section>
-      <OnboardingChoiceGroup label="When is this computer usually on?" name="availability" layout="segmented" :model-value="availability" @update:model-value="chooseAvailability">
-        <OnboardingChoice v-for="answer in ['always on', 'daytime', 'varies']" :key="answer" :value="answer" class="availability">{{ answer }}</OnboardingChoice>
-        <template #after><p class="hint">Optional. Suggested times use your browser timezone, {{ browserTimezone }}; nothing is saved until you continue.</p></template>
+      <OnboardingChoiceGroup :label="t('When is this computer usually on?')" name="availability" layout="segmented" :model-value="availability" @update:model-value="chooseAvailability">
+        <OnboardingChoice v-for="answer in ['always on', 'daytime', 'varies']" :key="answer" :value="answer" class="availability">{{ t(answer) }}</OnboardingChoice>
+        <template #after><p class="hint">{{ t('Optional. Suggested times use your browser timezone, {zone}; nothing is saved until you continue.').replace('{zone}', () => browserTimezone) }}</p></template>
       </OnboardingChoiceGroup>
       <div class="fields">
-        <OnboardingField id="care-time" label="Time" help="In the timezone below.">
+        <OnboardingField id="care-time" :label="t('Time')" :help="t('In the timezone below.')">
           <template #default="{ describedby }">
             <input id="care-time" v-model="time" type="time" required :aria-invalid="!!error" :aria-describedby="describedby" @input="touchedTime = true; error = ''">
           </template>
         </OnboardingField>
-        <OnboardingField id="care-timezone" label="Timezone" help="For example Europe/Zurich.">
+        <OnboardingField id="care-timezone" :label="t('Timezone')" :help="t('For example Europe/Zurich.')">
           <template #default="{ describedby }">
             <input id="care-timezone" v-model="timezone" name="timezone" autocomplete="off" required :aria-describedby="describedby" @input="touchedZone = true; error = ''">
           </template>
         </OnboardingField>
       </div>
       <p class="hint" role="status">
-        <template v-if="pendingWrite">Proposed schedule: daily at {{ proposalTiming }}<template v-if="proposalUsesBrowserTimezone"> (your browser timezone)</template>. Not saved yet; Continue saves this change.</template>
-        <template v-else>No change to the schedule on record. Continue keeps it as it is.</template>
+        <template v-if="pendingWrite">{{ t('Proposed schedule: daily at {time}').replace('{time}', () => proposalTiming) }}{{ proposalUsesBrowserTimezone ? ` ${t('(your browser timezone)')}` : '' }}. {{ t('Not saved yet; Continue saves this change.') }}</template>
+        <template v-else>{{ t('No change to the schedule on record. Continue keeps it as it is.') }}</template>
       </p>
     </template>
   </OnboardingStack>

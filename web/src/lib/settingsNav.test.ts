@@ -1,7 +1,30 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+import { computed, createApp } from 'vue'
+import { installI18n, languagePreference } from '../i18n'
 import { EXTENSION_SECTIONS, SETTINGS_NAV, SETTINGS_NAV_GROUPS, settingsTabLabel } from './settingsNav'
 
 describe('settingsTabLabel', () => {
+  it('updates existing navigation and tab headings when the language changes', async () => {
+    const app = createApp({ render: () => null })
+    installI18n(app)
+    app.mount(document.createElement('div'))
+    const previous = languagePreference.value
+    const heading = computed(() => settingsTabLabel('/settings'))
+    try {
+      languagePreference.value = 'en'
+      expect(heading.value).toBe('General')
+      languagePreference.value = 'it'
+      await vi.dynamicImportSettled()
+      expect(heading.value).toBe('Generale')
+      expect(SETTINGS_NAV[1].label).toBe('Dispositivi')
+      expect(EXTENSION_SECTIONS[2].label).toBe('Comandi')
+    } finally {
+      languagePreference.value = previous
+      app.unmount()
+    }
+  })
+
   it('names every settings tab by its sidebar label', () => {
     for (const item of SETTINGS_NAV) {
       expect(settingsTabLabel(item.to)).toBe(item.label)

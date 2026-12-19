@@ -1,6 +1,6 @@
 <template>
-  <DockedWindow class="changes-rail" title="This week" id="changes-rail-title">
-    <SkeletonLoader v-if="!feed && !changes.error" label="Loading this week" variant="custom">
+  <DockedWindow class="changes-rail" :title="t('This week')" id="changes-rail-title">
+    <SkeletonLoader v-if="!feed && !changes.error" :label="t('Loading this week')" variant="custom">
       <dl class="changes-rail-counts" data-sk-week-counts>
         <div v-for="row in 5" :key="row" class="changes-rail-kv" data-sk-week-row>
           <dt><span class="sk-line sk-line--sub" style="width: 96px"></span></dt>
@@ -12,23 +12,23 @@
         <span class="sk-line sk-line--sub" style="width: 64%"></span>
       </p>
     </SkeletonLoader>
-    <p v-else-if="!feed" class="changes-rail-text">Could not read the changes.</p>
+    <p v-else-if="!feed" class="changes-rail-text">{{ t('Could not read the changes.') }}</p>
     <template v-else>
       <dl class="changes-rail-counts">
         <div v-for="row in rows" :key="row.label" class="changes-rail-kv">
-          <dt>{{ row.label }}</dt>
-          <dd class="changes-rail-value">{{ row.value.toLocaleString() }}</dd>
+          <dt>{{ t(row.label) }}</dt>
+          <dd class="changes-rail-value">{{ row.value.toLocaleString(formatLocale) }}</dd>
         </div>
       </dl>
       <p class="changes-rail-text">
-        Counted from the undo log, skill suggestions and the chats read for memory since {{ since }}. Lines Ciaobot adds are not
-        logged, so they are not counted.
+        {{ t('Counted from the undo log, skill suggestions and the chats read for memory since') }} {{ since }}{{ t('. Lines Ciaobot adds are not logged, so they are not counted.') }}
       </p>
     </template>
   </DockedWindow>
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '../i18n'
 import { computed } from 'vue'
 import { dayLabel, weekRows } from '../lib/changesFeed'
 import { useChangesStore } from '../stores/changes'

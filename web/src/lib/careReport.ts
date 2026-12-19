@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 /**
  * Workspace care, as Home and Memory → Workspace care show it.
  *
@@ -161,7 +163,7 @@ const STEP_NAMES: Record<string, string> = {
 
 /** A step's display name; an id the app does not know reads as itself. */
 export function stepName(id: string): string {
-  if (Object.hasOwn(STEP_NAMES, id)) return STEP_NAMES[id]
+  if (Object.hasOwn(STEP_NAMES, id)) return t(STEP_NAMES[id])
   const words = id.replace(/[-_]+/g, ' ').trim()
   return words ? words[0].toUpperCase() + words.slice(1) : id
 }
@@ -204,25 +206,25 @@ function parse(iso: string): Date | null {
 export function whenWords(iso: string, now: Date = new Date()): string {
   const d = parse(iso)
   if (!d) return ''
-  if (sameDay(d, now)) return `today ${clock(d)}`
+  if (sameDay(d, now)) return `${t('today')} ${clock(d)}`
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (sameDay(d, yesterday)) return `yesterday ${clock(d)}`
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  if (sameDay(d, yesterday)) return `${t('yesterday')} ${clock(d)}`
+  return d.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
 /** "Nov 27, 00:01" for the report page's summary line. */
 export function stampWords(iso: string): string {
   const d = parse(iso)
   if (!d) return ''
-  return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${clock(d)}`
+  return `${d.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })}, ${clock(d)}`
 }
 
 /** "Nov 24" from a report's `YYYY-MM-DD`. */
 export function dayWords(day: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
   if (!m) return ''
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
 function closed(report: CareReport): number {
@@ -240,44 +242,52 @@ export function careRailDetail(report: CareReport, now: Date = new Date()): stri
   switch (state) {
     case 'running': {
       const r = report.running!
-      return r.index > 0 ? `Running now · step ${r.index} of ${r.total}: ${stepName(r.step)}` : 'Running now'
+      if (r.index <= 0) return t('Running now')
+      const step = t('step {index} of {total}').replace('{index}', String(r.index)).replace('{total}', String(r.total))
+      return `${t('Running now')} · ${step}: ${stepName(r.step)}`
     }
     case 'never':
-      if (!report.schedule) return 'Care is not set up for this workspace.'
+      if (!report.schedule) return t('Care is not set up for this workspace.')
       return report.schedule.enabled
-        ? 'Not run yet. It runs every day.'
-        : 'Not run yet. It is paused in Automations.'
+        ? t('Not run yet. It runs every day.')
+        : t('Not run yet. It is paused in Automations.')
     case 'unreadable':
-      return report.status === 'too_large' ? 'The report is too large to read.' : 'The report could not be read.'
+      return report.status === 'too_large' ? t('The report is too large to read.') : t('The report could not be read.')
     case 'failed':
-      return careReportIsStale(report) ? 'The attempt did not write a new report.' : 'The attempt did not finish.'
+      return careReportIsStale(report) ? t('The attempt did not write a new report.') : t('The attempt did not finish.')
     case 'interrupted':
-      return `Interrupted · ${closed(report)} of ${total} steps`
+      return `${t('Interrupted')} · ${careSteps(closed(report), total)}`
     case 'blocked':
-      return `${done} of ${total} steps · ${blocked} blocked`
+      return `${careSteps(done, total)} · ${t('{n} blocked').replace('{n}', String(blocked))}`
     case 'needs_you': {
       // Only the items still open: a rejected or applied proposal no longer counts.
       const n = openNeeds(report).length
-      return `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you`
+      return n === 1 ? t('1 thing needs you') : t('{n} things need you').replace('{n}', String(n))
     }
     default: {
       const when = whenWords(report.modified_at, now)
-      const lead = when ? `Done ${when}` : 'Done'
-      if (!total) return `${lead} · nothing was due`
-      const steps = `${lead} · ${done} of ${plural(total, 'step')}`
+      const lead = when ? `${t('Done')} ${when}` : t('Done')
+      if (!total) return `${lead} · ${t('nothing was due')}`
+      const steps = `${lead} · ${total === 1 ? t('{done} of 1 step').replace('{done}', String(done)) : careSteps(done, total)}`
       // Only the stale step's standard evidence reports the batch size. Its
       // later "re-checked in full" count is a different, often smaller number.
       const review = report.steps.find(s => s.id === 'stale' && s.state === 'done')
       const match = review?.evidence.match(/^(?:done:\s*)?checked (\d+) notes?\b/i)
-      return match ? `${steps} · ${plural(Number(match[1]), 'note')} reviewed` : steps
+      if (!match) return steps
+      const reviewed = Number(match[1])
+      return `${steps} · ${reviewed === 1 ? t('1 note reviewed') : t('{n} notes reviewed').replace('{n}', String(reviewed))}`
     }
   }
 }
 
+function careSteps(done: number, total: number): string {
+  return t('{done} of {total} steps').replace('{done}', String(done)).replace('{total}', String(total))
+}
+
 /** The At a glance line's title: the Needs you row's own words when care needs the owner, else the feature's name. */
 export function careRailTitle(report: CareReport, now: Date = new Date()): string {
-  if (report.running) return 'Care is running'
-  return careNeedsYouRow(report, now)?.title ?? 'Workspace care'
+  if (report.running) return t('Care is running')
+  return careNeedsYouRow(report, now)?.title ?? t('Workspace care')
 }
 
 /** How the docked line wears a run that needs the owner (null: it stays quiet). */
@@ -287,7 +297,7 @@ export function careRailTone(report: CareReport): CareRow['tone'] | null {
 
 /** The At a glance line's spoken name: what it shows, then where it goes. */
 export function careRailLabel(report: CareReport, now: Date = new Date()): string {
-  return `${careRailTitle(report, now)}. ${careRailDetail(report, now)}. Open the care report.`
+  return `${careRailTitle(report, now)}. ${careRailDetail(report, now)}. ${t('Open the care report.')}`
 }
 
 export interface CareRow {
@@ -302,18 +312,18 @@ const YEAR_MS = 365 * 24 * 60 * 60 * 1000
 function dayPhrase(iso: string, now: Date): string {
   const d = parse(iso)
   if (!d) return ''
-  if (sameDay(d, now)) return 'today'
+  if (sameDay(d, now)) return t('today')
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (sameDay(d, yesterday)) return 'yesterday'
+  if (sameDay(d, yesterday)) return t('yesterday')
   const withYear = now.getTime() - d.getTime() > YEAR_MS
-  return `on ${d.toLocaleDateString('en-US', withYear ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' })}`
+  return t('on {date}').replace('{date}', d.toLocaleDateString(formatLocale.value, withYear ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' }))
 }
 
 /** What happens next after a cut-off run: only a schedule that is on runs again. */
 function nextRunWords(report: CareReport): string {
   if (!report.schedule) return ''
-  return report.schedule.enabled ? ' The next run starts fresh.' : ' Care is paused in Automations.'
+  return ' ' + (report.schedule.enabled ? t('The next run starts fresh.') : t('Care is paused in Automations.'))
 }
 
 /** The Home "Needs you" row, or null: running, done, never run and unreadable raise none. */
@@ -321,23 +331,24 @@ export function careNeedsYouRow(report: CareReport, now: Date = new Date()): Car
   const state = careState(report)
   const { total, done } = report.counts
   if (state === 'failed') {
-    return { title: 'Latest care attempt failed', line: careRailDetail(report, now), tone: 'error' }
+    return { title: t('Latest care attempt failed'), line: careRailDetail(report, now), tone: 'error' }
   }
   if (state === 'needs_you') {
     const n = openNeeds(report).length
-    return { title: 'Care needs you', line: `${plural(n, 'thing')} to look at in Workspace care.`, tone: 'attention' }
+    const line = n === 1 ? t('1 thing to look at in Workspace care.') : t('{n} things to look at in Workspace care.').replace('{n}', String(n))
+    return { title: t('Care needs you'), line, tone: 'attention' }
   }
   if (state === 'blocked') {
     return {
-      title: 'Care did not finish',
-      line: `${done} of ${total} steps done. Blocked: ${blockedIds(report).join(', ')}.`,
+      title: t('Care did not finish'),
+      line: `${t('{done} of {total} steps done. Blocked:').replace('{done}', String(done)).replace('{total}', String(total))} ${blockedIds(report).join(', ')}.`,
       tone: 'error',
     }
   }
   if (state === 'interrupted') {
     return {
-      title: ['Care was cut off', dayPhrase(report.modified_at, now)].filter(Boolean).join(' '),
-      line: `Stopped after ${closed(report)} of ${total} steps.${nextRunWords(report)}`,
+      title: [t('Care was cut off'), dayPhrase(report.modified_at, now)].filter(Boolean).join(' '),
+      line: t('Stopped after {done} of {total} steps.').replace('{done}', String(closed(report))).replace('{total}', String(total)) + nextRunWords(report),
       tone: 'attention',
     }
   }
@@ -463,7 +474,7 @@ const ACTION_LABELS: Record<'proposal' | 'unsure' | 'optimize' | 'file', string>
  */
 export function needActionLabel(action: CareNeedAction, waiting = 0): string {
   if (action === 'none' || action === 'report') return ''
-  return action === 'unsure' && waiting > 0 ? `${ACTION_LABELS.unsure} · ${waiting.toLocaleString()}` : ACTION_LABELS[action]
+  return action === 'unsure' && waiting > 0 ? `${ACTION_LABELS.unsure} · ${waiting.toLocaleString(formatLocale.value)}` : ACTION_LABELS[action]
 }
 
 /**

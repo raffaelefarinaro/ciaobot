@@ -6,33 +6,33 @@
   <DockedWindow
     class="guide-budget"
     :class="{ 'guide-budget--over': guideOverCap }"
-    title="Always loaded"
+    :title="t('Always loaded')"
     id="guide-budget-title"
   >
     <template v-if="guideLoading" #head>
-      <span class="guide-budget-muted">loading…</span>
+      <span class="guide-budget-muted">{{ t('loading…') }}</span>
     </template>
     <template v-else-if="guideStats" #head>
-      <span :title="`The whole guide, sent with every chat: ${(guideStats?.totalTokens ?? 0).toLocaleString()} tokens`">{{ formatTokens(guideStats?.totalTokens ?? 0) }} tokens</span>
+      <span :title="`${t('The whole guide, sent with every chat')}: ${(guideStats?.totalTokens ?? 0).toLocaleString(formatLocale)} ${t('tokens')}`">{{ formatTokens(guideStats?.totalTokens ?? 0) }} {{ t('tokens') }}</span>
     </template>
-    <p class="guide-budget-lede">Loaded into every chat; keep it short.</p>
+    <p class="guide-budget-lede">{{ t('Loaded into every chat; keep it short.') }}</p>
     <p v-if="guideError" class="guide-budget-note guide-budget-error" role="alert">{{ guideError }}</p>
     <template v-else-if="guideStats">
       <div class="guide-card-regions">
         <div v-for="r in guideStats.regions" :key="r.key" class="guide-region">
           <div class="guide-region-head">
-            <span class="guide-region-name">{{ r.label }}</span>
+            <span class="guide-region-name">{{ t(r.label) }}</span>
             <span
               class="guide-region-count"
               :class="{ 'guide-region-count--warn': r.overCap }"
-              :title="`${r.usedChars} chars ≈ ${r.tokens} tokens`"
-            >{{ r.usedChars.toLocaleString() }} / {{ r.charLimit.toLocaleString() }}</span>
+              :title="`${r.usedChars} ${t('chars')} ≈ ${r.tokens} ${t('tokens')}`"
+            >{{ r.usedChars.toLocaleString(formatLocale) }} / {{ r.charLimit.toLocaleString(formatLocale) }}</span>
           </div>
           <div
             class="guide-region-bar"
             :class="{ 'guide-region-bar--warn': r.overCap, 'guide-region-bar--high': !r.overCap && r.pct >= TRIM_AT_PCT }"
             role="meter"
-            :aria-label="`${r.label}: ${r.pct}% of its cap`"
+            :aria-label="`${t(r.label)}: ${t('{n}% of its cap').replace('{n}', String(r.pct))}`"
             aria-valuemin="0"
             :aria-valuemax="r.charLimit"
             :aria-valuenow="r.usedChars"
@@ -41,10 +41,10 @@
           </div>
           <p class="guide-region-meta">
             <span class="guide-region-pct">{{ r.pct }}%</span>
-            · {{ r.entryCount }} {{ r.entryCount === 1 ? 'entry' : 'entries' }}
-            <span v-if="r.overCap" class="guide-region-meta--warn"> · over its cap</span>
-            <span v-if="r.expiredCount"> · {{ r.expiredCount }} expired</span>
-            <span v-if="r.malformedCount" class="guide-region-meta--warn"> · {{ r.malformedCount }} malformed tag</span>
+            · {{ r.entryCount }} {{ r.entryCount === 1 ? t('entry') : t('entries') }}
+            <span v-if="r.overCap" class="guide-region-meta--warn"> {{ t('· over its cap') }}</span>
+            <span v-if="r.expiredCount"> · {{ r.expiredCount }} {{ t('expired') }}</span>
+            <span v-if="r.malformedCount" class="guide-region-meta--warn"> · {{ r.malformedCount }} {{ t('malformed tag') }}</span>
           </p>
         </div>
       </div>
@@ -52,28 +52,29 @@
         <span class="guide-budget-path" :title="guidePathLabel">{{ guidePathLabel }}</span>
         <span
           class="guide-budget-tokens"
-          :title="'The bars count entry text inside the markers; this is the whole file, markers and headings included'"
-        >≈ {{ guideStats.totalTokens.toLocaleString() }} {{ guideStats.totalTokens === 1 ? 'token' : 'tokens' }}</span>
+          :title="t('The bars count entry text inside the markers; this is the whole file, markers and headings included')"
+        >≈ {{ guideStats.totalTokens.toLocaleString(formatLocale) }} {{ guideStats.totalTokens === 1 ? t('token') : t('tokens') }}</span>
       </div>
     </template>
-    <p v-else-if="!guideLoading" class="guide-budget-note">No guide file found for this workspace.</p>
+    <p v-else-if="!guideLoading" class="guide-budget-note">{{ t('No guide file found for this workspace.') }}</p>
     <div class="guide-budget-actions" :class="{ 'guide-budget-actions--trim': needsTrim }">
-      <p class="guide-budget-hint">Trim these with a chat. Ciaobot asks before changing anything.</p>
+      <p class="guide-budget-hint">{{ t('Trim these with a chat. Ciaobot asks before changing anything.') }}</p>
       <div class="guide-budget-buttons">
         <button
           type="button"
           :class="needsTrim ? 'btn-small guide-budget-optimize' : 'guide-budget-link'"
           :disabled="!canOptimize"
-          title="Start a chat that proposes a shorter version for you to approve"
+          :title="t('Start a chat that proposes a shorter version for you to approve')"
           @click="optimize"
-        >Optimize</button>
-        <button type="button" class="guide-budget-link" :disabled="guideLoading || !!guideError || !guideResolvedPath" :title="`Open ${guidePathLabel}`" @click="openGuideFile">Open</button>
+        >{{ t('Optimize') }}</button>
+        <button type="button" class="guide-budget-link" :disabled="guideLoading || !!guideError || !guideResolvedPath" :title="`${t('Open')} ${guidePathLabel}`" @click="openGuideFile">{{ t('Open') }}</button>
       </div>
     </div>
   </DockedWindow>
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '../i18n'
 import { fetchWorkspaceGuide, formatTokens, tokensFor } from '../lib/workspaceGuide'
 import { computed, ref, watch } from 'vue'
 import { useProjectStore } from '../stores/projects'

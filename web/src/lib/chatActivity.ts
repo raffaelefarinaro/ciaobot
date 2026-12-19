@@ -1,3 +1,4 @@
+import { formatLocale } from '../i18n'
 import type { ChatMessage } from './types'
 import { formatConnectorLabel } from './mcpLabels'
 import { isPlausibleFilePath } from './filePaths'
@@ -183,23 +184,15 @@ export function shortDirname(filePath: string): string {
  */
 export function formatTokenUsage(usage?: Record<string, unknown>): string {
   if (!usage) return ''
-  const inputVal = (usage.input_tokens ?? usage.inputTokens) as unknown
-  const outputVal = (usage.output_tokens ?? usage.outputTokens) as unknown
-  const hasInput = inputVal !== undefined && inputVal !== null && inputVal !== ''
-  const hasOutput = outputVal !== undefined && outputVal !== null && outputVal !== ''
-
-  const formatNum = (val: unknown) => {
-    const num = typeof val === 'number' ? val : parseInt(String(val), 10)
-    return isNaN(num) ? String(val) : num.toLocaleString('en-US')
-  }
-
   const parts: string[] = []
-  if (hasInput) {
-    parts.push(`<span class="token-number">${formatNum(inputVal)}</span> in`)
+  // This footer renders as HTML. Only a formatted count may enter the span.
+  function append(value: unknown, label: 'in' | 'out') {
+    const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
+    parts.push(`<span class="token-number">${count.toLocaleString(formatLocale.value)}</span> ${label}`)
   }
-  if (hasOutput) {
-    parts.push(`<span class="token-number">${formatNum(outputVal)}</span> out`)
-  }
+  append(usage.input_tokens ?? usage.inputTokens, 'in')
+  append(usage.output_tokens ?? usage.outputTokens, 'out')
   if (!parts.length) return ''
   // "8 in / 1,915 out": the in/out pair already says these are tokens, and
   // the slash keeps them one unit beside the footer's other ` · ` facts.

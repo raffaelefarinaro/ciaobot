@@ -1,10 +1,14 @@
+<script setup lang="ts">
+import { t } from '@/i18n'
+</script>
+
 <template>
   <div class="home-boot-body">
     <!-- Skeleton of the home screen this will become (lane header
          with the status row inside it, housekeeping tile, chat
          rows) — a spinner pill read as "nothing is coming", while
          the shapes promise the layout that is about to land. -->
-    <div class="home-boot-skeleton" role="status" aria-live="polite" aria-label="Loading your workspaces">
+    <div class="home-boot-skeleton" role="status" aria-live="polite" :aria-label="t('Loading your workspaces')">
       <div class="boot-tile" aria-hidden="true">
         <span class="boot-line boot-shimmer" style="width: 38%"></span>
         <span class="boot-line boot-shimmer" style="width: 88%"></span>

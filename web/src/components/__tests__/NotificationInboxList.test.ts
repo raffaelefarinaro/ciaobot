@@ -6,6 +6,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import NotificationInboxList from '../NotificationInboxList.vue'
+import { installI18n, languagePreference } from '../../i18n'
 import source from '../NotificationInboxList.vue?raw'
 import { useNotificationInboxStore } from '../../stores/notificationInbox'
 import { useProjectStore } from '../../stores/projects'
@@ -28,6 +29,7 @@ const unavailable: SourceHealth = { status: 'unavailable', lastSuccessAt: '', er
 const checking: SourceHealth = { status: 'checking', lastSuccessAt: '', error: '' }
 
 interface Opts {
+  localized?: boolean
   density?: 'popover' | 'sheet'
   chats?: Record<string, unknown>[]
   health?: SourceHealth
@@ -85,7 +87,7 @@ async function mountView(opts: Opts = {}) {
   await router.push('/')
   const wrapper = mount(NotificationInboxList, {
     props: opts.density ? { density: opts.density } : {},
-    global: { plugins: [router] },
+    global: { plugins: opts.localized ? [router, installI18n] : [router] },
   })
   await flushPromises()
   return { wrapper, router, projects, taskSignals, inbox: useNotificationInboxStore() }
@@ -97,6 +99,20 @@ describe('NotificationInboxList', () => {
     vi.mocked(api.post).mockReset()
     vi.mocked(api.patch).mockReset()
     vi.mocked(api.del).mockReset()
+  })
+
+  it('updates the mounted inbox when the language changes and preserves chat titles', async () => {
+    const { wrapper } = await mountView({ localized: true, chats: [chat('a', { title: 'Settings', last_error: 'boom' })] })
+    try {
+      languagePreference.value = 'tr'
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.get('.notif-summary').text()).toBe('1 öğeyi kontrol etmen gerekiyor.')
+      expect(wrapper.get('.notif-title').text()).toBe('Settings')
+    } finally {
+      languagePreference.value = 'auto'
+      wrapper.unmount()
+    }
   })
 
   it('renders_three_sections_in_order', async () => {

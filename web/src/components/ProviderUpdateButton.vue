@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch, type WatchStopHandle } from 'vue'
+import { t } from '../i18n'
 import { api } from '../lib/api'
 import type { ProviderConnection } from '../lib/types'
 import { useProjectStore } from '../stores/projects'
@@ -20,7 +21,7 @@ watch(() => [projects.activeWorkspace, props.provider, props.disabled], invalida
 onBeforeUnmount(invalidate)
 
 function notice(body: string) {
-  projects.pushToast({ chat_id: '', title: 'Harness update', body })
+  projects.pushToast({ chat_id: '', title: t('Harness update'), body: t(body) })
 }
 
 async function update() {
@@ -85,6 +86,6 @@ async function update() {
 
 <template>
   <button class="btn-small" type="button" :disabled="pending || disabled" @click="update">
-    Update in Ciaobot terminal
+    {{ t('Update in Ciaobot terminal') }}
   </button>
 </template>

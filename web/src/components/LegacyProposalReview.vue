@@ -1,22 +1,23 @@
 <template>
   <main class="legacy-review" aria-labelledby="legacy-title">
-    <h2 id="legacy-title">Earlier proposal review</h2>
-    <p v-if="loading" role="status">Looking for the original proposal…</p>
+    <h2 id="legacy-title">{{ t('Earlier proposal review') }}</h2>
+    <p v-if="loading" role="status">{{ t('Looking for the original proposal…') }}</p>
     <template v-else-if="item && !item.withheld">
-      <p>This is the original 1.10 queue entry, shown read-only. Its presence does not mean it is approved.</p>
+      <p>{{ t('This is the original 1.10 queue entry, shown read-only. Its presence does not mean it is approved.') }}</p>
       <p><strong>{{ item.kind }}</strong><span v-if="item.target"> · {{ item.target }}</span></p>
       <p>{{ item.text }}</p>
-      <p v-if="item.source">Source: {{ item.source }}</p>
-      <p v-if="item.decider">Original decision routing: {{ item.decider }}<span v-if="item.reason"> · {{ item.reason }}</span></p>
-      <p>To decide it, review the current Queue and the workspace's records. This page makes no changes.</p>
+      <p v-if="item.source">{{ t('Source:') }} {{ item.source }}</p>
+      <p v-if="item.decider">{{ t('Original decision routing:') }} {{ item.decider }}<span v-if="item.reason"> · {{ item.reason }}</span></p>
+      <p>{{ t('To decide it, review the current Queue and the workspace\'s records. This page makes no changes.') }}</p>
     </template>
-    <p v-else-if="item?.withheld">This entry contains credential-shaped text and cannot be displayed here.</p>
-    <p v-else role="status">This exact earlier proposal could not be found safely. It may be settled, removed, migrated without its original record, or in a different workspace. No approval or rejection was made.</p>
-    <RouterLink to="/memory/queue">Open the current Queue</RouterLink>
+    <p v-else-if="item?.withheld">{{ t('This entry contains credential-shaped text and cannot be displayed here.') }}</p>
+    <p v-else role="status">{{ t('This exact earlier proposal could not be found safely. It may be settled, removed, migrated without its original record, or in a different workspace. No approval or rejection was made.') }}</p>
+    <RouterLink to="/memory/queue">{{ t('Open the current Queue') }}</RouterLink>
   </main>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'

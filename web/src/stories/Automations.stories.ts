@@ -303,7 +303,7 @@ export const NewSchedule: Story = {
     await userEvent.selectOptions(frequency, 'interval')
     expect(canvas.getByLabelText('Every')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'once')
-    expect(canvas.getByLabelText('On')).toBeTruthy()
+    expect(canvas.getByLabelText('Date')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'monthly')
     expect(canvas.getByLabelText('Day of month')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'weekly')

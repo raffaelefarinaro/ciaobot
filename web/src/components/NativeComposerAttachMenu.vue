@@ -7,16 +7,16 @@
           <DropdownMenuItem as-child @select="emit('pick-copy')">
             <button type="button">
               <span class="composer-attach-text">
-                <span class="composer-attach-name">Attach a copy</span>
-                <span class="composer-attach-detail">Copies the file into the project and attaches it. Images go in as images.</span>
+                <span class="composer-attach-name">{{ t('Attach a copy') }}</span>
+                <span class="composer-attach-detail">{{ t('Copies the file into the project and attaches it. Images go in as images.') }}</span>
               </span>
             </button>
           </DropdownMenuItem>
           <DropdownMenuItem as-child @select="emit('in-place')">
             <button type="button">
               <span class="composer-attach-text">
-                <span class="composer-attach-name">Use in place</span>
-                <span class="composer-attach-detail">Insert the file or folder’s path into your message. Nothing is copied.</span>
+                <span class="composer-attach-name">{{ t('Use in place') }}</span>
+                <span class="composer-attach-detail">{{ t('Insert the file or folder’s path into your message. Nothing is copied.') }}</span>
               </span>
             </button>
           </DropdownMenuItem>
@@ -27,6 +27,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DropdownMenuContent,
   DropdownMenuItem,

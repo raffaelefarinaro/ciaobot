@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import DictationField from '../DictationField.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { writeClipboard } from '../../lib/codeCopy'
@@ -56,34 +57,34 @@ const lists = [
 
 <template>
   <form v-if="draft" ref="form" class="mail-draft" novalidate @submit.prevent="copy">
-    <p>From is a proposed account; confirm it in your mail client. Attachments are filename reminders only.</p>
-    <label :for="`${action.id}-from`">From</label>
+    <p>{{ t('From is a proposed account; confirm it in your mail client. Attachments are filename reminders only.') }}</p>
+    <label :for="`${action.id}-from`">{{ t('From') }}</label>
     <input :id="`${action.id}-from`" v-model="draft.from_account" :disabled="disabled" :aria-invalid="!!errors.from_account" :aria-describedby="errors.from_account ? `${action.id}-from-error` : undefined">
     <p v-if="errors.from_account" :id="`${action.id}-from-error`" class="error">{{ errors.from_account }}</p>
     <fieldset v-for="list in lists" :key="list.key" :disabled="disabled">
-      <legend>{{ list.label }}</legend>
-      <p v-if="!draft[list.key].length" class="hint">None</p>
+      <legend>{{ t(list.label) }}</legend>
+      <p v-if="!draft[list.key].length" class="hint">{{ t('None') }}</p>
       <div v-for="(_, index) in draft[list.key]" :key="index" class="entry">
-        <label :for="`${action.id}-${list.key}-${index}`" class="sr-only">{{ list.label }} {{ index + 1 }}</label>
+        <label :for="`${action.id}-${list.key}-${index}`" class="sr-only">{{ t(list.label) }} {{ index + 1 }}</label>
         <input :id="`${action.id}-${list.key}-${index}`" v-model="draft[list.key][index]" :aria-invalid="!!errors[list.key]" :aria-describedby="errors[list.key] ? `${action.id}-${list.key}-error` : undefined">
-        <button type="button" class="needs-you-btn" :aria-label="`Remove ${list.label} ${index + 1}`" @click="draft[list.key].splice(index, 1)">Remove</button>
+        <button type="button" class="needs-you-btn" :aria-label="t('Remove {label} {index}').replace('{label}', t(list.label)).replace('{index}', String(index + 1))" @click="draft[list.key].splice(index, 1)">{{ t('Remove') }}</button>
       </div>
       <p v-if="errors[list.key]" :id="`${action.id}-${list.key}-error`" class="error">{{ errors[list.key] }}</p>
-      <button type="button" class="needs-you-btn" :aria-label="`Add ${list.label}`" :aria-invalid="!draft[list.key].length && !!errors[list.key]" :aria-describedby="errors[list.key] ? `${action.id}-${list.key}-error` : undefined" @click="draft[list.key].push('')">Add {{ list.label }}</button>
+      <button type="button" class="needs-you-btn" :aria-label="t('Add {label}').replace('{label}', () => t(list.label))" :aria-invalid="!draft[list.key].length && !!errors[list.key]" :aria-describedby="errors[list.key] ? `${action.id}-${list.key}-error` : undefined" @click="draft[list.key].push('')">{{ t('Add {label}').replace('{label}', t(list.label)) }}</button>
     </fieldset>
-    <label :for="`${action.id}-subject`">Subject</label>
+    <label :for="`${action.id}-subject`">{{ t('Subject') }}</label>
     <DictationField :key="`subject-${action.revision}`" @recording="recording.subject = $event">
       <input :id="`${action.id}-subject`" v-model="draft.subject" :disabled="disabled" :aria-invalid="!!errors.subject" :aria-describedby="errors.subject ? `${action.id}-subject-error` : undefined">
     </DictationField>
     <p v-if="errors.subject" :id="`${action.id}-subject-error`" class="error">{{ errors.subject }}</p>
-    <label :for="`${action.id}-body`">Body</label>
+    <label :for="`${action.id}-body`">{{ t('Body') }}</label>
     <DictationField :key="`body-${action.revision}`" @recording="recording.body = $event">
       <textarea :id="`${action.id}-body`" v-model="draft.body" rows="8" :disabled="disabled" :aria-invalid="!!errors.body" :aria-describedby="errors.body ? `${action.id}-body-error` : undefined" />
     </DictationField>
     <p v-if="errors.body" :id="`${action.id}-body-error`" class="error">{{ errors.body }}</p>
-    <p v-if="recording.subject || recording.body" class="hint" role="status">Stop dictation to copy the draft.</p>
-    <button class="needs-you-btn" type="submit" :disabled="copyBlocked">{{ copying ? 'Copying…' : 'Copy draft' }}</button>
-    <p v-if="feedback" role="status">{{ feedback }}</p>
+    <p v-if="recording.subject || recording.body" class="hint" role="status">{{ t('Stop dictation to copy the draft.') }}</p>
+    <button class="needs-you-btn" type="submit" :disabled="copyBlocked">{{ copying ? t('Copying…') : t('Copy draft') }}</button>
+    <p v-if="feedback" role="status">{{ t(feedback) }}</p>
   </form>
 </template>
 

@@ -10,28 +10,28 @@
             <DialogDescription as="div" class="rcd-subtitle" :title="subtitle">{{ subtitle }}</DialogDescription>
           </div>
           <div class="rcd-actions">
-            <span v-if="diffTotals" class="rcd-count" :aria-label="`${diffTotals.added} lines added, ${diffTotals.removed} removed`">+{{ diffTotals.added }} −{{ diffTotals.removed }}</span>
-            <button type="button" class="rcd-text-btn" :disabled="loading" @click="load">Refresh</button>
+            <span v-if="diffTotals" class="rcd-count" :aria-label="t('{added} lines added, {removed} removed').replace('{added}', String(diffTotals.added)).replace('{removed}', String(diffTotals.removed))">+{{ diffTotals.added }} −{{ diffTotals.removed }}</span>
+            <button type="button" class="rcd-text-btn" :disabled="loading" @click="load">{{ t('Refresh') }}</button>
             <DialogClose as-child>
-              <button type="button" class="btn-icon rcd-close" title="Close (Esc)" aria-label="Close">
+              <button type="button" class="btn-icon rcd-close" :title="t('Close (Esc)')" :aria-label="t('Close')">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </DialogClose>
           </div>
         </header>
         <div class="rcd-body" aria-live="polite">
-          <p v-if="loading" class="rcd-note" role="status">Loading checkout changes…</p>
+          <p v-if="loading" class="rcd-note" role="status">{{ t('Loading checkout changes…') }}</p>
           <div v-else-if="error" class="rcd-note" role="alert">
-            <p>Could not read checkout changes.</p>
-            <button type="button" class="rcd-text-btn" @click="load">Retry</button>
+            <p>{{ t('Could not read checkout changes.') }}</p>
+            <button type="button" class="rcd-text-btn" @click="load">{{ t('Retry') }}</button>
           </div>
-          <p v-else-if="changes?.state === 'unavailable'" class="rcd-note" role="status">{{ changes.reason === 'unsupported_checkout' ? 'This checkout uses Git features that cannot be read safely.' : 'Changes are unavailable for this checkout.' }}</p>
+          <p v-else-if="changes?.state === 'unavailable'" class="rcd-note" role="status">{{ changes.reason === 'unsupported_checkout' ? t('This checkout uses Git features that cannot be read safely.') : t('Changes are unavailable for this checkout.') }}</p>
           <template v-else-if="changes?.state === 'ready'">
-            <p v-if="changes.truncated" class="rcd-note" role="status">Snapshot truncated to keep it within the display limit.</p>
-            <p v-if="!patches.length && !changes.untracked.length" class="rcd-note" role="status">No uncommitted changes.</p>
+            <p v-if="changes.truncated" class="rcd-note" role="status">{{ t('Snapshot truncated to keep it within the display limit.') }}</p>
+            <p v-if="!patches.length && !changes.untracked.length" class="rcd-note" role="status">{{ t('No uncommitted changes.') }}</p>
             <section v-for="patch in patches" :key="patch.label" class="rcd-section">
-              <h3 class="rcd-heading">{{ patch.label }} <span class="rcd-count">+{{ patch.diff.added }} −{{ patch.diff.removed }}</span></h3>
-              <div class="rcd-diff" role="list" :aria-label="`${patch.label} changes, line by line`">
+              <h3 class="rcd-heading">{{ t(patch.label) }} <span class="rcd-count">+{{ patch.diff.added }} −{{ patch.diff.removed }}</span></h3>
+              <div class="rcd-diff" role="list" :aria-label="t('{label} changes, line by line').replace('{label}', t(patch.label))">
                 <p
                   v-for="(row, n) in patch.diff.rows"
                   :key="n"
@@ -42,7 +42,7 @@
               </div>
             </section>
             <section v-if="changes.untracked.length" class="rcd-section">
-              <h3 class="rcd-heading">Untracked</h3>
+              <h3 class="rcd-heading">{{ t('Untracked') }}</h3>
               <ul class="rcd-untracked"><li v-for="(name, index) in changes.untracked" :key="`${index}:${name}`">{{ name }}</li></ul>
             </section>
           </template>
@@ -53,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { api } from '../lib/api'
@@ -107,7 +108,7 @@ const diffTotals = computed(() => patches.value.length
   ? patches.value.reduce((sum, p) => ({ added: sum.added + p.diff.added, removed: sum.removed + p.diff.removed }), { added: 0, removed: 0 })
   : null)
 const SIGN: Record<GitDiffRow['kind'], string> = { add: '+', del: '−', ctx: '', hunk: '', file: '', note: '' }
-const SIGN_WORDS: Partial<Record<GitDiffRow['kind'], string>> = { add: 'added: ', del: 'removed: ' }
+const SIGN_WORDS = computed<Partial<Record<GitDiffRow['kind'], string>>>(() => ({ add: t('added:') + ' ', del: t('removed:') + ' ' }))
 </script>
 
 <style scoped>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `system_setting` needs-you card: the one control that opens the
  * macOS privacy pane on the Mac, or, off the Mac, the words that say where to go.
@@ -17,7 +18,6 @@ const props = defineProps<{ chatId: string; action: ChatAction }>()
 const emit = defineEmits<{ error: [message: string]; notice: [message: string] }>()
 
 const CHANGED_NOTICE = 'This card changed on another device. The newer state is shown.'
-const NOT_LOCAL_NOTICE = 'Open this on your Mac: System Settings → Privacy & Security.'
 
 const store = useProjectStore()
 const router = useRouter()
@@ -55,7 +55,7 @@ async function start(): Promise<void> {
   } catch (e) {
     const reason = chatActionErrorReason(e)
     if (reason === 'not_local') {
-      emit('notice', NOT_LOCAL_NOTICE)
+      emit('notice', `${t('Open this on your Mac: System Settings → Privacy & Security')}.`)
     } else if (reason === 'invalid_state') {
       emit('notice', CHANGED_NOTICE)
     } else {
@@ -79,10 +79,10 @@ function openSettings(): void {
       class="needs-you-btn needs-you-btn--primary"
       :disabled="starting"
       @click="start"
-    >{{ starting ? 'Opening…' : copy?.primaryLabel }}</button>
+    >{{ starting ? t('Opening…') : t(copy?.primaryLabel ?? '') }}</button>
 
     <p v-else-if="showHint" class="needs-you-system-setting-hint">
-      Open this on your Mac: System Settings → Privacy & Security → {{ title ?? 'the setting the agent named' }}.
+      {{ t('Open this on your Mac: System Settings → Privacy & Security') }} → {{ title ?? t('the setting the agent named') }}.
     </p>
 
     <button
@@ -90,7 +90,7 @@ function openSettings(): void {
       type="button"
       class="needs-you-btn"
       @click="openSettings"
-    >Restart Ciaobot in Settings</button>
+    >{{ t('Restart Ciaobot in Settings') }}</button>
   </div>
 </template>
 
