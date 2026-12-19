@@ -1,6 +1,6 @@
 # Ciaobot agent control plane
 
-Managed Claude, Codex and OpenCode chats reach Ciaobot's application
+Managed Claude Code, Codex, Antigravity CLI and OpenCode chats reach Ciaobot's application
 operations through one scoped MCP server at `/agent/mcp`. There is no other
 agent transport: no shell command, HTTP route or environment variable gives a
 chat a second way in. External MCP servers are configured separately through

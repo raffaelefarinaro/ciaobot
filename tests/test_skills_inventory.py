@@ -76,7 +76,34 @@ def test_build_skill_inventory_reports_supported_install_targets(tmp_path: Path)
 
     inventory = build_skill_inventory(tmp_path)
 
-    assert inventory["skills"][0]["installed_targets"] == ["claude", "opencode"]
+    assert inventory["skills"][0]["installed_targets"] == ["claude", "opencode", "agy"]
+
+
+def test_agy_targets_follow_workspace_manifest_filters(tmp_path: Path) -> None:
+    for name in ("included", "excluded", "other", "hidden", "unsynced"):
+        _write_skill(tmp_path / "skills", name)
+        if name != "unsynced":
+            _write_skill(tmp_path / ".claude/skills", name)
+    _write_skill(tmp_path / ".agents/skills", "hidden")
+    manifest = tmp_path / ".agents/skills.json"
+    manifest.write_text(json.dumps({
+        "entries": [{
+            "path": "./.claude/skills/",
+            "include_only": ["included", "excluded", "hidden", "unsynced"],
+            "exclude": ["excluded"],
+        }],
+        "exclude": ["hidden"],
+    }), encoding="utf-8")
+
+    def visible() -> set[str]:
+        return {row["name"] for row in build_skill_inventory(tmp_path)["skills"]
+                if "agy" in row["installed_targets"]}
+
+    assert visible() == {"included"}
+    manifest.write_text('{"entries":[{"path":"mine"}]}', encoding="utf-8")
+    assert visible() == {"hidden"}
+    manifest.write_text("invalid", encoding="utf-8")
+    assert visible() == {"hidden"}
 
 
 def test_build_skill_inventory_can_omit_skill_content(tmp_path: Path) -> None:

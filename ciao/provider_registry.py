@@ -1,7 +1,7 @@
 """Descriptors for the runtime agent providers Ciaobot can run.
 
 A *runtime provider* is a CLI or SDK that executes a whole agentic turn:
-``claude``, ``opencode`` and ``codex``. Every model Ciaobot can run belongs to
+``claude``, ``opencode``, ``codex`` and ``agy``. Every model Ciaobot can run belongs to
 one of them, and each authenticates itself -- there is no separate notion of a
 model-routing backend layered underneath.
 
@@ -46,6 +46,10 @@ class ProviderDescriptor:
     factory_path: str
     # ``module:attr`` for ``auth_command(*, device_auth: bool) -> list[str]``.
     auth_command_path: str = ""
+    # Fixed command safe to show in chat when ACP requests authentication.
+    login_hint: str = ""
+    # Arguments after the CLI binary. Empty means Settings cannot sign out.
+    logout_args: tuple[str, ...] = ()
     # ``module:attr`` for ``() -> Iterable[str]`` listing the skills the
     # provider's own CLI loads (its bundled/system skills, not Ciaobot's).
     system_skills_path: str = ""
@@ -144,6 +148,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         cli_label="Claude Code",
         factory_path="ciao.providers.acp.agents:ClaudeAcpProvider",
         auth_command_path="ciao.providers.acp.agents:claude_auth_command",
+        logout_args=("auth", "logout"),
         system_skills_path="ciao.setup_status:discover_claude_system_skills",
         status_probe_path="ciao.setup_status:claude_status_probe",
         thinking_levels=("low", "medium", "high", "xhigh", "max"),
@@ -164,6 +169,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         factory_path="ciao.providers.acp.agents:OpencodeAcpProvider",
         acp_spec_path="ciao.providers.acp.agents:OPENCODE",
         auth_command_path="ciao.opencode_cli:auth_command",
+        logout_args=("auth", "logout"),
         system_skills_path="ciao.opencode_cli:opencode_system_skills",
         status_probe_path="ciao.setup_status:opencode_status_probe",
         default_model_settings_attr="opencode",
@@ -182,12 +188,25 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         cli_label="Codex",
         factory_path="ciao.providers.acp.agents:CodexAcpProvider",
         auth_command_path="ciao.providers.acp.agents:codex_auth_command",
+        logout_args=("logout",),
         status_probe_path="ciao.setup_status:codex_status_probe",
         # UNVERIFIED DEFAULT: these names are not confirmed against a live codex-acp. codex-acp
         # reads the efforts from its runtime model catalog, which narrows this per model. Confirm
         # them at the real-Mac/live checkpoint; do not change them before that.
         thinking_levels=("minimal", "low", "medium", "high", "xhigh"),
         acp_spec_path="ciao.providers.acp.agents:CODEX",
+    ),
+    ProviderDescriptor(
+        id="agy",
+        label="Antigravity",
+        short_label="Antigravity",
+        cli_label="agy",
+        factory_path="ciao.providers.acp.agents:AgyAcpProvider",
+        acp_spec_path="ciao.providers.acp.agents:AGY",
+        auth_command_path="ciao.providers.acp.agents:agy_auth_command",
+        login_hint="agy acp --login",
+        status_probe_path="ciao.setup_status:agy_status_probe",
+        thinking_levels=("low", "medium", "high", "xhigh"),
     ),
 )
 

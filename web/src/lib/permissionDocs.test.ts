@@ -9,6 +9,7 @@ describe('permissionDocs', () => {
     }
     expect(PERMISSION_DOCS.claude.href).toBe('https://code.claude.com/docs/en/permissions')
     expect(PERMISSION_DOCS.opencode.href).toBe('https://opencode.ai/docs/permissions/')
+    expect(permissionDocsFor('agy')?.href).toBe('https://antigravity.google/docs/permissions/?tab=cli')
   })
 
   it('has no docs for an unknown provider', () => {

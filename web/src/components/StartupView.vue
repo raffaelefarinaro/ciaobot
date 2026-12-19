@@ -47,6 +47,7 @@ function phaseLabel(name: string): string {
   const labels: Record<string, string> = {
     connect_claude_code: 'Connecting to Claude Code',
     connect_codex: 'Connecting to Codex',
+    connect_agy: 'Connecting to Antigravity',
     connect_opencode: 'Connecting to OpenCode',
     refresh_vault_index: 'Preparing your notes',
     update_skills: 'Preparing skills',

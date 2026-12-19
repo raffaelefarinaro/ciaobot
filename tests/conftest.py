@@ -140,6 +140,15 @@ def _no_installed_opencode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_installed_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Settings probes from running the developer's own `agy models`."""
+    from ciao.providers.acp import agents
+
+    resolve = agents.resolve_tool
+    monkeypatch.setattr(agents, "resolve_tool", lambda name: None if name == "agy" else resolve(name))
+
+
+@pytest.fixture(autouse=True)
 def _no_installed_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the developer's own ``codex`` on ``PATH``.
 

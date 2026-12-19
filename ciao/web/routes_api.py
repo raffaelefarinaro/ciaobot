@@ -1305,15 +1305,14 @@ async def provider_connection_action(request: Request) -> JSONResponse:
         finally:
             adapter.invalidate_model_catalog()
     if action == "logout":
-        adapter = provider_registry.require(provider).factory()
+        descriptor = provider_registry.require(provider)
+        if not descriptor.logout_args:
+            return JSONResponse({"error": "unsupported action"}, status_code=404)
+        adapter = descriptor.factory()
         adapter.invalidate_model_catalog()
         logout_worker: asyncio.Task[subprocess.CompletedProcess[str]] | None = None
         try:
-            # auth_command is `[binary, "auth", "login"]`, so dropping the last
-            # element yields `[binary, "auth", "logout"]`. `[:1] + ["logout"]`
-            # would run the obsolete top-level `claude logout`, which prints a
-            # "did you mean" hint and exits 0 without signing out.
-            logout_command = _auth_command_for_provider(provider)[:-1] + ["logout"]
+            logout_command = [_auth_command_for_provider(provider)[0], *descriptor.logout_args]
             async def run_logout() -> subprocess.CompletedProcess[str]:
                 worker = asyncio.current_task()
                 try:

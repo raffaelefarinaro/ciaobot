@@ -87,3 +87,15 @@ def test_codex_descriptor_resolves_spec_and_factory() -> None:
     assert descriptor.label == "OpenAI (via Codex)"
     assert descriptor.short_label == "Codex"
     assert descriptor.thinking_levels == ("minimal", "low", "medium", "high", "xhigh")
+
+
+def test_agy_supports_native_background_replies() -> None:
+    descriptor = provider_registry.require("agy")
+    assert descriptor.factory().spec is descriptor.acp_spec()
+    assert descriptor.thinking_levels == ("low", "medium", "high", "xhigh")
+    caps = capabilities_for("agy")
+    assert caps.resume and caps.images and caps.stop and caps.permissions
+    assert caps.background_subagents
+    gate = descriptor.acp_spec().version_gate
+    assert gate.supported("1.6.0") and gate.supported("1.10.2")
+    assert not any(gate.supported(v) for v in ("", "unknown", "1.5.30", "1.6.0-beta"))

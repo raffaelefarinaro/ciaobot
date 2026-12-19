@@ -17,6 +17,7 @@ interface ProviderStatus {
   installing?: boolean
   ok?: boolean
   auth?: string
+  detail?: string
   command?: string
   terminal_action?: HostTerminalAction
   label?: string
@@ -274,7 +275,8 @@ defineExpose({ refresh: checkAgain, save })
 
     <template v-else-if="connection">
       <OnboardingStack v-if="!signedIn" class="repair">
-        <p>{{ providerLabel }} is not ready on this computer. Install or sign in, then check again.</p>
+        <p v-if="provider === 'agy' && connection.detail">{{ connection.detail }}</p>
+        <p v-else>{{ providerLabel }} is not ready on this computer. Install or sign in, then check again.</p>
         <p v-if="connection.command"><code>{{ connection.command }}</code></p>
         <div class="row">
           <HostTerminalButton v-if="terminalAction" :action="terminalAction" label="Open Terminal" />

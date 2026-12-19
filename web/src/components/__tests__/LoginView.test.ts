@@ -167,7 +167,7 @@ describe('LoginView setup wizard tests', () => {
     // feature tour fills the 2-column grid: six tiles, no empty slot
     const tourItems = wrapper.findAll('.tour-list li')
     expect(tourItems.length).toBe(6)
-    expect(tourItems[0].text()).toContain('Claude Code, Codex or opencode')
+    expect(tourItems[0].text()).toContain('Claude Code, Codex, Antigravity or OpenCode')
     expect(tourItems[5].text()).toContain('Files, with history.')
     expect(tourItems[5].text()).toContain('Create, preview, edit, and restore workspace files right from the UI.')
     expect(wrapper.text()).toContain('// tour + local setup')

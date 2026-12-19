@@ -30,6 +30,7 @@ PROBE_TIMEOUT_S = 5.0
 
 # The API host each provider's CLI talks to.
 _PROVIDER_ENDPOINTS = {
+    "agy": "https://daily-cloudcode-pa.googleapis.com/",
     "claude": "https://api.anthropic.com/",
     "codex": "https://api.openai.com/",
 }

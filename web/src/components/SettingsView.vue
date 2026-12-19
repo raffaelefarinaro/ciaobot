@@ -425,7 +425,11 @@
                       <span v-if="conn.version">{{ conn.version }}</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth'">OAuth</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth' && conn.account">{{ conn.account }}</span>
-                      <span v-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
+                      <span v-if="connKey === 'agy' && conn.state === 'failed'">
+                        {{ conn.detail }}
+                        <code v-if="conn.auth === 'unsupported_version'">{{ conn.command }}</code>
+                      </span>
+                      <span v-else-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
                     </p>
                   </div>
                   <div class="set-row-actions provider-connection-actions">
@@ -447,12 +451,12 @@
                     >Verify</button>
                     <!-- Not for a missing CLI: its payload command is the install line, not a sign-in. -->
                     <CollapsibleTrigger
-                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state)"
+                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version'"
                       class="set-link set-link--quiet provider-action provider-disclosure"
                       :aria-label="`${conn.ok ? 'Reconnect' : 'Connect'} ${conn.label || connKey}`"
                     >{{ conn.ok ? 'Reconnect' : 'Connect' }}</CollapsibleTrigger>
                     <DropdownMenuRoot
-                      v-if="conn.ok"
+                      v-if="conn.ok && connKey !== 'agy'"
                       :open="settingsMenu === `provider:${connKey}`"
                       :modal="false"
                       @update:open="setSettingsMenu(`provider:${connKey}`, $event)"

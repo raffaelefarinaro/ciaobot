@@ -222,6 +222,7 @@ def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None
             {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
             {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
             {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
+            {"value": "agy", "label": "Antigravity", "short_label": "Antigravity"},
         ],
         "claude_trim_options": catalog_payload(),
     }

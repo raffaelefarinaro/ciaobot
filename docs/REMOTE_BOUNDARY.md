@@ -67,7 +67,10 @@ carried by the session.
   and a browser or DNS-rebound page can also be local. A browser session cookie
   confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
-  before SDK dispatch. Discovery and calls recheck the live grant.
+  before SDK dispatch. Discovery and calls recheck the live grant. The only
+  accepted notifications are `notifications/initialized` and
+  `notifications/roots/list_changed`, both without metadata or payload.
+  A roots notification never changes the workspace grant.
   `memory` region edits, `vault {action:'create_note'}`, `chat {action:'follow_up'}` and `chat {action:'archive'}` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through

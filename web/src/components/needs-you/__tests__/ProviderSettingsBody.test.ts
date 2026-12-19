@@ -6,6 +6,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import NeedsYouCard from '../../NeedsYouCard.vue'
 import { useProjectStore } from '../../../stores/projects'
 import type { ChatAction } from '../../../lib/types'
+import { isChatAction } from '../../../lib/chatActions'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), run: vi.fn() }))
 vi.mock('../../../lib/api', () => ({ api: { get: mocks.get, post: mocks.post } }))
@@ -29,9 +30,10 @@ function card(provider: string) {
 describe('provider handoff', () => {
   afterEach(() => vi.resetAllMocks())
 
-  it.each([['claude', '/mcp'], ['codex', '/mcp'], ['opencode', '/mcps']])(
+  it.each([['claude', '/mcp'], ['codex', '/mcp'], ['opencode', '/mcps'], ['agy', '/mcp']])(
     'authorizes before running only the %s row in its registered workspace', async (provider, slash) => {
       const item = action(provider)
+      expect(isChatAction(item)).toBe(true)
       mocks.get.mockImplementation((url: string) => Promise.resolve(url === '/api/host/terminal'
         ? { available: true, reason: '' }
         : { connections: { [provider]: { name: provider, label: provider, mcp_command: `${provider}-owned`, mcp_slash: slash },

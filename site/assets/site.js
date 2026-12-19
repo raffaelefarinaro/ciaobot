@@ -158,7 +158,7 @@ function followTarget(draw, reduce) {
   update();
 })();
 
-// Home lead: the agent name cycles Claude Code → Codex → OpenCode. Screen
+// Home lead: the agent name cycles through the supported CLIs. Screen
 // readers get the full list once; reduced motion shows that list as text.
 (function () {
   var box = document.querySelector('[data-rotator]');

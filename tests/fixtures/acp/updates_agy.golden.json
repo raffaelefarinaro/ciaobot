@@ -1,0 +1,9 @@
+[
+  ["session_title", null, null],
+  ["tool_use", "call_shell", null],
+  ["tool_result", "call_shell", null],
+  ["text", null, null],
+  ["tool_use", "call_question", null],
+  ["tool_result", "call_question", null],
+  ["text", null, null]
+]

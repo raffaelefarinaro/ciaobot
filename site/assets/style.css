@@ -713,6 +713,14 @@ td a code, .pill-list a { color: var(--primary); }
 
 .home-map { margin-top: 48px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: clamp(20px, 3vw, 40px); }
 .home-map .diagram { margin: 0; }
+.provider-list { display: none; }
+@media (max-width: 800px) {
+  .provider-map .diagram { display: none; }
+  .provider-list { display: block; margin: 0; text-align: left; }
+  .provider-list dt { font-weight: 650; }
+  .provider-list dd { margin: 4px 0 0; }
+  .provider-list dd + dt { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+}
 .diagram .box-solid { fill: var(--primary); }
 .diagram .on-solid { fill: var(--on-primary); }
 .diagram .box-pending { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 8 7; }
@@ -836,7 +844,8 @@ main .home-map { margin: 24px 0; }
   .care-steps dt:first-child { padding-top: 0; }
 }
 
-/* Home: the agent name in the lead cycles through the three supported CLIs. */
+/* Home: the agent name in the lead cycles through the supported CLIs. */
+.rotator[hidden] { display: none; }
 .rotator {
   display: inline-grid; vertical-align: bottom; overflow: hidden; height: 1.45em;
   color: var(--text); font-weight: 650; transition: width 480ms cubic-bezier(0.22, 1, 0.36, 1);

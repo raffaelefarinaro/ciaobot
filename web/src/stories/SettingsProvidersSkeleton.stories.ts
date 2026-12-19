@@ -24,10 +24,10 @@ type Story = StoryObj<typeof meta>
 export const Loading: Story = {
   play: async ({ canvas, canvasElement }) => {
     expect(canvas.getByRole('status', { name: 'Loading providers' })).toBeTruthy()
-    // One card, three provider rows, each with the loaded row's right-hand group.
+    // One card, four provider rows, each with the loaded row's right-hand group.
     expect(canvasElement.querySelectorAll('.card')).toHaveLength(1)
     const providers = [...canvasElement.querySelectorAll('[data-sk-provider]')]
-    expect(providers).toHaveLength(3)
+    expect(providers).toHaveLength(4)
     for (const provider of providers) {
       expect(provider.querySelector('[data-sk-status]')).not.toBeNull()
       for (const selector of ['[data-sk-verify]', '[data-sk-provider-reconnect]', '[data-sk-overflow]']) {
@@ -63,6 +63,6 @@ export const Narrow: Story = {
   play: async ({ canvas, canvasElement }) => {
     expect(canvas.getByRole('status', { name: 'Loading providers' })).toBeTruthy()
     expect(canvasElement.querySelector('.card')!.getBoundingClientRect().width).toBeLessThanOrEqual(390)
-    expect(canvasElement.querySelectorAll('[data-sk-provider]')).toHaveLength(3)
+    expect(canvasElement.querySelectorAll('[data-sk-provider]')).toHaveLength(4)
   },
 }

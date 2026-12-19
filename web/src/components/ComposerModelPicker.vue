@@ -173,7 +173,7 @@ onBeforeUnmount(() => {
       :aria-expanded="open"
       @click.stop="toggle"
     >
-      <svg v-if="modelLabel && ['claude', 'opencode', 'codex'].includes(provider)"
+      <svg v-if="modelLabel && ['claude', 'opencode', 'codex', 'agy'].includes(provider)"
         class="composer-provider-mark" :data-provider="provider" width="16" height="16"
         viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
         <use :href="`${marks}#${provider}`" />

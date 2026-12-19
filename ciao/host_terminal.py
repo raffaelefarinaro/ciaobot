@@ -44,6 +44,8 @@ ACTION_IDS: tuple[str, ...] = (
     "opencode-login",
     "codex-install",
     "codex-login",
+    "agy-install",
+    "agy-login",
     "skills-update",
     "opencode-update",
     "claude-update",
@@ -221,11 +223,13 @@ def action_command(action: str) -> str:
         return opencode_cli.OPENCODE_LOGIN_COMMAND
     if action == "codex-install":
         return codex_install_command()
-    if action == "codex-login":
+    if action == "agy-install":
+        return setup_status.AGY_INSTALL_COMMAND
+    if action in ("codex-login", "agy-login"):
         from ciao.providers.acp import agents
 
         try:
-            argv = agents.codex_auth_command()
+            argv = agents.agy_auth_command() if action == "agy-login" else agents.codex_auth_command()
         except FileNotFoundError as exc:
             raise NotInstalled(str(exc)) from exc
         return shlex.join(argv)

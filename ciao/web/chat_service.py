@@ -382,7 +382,7 @@ def _handover_marker(
 
 _PROVIDER_QUOTA_RE = re.compile(
     r"\b(?:exceeded|reached|exhausted) your (?:current )?quota\b"
-    r"|\b(?:anthropic|claude|codex|opencode|openai|ollama) quota (?:exceeded|reached|exhausted)\b"
+    r"|\b(?:anthropic|claude|codex|opencode|openai|ollama|antigravity|agy) quota (?:exceeded|reached|exhausted)\b"
 )
 
 # Claude Code's five-hour window banner is a whole message ("You've hit your

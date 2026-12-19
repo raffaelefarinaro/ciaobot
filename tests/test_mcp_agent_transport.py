@@ -1602,6 +1602,10 @@ async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
                 "params": {"secret": "SECRET_NOTIFICATION_SENTINEL"},
             })
             assert notification.status_code == 400
+            roots = {"jsonrpc": "2.0", "method": "notifications/roots/list_changed", "params": {}}
+            assert (await client.post(service.mcp_url, headers=headers, json=roots)).status_code == 202
+            roots["params"] = {"secret": "SECRET_NOTIFICATION_SENTINEL"}
+            assert (await client.post(service.mcp_url, headers=headers, json=roots)).status_code == 400
             assert "SECRET_PROTOCOL_SENTINEL" not in caplog.text
             assert "SECRET_FRAME_SENTINEL" not in caplog.text
             assert "SECRET_NOTIFICATION_SENTINEL" not in caplog.text

@@ -115,9 +115,8 @@ def list_provider_command_entries(workspace_root: Path, provider: str) -> list[C
 def list_skill_entries(workspace_root: Path, provider: str = "") -> list[Command]:
     """Return skills installed for a provider in the slash-picker shape.
 
-    Skills are not commands on disk, but Claude and opencode both expose
-    provider-installed skills as user-invocable slash entries. Keep the
-    picker limited to the target that can actually load the skill.
+    The inventory accounts for native discovery and workspace manifests.
+    Keep the picker limited to skills the selected provider can load.
     """
     target = provider.strip().lower()
     inventory = build_skill_inventory(workspace_root, include_content=False)

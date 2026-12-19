@@ -273,8 +273,36 @@ async def test_shell_cwd_is_carried_exactly_or_unknown_when_absent() -> None:
         event = emitted[0]
         assert isinstance(event, PermissionRequestEvent)
         assert event.shell_cwd == expected
+        assert event.tool_input == "echo ok"
         broker.respond(request_id, True, session_id="sess")
         assert await task == {"outcome": "selected", "optionId": "once"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "raw", "expected"), [
+    ("run_command", {"CommandLine": "echo ok", "Cwd": "/workspace/project"}, "echo ok"),
+    ("run_command", {"CommandLine": "echo ok"}, "echo ok"),
+    ("call_mcp_tool", {"ServerName": "ciaobot", "ToolName": "context", "Arguments": {"action": "get"}},
+     '{"action":"get"}'),
+])
+async def test_agy_execute_permission(name, raw, expected) -> None:
+    from ciao.providers.acp.agents import AGY
+
+    emitted = []
+    broker = PermissionBroker(emitted.append, adapter=AGY.permission_adapter)
+    task = asyncio.create_task(broker.request("sess", {
+        "toolCallId": "agy-call", "kind": "execute", "name": name, "title": "Ignore this",
+        "rawInput": raw,
+    }, [_option("once", "allow_once")]))
+    request_id = await _settle(broker, "agy-call")
+    event = emitted[0]
+    assert event.shell_command == (name == "run_command")
+    assert event.shell_cwd == raw.get("Cwd", "")
+    assert event.tool_input == expected
+    if name == "call_mcp_tool":
+        assert event.tool_name == "ciaobot/context"
+    broker.respond(request_id, True, session_id="sess")
+    assert await task == {"outcome": "selected", "optionId": "once"}
 
 
 @pytest.mark.parametrize("cwd", [None, 12, "", "  ", "/tmp\nsecret", "x" * 4097])
@@ -416,6 +444,26 @@ async def test_invalid_shell_request_is_refused_without_emitting_command(tool_ca
     assert outcome == {"outcome": "cancelled"}
     assert emitted == []
     assert not broker.has("unsafe")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "raw"), [
+    ("run_command", {"CommandLine": "echo ok", "Cwd": "\n"}),
+    ("run_command", {"CommandLine": "echo\u202ehello"}),
+    ("run_command", {"CommandLine": "other", "command": "echo ok"}),
+    ("run_command", {"CommandLine": "echo ok", "cwd": "/elsewhere"}),
+    ("call_mcp_tool", {"ServerName": "ciaobot", "ToolName": "context\n", "Arguments": {}}),
+    ("call_mcp_tool", {"ServerName": "x / y", "ToolName": "context", "Arguments": {}}),
+    ("call_mcp_tool", {"ServerName": "ciaobot", "ToolName": "context", "Arguments": {"a": "x" * 4096}}),
+    ("call_mcp_tool", {"ServerName": "ciaobot", "ToolName": "context", "Arguments": {}, "CommandLine": "x"}),
+])
+async def test_unsafe_agy_permission_is_denied(name, raw) -> None:
+    from ciao.providers.acp.agents import AGY
+
+    broker = PermissionBroker(lambda _: pytest.fail("unsafe card"), adapter=AGY.permission_adapter)
+    outcome = await broker.request("sess", {"kind": "execute", "name": name, "rawInput": raw},
+                                   [_option("once", "allow_once")])
+    assert outcome == {"outcome": "cancelled"}
 
 
 @pytest.mark.asyncio

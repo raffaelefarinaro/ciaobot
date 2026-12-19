@@ -143,6 +143,8 @@ class FakeAgent:
             params["env"] = env
         params["cwd"] = os.getcwd()
         params["pid"] = os.getpid()
+        if "--dangerously-skip-permissions" in sys.argv[2:]:
+            params["skipPermissions"] = True
         params["pgid"] = os.getpgrp()
         params["sid"] = os.getsid(0)
         self.log("initialize", params)
