@@ -1561,7 +1561,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
-import { ref, computed, defineAsyncComponent, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
@@ -1634,7 +1634,6 @@ import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
 import type { TaskAttemptActionResponse } from '../lib/types'
-import TaskHandoverCard from './TaskHandoverCard.vue'
 import { parseTaskHandover, type TaskHandover } from '../lib/taskHandover'
 import InjectedPromptCard from './InjectedPromptCard.vue'
 import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, sameErrorMessage, type InjectedPrompt } from '../lib/injectedPrompt'
@@ -1699,6 +1698,17 @@ import { renumberImageRefs } from '../composables/useComposerInputs'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Only chats opened from a task need the handover disclosure. The original
+// message stays readable if the optional chunk is unavailable.
+const TaskHandoverCard = defineAsyncComponent({
+  loader: () => import('./TaskHandoverCard.vue'),
+  errorComponent: {
+    inheritAttrs: false,
+    props: ['prompt'],
+    setup: props => () => h('div', { class: 'message user' }, props.prompt),
+  },
+})
 
 // Only discussion chats need the memory finding lookup in their details rail.
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))

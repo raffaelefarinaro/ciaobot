@@ -172,6 +172,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
+  expect([...assets].some(path => path.includes('TaskHandoverCard'))).toBe(false)
   expect(chatBytes).toBeLessThan(446_000)
 })
 

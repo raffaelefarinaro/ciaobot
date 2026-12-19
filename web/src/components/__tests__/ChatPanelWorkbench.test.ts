@@ -13,6 +13,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
 import ModelSelector from '../ModelSelector.vue'
+import TaskHandoverCard from '../TaskHandoverCard.vue'
 
 const PaneHeaderStub = defineComponent({
   name: 'PaneHeaderStub',
@@ -128,6 +129,7 @@ async function mountPanel(messages: ChatMessage[] = [], chatOverrides: Partial<C
     global: {
       plugins: [pinia],
       stubs: {
+        TaskHandoverCard,
         ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ModelSelectorStub,
