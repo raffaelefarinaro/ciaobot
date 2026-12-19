@@ -183,7 +183,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|NotificationInboxList|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -235,6 +235,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
   expect(compressedHomeBytes).toBeLessThan(299_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
+
+  await page.getByRole('button', { name: /^Notifications,/ }).first().click()
+  await expect(page.locator('.notif-inbox')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/NotificationInboxList-'))).toBe(true)
+  await page.keyboard.press('Escape')
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
   await expect(page.getByRole('listbox')).toBeVisible()
