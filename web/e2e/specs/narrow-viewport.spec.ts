@@ -241,6 +241,9 @@ test.describe('narrow viewport', () => {
   })
 
   test('a project rename near the bottom of the drawer stays above the phone keyboard', async ({ page }, info) => {
+    // This test replaces its session's project list; a fresh session keeps the
+    // worker's shared narrow-viewport fixture untouched for the later tests.
+    await isolate(page, `narrow-project-rename-${info.workerIndex}`)
     const projects = [
       { project_id: 'alpha-general', name: 'General', workspace: 'alpha', context: '', order: 0, is_auto: true },
       ...Array.from({ length: 14 }, (_, i) => ({
