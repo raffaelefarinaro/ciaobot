@@ -8,6 +8,7 @@ export interface DirectoryListing {
 </script>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { nextTick, ref, watch } from 'vue'
 
 const props = defineProps<{ listing: DirectoryListing | null; loading: boolean; disabled?: boolean }>()
@@ -39,10 +40,10 @@ watch(() => props.listing?.path, async () => {
         :disabled="!listing?.parent"
         :aria-disabled="loading || disabled"
         @click="listing?.parent && navigate(listing.parent, $event)"
-      >Up</button>
-      <code ref="current" class="dir-current" role="status" tabindex="-1">{{ listing?.display_path || (loading ? 'Loading folders…' : '…') }}</code>
+      >{{ t('Up') }}</button>
+      <code ref="current" class="dir-current" role="status" tabindex="-1">{{ listing?.display_path || (loading ? t('Loading folders…') : '…') }}</code>
     </div>
-    <ul class="dir-list" aria-label="Folders">
+    <ul class="dir-list" :aria-label="t('Folders')">
       <li v-for="dir in listing?.dirs || []" :key="dir.path">
         <button
           type="button"
@@ -51,7 +52,7 @@ watch(() => props.listing?.path, async () => {
           @click="navigate(dir.path, $event)"
         >{{ dir.name }}</button>
       </li>
-      <li v-if="listing && !listing.dirs.length" class="dir-empty">No folders here</li>
+      <li v-if="listing && !listing.dirs.length" class="dir-empty">{{ t('No folders here') }}</li>
     </ul>
   </div>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { routeLocationKey, routerKey } from 'vue-router'
 import { useHousekeepingStore } from '../stores/housekeeping'
@@ -78,8 +79,8 @@ async function runAction(action: OperatorAction): Promise<void> {
   if (ok && action.id === 'github-star') {
     projectStore.pushToast({
       chat_id: '',
-      title: '★ Starred — thank you!',
-      body: 'It genuinely helps other developers discover Ciaobot.',
+      title: t('★ Starred — thank you!'),
+      body: t('It genuinely helps other developers discover Ciaobot.'),
     })
   }
 }
@@ -104,7 +105,7 @@ function viewLeads(action: OperatorAction): boolean {
 }
 
 function chatButtonLabel(action: OperatorAction): string {
-  return action.chat_label || 'Discuss in chat'
+  return action.chat_label || t('Discuss in chat')
 }
 
 async function openChat(action: OperatorAction): Promise<void> {
@@ -186,7 +187,7 @@ function leadOf(action: OperatorAction): ActionLead {
 }
 
 function copyLabel(action: OperatorAction): string {
-  return commandCopy.stateOf(action.id) === 'copied' ? 'Copied' : 'Copy command'
+  return commandCopy.stateOf(action.id) === 'copied' ? t('Copied') : t('Copy command')
 }
 
 function actionTitle(action: OperatorAction): string {
@@ -197,7 +198,7 @@ function actionTitle(action: OperatorAction): string {
  *  selectable text: the button that failed was the only other way to it. */
 function actionLine(action: OperatorAction): string {
   if (action.command && commandCopy.stateOf(action.id) === 'failed') {
-    return `Copy failed. Run: ${action.command}`
+    return t('Copy failed. Run: {command}').replace('{command}', () => action.command ?? '')
   }
   return oneLine(action.detail)
 }
@@ -207,20 +208,20 @@ function actionItems(action: OperatorAction): NeedsYouMenuItem[] {
   const running = housekeeping.runningIds.has(action.id)
   const items: NeedsYouMenuItem[] = []
   if (action.view_route && lead !== 'view') {
-    items.push({ id: 'view', label: action.view_label || 'Open' })
+    items.push({ id: 'view', label: action.view_label || t('Open') })
   }
   if (action.run_label && lead !== 'run') {
-    items.push({ id: 'run', label: running ? 'Running…' : action.run_label, disabled: running })
+    items.push({ id: 'run', label: running ? t('Running…') : action.run_label, disabled: running })
   }
   if (action.link_url && lead !== 'link') {
-    items.push({ id: 'link', label: action.link_label || 'Open', href: action.link_url })
+    items.push({ id: 'link', label: action.link_label || t('Open'), href: action.link_url })
   }
   if (action.chat_prompt && lead !== 'chat') {
     items.push({ id: 'chat', label: chatButtonLabel(action), disabled: chatBusy.value })
   }
   if (action.command && lead !== 'copy') items.push({ id: 'copy', label: copyLabel(action) })
   if (action.dismiss_label && lead !== 'dismiss') items.push({ id: 'dismiss', label: action.dismiss_label })
-  items.push({ id: 'hide', label: 'Hide for now' })
+  items.push({ id: 'hide', label: t('Hide for now') })
   return items
 }
 
@@ -244,7 +245,7 @@ async function onActionSelect(action: OperatorAction, id: string): Promise<void>
 // Workspace health: the install-wide report Settings → Overview shows. Only
 // errors raise a row; each names its own problem, and the one remedy the engine
 // has (`POST /api/workspace-health/fix`) is the lead of every one of them.
-const healthItems: NeedsYouMenuItem[] = [{ id: 'settings', label: 'Open in Settings' }]
+const healthItems = computed<NeedsYouMenuItem[]>(() => [{ id: 'settings', label: t('Open in Settings') }])
 
 async function fixHealth(): Promise<void> {
   const at = projectStore.activeWorkspace || ''
@@ -254,11 +255,12 @@ async function fixHealth(): Promise<void> {
     await report(housekeeping.healthFixError, at)
   } else if (left) {
     await report(
-      `Applied the automatic fix. ${left} ${left === 1 ? 'problem still needs' : 'problems still need'} a look in Settings.`,
+      left === 1 ? t('Applied the automatic fix. 1 problem still needs a look in Settings.')
+        : t('Applied the automatic fix. {count} problems still need a look in Settings.').replace('{count}', String(left)),
       at,
     )
   } else {
-    await report('Fixed. Workspace health has no errors.', at)
+    await report(t('Fixed. Workspace health has no errors.'), at)
   }
 }
 
@@ -473,7 +475,7 @@ watch(
 </script>
 
 <template>
-  <p v-if="noticeUnavailable" class="home-notice-unavailable" role="status">This notice is no longer available</p>
+  <p v-if="noticeUnavailable" class="home-notice-unavailable" role="status">{{ t('This notice is no longer available') }}</p>
 
   <!--
     One list, above the composer. Health errors lead (the install cannot do its
@@ -490,7 +492,7 @@ watch(
     tabindex="-1"
     aria-labelledby="needs-you-heading"
   >
-    <h2 id="needs-you-heading" class="needs-you-heading">Needs you</h2>
+    <h2 id="needs-you-heading" class="needs-you-heading">{{ t('Needs you') }}</h2>
 
     <!-- The outcome of the last press, in a live region. The button that was
          pressed is often the thing that disappeared, so this is where the
@@ -514,7 +516,7 @@ watch(
             class="btn-small btn-primary"
             :disabled="housekeeping.healthFixing"
             @click="fixHealth"
-          >{{ housekeeping.healthFixing ? 'Fixing…' : 'Fix' }}</button>
+          >{{ housekeeping.healthFixing ? t('Fixing…') : t('Fix') }}</button>
         </template>
       </NeedsYouRow>
 
@@ -536,7 +538,7 @@ watch(
             class="btn-small"
             :class="{ 'btn-primary': action.blocking }"
             @click="openView(action)"
-          >{{ action.view_label || 'Open' }}</button>
+          >{{ action.view_label || t('Open') }}</button>
           <ProviderUpdateButton
             v-else-if="leadOf(action) === 'update'"
             :provider="action.terminal_action!.replace(/-update$/, '')"
@@ -546,8 +548,8 @@ watch(
             v-else-if="leadOf(action) === 'terminal'"
             :action="action.terminal_action"
             variant="small"
-            label="Update in Terminal"
-            :aria-label="`${action.title} in Terminal`"
+            :label="t('Update in Terminal')"
+            :aria-label="t('{title} in Terminal').replace('{title}', () => action.title)"
             @not-applicable="housekeeping.refresh()"
           />
           <button
@@ -563,7 +565,7 @@ watch(
             :class="{ 'btn-primary': action.blocking }"
             :disabled="housekeeping.runningIds.has(action.id)"
             @click="runAction(action)"
-          >{{ housekeeping.runningIds.has(action.id) ? 'Running…' : action.run_label }}</button>
+          >{{ housekeeping.runningIds.has(action.id) ? t('Running…') : action.run_label }}</button>
           <a
             v-else-if="leadOf(action) === 'link'"
             class="btn-small needs-you-link"
@@ -571,7 +573,7 @@ watch(
             :href="action.link_url"
             target="_blank"
             rel="noopener noreferrer"
-          >{{ action.link_label || 'Open' }}</a>
+          >{{ action.link_label || t('Open') }}</a>
           <button
             v-else-if="leadOf(action) === 'chat'"
             type="button"

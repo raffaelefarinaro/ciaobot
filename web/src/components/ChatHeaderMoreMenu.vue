@@ -7,7 +7,7 @@
           type="button"
           class="btn-icon chat-more-btn"
           :aria-label="triggerLabel"
-          title="More chat actions"
+          :title="t('More chat actions')"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
           <span v-if="inbox.count > 0" class="chat-more-dot" aria-hidden="true"></span>
@@ -27,28 +27,28 @@
             <DropdownMenuItem as-child @select="emit('details')">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
-                <span class="chat-more-label">Chat details</span>
+                <span class="chat-more-label">{{ t('Chat details') }}</span>
               </button>
             </DropdownMenuItem>
             <DropdownMenuItem as-child @select="requestSheet">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M6 17V10a6 6 0 0 1 12 0v7" /><line x1="4" y1="17" x2="20" y2="17" /><line x1="10" y1="21" x2="14" y2="21" /></svg>
-                <span class="chat-more-label">Notifications</span>
+                <span class="chat-more-label">{{ t('Notifications') }}</span>
                 <span v-if="inbox.count > 0" class="chat-more-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
             <template v-if="chat && !chat.archived">
               <DropdownMenuSeparator class="chat-more-sep" />
               <DropdownMenuItem as-child @select="actions.copyChatId(chat.chat_id)">
-                <button type="button"><span class="chat-more-label">Copy chat ID</span></button>
+                <button type="button"><span class="chat-more-label">{{ t('Copy chat ID') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="queueRename">
-                <button type="button"><span class="chat-more-label">Rename</span></button>
+                <button type="button"><span class="chat-more-label">{{ t('Rename') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuSub v-if="moveTargets.length" v-model:open="moveOpen">
                 <DropdownMenuSubTrigger as-child>
                   <button ref="moveTrigger" type="button">
-                    <span class="chat-more-label">Move to...</span>
+                    <span class="chat-more-label">{{ t('Move to...') }}</span>
                     <svg class="chat-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
                   </button>
                 </DropdownMenuSubTrigger>
@@ -65,7 +65,7 @@
                       </DropdownMenuItem>
                       <DropdownMenuSeparator class="chat-more-sep" />
                       <DropdownMenuItem as-child @select.prevent="closeMoveMenu">
-                        <button type="button"><span class="chat-more-label">Back</span></button>
+                        <button type="button"><span class="chat-more-label">{{ t('Back') }}</span></button>
                       </DropdownMenuItem>
                     </div>
                   </DropdownMenuSubContent>
@@ -73,23 +73,23 @@
               </DropdownMenuSub>
               <template v-if="chat.retry?.status === 'pending'">
                 <DropdownMenuItem v-if="chat.retry.mode !== 'continue_recovery' && chat.retry.schedule_id" as-child @select="actions.stopLiteralRetry(chat.chat_id, chat.retry.schedule_id!)">
-                  <button type="button"><span class="chat-more-label">Stop trying</span></button>
+                  <button type="button"><span class="chat-more-label">{{ t('Stop trying') }}</span></button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-else as-child disabled>
-                  <button type="button" disabled><span class="chat-more-label">Inspect schedule in chat</span></button>
+                  <button type="button" disabled><span class="chat-more-label">{{ t('Inspect schedule in chat') }}</span></button>
                 </DropdownMenuItem>
               </template>
               <DropdownMenuItem v-else as-child @select="actions.setRetry(chat.chat_id)">
-                <button type="button"><span class="chat-more-label">Schedule literal rerun…</span></button>
+                <button type="button"><span class="chat-more-label">{{ t('Schedule literal rerun…') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="store.markUnread(chat.chat_id)">
-                <button type="button"><span class="chat-more-label">Mark unread</span></button>
+                <button type="button"><span class="chat-more-label">{{ t('Mark unread') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="emit('archive')">
-                <button type="button"><span class="chat-more-label">{{ ARCHIVE_MENU_LABEL }}</span></button>
+                <button type="button"><span class="chat-more-label">{{ t(ARCHIVE_MENU_LABEL) }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="actions.deleteChat(chat.chat_id)">
-                <button type="button" class="chat-more-delete"><span class="chat-more-label">Delete</span></button>
+                <button type="button" class="chat-more-delete"><span class="chat-more-label">{{ t('Delete') }}</span></button>
               </DropdownMenuItem>
             </template>
             <template v-if="historyNav.canBack.value">
@@ -113,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -151,7 +152,7 @@ let sheetRequested = false
 let renameChatId: string | undefined
 
 const triggerLabel = computed(() => [
-  'More chat actions',
+  t('More chat actions'),
   inbox.count > 0 ? `${inbox.count} unread notifications` : '',
 ].filter(Boolean).join(', '))
 

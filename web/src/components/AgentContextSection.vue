@@ -3,16 +3,16 @@
        and what is sent with every turn. Shared by the rail and the drawer. -->
   <section class="cd-section agent-context" :aria-labelledby="usageLabelId">
     <div class="cd-head">
-      <h3 :id="usageLabelId" class="cd-heading">Context</h3>
+      <h3 :id="usageLabelId" class="cd-heading">{{ t('Context') }}</h3>
       <button
         v-if="contextPct != null || compacted"
         type="button"
         class="cd-action cd-head-action agent-context-compact"
         :disabled="compactDisabled"
         :aria-busy="compacting ? 'true' : undefined"
-        title="Compact this chat's context into a shorter summary"
+        :title="t('Compact this chat\'s context into a shorter summary')"
         @click="emit('compact')"
-      >{{ compacting ? 'Compacting…' : 'Compact' }}</button>
+      >{{ compacting ? t('Compacting…') : t('Compact') }}</button>
     </div>
     <div
       v-if="contextPct != null"
@@ -21,20 +21,20 @@
       :aria-valuenow="contextPct"
       aria-valuemin="0"
       aria-valuemax="100"
-      aria-label="Context window used"
+      :aria-label="t('Context window used')"
       :aria-valuetext="contextTokensLabel ? `${contextPctLabel}, ${contextTokensLabel}` : undefined"
       :title="contextTokensLabel || undefined"
     >
       <span class="agent-context-track"><span class="agent-context-fill" :style="{ width: `${Math.min(100, contextPct)}%` }"></span></span>
-      <span class="agent-context-pct">{{ contextPctLabel }} used</span>
+      <span class="agent-context-pct">{{ t('{pct} used').replace('{pct}', contextPctLabel) }}</span>
     </div>
     <!-- Closed by default: these rows are the same every turn, so they are
          reference, not news. The summary still says how much they cost. -->
     <details class="agent-context-loaded" :open="loadedOpen" @toggle="onLoadedToggle">
       <summary class="cd-row cd-row--link agent-context-summary">
         <AppIcon class="cd-icon agent-context-chevron" name="chevron" />
-        <span class="cd-main"><span class="cd-primary agent-context-summary-label">Always loaded</span></span>
-        <span v-if="loadedTokens && totalComplete" class="cd-trail cd-value agent-context-meta">{{ formatTokens(loadedTokens) }} tokens</span>
+        <span class="cd-main"><span class="cd-primary agent-context-summary-label">{{ t('Always loaded') }}</span></span>
+        <span v-if="loadedTokens && totalComplete" class="cd-trail cd-value agent-context-meta">{{ t('{n} tokens').replace('{n}', formatTokens(loadedTokens)) }}</span>
       </summary>
       <div class="cd-rows cd-nested agent-context-rows">
         <div v-if="systemPrompt" class="agent-context-row agent-context-system">
@@ -47,45 +47,45 @@
           >
             <AppIcon class="cd-icon" name="spark" />
             <span class="cd-main">
-              <span class="cd-primary agent-context-name">Ciaobot system prompt</span>
-              <span class="cd-detail">Sent to every session: as a system instruction for OpenCode, at the head of the first prompt for ACP agents</span>
+              <span class="cd-primary agent-context-name">{{ t('Ciaobot system prompt') }}</span>
+              <span class="cd-detail">{{ t('Sent to every session: as a system instruction for OpenCode, at the head of the first prompt for ACP agents') }}</span>
             </span>
-            <span class="cd-trail cd-value agent-context-meta">{{ formatTokens(systemPromptTokens) }} tokens</span>
+            <span class="cd-trail cd-value agent-context-meta">{{ t('{n} tokens').replace('{n}', formatTokens(systemPromptTokens)) }}</span>
           </button>
           <div v-if="systemPromptOpen" :id="systemPromptId" class="agent-context-system-body">
-            <button type="button" class="cd-action agent-context-copy" aria-live="polite" @click="copySystemPrompt">{{ copied ? 'Copied' : 'Copy' }}</button>
+            <button type="button" class="cd-action agent-context-copy" aria-live="polite" @click="copySystemPrompt">{{ copied ? t('Copied') : t('Copy') }}</button>
             <pre class="agent-context-system-text" tabindex="0">{{ systemPrompt }}</pre>
           </div>
         </div>
         <div v-else-if="systemPromptState === 'failed'" class="cd-row agent-context-row agent-context-error agent-context-system-error" role="status">
           <AppIcon class="cd-icon" name="warning" />
           <span class="cd-main">
-            <span class="cd-primary">Ciaobot system prompt</span>
-            <span class="cd-detail cd-detail--wrap agent-context-error-text">Could not be read just now</span>
+            <span class="cd-primary">{{ t('Ciaobot system prompt') }}</span>
+            <span class="cd-detail cd-detail--wrap agent-context-error-text">{{ t('Could not be read just now') }}</span>
           </span>
-          <span class="cd-trail"><button type="button" class="cd-action" @click="retryNow(loadSystemPrompt)">Retry</button></span>
+          <span class="cd-trail"><button type="button" class="cd-action" @click="retryNow(loadSystemPrompt)">{{ t('Retry') }}</button></span>
         </div>
         <button
           v-if="guide.path"
           type="button"
           class="cd-row cd-row--link agent-context-row"
-          :title="`Open ${guide.path}`"
+          :title="t('Open {name}').replace('{name}', () => guide.path)"
           @click="emit('open-file', guide.path)"
         >
           <AppIcon class="cd-icon" name="doc" />
           <span class="cd-main">
             <span class="cd-primary agent-context-name">{{ guideName }}</span>
-            <span class="cd-detail">Workspace guide · read every turn</span>
+            <span class="cd-detail">{{ t('Workspace guide · read every turn') }}</span>
           </span>
-          <span class="cd-trail cd-value agent-context-meta">{{ formatTokens(guideTokens) }} tokens</span>
+          <span class="cd-trail cd-value agent-context-meta">{{ t('{n} tokens').replace('{n}', formatTokens(guideTokens)) }}</span>
         </button>
         <div v-else-if="guide.error" class="cd-row agent-context-row agent-context-error" role="status">
           <AppIcon class="cd-icon" name="warning" />
           <span class="cd-main">
-            <span class="cd-primary">Workspace guide</span>
-            <span class="cd-detail cd-detail--wrap agent-context-error-text">Could not be read just now: {{ guide.error }}</span>
+            <span class="cd-primary">{{ t('Workspace guide') }}</span>
+            <span class="cd-detail cd-detail--wrap agent-context-error-text">{{ t('Could not be read just now') }}: {{ guide.error }}</span>
           </span>
-          <span class="cd-trail"><button type="button" class="cd-action" @click="retryNow(loadGuide)">Retry</button></span>
+          <span class="cd-trail"><button type="button" class="cd-action" @click="retryNow(loadGuide)">{{ t('Retry') }}</button></span>
         </div>
         <!-- General with no description or doc sends no brief at all. -->
         <div v-if="project && briefText" class="cd-row agent-context-row agent-context-brief">
@@ -99,26 +99,26 @@
               v-html="contextHtml"
             ></p>
           </span>
-          <span class="cd-trail cd-value agent-context-meta">{{ formatTokens(briefTokens) }} tokens</span>
+          <span class="cd-trail cd-value agent-context-meta">{{ t('{n} tokens').replace('{n}', formatTokens(briefTokens)) }}</span>
         </div>
         <button
           v-if="repoInstr"
           type="button"
           class="cd-row cd-row--link agent-context-row agent-context-repo"
-          :title="`Open ${repoInstrPath}`"
+          :title="t('Open {name}').replace('{name}', () => repoInstrPath)"
           @click="emit('open-file', repoInstrPath)"
         >
           <AppIcon class="cd-icon" name="code" />
           <span class="cd-main">
             <span class="cd-primary agent-context-name">{{ repoInstrLabel }}</span>
-            <span class="cd-detail">Repository instructions</span>
+            <span class="cd-detail">{{ t('Repository instructions') }}</span>
           </span>
-          <span class="cd-trail cd-value agent-context-meta">{{ formatTokens(tokensFor(repoInstr.chars)) }} tokens</span>
+          <span class="cd-trail cd-value agent-context-meta">{{ t('{n} tokens').replace('{n}', formatTokens(tokensFor(repoInstr.chars))) }}</span>
         </button>
         <div v-else-if="repoInstr === null" class="cd-row agent-context-row agent-context-repo" role="status">
           <AppIcon class="cd-icon" name="code" />
-          <span class="cd-main"><span class="cd-primary">Repository instructions</span></span>
-          <span class="cd-trail cd-value agent-context-meta">not found</span>
+          <span class="cd-main"><span class="cd-primary">{{ t('Repository instructions') }}</span></span>
+          <span class="cd-trail cd-value agent-context-meta">{{ t('not found') }}</span>
         </div>
       </div>
     </details>
@@ -126,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { ProjectInfo } from '../lib/types'
 import { linkifyText } from '../lib/filePaths'
@@ -290,7 +291,7 @@ function shortTokens(tokens: number): string {
 }
 const contextTokensLabel = computed(() => {
   if (props.contextPct == null || props.contextUsed == null || !props.contextSize) return ''
-  return `${shortTokens(props.contextUsed)} of ${shortTokens(props.contextSize)} tokens`
+  return t('{used} of {size} tokens').replace('{used}', shortTokens(props.contextUsed)).replace('{size}', shortTokens(props.contextSize))
 })
 
 const contextPctLabel = computed(() => {

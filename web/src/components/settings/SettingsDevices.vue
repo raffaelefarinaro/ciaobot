@@ -3,11 +3,11 @@
        "Check again" keeps the current list on screen while it re-reads. -->
   <div v-if="!loaded" id="other-devices" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title">Connect a device</h2>
+      <h2 class="section-title">{{ t('Connect a device') }}</h2>
     </div>
     <p v-if="error" class="action-result" role="alert">{{ error }}</p>
-    <p v-else class="hint">Looking up addresses&hellip;</p>
-    <button v-if="error" class="btn-secondary btn-small" type="button" @click="load">Check again</button>
+    <p v-else class="hint">{{ t('Looking up addresses…') }}</p>
+    <button v-if="error" class="btn-secondary btn-small" type="button" @click="load">{{ t('Check again') }}</button>
   </div>
 
   <template v-else-if="primary">
@@ -25,48 +25,48 @@
           <span class="devices-server-name">{{ serverName }}</span>
         </p>
         <template v-if="phone">
-          <h2 class="section-title devices-pair-title">Add this address in the Ciaobot iPhone app</h2>
-          <p class="hint">Copy the address, open the app, tap Add Server, and sign in with your Ciaobot password.</p>
+          <h2 class="section-title devices-pair-title">{{ t('Add this address in the Ciaobot iPhone app') }}</h2>
+          <p class="hint">{{ t('Copy the address, open the app, tap Add Server, and sign in with your Ciaobot password.') }}</p>
         </template>
         <template v-else>
-          <h2 class="section-title devices-pair-title">Scan with the Ciaobot iPhone app</h2>
-          <p class="hint">Open the app, tap Scan QR Code, and sign in with your Ciaobot password. The code holds only the address.</p>
+          <h2 class="section-title devices-pair-title">{{ t('Scan with the Ciaobot iPhone app') }}</h2>
+          <p class="hint">{{ t('Open the app, tap Scan QR Code, and sign in with your Ciaobot password. The code holds only the address.') }}</p>
         </template>
         <div class="devices-address">
           <span class="devices-live" aria-hidden="true"></span>
           <code class="devices-url">{{ primary.url }}</code>
           <button class="btn-secondary btn-small" type="button" @click="copy(primary.url)">
-            {{ copied === primary.url ? 'Copied' : 'Copy' }}
+            {{ copied === primary.url ? t('Copied') : t('Copy') }}
           </button>
         </div>
-        <ul v-if="otherSecure.length" class="devices-list devices-list--more" aria-label="Other HTTPS addresses">
+        <ul v-if="otherSecure.length" class="devices-list devices-list--more" :aria-label="t('Other HTTPS addresses')">
           <li v-for="entry in otherSecure" :key="entry.url" class="device-row" data-kind="trusted">
             <code class="devices-url devices-url--small">{{ entry.url }}</code>
             <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
-              {{ copied === entry.url ? 'Copied' : 'Copy' }}
+              {{ copied === entry.url ? t('Copied') : t('Copy') }}
             </button>
           </li>
         </ul>
-        <a class="btn-small devices-store" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">Download on the App Store</a>
+        <a class="btn-small devices-store" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">{{ t('Download on the App Store') }}</a>
       </div>
     </div>
 
-    <div class="card">
+    <div id="settings-other-ways-in" class="card">
       <div class="settings-card-header">
-        <h2 class="section-title">Other ways in</h2>
+        <h2 class="section-title">{{ t('Other ways in') }}</h2>
       </div>
       <div class="devices-way">
-        <span class="devices-way-title">{{ viaTailscale ? 'Any browser on your Tailscale network' : 'Any browser that can reach this address' }}</span>
-        <span class="hint">Open the address above and sign in. Android: Install app from the browser menu.</span>
+        <span class="devices-way-title">{{ viaTailscale ? t('Any browser on your Tailscale network') : t('Any browser that can reach this address') }}</span>
+        <span class="hint">{{ t('Open the address above and sign in. Android: Install app from the browser menu.') }}</span>
       </div>
       <details v-if="localAddresses.length" class="devices-local">
-        <summary class="devices-summary">Addresses for the same Wi-Fi only (browser, no iPhone app)</summary>
+        <summary class="devices-summary">{{ t('Addresses for the same Wi-Fi only (browser, no iPhone app)') }}</summary>
         <ul class="devices-list">
           <li v-for="entry in localAddresses" :key="entry.url" class="device-row" :data-kind="entry.kind">
             <code class="devices-url devices-url--small">{{ entry.url }}</code>
-            <span class="set-tag">{{ entry.loopback ? 'This computer' : 'Wi-Fi' }}</span>
+            <span class="set-tag">{{ entry.loopback ? t('This computer') : 'Wi-Fi' }}</span>
             <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
-              {{ copied === entry.url ? 'Copied' : 'Copy' }}
+              {{ copied === entry.url ? t('Copied') : t('Copy') }}
             </button>
           </li>
         </ul>
@@ -79,45 +79,46 @@
          way in that works on this network today. -->
     <div id="other-devices" class="card devices-setup">
       <div class="devices-setup-body">
-        <h2 class="section-title">Connect your iPhone in three steps</h2>
-        <p class="hint">The iPhone app needs a secure (HTTPS) address. Tailscale gives you one for free, and it works from anywhere.</p>
+        <h2 class="section-title">{{ t('Connect your iPhone in three steps') }}</h2>
+        <p class="hint">{{ t('The iPhone app needs a secure (HTTPS) address. Tailscale gives you one for free, and it works from anywhere.') }}</p>
         <ol class="devices-steps">
-          <li>Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.</li>
-          <li>Ciaobot sets up private HTTPS automatically. If your tailnet requires approval, follow the guide to enable HTTPS.</li>
-          <li v-if="phone">Come back here for the address, then add it in the app.</li>
-          <li v-else>Scan the QR code here when it appears.</li>
+          <li>{{ t('Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.') }}</li>
+          <li>{{ t('Ciaobot sets up private HTTPS automatically. If your tailnet requires approval, follow the guide to enable HTTPS.') }}</li>
+          <li v-if="phone">{{ t('Come back here for the address, then add it in the app.') }}</li>
+          <li v-else>{{ t('Scan the QR code here when it appears.') }}</li>
         </ol>
         <div class="action-row devices-actions">
-          <a class="btn-primary btn-small" :href="REMOTE_GUIDE_URL" target="_blank" rel="noopener noreferrer">Open the step-by-step guide</a>
+          <a class="btn-primary btn-small" :href="REMOTE_GUIDE_URL" target="_blank" rel="noopener noreferrer">{{ t('Open the step-by-step guide') }}</a>
           <button class="btn-secondary btn-small" type="button" :disabled="loading" @click="load">
-            {{ loading ? 'Checking…' : 'Check again' }}
+            {{ loading ? t('Checking…') : t('Check again') }}
           </button>
         </div>
         <p v-if="error" class="action-result" role="alert">{{ error }}</p>
       </div>
-      <div v-if="!phone" class="devices-qr-placeholder" aria-hidden="true">The QR appears here once the HTTPS address is found</div>
+      <div v-if="!phone" class="devices-qr-placeholder" aria-hidden="true">{{ t('The QR appears here once the HTTPS address is found') }}</div>
     </div>
 
-    <div class="card">
+    <div id="settings-same-wi-fi-in-a-browser" class="card">
       <div class="settings-card-header">
-        <h2 class="section-title">Same Wi-Fi, in a browser</h2>
-        <p class="hint">Works now on this network only. The iPhone app can't use it.</p>
+        <h2 class="section-title">{{ t('Same Wi-Fi, in a browser') }}</h2>
+        <p class="hint">{{ t('Works now on this network only. The iPhone app can\'t use it.') }}</p>
       </div>
       <ul v-if="sameNetwork.length" class="devices-list">
         <li v-for="entry in sameNetwork" :key="entry.url" class="device-row" :data-kind="entry.kind">
           <code class="devices-url">{{ entry.url }}</code>
-          <span v-if="entry.loopback" class="set-tag">This computer</span>
+          <span v-if="entry.loopback" class="set-tag">{{ t('This computer') }}</span>
           <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
-            {{ copied === entry.url ? 'Copied' : 'Copy' }}
+            {{ copied === entry.url ? t('Copied') : t('Copy') }}
           </button>
         </li>
       </ul>
-      <p v-else class="hint">No network address found.</p>
+      <p v-else class="hint">{{ t('No network address found.') }}</p>
     </div>
   </template>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import qrcode from 'qrcode-generator'
 import CiaoMark from '../CiaoMark.vue'

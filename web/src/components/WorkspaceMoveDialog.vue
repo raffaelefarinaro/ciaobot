@@ -7,16 +7,15 @@
         aria-modal="true"
         @open-auto-focus="onOpenAutoFocus"
       >
-        <DialogTitle as="p" class="move-title">Move workspace</DialogTitle>
+        <DialogTitle as="p" class="move-title">{{ t('Move workspace') }}</DialogTitle>
         <DialogDescription as="p" class="move-hint">
-          Ciaobot finishes running chats, stops, moves this folder with everything in it, and
-          starts again from the new place. Open chats carry on where they were.
+          {{ t('Ciaobot finishes running chats, stops, moves this folder with everything in it, and starts again from the new place. Open chats carry on where they were.') }}
         </DialogDescription>
 
-        <p class="move-label">Put it in</p>
+        <p class="move-label">{{ t('Put it in') }}</p>
         <DirectoryNavigation class="move-browser" :listing="listing" :loading="loading" @navigate="browse" />
 
-        <label class="move-label" for="workspace-move-name">Folder name</label>
+        <label class="move-label" for="workspace-move-name">{{ t('Folder name') }}</label>
         <input
           id="workspace-move-name"
           ref="nameInput"
@@ -27,7 +26,7 @@
           spellcheck="false"
         />
         <p class="move-dest">
-          New location: <code>{{ target || '…' }}</code>
+          {{ t('New location:') }} <code>{{ target || '…' }}</code>
         </p>
 
         <ul v-if="plan && (plan.refusals.length || plan.warnings.length)" class="move-notes">
@@ -38,7 +37,7 @@
 
         <div class="move-actions">
           <DialogClose as-child>
-            <button type="button" class="move-action move-action--cancel">Cancel</button>
+            <button type="button" class="move-action move-action--cancel">{{ t('Cancel') }}</button>
           </DialogClose>
           <button
             type="button"
@@ -46,7 +45,7 @@
             :disabled="!plan?.ok || planning || starting || plan.target !== target"
             @click="startMove"
           >
-            {{ starting ? 'Starting…' : 'Move' }}
+            {{ starting ? t('Starting…') : t('Move') }}
           </button>
         </div>
       </DialogContent>
@@ -55,6 +54,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DialogClose,
   DialogContent,

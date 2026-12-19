@@ -1,9 +1,9 @@
 <template>
   <section class="mc" aria-labelledby="mc-title">
-    <h2 id="mc-title" class="mc-title" tabindex="-1">Workspace care</h2>
-    <p class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
+    <h2 id="mc-title" class="mc-title" tabindex="-1">{{ t('Workspace care') }}</h2>
+    <p class="mc-lede">{{ t('What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.') }}</p>
 
-    <SkeletonLoader v-if="!report && !care.error" label="Loading workspace care" variant="custom">
+    <SkeletonLoader v-if="!report && !care.error" :label="t('Loading workspace care')" variant="custom">
       <div class="mc-card">
         <div class="mc-summary">
           <h3 class="mc-summary-title">
@@ -38,7 +38,7 @@
         </details>
       </div>
     </SkeletonLoader>
-    <p v-else-if="!report" class="mc-note mc-note--error" role="alert">Could not read the care report: {{ care.error }}</p>
+    <p v-else-if="!report" class="mc-note mc-note--error" role="alert">{{ t('Could not read the care report:') }} {{ care.error }}</p>
 
     <div v-else class="mc-card">
       <div class="mc-summary">
@@ -62,16 +62,16 @@
       <!-- What the run changed, counted from the undo log and the skill suggestions of its day. -->
       <p v-if="runChanges !== null" class="mc-changes" data-care-changes>
         <span>{{ runChanges }}</span>
-        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">See changes <span aria-hidden="true">→</span></RouterLink>
+        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">{{ t('See changes') }} <span aria-hidden="true">→</span></RouterLink>
       </p>
 
       <p class="mc-status" role="status">{{ status }}</p>
       <!-- The run replaces the report in its first step: until it has, the file is the previous run's and none of it is shown as current. -->
       <p v-if="stale && lastRun" class="mc-note mc-last-run">{{ lastRun }}</p>
-      <p v-if="care.error" class="mc-note">Could not refresh the report. Showing the last one read.</p>
+      <p v-if="care.error" class="mc-note">{{ t('Could not refresh the report. Showing the last one read.') }}</p>
 
       <section v-if="needs.length" class="mc-section" aria-labelledby="mc-needs-title">
-        <h3 id="mc-needs-title" class="rail-title">What needs you</h3>
+        <h3 id="mc-needs-title" class="rail-title">{{ t('What needs you') }}</h3>
         <ol class="mc-needs">
           <li v-for="(item, i) in needs" :key="`${i}:${item.path}`" class="mc-need">
             <span class="mc-need-n" aria-hidden="true">{{ i + 1 }}</span>
@@ -83,8 +83,8 @@
                   v-if="item.chat_id && fixing !== `need:${i}`"
                   class="mc-link mc-action"
                   :to="`/chat/${encodeURIComponent(item.chat_id)}`"
-                  :aria-label="`Open chat: ${item.title}`"
-                >Open chat</RouterLink>
+                  :aria-label="`${t('Open chat')}: ${item.title}`"
+                >{{ t('Open chat') }}</RouterLink>
                 <button
                   v-else-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
                   type="button"
@@ -94,7 +94,7 @@
                   :data-path="item.path"
                   :disabled="needAction(item) === 'optimize' && !!fixing"
                   @click="needAction(item) === 'optimize' ? discuss(item, `need:${i}`) : act(item)"
-                >{{ fixing === `need:${i}` ? 'Opening…' : actionLabel(item) }}</button>
+                >{{ fixing === `need:${i}` ? t('Opening…') : actionLabel(item) }}</button>
                 <!-- Any other item is talked through: with its note pinned when it names one. -->
                 <button
                   v-else-if="needChat(item) !== 'none'"
@@ -104,21 +104,21 @@
                   :disabled="fixing !== ''"
                   :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
                   @click="discuss(item, `need:${i}`)"
-                >{{ fixing === `need:${i}` ? 'Opening…' : needChatLabel(needChat(item)) }}</button>
+                >{{ fixing === `need:${i}` ? t('Opening…') : needChatLabel(needChat(item)) }}</button>
                 <button
                   v-if="needChat(item) === 'decide'"
                   type="button"
                   class="mc-link mc-link--quiet mc-open"
-                  :aria-label="`Open note: ${item.title}`"
+                  :aria-label="`${t('Open note')}: ${item.title}`"
                   @click="act(item)"
-                >Open note</button>
+                >{{ t('Open note') }}</button>
                 <button
                   v-if="needHasDetails(item)"
                   type="button"
                   class="mc-link mc-link--quiet mc-details"
-                  :aria-label="`See details: ${item.title}`"
+                  :aria-label="`${t('See details')}: ${item.title}`"
                   @click="seeDetails(item)"
-                >See details</button>
+                >{{ t('See details') }}</button>
               </div>
             </div>
           </li>
@@ -134,7 +134,7 @@
       >
         <summary class="mc-disclosure-summary">
           <AppIcon name="chevron" class="mc-chevron" :size="14" />
-          <span class="mc-disclosure-label">Steps</span>
+          <span class="mc-disclosure-label">{{ t('Steps') }}</span>
           <span class="mc-disclosure-count">{{ stepsCount }}</span>
         </summary>
         <ul class="mc-steps">
@@ -143,30 +143,30 @@
             <div class="mc-step-body">
               <p class="mc-step-name">{{ stepName(step.id) }}</p>
               <p class="mc-step-line">{{ stepLine(step) }}</p>
-              <p v-if="step.verify" class="mc-step-evidence">verify: {{ step.verify }}</p>
+              <p v-if="step.verify" class="mc-step-evidence">{{ t('verify:') }} {{ step.verify }}</p>
               <RouterLink
                 v-if="step.chat_id && fixing !== step.id"
                 class="mc-link mc-action"
                 :to="`/chat/${encodeURIComponent(step.chat_id)}`"
-                :aria-label="`Open chat: ${stepName(step.id)}`"
-              >Open chat</RouterLink>
+                :aria-label="`${t('Open chat')}: ${stepName(step.id)}`"
+              >{{ t('Open chat') }}</RouterLink>
               <button
                 v-else-if="stepCanFix(step)"
                 type="button"
                 class="btn-small mc-action"
                 :disabled="fixing !== ''"
-                :aria-label="`Fix ${stepName(step.id)} with a chat`"
+                :aria-label="t('Fix {step} with a chat').split('{step}').join(stepName(step.id))"
                 @click="discuss(step, step.id)"
-              >{{ fixing === step.id ? 'Opening…' : 'Fix with a chat' }}</button>
+              >{{ fixing === step.id ? t('Opening…') : t('Fix with a chat') }}</button>
             </div>
             <span class="mc-step-state">{{ stepWord(step, report.running) }}</span>
           </li>
         </ul>
         <p v-if="report.interrupted_ids.length" class="mc-note">
-          The previous run stopped before finishing {{ report.interrupted_ids.map(stepName).join(', ') }}.
+          {{ t('The previous run stopped before finishing') }} {{ report.interrupted_ids.map(stepName).join(', ') }}.
         </p>
         <p v-if="report.weekly_retry.length" class="mc-note">
-          Retried on each run until it works, for up to 3 runs: {{ retryWords }}.
+          {{ t('Retried on each run until it works, for up to 3 runs:') }} {{ retryWords }}.
         </p>
       </details>
 
@@ -178,7 +178,7 @@
       >
         <summary class="mc-disclosure-summary">
           <AppIcon name="chevron" class="mc-chevron" :size="14" />
-          <span class="mc-disclosure-label">Notes</span>
+          <span class="mc-disclosure-label">{{ t('Notes') }}</span>
           <span class="mc-disclosure-count">{{ report.notes.length }}</span>
         </summary>
         <ul class="mc-notes">
@@ -190,6 +190,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -251,14 +252,14 @@ function actionLabel(item: CareNeed): string {
 const calmWords = computed(() => {
   if (report.value && careState(report.value) === 'failed') {
     return stale.value
-      ? 'This attempt failed before it wrote a new report. The previous report is still available.'
-      : 'This attempt failed. The steps below show the progress it recorded.'
+      ? t('This attempt failed before it wrote a new report. The previous report is still available.')
+      : t('This attempt failed. The steps below show the progress it recorded.')
   }
-  if (stale.value) return 'Care is starting. Results appear here as steps finish.'
+  if (stale.value) return t('Care is starting. Results appear here as steps finish.')
   switch (report.value ? careState(report.value) : 'never') {
-    case 'complete': return 'Nothing needs you.'
-    case 'blocked': return 'Nothing needs your decision. Some steps did not finish; they are below.'
-    case 'interrupted': return 'Nothing needs your decision. The run stopped early; the steps below show where.'
+    case 'complete': return t('Nothing needs you.')
+    case 'blocked': return t('Nothing needs your decision. Some steps did not finish; they are below.')
+    case 'interrupted': return t('Nothing needs your decision. The run stopped early; the steps below show where.')
     default: return ''
   }
 })
@@ -271,7 +272,7 @@ const runChanges = computed(() => {
   const feed = changes.feed && changes.feed.workspace === store.activeWorkspace ? changes.feed : null
   const run = feed?.care_run
   if (!r || stale.value || !run || run.at !== r.modified_at) return null
-  return careRunWords(run) || 'No lines replaced or removed'
+  return careRunWords(run) || t('No lines replaced or removed')
 })
 const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
 
@@ -322,10 +323,10 @@ async function openChecked(path: string, heading = ''): Promise<void> {
       return
     }
     status.value = resp.status === 404
-      ? 'That file is not there any more. The next care run updates this list.'
-      : 'That file cannot be opened here.'
+      ? t('That file is not there any more. The next care run updates this list.')
+      : t('That file cannot be opened here.')
   } catch {
-    status.value = 'That file cannot be opened right now.'
+    status.value = t('That file cannot be opened right now.')
   }
 }
 

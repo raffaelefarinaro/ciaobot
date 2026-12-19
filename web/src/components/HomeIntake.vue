@@ -2,11 +2,11 @@
   <section class="home-intake" :class="{ 'home-intake--quick': quick, 'home-intake--voice': nativeVoice }" aria-labelledby="home-intake-title">
     <!-- The composer is the page's subject, so it carries no visible headline;
          the heading stays for the document outline and screen readers. -->
-    <h1 id="home-intake-title" class="sr-only">Start new work</h1>
+    <h1 id="home-intake-title" class="sr-only">{{ t('Start new work') }}</h1>
     <div v-if="incoming" class="home-intake-share" role="status">
-      <span>Shared from another app · {{ incoming.files.length ? `${incoming.files.length} file(s)` : 'text or link' }}</span>
-      <button type="button" class="btn-small" @click="addSharedContent">Add to draft</button>
-      <button type="button" class="btn-small" @click="discardSharedContent">Discard</button>
+      <span>{{ t('Shared from another app') }} · {{ incoming.files.length ? `${incoming.files.length} ${t('file(s)')}` : t('text or link') }}</span>
+      <button type="button" class="btn-small" @click="addSharedContent">{{ t('Add to draft') }}</button>
+      <button type="button" class="btn-small" @click="discardSharedContent">{{ t('Discard') }}</button>
     </div>
     <p v-if="shareError" role="alert" class="hint">{{ shareError }}</p>
 
@@ -23,7 +23,7 @@
     <ComposerSurface
       as="form"
       class="home-intake-form"
-      aria-label="Start a new chat"
+      :aria-label="t('Start a new chat')"
       @submit.prevent="onSubmit"
       @dragover.prevent="onDragOver"
       @dragleave="onDragLeave"
@@ -37,7 +37,7 @@
       />
       <!-- Uploads belong to the draft until Send hands their references to the chat. -->
       <ComposerUploadProgress v-if="uploads.length" :uploads="uploads" />
-      <div v-if="staged.length" class="pending-attachments" role="group" aria-label="Attachments">
+      <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
         <ComposerImageChip
           v-for="(item, index) in stagedImages"
           :key="item.id"
@@ -58,7 +58,7 @@
         />
       </div>
       <DictationWave v-if="voiceControls?.inline" :levels="voiceControls.levels" />
-      <label class="sr-only" for="home-intake-prompt">Ask Ciao to do something</label>
+      <label class="sr-only" for="home-intake-prompt">{{ t('Ask Ciao to do something') }}</label>
       <textarea
         id="home-intake-prompt"
         ref="promptEl"
@@ -66,7 +66,7 @@
         class="chat-input"
         rows="1"
         autocomplete="off"
-        :placeholder="voiceControls?.inline ? 'Dictating…' : 'Describe a task or ask a question'"
+        :placeholder="voiceControls?.inline ? t('Dictating…') : t('Describe a task or ask a question')"
         :disabled="starting"
         @compositionstart="voiceControls?.startComposition()"
         @compositionend.capture="voiceControls?.finishComposition()"
@@ -76,12 +76,12 @@
         @paste="composer.handlePaste"
       ></textarea>
 
-      <div class="composer-bar" role="group" aria-label="Message composer">
+      <div class="composer-bar" role="group" :aria-label="t('Message composer')">
         <button
           type="button"
           class="composer-chip home-intake-project"
           :disabled="!hasProjects"
-          :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
+          :aria-label="`${t('Choose a project for the new chat — default')} ${defaultProjectLabel}${defaultProjectCode}`"
           :title="defaultProjectLabel"
           aria-haspopup="dialog"
           @click="chooseProject"
@@ -104,7 +104,7 @@
           :provider="providerForModelSection(modelView.activeSection)"
           :provider-label="modelView.providerLabel"
           :model-label="modelView.modelLabel"
-          :aria-label="`Model for the new chat — ${modelLabel}`"
+          :aria-label="`${t('Model for the new chat')} — ${modelLabel}`"
           :model-value="modelView.activeModel"
           :active-models="modelView.activeModel ? [modelView.activeModel] : []"
           :sections="modelSections"
@@ -123,7 +123,7 @@
           @in-place="composer.pickInPlace"
         />
         <span class="composer-spacer" aria-hidden="true" />
-        <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
+        <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> {{ t('send') }}</span>
         <!-- Ciaobot for Mac and iPhone: the chat composer's Dictate, and on an
              empty composer Start voice mode in place of Send. -->
         <HomeIntakeVoice
@@ -145,10 +145,10 @@
           type="submit"
           class="send-btn"
           :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"
-          :aria-label="starting ? 'Opening…' : quick || hasDraft ? 'Send' : 'New chat'"
+          :aria-label="starting ? t('Opening…') : quick || hasDraft ? t('Send') : t('New chat')"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
           :aria-describedby="quick && staged.length && !prompt.trim() ? 'home-intake-quick-hint' : undefined"
-          :title="quick && !prompt.trim() ? 'Type a message to send' : hasDraft ? `Send (${sendChord})` : 'New chat'"
+          :title="quick && !prompt.trim() ? t('Type a message to send') : hasDraft ? `${t('Send')} (${sendChord})` : t('New chat')"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -158,17 +158,17 @@
         </button>
       </div>
     </ComposerSurface>
-    <p v-if="quick && staged.length && !prompt.trim()" id="home-intake-quick-hint" class="hint">Add a message to send the attachments.</p>
+    <p v-if="quick && staged.length && !prompt.trim()" id="home-intake-quick-hint" class="hint">{{ t('Add a message to send the attachments.') }}</p>
     <template v-if="modelRequested">
-      <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
-        <button type="button" class="btn-small" aria-label="Retry workspace list for new chat models" @click="store.fetchWorkspaces()">Retry</button>
+      <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">{{ t('Workspace list unavailable.') }}
+        <button type="button" class="btn-small" :aria-label="t('Retry workspace list for new chat models')" @click="store.fetchWorkspaces()">{{ t('Retry') }}</button>
       </p>
-      <p v-else-if="!tasks.modelWorkspaceEligible" role="status" aria-label="New chat models" aria-live="polite">New chat models unavailable until this workspace is registered.</p>
-      <p v-else-if="tasks.modelError" role="alert" aria-label="New chat models">New chat models unavailable: {{ tasks.modelError }}
-        <template v-if="tasks.modelStale"> Previously loaded models may be out of date.</template>
-        <button type="button" class="btn-small" aria-label="Retry new chat models" @click="tasks.fetchModels()">Retry</button>
+      <p v-else-if="!tasks.modelWorkspaceEligible" role="status" :aria-label="t('New chat models')" aria-live="polite">{{ t('New chat models unavailable until this workspace is registered.') }}</p>
+      <p v-else-if="tasks.modelError" role="alert" :aria-label="t('New chat models')">{{ t('New chat models unavailable:') }} {{ tasks.modelError }}
+        <template v-if="tasks.modelStale"> {{ t('Previously loaded models may be out of date.') }}</template>
+        <button type="button" class="btn-small" :aria-label="t('Retry new chat models')" @click="tasks.fetchModels()">{{ t('Retry') }}</button>
       </p>
-      <p v-else role="status" aria-label="New chat models" aria-live="polite" :class="{ 'sr-only': !tasks.modelLoading && !tasks.modelEmpty }">{{ tasks.modelLoading ? (tasks.modelStale ? 'Loading new chat models; previous models may be out of date.' : 'Loading new chat models…') : tasks.modelEmpty ? 'No models listed; availability is unknown.' : tasks.models ? 'New chat models loaded. Availability may be incomplete.' : 'New chat models not loaded.' }}</p>
+      <p v-else role="status" :aria-label="t('New chat models')" aria-live="polite" :class="{ 'sr-only': !tasks.modelLoading && !tasks.modelEmpty }">{{ tasks.modelLoading ? (tasks.modelStale ? t('Loading new chat models; previous models may be out of date.') : t('Loading new chat models…')) : tasks.modelEmpty ? t('No models listed; availability is unknown.') : tasks.models ? t('New chat models loaded. Availability may be incomplete.') : t('New chat models not loaded.') }}</p>
     </template>
   </section>
 </template>
@@ -212,6 +212,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
 </script>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRefs, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -324,7 +325,7 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => { homeNewChatProjectId.value = '' })
-const defaultProjectLabel = computed(() => defaultProject.value?.name || 'Choose a project')
+const defaultProjectLabel = computed(() => defaultProject.value?.name || t('Choose a project'))
 // The chip's glyph is decorative; the repository joins the accessible name.
 const defaultProjectCode = computed(() => {
   const repo = defaultProject.value?.repo
@@ -349,7 +350,7 @@ const modelView = computed(() => newChatModelView(tasks.models, activeWorkspaceI
 const modelLabel = computed(() => (
   modelView.value.providerLabel
     ? [modelView.value.providerLabel, modelView.value.modelLabel].filter(Boolean).join(' · ')
-    : 'Loading model…'
+    : t('Loading model…')
 ))
 const modelSections = computed<ModelSection[]>(() => modelView.value.sections)
 
@@ -377,7 +378,7 @@ async function refreshModels(): Promise<void> {
 }
 
 function modelPickerLoadError(): void {
-  store.pushErrorToast('Could not load the model picker', 'Please try again.')
+  store.pushErrorToast(t('Could not load the model picker'), t('Please try again.'))
 }
 
 function selectModel(value: string | string[], sectionKey: string): void {
@@ -423,9 +424,9 @@ const stagedImages = computed(() => staged.value.flatMap(item => {
 
 function canRetarget(): boolean {
   if (staged.value.every(item => item.file)) return true
-  const message = 'Remove Finder drops before changing project or model, then drop them again.'
+  const message = t('Remove Finder drops before changing project or model, then drop them again.')
   if (quick.value) quickError.value = message
-  else store.pushErrorToast('Attachments belong to this chat', message, { noFix: true })
+  else store.pushErrorToast(t('Attachments belong to this chat'), message, { noFix: true })
   return false
 }
 const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
@@ -440,7 +441,7 @@ function stageFiles(files: File[]): void {
   quickError.value = ''
   const first = stagedImages.value.length
   for (const file of files) {
-    staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || 'pasted image', image: isImageUpload(file), file })
+    staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || t('pasted image'), image: isImageUpload(file), file })
   }
   const tokens = stagedImages.value.slice(first).map((_, i) => `[Image ${first + i + 1}]`)
   if (tokens.length) {
@@ -489,7 +490,7 @@ function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
   staged.value.push({
     id: ++draft.value.attachmentSequence,
-    name: grant.names.join(', ') || 'Dropped files',
+    name: grant.names.join(', ') || t('Dropped files'),
     image: false,
     grantId: grant.grantId,
   })
@@ -502,10 +503,10 @@ function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
   const end = promptEl.value?.selectionEnd
   return async grant => {
     const result = await readDesktopPaths(grant.grantId, { chatId: '', projectId: '' })
-    for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error)
+    for (const failure of result.failures) store.pushErrorToast(t('Could not use {filename}').replace('{filename}', () => failure.filename), failure.error)
     if (!result.token) return
     if (!mounted) {
-      store.pushErrorToast('Could not insert paths', 'The Home draft closed. Choose the files again.')
+      store.pushErrorToast(t('Could not insert paths'), t('The Home draft closed. Choose the files again.'))
       return
     }
     const text = target.prompt
@@ -536,13 +537,13 @@ onMounted(() => {
   if (id) {
     void readSharedContent(id).then(content => {
       if (content) incoming.value = content
-      else shareError.value = 'The shared item could not be found. Share it again.'
-    }).catch(() => { shareError.value = 'Could not open the shared item. Share it again.' })
+      else shareError.value = t('The shared item could not be found. Share it again.')
+    }).catch(() => { shareError.value = t('Could not open the shared item. Share it again.') })
   }
   if (params.get('new') === '1') void nextTick(() => document.getElementById('home-intake-prompt')?.focus())
   if (params.get('share-error')) shareError.value = params.get('share-error') === 'size'
-    ? 'The shared file is too large (20 MB limit).'
-    : 'Could not save the shared item. Share it again.'
+    ? t('The shared file is too large (20 MB limit).')
+    : t('Could not save the shared item. Share it again.')
 })
 
 function clearShareQuery(): void {
@@ -558,7 +559,7 @@ async function addSharedContent(): Promise<void> {
   try {
     await removeSharedContent(content.id)
   } catch {
-    shareError.value = 'Could not clear the shared item. Try again.'
+    shareError.value = t('Could not clear the shared item. Try again.')
     return
   }
   const addition = sharedPrompt(content)
@@ -575,7 +576,7 @@ async function discardSharedContent(): Promise<void> {
   try {
     await removeSharedContent(incoming.value.id)
   } catch {
-    shareError.value = 'Could not discard the shared item. Try again.'
+    shareError.value = t('Could not discard the shared item. Try again.')
     return
   }
   incoming.value = null
@@ -624,12 +625,12 @@ function prepareAttachments(projectId = defaultProject.value?.project_id): void 
       if (!result.ok) quickError.value = result.error
     } else {
       for (const notice of result.notices) store.pushToast({ chat_id: '', title: notice, body: '' })
-      if (!result.ok) store.pushErrorToast('Attachment failed', result.error, { noFix: true })
+      if (!result.ok) store.pushErrorToast(t('Attachment failed'), result.error, { noFix: true })
     }
   })().catch(error => {
     if (target !== draft.value) return
     if (quick.value) quickError.value = errorText(error)
-    else store.pushErrorToast('Could not prepare attachments', errorText(error))
+    else store.pushErrorToast(t('Could not prepare attachments'), errorText(error))
   })
 }
 
@@ -654,7 +655,7 @@ watch(() => !prompt.value.trim() && !staged.value.length, empty => {
 })
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'The request failed.'
+  return error instanceof Error ? error.message : t('The request failed.')
 }
 
 function onSubmit(): void {
@@ -806,7 +807,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         const recovery = items.filter(item => item.image).reduceRight((text, item, index) =>
           cache.uploaded[item.id] ? text : renumberImageRefs(text, index + 1), message)
         writeChatDraft(chatId, recovery, undefined, { projectId, workspace })
-        if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.', { noFix: true })
+        if (!attached) store.pushErrorToast(t('First message not sent'), t('Review the attachments in the new chat and send when ready.'), { noFix: true })
       }
       if (stillHere()) void store.switchChat(chatId, { skipHistory: true, shouldOpen: stillHere })
     } else {
@@ -822,12 +823,12 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     if (stillHere()) slash.dismiss()
   } catch (error) {
     if (quick.value) {
-      quickError.value = `Could not start the chat. ${errorText(error)}`
+      quickError.value = `${t('Could not start the chat.')} ${errorText(error)}`
       if (sendingEmitted) emit('sendFailed')
     } else {
       store.pushErrorToast(
-        'Could not start the work',
-        error instanceof Error ? error.message : 'The request failed.',
+        t('Could not start the work'),
+        error instanceof Error ? error.message : t('The request failed.'),
       )
     }
   } finally {

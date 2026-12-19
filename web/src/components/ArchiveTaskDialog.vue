@@ -13,12 +13,10 @@
           @escape-key-down="onEscapeKeyDown"
         >
           <DialogTitle as="p" class="confirm-title">
-            Archive chat
+            {{ t('Archive chat') }}
           </DialogTitle>
           <DialogDescription as="p" class="confirm-message">
-            <template v-if="step === 'note'">{{ request?.awaitingReview ? 'Approving' : 'Marking' }} "{{ request?.task.title }}"{{ request?.awaitingReview ? '' : ' done' }} completes the task and archives this chat.</template>
-            <template v-else-if="request?.awaitingReview">The task "{{ request.task.title }}" is waiting for your review. Approve it and archive this chat, or archive and keep the task open?</template>
-            <template v-else>This chat works on the task "{{ request?.task.title }}", which is not done. Complete it and archive this chat, or archive and keep the task open?</template>
+            {{ description }}
           </DialogDescription>
           <template v-if="step === 'choose'">
             <div class="confirm-actions">
@@ -28,26 +26,26 @@
                 type="button"
                 @click="cancel"
               >
-                Cancel
+                {{ t('Cancel') }}
               </button>
               <button
                 class="confirm-action confirm-action--cancel"
                 type="button"
                 @click="request?.resolve('keep')"
               >
-                Keep task open
+                {{ t('Keep task open') }}
               </button>
               <button
                 class="confirm-action confirm-action--primary"
                 type="button"
                 @click="beginNote"
               >
-                Complete task…
+                {{ t('Complete task…') }}
               </button>
             </div>
           </template>
           <template v-else>
-            <label class="archive-task-label" for="archive-task-resolution">How was this completed? (optional)</label>
+            <label class="archive-task-label" for="archive-task-resolution">{{ t('How was this completed? (optional)') }}</label>
             <DictationField @recording="recording = $event">
               <textarea
                 id="archive-task-resolution"
@@ -58,7 +56,7 @@
                 :disabled="busy"
               ></textarea>
             </DictationField>
-            <p v-if="recording" class="hint" role="status">Stop dictation to complete the task.</p>
+            <p v-if="recording" class="hint" role="status">{{ t('Stop dictation to complete the task.') }}</p>
             <p v-if="error" class="archive-task-error" role="alert">{{ error }}</p>
             <div class="confirm-actions">
               <button
@@ -67,7 +65,7 @@
                 :disabled="busy"
                 @click="back"
               >
-                Back
+                {{ t('Back') }}
               </button>
               <button
                 class="confirm-action confirm-action--primary"
@@ -75,7 +73,7 @@
                 :disabled="busy || recording"
                 @click="submit()"
               >
-                {{ busy ? 'Saving…' : (request?.awaitingReview ? 'Approve Done' : 'Mark done') }}
+                {{ busy ? t('Saving…') : (request?.awaitingReview ? t('Approve Done') : t('Mark done')) }}
               </button>
             </div>
           </template>
@@ -86,6 +84,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * The three-way question when archiving a chat that holds an open board task:
  * complete the task (closure note, then archive), keep it open, or cancel.
@@ -102,7 +101,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import DictationField from './DictationField.vue'
 import { pendingArchiveTask } from '../lib/archiveTaskChoice'
 import { approveTask, markTaskDone, taskClosureErrorMessage } from '../lib/taskClosure'
@@ -113,6 +112,18 @@ const taskSignals = useTaskSignalsStore()
 const cancelButton = ref<HTMLButtonElement | null>(null)
 const noteField = ref<HTMLTextAreaElement | null>(null)
 const step = ref<'choose' | 'note'>('choose')
+const description = computed(() => {
+  const req = request.value
+  if (!req) return ''
+  const message = step.value === 'note'
+    ? req.awaitingReview
+      ? t('Approving "{title}" completes the task and archives this chat.')
+      : t('Marking "{title}" done completes the task and archives this chat.')
+    : req.awaitingReview
+      ? t('The task "{title}" is waiting for your review. Approve it and archive this chat, or archive and keep the task open?')
+      : t('This chat works on the task "{title}", which is not done. Complete it and archive this chat, or archive and keep the task open?')
+  return message.replace('{title}', () => req.task.title)
+})
 const draft = ref('')
 const busy = ref(false)
 const recording = ref(false)

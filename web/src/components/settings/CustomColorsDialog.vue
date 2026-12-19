@@ -6,9 +6,9 @@
       <DialogOverlay as-child>
         <div class="confirm-backdrop">
           <DialogContent class="confirm-card colors-card" aria-modal="true">
-            <DialogTitle as="p" class="confirm-title">Custom colours</DialogTitle>
+            <DialogTitle as="p" class="confirm-title">{{ t('Custom colours') }}</DialogTitle>
             <DialogDescription as="p" class="confirm-message">
-              Pick a background and text colour for each theme. Colours that are hard to read are refused.
+              {{ t('Pick a background and text colour for each theme. Colours that are hard to read are refused.') }}
             </DialogDescription>
             <section v-for="section in sections" :key="section.mode" class="colors-section">
               <h3 class="colors-heading">{{ section.label }}</h3>
@@ -17,7 +17,7 @@
                 <input
                   class="colors-swatch"
                   type="color"
-                  :aria-label="`${section.label} ${field.label.toLowerCase()} colour`"
+                  :aria-label="`${section.label} ${field.label.toLowerCase()} ${t('colour')}`"
                   :value="pickerValue(section.mode, field.key)"
                   @input="setColor(section.mode, field.key, ($event.target as HTMLInputElement).value)"
                 >
@@ -34,14 +34,14 @@
                 >
               </div>
               <div class="colors-preview" :style="previewStyle(section.mode)" aria-hidden="true">
-                The quick brown fox
+                {{ t('The quick brown fox') }}
               </div>
               <p
                 class="colors-status"
                 :class="{ 'hint--warn': !section.result.ok }"
                 role="status"
               >
-                <template v-if="section.result.ok">{{ section.result.ratio.toFixed(1) }}:1 Readable</template>
+                <template v-if="section.result.ok">{{ section.result.ratio.toFixed(1) }}:1 {{ t('Readable') }}</template>
                 <template v-else>{{ section.result.reason }}</template>
               </p>
             </section>
@@ -53,10 +53,10 @@
                 :disabled="saving"
                 @click="reset"
               >
-                Reset
+                {{ t('Reset') }}
               </button>
               <DialogClose as-child>
-                <button class="confirm-action confirm-action--cancel" type="button">Cancel</button>
+                <button class="confirm-action confirm-action--cancel" type="button">{{ t('Cancel') }}</button>
               </DialogClose>
               <button
                 class="confirm-action confirm-action--primary"
@@ -64,7 +64,7 @@
                 :disabled="!canApply"
                 @click="apply"
               >
-                Apply
+                {{ t('Apply') }}
               </button>
             </div>
           </DialogContent>
@@ -75,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import {
   DialogClose,
   DialogContent,
@@ -94,12 +95,12 @@ const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 
 const FIELDS: { key: keyof ColorPair; label: string }[] = [
-  { key: 'bg', label: 'Background' },
-  { key: 'fg', label: 'Text' },
+  { key: 'bg', get label() { return t('Background') } },
+  { key: 'fg', get label() { return t('Text') } },
 ]
 const MODES: { mode: ThemeMode; label: string }[] = [
-  { mode: 'dark', label: 'Dark theme' },
-  { mode: 'light', label: 'Light theme' },
+  { mode: 'dark', get label() { return t('Dark theme') } },
+  { mode: 'light', get label() { return t('Light theme') } },
 ]
 
 const { settings, save } = useAppearanceSettings()
@@ -148,7 +149,7 @@ watch(() => props.open, (open) => {
 const sections = computed(() => MODES.map(({ mode, label }) => ({
   mode,
   label,
-  result: checkCustomPair(draft[mode]) as PairCheck,
+  result: checkCustomPair(draft[mode], t) as PairCheck,
 })))
 
 function edited(mode: ThemeMode): boolean {
@@ -193,7 +194,7 @@ async function persist(custom_colors: NonNullable<typeof settings.value.custom_c
     await save({ custom_colors })
     emit('update:open', false)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not save custom colours.'
+    error.value = cause instanceof Error ? cause.message : t('Could not save custom colours.')
   } finally {
     saving.value = false
   }
@@ -205,7 +206,7 @@ function apply(): void {
   for (const { mode } of MODES) {
     if (!edited(mode)) continue
     // The normalised pair: a typed #fff is stored as #ffffff, which the engine requires.
-    const result = checkCustomPair(draft[mode])
+    const result = checkCustomPair(draft[mode], t)
     if (result.ok) next[mode] = { bg: result.tokens['--bg'], fg: result.tokens['--fg'] }
   }
   void persist(next)

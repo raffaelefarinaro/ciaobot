@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { defineComponent, h, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
+import { installI18n, languagePreference, t } from '../../i18n'
 import { api } from '../../lib/api'
 import SettingsView from '../SettingsView.vue'
 import { useProjectStore } from '../../stores/projects'
@@ -161,6 +162,25 @@ it('links the Ciaobot folder rail entry to the stable card anchor onboarding als
     expect(wrapper.find('#workspace-move').exists()).toBe(false)
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('keeps the same deep links when Settings opens in a different language', async () => {
+  const app = createApp({ render: () => null })
+  app.use(installI18n).mount(document.createElement('div'))
+  languagePreference.value = 'it'
+  await vi.dynamicImportSettled()
+  const { wrapper } = await mountSettings()
+  try {
+    const guide = t('What can Ciaobot do?')
+    expect(guide).not.toBe('What can Ciaobot do?')
+    expect(wrapper.get('#settings-what-can-ciaobot-do').text()).toContain(guide)
+    expect(wrapper.get('#settings-notifications').text()).toContain(t('Notifications'))
+    expect(wrapper.get('#settings-open-source').text()).toContain(t('Open source'))
+  } finally {
+    languagePreference.value = 'auto'
+    wrapper.unmount()
+    app.unmount()
   }
 })
 

@@ -19,7 +19,7 @@
     <div class="update-progress-content">
       <div class="update-progress-head">
         <Wordmark size="lg" />
-        <span class="update-progress-version">update · v{{ version || '…' }}</span>
+        <span class="update-progress-version">{{ t('update') }} · v{{ version || '…' }}</span>
       </div>
 
       <!-- Progress bar: a filled fraction of the available width -->
@@ -52,7 +52,7 @@
 
       <div class="update-progress-foot">
         <span class="update-progress-prompt">$</span>
-        <span class="update-progress-prompt-text">updating</span>
+        <span class="update-progress-prompt-text">{{ t('updating') }}</span>
         <span class="caret"></span>
       </div>
 
@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import Wordmark from './Wordmark.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
@@ -104,11 +105,11 @@ const progressPercent = computed(() =>
   Math.round((Math.min(activeIndex.value, STAGES.length) / STAGES.length) * 100),
 )
 
-const progressLabel = computed(() => `Updating ${progressPercent.value} percent`)
+const progressLabel = computed(() => t('Updating {percent} percent').replace('{percent}', String(progressPercent.value)))
 const dialogLabel = computed(() =>
-  props.version ? `Updating Ciaobot to ${props.version}` : 'Updating Ciaobot',
+  props.version ? t('Updating Ciaobot to {version}').replace('{version}', () => props.version ?? '') : t('Updating Ciaobot'),
 )
-const currentStage = computed(() => STAGES[Math.min(activeIndex.value, STAGES.length - 1)])
+const currentStage = computed(() => t(STAGES[Math.min(activeIndex.value, STAGES.length - 1)]))
 
 // ── Modal wiring ──────────────────────────────────────────────────────────
 // The run cannot be cancelled, so the overlay is a modal alertdialog. Focus
@@ -165,7 +166,8 @@ function timestampFor(name: string, index: number): string {
 }
 
 const rows = computed<Row[]>(() =>
-  STAGES.map((name, i) => {
+  STAGES.map((stage, i) => {
+    const name = t(stage)
     const status: Row['status'] = i < activeIndex.value
       ? 'done'
       : i === activeIndex.value
@@ -173,7 +175,7 @@ const rows = computed<Row[]>(() =>
         : 'pending'
     const statusLabel = status === 'done' ? 'ok' : status === 'in_progress' ? '…' : 'wait'
     const dots = ' ' + '.'.repeat(Math.max(3, DOTS_TARGET - name.length))
-    return { name, ts: timestampFor(name, i), dots, status, statusLabel }
+    return { name, ts: timestampFor(stage, i), dots, status, statusLabel: t(statusLabel) }
   }),
 )
 

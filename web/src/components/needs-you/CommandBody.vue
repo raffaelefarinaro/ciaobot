@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `command` needs-you card: the suggested command as literal
  * text, and the controls that type it into this chat's terminal. Nothing here
@@ -71,7 +72,7 @@ async function copy(): Promise<void> {
     if (disposed || props.action.id !== id) return
     if (ok) {
       copiedOnce.value = true
-      store.pushToast({ chat_id: '', title: 'Command copied', body: '' })
+      store.pushToast({ chat_id: '', title: t('Command copied'), body: '' })
     } else {
       error.value = 'The command could not be copied. Try again.'
     }
@@ -87,11 +88,11 @@ async function copy(): Promise<void> {
       class="needs-you-command-text"
       tabindex="0"
       role="region"
-      aria-label="Suggested command"
+      :aria-label="t('Suggested command')"
     ><code>{{ action.params.command }}</code></pre>
 
     <p v-if="action.state === 'open'" class="needs-you-command-hint">
-      Opens this chat's terminal with the command at the prompt. Nothing runs until you press Enter.
+      {{ t('Opens this chat\'s terminal with the command at the prompt. Nothing runs until you press Enter.') }}
     </p>
 
     <div v-if="action.state !== 'done'" class="needs-you-command-actions">
@@ -101,20 +102,20 @@ async function copy(): Promise<void> {
         class="needs-you-btn needs-you-btn--primary"
         :disabled="disabled || typing || busy"
         @click="typeIt"
-      >Type it in a terminal</button>
+      >{{ t('Type it in a terminal') }}</button>
       <button
         v-else
         type="button"
         class="needs-you-btn needs-you-btn--primary"
         :disabled="disabled"
         @click="emit('ran')"
-      >I ran it</button>
+      >{{ t('I ran it') }}</button>
       <button
         type="button"
         class="needs-you-btn"
         :disabled="disabled || copying"
         @click="copy"
-      >Copy</button>
+      >{{ t('Copy') }}</button>
       <button
         v-if="action.state !== 'working'"
         type="button"
@@ -122,11 +123,11 @@ async function copy(): Promise<void> {
         :class="{ 'needs-you-command-ran-pending': !copiedOnce }"
         :disabled="disabled || typing || !copiedOnce"
         @click="emit('ran')"
-      >I ran it</button>
+      >{{ t('I ran it') }}</button>
     </div>
 
-    <p v-if="message" class="needs-you-command-message" role="status">{{ message }}</p>
-    <p v-if="error" class="needs-you-command-error" role="alert">{{ error }}</p>
+    <p v-if="message" class="needs-you-command-message" role="status">{{ t(message) }}</p>
+    <p v-if="error" class="needs-you-command-error" role="alert">{{ t(error) }}</p>
   </div>
 </template>
 

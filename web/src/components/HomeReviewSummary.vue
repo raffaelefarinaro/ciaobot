@@ -1,5 +1,5 @@
 <template>
-  <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
+  <DockedWindow id="home-review-title" :title="t('At a glance')" class="home-review-summary">
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -42,13 +42,14 @@
     <div role="status" aria-atomic="true">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
-        <template v-else>{{ projects.recentArchiveCount }} {{ projects.recentArchiveCount === 1 ? 'chat' : 'chats' }} archived</template>
+        <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
     </div>
   </DockedWindow>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
@@ -120,9 +121,9 @@ function automationName(s: Schedule): string {
 }
 
 function automationProblem(s: Schedule): string {
-  if (s.last_status === 'missing-chat') return 'its chat was deleted, so it is turned off.'
-  if (s.last_status === 'error') return 'the last run failed.'
-  return 'it did not run when expected.'
+  if (s.last_status === 'missing-chat') return t('its chat was deleted, so it is turned off.')
+  if (s.last_status === 'error') return t('the last run failed.')
+  return t('it did not run when expected.')
 }
 
 const items = computed<ReviewItem[]>(() => {
@@ -130,29 +131,29 @@ const items = computed<ReviewItem[]>(() => {
   const failing = failingAutomations.value
   const n = failing.length
   let automationState: ReviewState = 'ready'
-  let automationDetail = 'Up to date. No automation in this workspace needs a look.'
+  let automationDetail = t('Up to date. No automation in this workspace needs a look.')
   if (n === 1) {
     automationDetail = `${automationName(failing[0])} · ${automationProblem(failing[0])}`
   } else if (n > 1) {
-    automationDetail = 'Some automations failed or did not run. Open Automations to check them.'
+    automationDetail = t('Some automations failed or did not run. Open Automations to check them.')
   }
   if (!tasks.schedulesLoaded && !tasks.scheduleLoadError) {
     automationState = 'loading'
-    automationDetail = 'Checking automations.'
+    automationDetail = t('Checking automations.')
   } else if (tasks.scheduleLoadError) {
     automationState = tasks.schedules.length ? 'stale' : 'error'
     automationDetail = tasks.schedules.length
-      ? `Showing the last successful load. ${tasks.scheduleLoadError}`
+      ? `${t('Showing the last successful load.')} ${tasks.scheduleLoadError}`
       : tasks.scheduleLoadError
   }
 
   return [
     {
       key: 'tasks',
-      title: plural(inReview.length, 'task in review', 'tasks in review'),
+      title: plural(inReview.length, t('task in review'), t('tasks in review')),
       detail: inReview.length === 1
-        ? `${inReview[0].title} · the agent says it is done.`
-        : 'The agent says these are done. Approve or send them back.',
+        ? `${inReview[0].title} · ${t('the agent says it is done.')}`
+        : t('The agent says these are done. Approve or send them back.'),
       count: inReview.length,
       state: 'ready',
       attention: false,
@@ -160,8 +161,8 @@ const items = computed<ReviewItem[]>(() => {
     {
       key: 'automations',
       title: n && automationState !== 'loading'
-        ? plural(n, 'automation needs a look', 'automations need a look')
-        : 'Automations',
+        ? plural(n, t('automation needs a look'), t('automations need a look'))
+        : t('Automations'),
       detail: automationDetail,
       count: n,
       state: automationState,
@@ -184,9 +185,9 @@ const careLine = computed(() => {
     if (!care.error) return null
     return {
       glyph: 'blocked' as const,
-      title: 'Workspace care',
-      detail: 'Could not read the care report.',
-      label: 'Workspace care. Could not read the care report. Open the care report.',
+      title: t('Workspace care'),
+      detail: t('Could not read the care report.'),
+      label: `${t('Workspace care')}. ${t('Could not read the care report.')} ${t('Open the care report.')}`,
       running: false,
       tone: 'error' as const,
     }
@@ -216,7 +217,7 @@ const visibleItems = computed(() => items.value.filter(
 // Home's insight rows already join an in-flight archive and its memory pass.
 const archiveStatus = computed(() => activeInsightSummary(projects.memoryInsightRows.filter(row =>
   row.active && projects.projectFor(row.passChatId || row.sourceChatId)?.workspace === projects.activeWorkspace,
-).length))
+).length, t))
 
 function openItem(key: ReviewItem['key']) {
   if (key === 'tasks') {

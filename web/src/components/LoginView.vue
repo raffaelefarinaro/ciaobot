@@ -5,31 +5,31 @@
       <div v-if="isRestarting" class="login-body restarting-body">
         <p class="line line--banner">
           <Wordmark size="md" />
-          <span class="banner-meta">// ciaobot is loading config ...</span>
+          <span class="banner-meta">{{ t('// ciaobot is loading config ...') }}</span>
         </p>
         <p v-if="desktopClient" class="line line--sys">
-          Setup saved. Ciaobot is starting in this app.
+          {{ t('Setup saved. Ciaobot is starting in this app.') }}
         </p>
         <p v-else class="line line--sys">
-          Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
+          {{ t('Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.') }}
         </p>
         <p class="line line--sys">
-          When it comes back, log in with the password you just set. A short guided setup then helps you choose your assistant and model.
+          {{ t('When it comes back, log in with the password you just set. A short guided setup then helps you choose your assistant and model.') }}
         </p>
 
         <div v-if="!restartSlow" class="spinner-container">
           <span class="caret"></span>
         </div>
         <div v-if="restartSlow" class="restart-recovery" role="status">
-          <p>Ciaobot has not come back yet. It may still be starting.</p>
+          <p>{{ t('Ciaobot has not come back yet. It may still be starting.') }}</p>
           <div class="restart-actions">
             <button
               type="button"
               class="restart-recheck"
               :aria-disabled="restartChecking ? 'true' : undefined"
               @click="retryRestart"
-            >{{ restartChecking ? 'Checking…' : 'Check again' }}</button>
-            <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+            >{{ restartChecking ? t('Checking…') : t('Check again') }}</button>
+            <button type="button" class="restart-reload" @click="reloadPage">{{ t('Reload page') }}</button>
           </div>
         </div>
       </div>
@@ -38,48 +38,48 @@
       <form v-else-if="isBootstrap" class="login-body setup-wizard" @submit.prevent="doFinish">
         <p class="line line--banner">
           <Wordmark size="md" />
-          <span class="banner-meta">{{ desktopClient ? '// local setup' : '// tour + local setup' }}</span>
+          <span class="banner-meta">{{ desktopClient ? t('// local setup') : t('// tour + local setup') }}</span>
         </p>
 
-        <section v-if="!desktopClient" class="setup-run-note" aria-label="First launch instructions">
-          <span class="run-note-kicker">First launch from Terminal</span>
+        <section v-if="!desktopClient" class="setup-run-note" :aria-label="t('First launch instructions')">
+          <span class="run-note-kicker">{{ t('First launch from Terminal') }}</span>
           <p>
-            Keep the terminal that started Ciaobot open while you finish this setup. When setup completes, Ciaobot moves to the background service: you can close the terminal and keep using this tab.
+            {{ t('Keep the terminal that started Ciaobot open while you finish this setup. When setup completes, Ciaobot moves to the background service: you can close the terminal and keep using this tab.') }}
           </p>
         </section>
 
-        <section v-if="!desktopClient" class="setup-tour" aria-label="Ciaobot setup tour">
-          <p class="tour-title">Your coding-agent subscription, with a real interface and memory.</p>
+        <section v-if="!desktopClient" class="setup-tour" :aria-label="t('Ciaobot setup tour')">
+          <p class="tour-title">{{ t('Your coding-agent subscription, with a real interface and memory.') }}</p>
           <ul class="tour-list">
             <li>
-              <strong>Bring your own backend.</strong>
-              <span>Use Claude Code, Codex, Antigravity or OpenCode. OpenCode also connects to local models.</span>
+              <strong>{{ t('Bring your own backend.') }}</strong>
+              <span>{{ t('Use Claude Code, Codex, Antigravity or OpenCode. OpenCode also connects to local models.') }}</span>
             </li>
             <li>
-              <strong>Split your life into workspaces.</strong>
-              <span>Keep personal, work, clients, and long-running areas separate.</span>
+              <strong>{{ t('Split your life into workspaces.') }}</strong>
+              <span>{{ t('Keep personal, work, clients, and long-running areas separate.') }}</span>
             </li>
             <li>
-              <strong>Work by project.</strong>
-              <span>Project files become durable context, so the assistant does not rediscover the same facts every turn.</span>
+              <strong>{{ t('Work by project.') }}</strong>
+              <span>{{ t('Project files become durable context, so the assistant does not rediscover the same facts every turn.') }}</span>
             </li>
             <li>
-              <strong>Schedule routines.</strong>
-              <span>Run workspace-specific chats when you want: reviews, briefs, checks, and maintenance.</span>
+              <strong>{{ t('Schedule routines.') }}</strong>
+              <span>{{ t('Run workspace-specific chats when you want: reviews, briefs, checks, and maintenance.') }}</span>
             </li>
             <li>
-              <strong>Archive into a second brain.</strong>
-              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code, OpenCode and Codex conversations are not imported on their own; ask Ciaobot to import them when you want them filed. Confident facts go into your notes, and anything uncertain waits on the Unsure list for you to accept.</span>
+              <strong>{{ t('Archive into a second brain.') }}</strong>
+              <span>{{ t('Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code, OpenCode and Codex conversations are not imported on their own; ask Ciaobot to import them when you want them filed. Confident facts go into your notes, and anything uncertain waits on the Unsure list for you to accept.') }}</span>
             </li>
             <li>
-              <strong>Files, with history.</strong>
-              <span>Create, preview, edit, and restore workspace files right from the UI.</span>
+              <strong>{{ t('Files, with history.') }}</strong>
+              <span>{{ t('Create, preview, edit, and restore workspace files right from the UI.') }}</span>
             </li>
           </ul>
         </section>
 
         <div class="form-group">
-          <label for="setup-workspace">Ciaobot folder</label>
+          <label for="setup-workspace">{{ t('Ciaobot folder') }}</label>
           <div class="input-row">
             <input
               id="setup-workspace"
@@ -96,11 +96,9 @@
               class="btn-small"
               :disabled="loading"
               @click="openPicker()"
-            >Browse…</button>
+            >{{ t('Browse…') }}</button>
           </div>
-          <span class="hint">Holds Ciaobot's data and your notes. Pick an empty folder for a fresh
-            start, or a folder of notes you already have: they stay where they are and are not
-            moved or uploaded.</span>
+          <span class="hint">{{ t('Holds Ciaobot\'s data and your notes. Pick an empty folder for a fresh start, or a folder of notes you already have: they stay where they are and are not moved or uploaded.') }}</span>
           <span
             v-if="cloudSyncWarning"
             id="setup-workspace-cloud-warning"
@@ -113,22 +111,22 @@
             class="hint"
             role="note"
           >{{ macosAccessNote }}</span>
-          <label class="notes-choice"><input v-model="separateNotes" type="checkbox" :disabled="loading"> Keep my notes in a separate existing folder</label>
+          <label class="notes-choice"><input v-model="separateNotes" type="checkbox" :disabled="loading"> {{ t('Keep my notes in a separate existing folder') }}</label>
           <template v-if="separateNotes">
-            <label for="setup-notes-folder">Notes folder on the Ciaobot computer</label>
+            <label for="setup-notes-folder">{{ t('Notes folder on the Ciaobot computer') }}</label>
             <input id="setup-notes-folder" v-model="notesFolder" class="form-input" autocomplete="off" :disabled="loading" @change="inspectNotesFolder">
-            <span class="hint">Ciaobot's data and credentials stay in the Ciaobot folder; your notes stay in this folder. Your cloud client manages any syncing.</span>
+            <span class="hint">{{ t('Ciaobot\'s data and credentials stay in the Ciaobot folder; your notes stay in this folder. Your cloud client manages any syncing.') }}</span>
             <span v-if="notesError" class="hint hint--warn" role="alert">{{ notesError }}</span>
-            <span v-else-if="notesResolved" class="hint">Notes: {{ notesResolved }} · Ciaobot data: {{ workspace }}</span>
+            <span v-else-if="notesResolved" class="hint">{{ t('Notes:') }} {{ notesResolved }} · {{ t('Ciaobot data:') }} {{ workspace }}</span>
           </template>
         </div>
 
         <div v-if="folderInspecting" class="form-group">
-          <span class="hint">Checking the folder for existing workspaces…</span>
+          <span class="hint">{{ t('Checking the folder for existing workspaces…') }}</span>
         </div>
         <div v-else-if="detectedWorkspaces.length" class="form-group detected-workspaces">
-          <span class="group-label">Workspaces found</span>
-          <ul class="workspace-chips" aria-label="Detected workspaces">
+          <span class="group-label">{{ t('Workspaces found') }}</span>
+          <ul class="workspace-chips" :aria-label="t('Detected workspaces')">
             <li
               v-for="name in detectedWorkspaces"
               :key="name"
@@ -136,59 +134,58 @@
             >{{ name }}</li>
           </ul>
           <span class="hint">
-            Ciaobot uses {{ detectedWorkspaces.length === 1 ? 'this workspace' : 'these workspaces' }} in place.
-            Rename them or add more in Settings → Workspace after setup.
+            {{ detectedWorkspaces.length === 1 ? t('Ciaobot uses this workspace in place.') : t('Ciaobot uses these workspaces in place.') }}
+            {{ t('Rename them or add more in Settings → Workspace after setup.') }}
           </span>
         </div>
         <div v-else class="form-group">
-          <label for="setup-workspace-name">Workspace name</label>
+          <label for="setup-workspace-name">{{ t('Workspace name') }}</label>
           <input
             id="setup-workspace-name"
             v-model="workspaceName"
             type="text"
             class="form-input"
-            placeholder="personal"
+            :placeholder="t('personal')"
             :disabled="loading"
           />
-          <span class="hint">A short name, such as personal or work. You can add more workspaces later.</span>
+          <span class="hint">{{ t('A short name, such as personal or work. You can add more workspaces later.') }}</span>
         </div>
 
         <div class="form-group">
-          <label for="setup-password">Password</label>
+          <label for="setup-password">{{ t('Password') }}</label>
           <input
             id="setup-password"
             v-model="password"
             type="password"
             class="form-input"
-            placeholder="choose a password"
+            :placeholder="t('choose a password')"
             autocomplete="new-password"
             required
             :disabled="loading"
           />
-          <label for="setup-password-confirm">Confirm password</label>
+          <label for="setup-password-confirm">{{ t('Confirm password') }}</label>
           <input
             id="setup-password-confirm"
             v-model="passwordConfirm"
             type="password"
             class="form-input"
-            placeholder="type it again"
+            :placeholder="t('type it again')"
             autocomplete="new-password"
             required
             :disabled="loading"
           />
-          <span class="hint">You type this to open Ciaobot in a browser or connect another device.
-            At least {{ minPasswordLength }} characters. Change it later in Settings → Devices → Password.</span>
+          <span class="hint">{{ t('You type this to open Ciaobot in a browser or connect another device. At least {n} characters. Change it later in Settings → Devices → Password.').replace('{n}', String(minPasswordLength)) }}</span>
           <span v-if="passwordProblem" class="hint hint--warn">{{ passwordProblem }}</span>
         </div>
 
         <div class="wizard-footer">
-          <p class="hint">Next, a short guided setup helps you choose your assistant and model.</p>
+          <p class="hint">{{ t('Next, a short guided setup helps you choose your assistant and model.') }}</p>
           <button
             class="prompt-submit btn-primary"
             :disabled="!canFinish || loading"
             type="submit"
           >
-            {{ loading ? 'Finishing…' : 'Finish setup' }}
+            {{ loading ? t('Finishing…') : t('Finish setup') }}
           </button>
 
           <p v-if="error" class="line line--error">
@@ -201,15 +198,14 @@
           <div
             class="picker-modal"
             role="dialog"
-            aria-label="Choose workspace folder"
+            :aria-label="t('Choose workspace folder')"
           >
             <div class="picker-head">
-              <span class="picker-title">Choose Workspace Folder</span>
+              <span class="picker-title">{{ t('Choose Workspace Folder') }}</span>
               <span class="picker-help">
-                Click a folder below to open it, or create one at the bottom. Nothing is
-                selected until you press <strong>Use this folder</strong>.
+                {{ t('Click a folder below to open it, or create one at the bottom. Nothing is selected until you press') }} <strong>{{ t('Use this folder') }}</strong>.
               </span>
-              <span class="picker-current-label">Currently viewing</span>
+              <span class="picker-current-label">{{ t('Currently viewing') }}</span>
               <code class="picker-path">{{ pickerDisplayPath || '…' }}</code>
             </div>
             <div class="picker-toolbar">
@@ -218,13 +214,13 @@
                 class="btn-small"
                 :disabled="!pickerParent || pickerLoading"
                 @click="loadPickerDirs(pickerParent!)"
-              >↑ Up</button>
+              >↑ {{ t('Up') }}</button>
               <button
                 type="button"
                 class="btn-small"
                 :disabled="pickerLoading"
                 @click="loadPickerDirs()"
-              >~ Home</button>
+              >~ {{ t('Home') }}</button>
             </div>
             <ul class="picker-list">
               <li v-for="dir in pickerDirs" :key="dir.path">
@@ -236,17 +232,17 @@
                 >{{ dir.name }}/</button>
               </li>
               <li v-if="!pickerLoading && !pickerDirs.length" class="picker-empty">
-                No subfolders here — create one below, or use this folder as it is.
+                {{ t('No subfolders here — create one below, or use this folder as it is.') }}
               </li>
             </ul>
             <div class="picker-new-block">
-              <span class="picker-new-label">Or create a new folder here</span>
+              <span class="picker-new-label">{{ t('Or create a new folder here') }}</span>
               <div class="picker-new">
                 <input
                   v-model="newFolderName"
                   type="text"
                   class="form-input"
-                  placeholder="e.g. ciaobot"
+                  :placeholder="t('e.g. ciaobot')"
                   :disabled="pickerLoading"
                   @keydown.enter.prevent="createPickerFolder"
                 />
@@ -255,20 +251,20 @@
                   class="btn-small"
                   :disabled="!newFolderName.trim() || pickerLoading"
                   @click="createPickerFolder"
-                >Create folder</button>
+                >{{ t('Create folder') }}</button>
               </div>
             </div>
             <p v-if="pickerError" class="line line--error">
               <span class="prompt prompt--err">!</span>{{ pickerError }}
             </p>
             <div class="picker-footer">
-              <button type="button" class="btn-small" @click="closePicker">Cancel</button>
+              <button type="button" class="btn-small" @click="closePicker">{{ t('Cancel') }}</button>
               <button
                 type="button"
                 class="prompt-submit picker-select"
                 :disabled="!pickerPath || pickerLoading"
                 @click="selectPickerFolder"
-              >Use this folder{{ pickerFolderName ? `: ${pickerFolderName}` : '' }}</button>
+              >{{ t('Use this folder') }}{{ pickerFolderName ? `: ${pickerFolderName}` : '' }}</button>
             </div>
           </div>
         </div>
@@ -282,9 +278,9 @@
         <p class="line line--banner">
           <Wordmark size="md" />
         </p>
-        <h1 class="login-title">Enter your password</h1>
-        <p class="login-lede">Enter your Ciaobot password. The installer picks one for you; you can change it in Settings.</p>
-        <label class="login-label" for="login-token">Password</label>
+        <h1 class="login-title">{{ t('Enter your password') }}</h1>
+        <p class="login-lede">{{ t('Enter your Ciaobot password. The installer picks one for you; you can change it in Settings.') }}</p>
+        <label class="login-label" for="login-token">{{ t('Password') }}</label>
         <div class="login-row">
           <input
             id="login-token"
@@ -301,27 +297,28 @@
             class="login-submit"
             :disabled="!token || loading"
             type="submit"
-          >{{ loading ? 'Logging in…' : 'Log in' }}</button>
+          >{{ loading ? t('Logging in…') : t('Log in') }}</button>
         </div>
         <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
         <div v-if="onHost" class="login-host">
           <button type="button" class="login-host-signin" :aria-disabled="hostSignInBusy ? 'true' : undefined" @click="hostSignIn">
-            {{ hostSignInBusy ? 'Opening…' : 'Sign in on this computer' }}
+            {{ hostSignInBusy ? t('Opening…') : t('Sign in on this computer') }}
           </button>
-          <p class="login-host-status" role="status" aria-live="polite">{{ hostSignInStatus }}<template v-if="hostSignInFallback"> <code class="login-host-command">ciao setup-url --workspace ~/Ciaobot</code> If your Ciaobot folder is somewhere else, put its path after --workspace.</template></p>
+          <p class="login-host-status" role="status" aria-live="polite">{{ t(hostSignInStatus) }}<template v-if="hostSignInFallback"> <code class="login-host-command">ciao setup-url --workspace ~/Ciaobot</code> {{ t('If your Ciaobot folder is somewhere else, put its path after --workspace.') }}</template></p>
         </div>
         <a
           class="login-help"
           :href="PASSWORD_HELP_URL"
           target="_blank"
           rel="noopener"
-        >Forgot your password?</a>
+        >{{ t('Forgot your password?') }}</a>
       </form>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import Wordmark from './Wordmark.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAuthStore } from '../stores/auth'
@@ -353,9 +350,9 @@ const PASSWORD_HELP_URL = 'https://www.raffaelefarinaro.com/ciaobot/#password'
 // happened in the words the page uses.
 function loginErrorMessage(e: unknown): string {
   const status = (e as { status?: number } | null)?.status
-  if (status === 401) return 'That password did not work. Check it and try again.'
-  if (status === 429) return 'Too many tries. Wait a minute, then try again.'
-  return 'Could not reach Ciaobot. Check that it is running on the host computer.'
+  if (status === 401) return t('That password did not work. Check it and try again.')
+  if (status === 429) return t('Too many tries. Wait a minute, then try again.')
+  return t('Could not reach Ciaobot. Check that it is running on the host computer.')
 }
 const password = ref('')
 const passwordConfirm = ref('')
@@ -363,10 +360,10 @@ const passwordProblem = computed(() => {
   const value = password.value
   if (!value) return ''
   if (value.length < minPasswordLength) {
-    return `Use at least ${minPasswordLength} characters.`
+    return t('Use at least {n} characters.').replace('{n}', String(minPasswordLength))
   }
   if (passwordConfirm.value && passwordConfirm.value !== value) {
-    return 'The two passwords do not match.'
+    return t('The two passwords do not match.')
   }
   return ''
 })
@@ -410,7 +407,7 @@ async function inspectNotesFolder() {
       notesIdentity.value = data.notes_identity
     }
   } catch (e) {
-    if (id === notesInspection) notesError.value = errorMessage(e, 'Could not inspect the notes folder.')
+    if (id === notesInspection) notesError.value = errorMessage(e, t('Could not inspect the notes folder.'))
   }
 }
 watch([notesFolder, workspace, separateNotes], () => { notesInspection++; notesResolved.value = ''; notesIdentity.value = ''; notesError.value = '' })
@@ -521,7 +518,7 @@ async function openPicker() {
     }
     applyPickerListing(listing)
   } catch (e) {
-    pickerError.value = errorMessage(e, 'failed to list folder')
+    pickerError.value = errorMessage(e, t('failed to list folder'))
   } finally {
     pickerLoading.value = false
   }
@@ -533,7 +530,7 @@ async function loadPickerDirs(path?: string) {
   try {
     applyPickerListing(await fetchListing(path))
   } catch (e) {
-    pickerError.value = errorMessage(e, 'failed to list folder')
+    pickerError.value = errorMessage(e, t('failed to list folder'))
   } finally {
     pickerLoading.value = false
   }
@@ -556,7 +553,7 @@ async function createPickerFolder() {
     applyPickerListing(created ? await fetchListing(created.path) : listing)
     newFolderName.value = ''
   } catch (e) {
-    pickerError.value = errorMessage(e, 'failed to create folder')
+    pickerError.value = errorMessage(e, t('failed to create folder'))
   } finally {
     pickerLoading.value = false
   }
@@ -711,7 +708,7 @@ async function doFinish() {
     // same-origin setup status is the restart check.
     startRestartPoll()
   } catch (e) {
-    error.value = errorMessage(e, 'setup finish failed')
+    error.value = errorMessage(e, t('setup finish failed'))
   } finally {
     loading.value = false
   }

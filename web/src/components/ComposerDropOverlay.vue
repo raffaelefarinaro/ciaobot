@@ -1,21 +1,22 @@
 <template>
   <div class="drop-overlay" :class="{ 'drop-overlay--zones': host !== 'remote' }">
-    <template v-if="host === 'remote'">Drop files to attach a copy to the project</template>
+    <template v-if="host === 'remote'">{{ t('Drop files to attach a copy to the project') }}</template>
     <div v-else class="drop-zones">
       <div ref="copy" class="drop-zone" :class="{ 'drop-zone--active': hover !== 'in-place' }">
-        <span class="drop-zone__title">Attach a copy</span>
-        <span class="drop-zone__text">Copies the file into the project and attaches it. Images go in as images.</span>
+        <span class="drop-zone__title">{{ t('Attach a copy') }}</span>
+        <span class="drop-zone__text">{{ t('Copies the file into the project and attaches it. Images go in as images.') }}</span>
       </div>
       <div v-if="host === 'native'" ref="inPlace" class="drop-zone" :class="{ 'drop-zone--active': hover === 'in-place' }">
-        <span class="drop-zone__title">Use in place</span>
-        <span class="drop-zone__text">Insert the file or folder’s path into your message. Nothing is copied.</span>
+        <span class="drop-zone__title">{{ t('Use in place') }}</span>
+        <span class="drop-zone__text">{{ t('Insert the file or folder’s path into your message. Nothing is copied.') }}</span>
       </div>
-      <p v-else class="drop-zone__note">To use a file where it is, drop it in the Ciaobot app. A browser tab cannot see where a file lives, so it can only attach a copy.</p>
+      <p v-else class="drop-zone__note">{{ t('To use a file where it is, drop it in the Ciaobot app. A browser tab cannot see where a file lives, so it can only attach a copy.') }}</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref } from 'vue'
 import { dropZoneAt, type DropHost, type DropZone } from '../lib/nativeDrop'
 

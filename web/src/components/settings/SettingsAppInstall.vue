@@ -1,51 +1,48 @@
 <template>
   <div v-if="nativeApp === 'ios'" id="install-app" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title">Get the iPhone app</h2>
-      <p class="hint">Notifications, widgets and sharing from any app. Pair it with the QR code in Settings, Devices on the computer running Ciaobot.</p>
+      <h2 class="section-title">{{ t('Get the iPhone app') }}</h2>
+      <p class="hint">{{ t('Notifications, widgets and sharing from any app. Pair it with the QR code in Settings, Devices on the computer running Ciaobot.') }}</p>
     </div>
-    <a class="btn-primary btn-small install-native-link" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">Download on the App Store</a>
+    <a class="btn-primary btn-small install-native-link" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">{{ t('Download on the App Store') }}</a>
   </div>
 
   <div v-else-if="nativeApp === 'mac'" id="install-app" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title">Get Ciaobot for Mac</h2>
-      <p class="hint">Runs the engine for you, lives in the menu bar and sends native notifications.</p>
+      <h2 class="section-title">{{ t('Get Ciaobot for Mac') }}</h2>
+      <p class="hint">{{ t('Runs the engine for you, lives in the menu bar and sends native notifications.') }}</p>
     </div>
-    <a class="btn-primary btn-small install-native-link" :href="MAC_DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">Download for Mac</a>
+    <a class="btn-primary btn-small install-native-link" :href="MAC_DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">{{ t('Download for Mac') }}</a>
   </div>
 
   <div v-else id="install-app" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title">Use Ciaobot as an app</h2>
+      <h2 class="section-title">{{ t('Use Ciaobot as an app') }}</h2>
       <p class="hint">
-        Ciaobot is a web app: this browser tab already reaches the engine on your host, and
-        installing is optional. It adds an icon and a window of its own at this same address,
-        and changes nothing else about how Ciaobot behaves. The engine on your host does the
-        work and has to stay running — the app is the front end, not a copy of your chats.
+        {{ t('Ciaobot is a web app: this browser tab already reaches the engine on your host, and installing is optional. It adds an icon and a window of its own at this same address, and changes nothing else about how Ciaobot behaves. The engine on your host does the work and has to stay running — the app is the front end, not a copy of your chats.') }}
         <a class="set-link settings-help-link install-link" :href="REMOTE_GUIDE_URL" target="_blank" rel="noopener noreferrer">
-          Reach Ciaobot over HTTPS from another device
+          {{ t('Reach Ciaobot over HTTPS from another device') }}
         </a>
       </p>
     </div>
     <div class="install-rows">
       <div class="install-row">
-        <span class="install-key">This window</span>
+        <span class="install-key">{{ t('This window') }}</span>
         <span class="install-value">
-          <span class="install-state">{{ standalone ? 'Running as the installed app' : 'A browser tab' }}</span>
+          <span class="install-state">{{ standalone ? t('Running as the installed app') : t('A browser tab') }}</span>
           <span class="install-detail">{{ standaloneDetail }}</span>
         </span>
       </div>
       <div class="install-row">
-        <span class="install-key">This address</span>
+        <span class="install-key">{{ t('This address') }}</span>
         <span class="install-value">
-          <span class="install-state">{{ originState }}</span>
-          <span class="install-detail">{{ originDetail }}</span>
+          <span class="install-state">{{ t(originState) }}</span>
+          <span class="install-detail">{{ t(originDetail) }}</span>
         </span>
       </div>
     </div>
     <details class="install-platforms" :open="expandSteps || undefined">
-      <summary class="install-summary">Steps for every platform</summary>
+      <summary class="install-summary">{{ t('Steps for every platform') }}</summary>
       <ul class="install-routes">
         <li
           v-for="route in INSTALL_ROUTES"
@@ -54,12 +51,12 @@
           :data-current="route.id === currentRoute"
         >
           <h3 class="install-route-name">
-            {{ route.name }}
-            <span v-if="route.id === currentRoute" class="set-tag">Your browser</span>
+            {{ t(route.name) }}
+            <span v-if="route.id === currentRoute" class="set-tag">{{ t('Your browser') }}</span>
           </h3>
-          <p class="install-route-steps">{{ route.steps }}</p>
+          <p class="install-route-steps">{{ t(route.steps) }}</p>
           <a class="set-link set-link--quiet settings-help-link install-link" :href="route.helpUrl" target="_blank" rel="noopener noreferrer">
-            {{ route.helpLabel }}
+            {{ t(route.helpLabel) }}
           </a>
         </li>
       </ul>
@@ -68,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed } from 'vue'
 import { installedOnDevice } from '../../lib/installPrompt'
 import { isLoopbackPage } from '../../lib/loopback'
@@ -155,9 +153,9 @@ defineProps<{ expandSteps?: boolean }>()
  *  and must never claim that it is installed. */
 const standalone = isStandalone()
 const standaloneDetail = computed(() => {
-  if (standalone) return 'Only this window can tell. Another tab, or another device, may still be the browser.'
-  if (installedOnDevice.value) return 'The app is installed on this device too. Open it from its icon for its own window.'
-  return 'Everything already works here. Installing is what adds the icon and the separate window.'
+  if (standalone) return t('Only this window can tell. Another tab, or another device, may still be the browser.')
+  if (installedOnDevice.value) return t('The app is installed on this device too. Open it from its icon for its own window.')
+  return t('Everything already works here. Installing is what adds the icon and the separate window.')
 })
 
 /** Browsers only install the app, and only allow push, on a secure origin:

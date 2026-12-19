@@ -316,22 +316,22 @@ export function runFailureHint(run: BackgroundRunEntry): string {
 
 const TONE_ORDER: RunVerdict[] = ['failed', 'cancelled', 'ok', 'unknown']
 
-export function summarizeInjectedPrompt(prompt: InjectedPrompt, chatTitle?: string): InjectedSummary {
+export function summarizeInjectedPrompt(prompt: InjectedPrompt, chatTitle?: string, t: (source: string) => string = source => source): InjectedSummary {
   switch (prompt.kind) {
-    case 'compaction': return { label: 'Context compacted', facts: 'Conversation summary available', tone: null }
+    case 'compaction': return { label: t('Context compacted'), facts: t('Conversation summary available'), tone: null }
     case 'background_run': {
-      const label = prompt.count === 1 ? 'Background run finished' : `${prompt.count} background runs finished`
+      const label = prompt.count === 1 ? t('Background run finished') : t('{n} background runs finished').replace('{n}', String(prompt.count))
       const runs = prompt.runs
       let facts = ''
       if (runs.length === 1) {
         facts = runs[0].label
-        if (runs[0].exitCode !== null) facts += ` · exit ${runs[0].exitCode}`
+        if (runs[0].exitCode !== null) facts += ' · ' + t('exit {code}').replace('{code}', String(runs[0].exitCode))
       } else if (runs.length > 1) {
         facts = TONE_ORDER
           .map(v => [v, runs.filter(r => r.verdict === v).length] as const)
           .filter(([, n]) => n > 0)
           // A run with no reported exit status just finished.
-          .map(([v, n]) => `${n} ${v === 'unknown' ? 'finished' : v}`)
+          .map(([v, n]) => `${n} ${t(v === 'unknown' ? 'finished' : v)}`)
           .join(' · ')
       }
       const tone = TONE_ORDER.find(v => runs.some(r => r.verdict === v)) ?? null
@@ -346,40 +346,42 @@ export function summarizeInjectedPrompt(prompt: InjectedPrompt, chatTitle?: stri
       return { label, facts, tone }
     }
     case 'cli_task_wake':
-      return { label: 'Lost background tasks', facts: String(prompt.count), tone: null }
+      return { label: t('Lost background tasks'), facts: String(prompt.count), tone: null }
     case 'schedule': {
       const c = prompt.command
-      if (!c) return { label: 'Automation', facts: '', tone: null }
+      if (!c) return { label: t('Automation'), facts: '', tone: null }
       const ok = c.exitCode === 0 && !c.timedOut
       return {
-        label: 'Automation',
-        facts: c.timedOut ? 'command timed out' : `command exit ${c.exitCode}`,
+        label: t('Automation'),
+        facts: c.timedOut ? t('command timed out') : t('command exit {code}').replace('{code}', String(c.exitCode)),
         tone: ok ? 'ok' : 'failed',
       }
     }
     case 'loop':
       return {
-        label: 'Loop wake',
-        facts: `run ${prompt.run} of ${prompt.of}${prompt.run === prompt.of ? ', last run' : ''} · ends ${prompt.ends}`,
+        label: t('Loop wake'),
+        facts: t('run {n} of {total}').replace('{n}', String(prompt.run)).replace('{total}', String(prompt.of))
+          + (prompt.run === prompt.of ? `, ${t('last run')}` : '')
+          + ' · ' + t('ends {time}').replace('{time}', () => prompt.ends),
         tone: null,
       }
     case 'task_resume':
-      return { label: 'Task resumed', facts: prompt.title, tone: null }
+      return { label: t('Task resumed'), facts: prompt.title, tone: null }
     case 'webhook':
       return { label: 'Webhook', facts: chatTitle ?? '', tone: null }
     case 'retry':
-      return { label: 'Retry started', facts: 'Same request · new attempt', tone: null }
+      return { label: t('Retry started'), facts: t('Same request · new attempt'), tone: null }
     case 'retry_scheduled':
-      return { label: 'Retry scheduled', facts: '', tone: null }
+      return { label: t('Retry scheduled'), facts: '', tone: null }
     case 'restart_resume':
-      return { label: 'Continue after restart', facts: 'The engine restarted mid-turn', tone: null }
+      return { label: t('Continue after restart'), facts: t('The engine restarted mid-turn'), tone: null }
     case 'chat_action':
-      return { label: 'Continue after your action', facts: 'You finished what this chat needed', tone: null }
+      return { label: t('Continue after your action'), facts: t('You finished what this chat needed'), tone: null }
     case 'loop_stop':
-      return { label: 'Loop stopped', facts: 'Failed runs in a row · permission mode unchanged', tone: null }
+      return { label: t('Loop stopped'), facts: t('Failed runs in a row · permission mode unchanged'), tone: null }
     case 'error':
-      return { label: prompt.label, facts: prompt.retried ? 'Retry failed' : '', tone: null, hint: errorHint(prompt.text) }
+      return { label: prompt.label, facts: prompt.retried ? t('Retry failed') : '', tone: null, hint: errorHint(prompt.text) }
     case 'handover':
-      return { label: 'Handed over', facts: `${prompt.from} → ${prompt.to}`, tone: null }
+      return { label: t('Handed over'), facts: `${prompt.from} → ${prompt.to}`, tone: null }
   }
 }

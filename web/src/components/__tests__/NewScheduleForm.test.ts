@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
+import { installI18n, languagePreference } from '../../i18n'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
@@ -24,7 +25,7 @@ async function mountForm(): Promise<VueWrapper> {
   ]
   const wrapper = mount(NewScheduleForm, {
     attachTo: document.body,
-    global: { stubs: { ModelSelector: Stub } },
+    global: { plugins: [installI18n], stubs: { ModelSelector: Stub } },
   })
   mounted.push(wrapper)
   await flushPromises()
@@ -93,6 +94,28 @@ describe('NewScheduleForm', () => {
     expect(wrapper.text()).toContain('No days picked, so it runs every day.')
     expect(railText(wrapper)).toContain('Next run')
     expect(railText(wrapper)).toContain('Each run opens a new chat in General.')
+  })
+
+  it('switches weekday labels in place while preserving project names, prompt and weekday keys', async () => {
+    const wrapper = await mountForm()
+    const previous = languagePreference.value
+    try {
+      await wrapper.get('.nsf-day[aria-label="Monday"]').trigger('click')
+      await wrapper.get('#nsf-time').setValue('08:00')
+      await wrapper.get('#nsf-prompt').setValue('New task')
+      languagePreference.value = 'it'
+      await vi.waitFor(() => expect(wrapper.find('.nsf-day[aria-label="Lunedì"]').exists()).toBe(true))
+      const monday = wrapper.get('.nsf-day[aria-label="Lunedì"]')
+      expect(monday.text()).toBe('Lun')
+      expect(monday.attributes('aria-pressed')).toBe('true')
+      expect(railText(wrapper)).toContain('General')
+      await wrapper.get('form').trigger('submit')
+      expect(useTaskStore().createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: 'New task', daysOfWeek: ['mon'], webProjectId: 'proj-1' }),
+      )
+    } finally {
+      languagePreference.value = previous
+    }
   })
 
   it('toggles weekdays as pressed buttons and submits them in week order', async () => {

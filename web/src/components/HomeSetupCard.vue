@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { enablePush, isPushEnabled, pushSupported } from '../lib/push'
 import { isAndroid, isDesktopClient, isIos, isIosClient, isIpadDesktopMode, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
@@ -48,8 +49,8 @@ const nativeApp = nativeAppForDevice()
 const installDone = computed(() => standalone.value || installed.value || installedOnDevice.value)
 /** Installed, but this is still a browser tab: say where the app is instead. */
 const installedHint = computed(() => standalone.value || installed.value
-  ? 'Installed'
-  : 'Installed on this device. Open it from its icon instead of this tab.')
+  ? t('Installed')
+  : t('Installed on this device. Open it from its icon instead of this tab.'))
 /** iPhone and iPad notify from the iPhone app, which this card points to, so
  *  a Safari tab there has no notification step of its own. */
 const pushStepShown = computed(() => pushAvailable.value && !(nativeApp === 'ios' && !standalone.value))
@@ -140,13 +141,13 @@ function hide() {
 </script>
 
 <template>
-  <section v-if="visible && !noticeWindows.isClosed(SETUP_NOTICE_KEY)" class="home-setup" aria-label="Set up this device">
-    <HomeNoticeWindow title="Set up this device" :notice-key="SETUP_NOTICE_KEY" close-label="Dismiss setup reminder on this device" @close="hide">
+  <section v-if="visible && !noticeWindows.isClosed(SETUP_NOTICE_KEY)" class="home-setup" :aria-label="t('Set up this device')">
+    <HomeNoticeWindow :title="t('Set up this device')" :notice-key="SETUP_NOTICE_KEY" :close-label="t('Dismiss setup reminder on this device')" @close="hide">
     <ol class="home-setup-steps">
       <li v-if="nativeApp && !installDone" class="home-setup-step">
         <div class="home-setup-text">
-          <span class="home-setup-label">{{ nativeApp === 'ios' ? 'Get the iPhone app' : 'Get Ciaobot for Mac' }}</span>
-          <span class="hint">{{ nativeApp === 'ios' ? 'Notifications, widgets and sharing from any app.' : 'Runs the engine for you, lives in the menu bar and sends native notifications.' }}</span>
+          <span class="home-setup-label">{{ nativeApp === 'ios' ? t('Get the iPhone app') : t('Get Ciaobot for Mac') }}</span>
+          <span class="hint">{{ nativeApp === 'ios' ? t('Notifications, widgets and sharing from any app.') : t('Runs the engine for you, lives in the menu bar and sends native notifications.') }}</span>
         </div>
         <a
           class="btn-small btn-primary home-setup-action"
@@ -154,13 +155,13 @@ function hide() {
           target="_blank"
           rel="noopener noreferrer"
           @click="touched = true"
-        >{{ nativeApp === 'ios' ? 'App Store' : 'Download' }}</a>
+        >{{ nativeApp === 'ios' ? 'App Store' : t('Download') }}</a>
       </li>
       <li v-else class="home-setup-step" :data-done="installDone">
         <div class="home-setup-text">
-          <span class="home-setup-label">Install the app</span>
+          <span class="home-setup-label">{{ t('Install the app') }}</span>
           <span v-if="installDone" class="hint">{{ installedHint }}</span>
-          <span v-else-if="!canPromptInstall" class="hint">Use your browser's Install option in the address bar or menu.</span>
+          <span v-else-if="!canPromptInstall" class="hint">{{ t('Use your browser\'s Install option in the address bar or menu.') }}</span>
         </div>
         <button
           v-if="!installDone && canPromptInstall"
@@ -168,20 +169,20 @@ function hide() {
           type="button"
           :disabled="busy === 'install'"
           @click="install"
-        >Install</button>
+        >{{ t('Install') }}</button>
         <!-- The browser has no prompt: the row's action is the way to the
              per-platform steps, a real link to Settings and not a dead end. -->
         <RouterLink
           v-else-if="!installDone && !canPromptInstall"
           class="btn-small home-setup-action"
           to="/settings#install-app"
-        >How to install</RouterLink>
+        >{{ t('How to install') }}</RouterLink>
       </li>
       <li v-if="pushStepShown" class="home-setup-step" :data-done="pushOn">
         <div class="home-setup-text">
-          <span class="home-setup-label">Turn on notifications</span>
-          <span v-if="pushOn" class="hint">On for this device</span>
-          <span v-else-if="denied" class="hint">Blocked. Allow notifications for this site in your system settings.</span>
+          <span class="home-setup-label">{{ t('Turn on notifications') }}</span>
+          <span v-if="pushOn" class="hint">{{ t('On for this device') }}</span>
+          <span v-else-if="denied" class="hint">{{ t('Blocked. Allow notifications for this site in your system settings.') }}</span>
         </div>
         <button
           v-if="!pushOn && !denied"
@@ -189,16 +190,16 @@ function hide() {
           type="button"
           :disabled="busy === 'notify'"
           @click="enable"
-        >Enable</button>
+        >{{ t('Enable') }}</button>
       </li>
       <li v-if="showPhoneStep" class="home-setup-step">
         <!-- The pairing steps live on the Devices page, next to the QR code
              they lead to: the row only says what it is and goes there. -->
         <div class="home-setup-text">
-          <span class="home-setup-label">Use on your phone</span>
-          <span class="hint">Scan a QR code with the Ciaobot iPhone app.</span>
+          <span class="home-setup-label">{{ t('Use on your phone') }}</span>
+          <span class="hint">{{ t('Scan a QR code with the Ciaobot iPhone app.') }}</span>
         </div>
-        <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">Connect</RouterLink>
+        <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">{{ t('Connect') }}</RouterLink>
       </li>
     </ol>
     <p v-if="error" class="action-result" role="alert">{{ error }}</p>

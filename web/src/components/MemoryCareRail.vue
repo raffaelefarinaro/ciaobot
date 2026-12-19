@@ -1,6 +1,6 @@
 <template>
-  <DockedWindow class="care-rail" title="Daily care" id="care-rail-title">
-    <SkeletonLoader v-if="!report && !care.error" label="Loading daily care" variant="custom">
+  <DockedWindow class="care-rail" :title="t('Daily care')" id="care-rail-title">
+    <SkeletonLoader v-if="!report && !care.error" :label="t('Loading daily care')" variant="custom">
       <dl class="care-rail-facts">
         <div v-for="n in 3" :key="n" class="care-rail-fact">
           <dt><span class="sk-line sk-line--sub" style="width: 58px"></span></dt>
@@ -8,11 +8,11 @@
         </div>
       </dl>
     </SkeletonLoader>
-    <p v-else-if="!report" class="care-rail-text">Could not read the care report.</p>
+    <p v-else-if="!report" class="care-rail-text">{{ t('Could not read the care report.') }}</p>
     <template v-else>
       <dl class="care-rail-facts">
         <div class="care-rail-fact">
-          <dt>Last run</dt>
+          <dt>{{ t('Last run') }}</dt>
           <dd>
             <span class="care-rail-state">
               <CareGlyph :kind="glyph" :size="14" />
@@ -22,11 +22,11 @@
           </dd>
         </div>
         <div class="care-rail-fact">
-          <dt>Next run</dt>
+          <dt>{{ t('Next run') }}</dt>
           <dd><span class="care-rail-when">{{ nextWhen }}</span></dd>
         </div>
         <div class="care-rail-fact">
-          <dt>Weekly checks</dt>
+          <dt>{{ t('Weekly checks') }}</dt>
           <dd><span class="care-rail-when">{{ weeklyWhen }}</span></dd>
         </div>
       </dl>
@@ -44,10 +44,10 @@
           type="button"
           class="docked-row"
           :disabled="report.status === 'missing'"
-          :title="`Open ${report.report_path}`"
+          :title="`${t('Open')} ${report.report_path}`"
           @click="openReport"
         >
-          <span class="docked-row-title">Open Care-Report.md</span>
+          <span class="docked-row-title">{{ t('Open Care-Report.md') }}</span>
         </button>
       </div>
       <p class="care-rail-status" role="status">{{ status }}</p>
@@ -56,6 +56,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
@@ -84,14 +85,14 @@ const glyph = computed(() => careGlyph(state.value))
 
 const stateWord = computed(() => {
   switch (state.value) {
-    case 'running': return 'Running'
+    case 'running': return t('Running')
     case 'complete':
-    case 'needs_you': return 'Done'
+    case 'needs_you': return t('Done')
     case 'blocked':
-    case 'interrupted': return 'Did not finish'
-    case 'failed': return 'Failed'
-    case 'unreadable': return 'Report unreadable'
-    default: return 'Never run'
+    case 'interrupted': return t('Did not finish')
+    case 'failed': return t('Failed')
+    case 'unreadable': return t('Report unreadable')
+    default: return t('Never run')
   }
 })
 
@@ -123,16 +124,16 @@ const scheduleRow = computed(() => {
 })
 const nextWhen = computed(() => {
   const schedule = report.value?.schedule
-  if (!schedule || !schedule.enabled) return 'Not scheduled'
+  if (!schedule || !schedule.enabled) return t('Not scheduled')
   return stamped(scheduleRow.value?.next_run ?? '') || '—'
 })
 
 const weeklyWhen = computed(() => (report.value ? dayWords(report.value.weekly_done) : '') || 'Not done yet')
 
 const runLabel = computed(() => {
-  if (care.starting) return 'Starting…'
-  if (report.value?.running) return 'Running…'
-  return report.value?.status === 'missing' ? 'Run care now' : 'Run care again'
+  if (care.starting) return t('Starting…')
+  if (report.value?.running) return t('Running…')
+  return report.value?.status === 'missing' ? t('Run care now') : t('Run care again')
 })
 
 const status = ref('')

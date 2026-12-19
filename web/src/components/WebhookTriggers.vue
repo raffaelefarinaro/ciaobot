@@ -4,8 +4,8 @@
          one primary action at the right (as Your routines' New routine). -->
     <div class="ov-head ov-head--stacked ov-head--action">
       <div class="ov-head-text">
-        <h2 id="wh-section-title">Webhooks</h2>
-        <p class="ov-intro">Other tools can post an event straight into this workspace.</p>
+        <h2 id="wh-section-title">{{ t('Webhooks') }}</h2>
+        <p class="ov-intro">{{ t('Other tools can post an event straight into this workspace.') }}</p>
       </div>
       <!-- `showFormArea`, not merely "no error": a toggle that opened nothing while
            the first read is still in flight, or beside a refusal, is a control
@@ -19,7 +19,7 @@
         :class="showForm ? 'btn-small' : 'btn-primary'"
         :aria-expanded="showForm"
         @click="toggleForm"
-      >{{ showForm ? 'Cancel' : 'New trigger' }}</button>
+      >{{ showForm ? t('Cancel') : t('New trigger') }}</button>
     </div>
 
     <!-- First load: a pending question, not an empty answer. It replaces the
@@ -27,7 +27,7 @@
          empty one beside "Loading…" would be two answers to one question. The
          rows keep .ov-item's 56px height and the state badge plus the two
          controls the loaded row carries. -->
-    <SkeletonLoader v-if="store.loading && !store.loaded" label="Loading webhook triggers" variant="custom">
+    <SkeletonLoader v-if="store.loading && !store.loaded" :label="t('Loading webhook triggers')" variant="custom">
       <div class="wh-skeleton-list">
         <div
           v-for="n in 2"
@@ -55,15 +55,15 @@
          the first-load case has nothing to keep: a failed refresh draws its
          banner *above* the rows it is keeping. -->
     <div v-if="store.loadError && !store.loaded" class="wh-error" role="alert">
-      <p>Could not load webhook triggers. {{ store.loadError }}</p>
+      <p>{{ t('Could not load webhook triggers.') }} {{ store.loadError }}</p>
       <button type="button" class="btn-small" :disabled="store.loading" @click="reload">
-        {{ store.loading ? 'Retrying…' : 'Retry' }}
+        {{ store.loading ? t('Retrying…') : t('Retry') }}
       </button>
     </div>
     <div v-else-if="store.loadError" class="wh-stale" role="status">
-      <span>Could not refresh webhook triggers. {{ store.loadError }} Showing the last successful load.</span>
+      <span>{{ t('Could not refresh webhook triggers.') }} {{ store.loadError }} {{ t('Showing the last successful load.') }}</span>
       <button type="button" class="btn-small" :disabled="store.loading" @click="reload">
-        {{ store.loading ? 'Retrying…' : 'Retry' }}
+        {{ store.loading ? t('Retrying…') : t('Retry') }}
       </button>
     </div>
 
@@ -74,7 +74,7 @@
     <template v-if="showFormArea">
       <form v-if="showForm" class="wh-form" @submit.prevent="submitCreate">
         <div class="wh-field">
-          <label class="wh-label" :for="`${uid}-name`">Name</label>
+          <label class="wh-label" :for="`${uid}-name`">{{ t('Name') }}</label>
           <DictationField @recording="recording.name = $event">
             <input
               :id="`${uid}-name`"
@@ -84,21 +84,21 @@
               maxlength="120"
               autocomplete="off"
               :disabled="store.saving"
-              placeholder="e.g. New issue from GitHub"
+              :placeholder="t('e.g. New issue from GitHub')"
             />
           </DictationField>
         </div>
         <label class="wh-field">
-          <span class="wh-label">Project</span>
+          <span class="wh-label">{{ t('Project') }}</span>
           <select v-model="draft.projectId" class="wh-input" :disabled="store.saving">
-            <option value="">General (this workspace)</option>
+            <option value="">{{ t('General (this workspace)') }}</option>
             <option v-for="p in workspaceProjects" :key="p.project_id" :value="p.project_id">
               {{ p.name }}
             </option>
           </select>
         </label>
         <div class="wh-field wh-field--wide">
-          <label class="wh-label" :for="`${uid}-instructions`">Instructions</label>
+          <label class="wh-label" :for="`${uid}-instructions`">{{ t('Instructions') }}</label>
           <DictationField @recording="recording.instructions = $event">
             <textarea
               :id="`${uid}-instructions`"
@@ -106,22 +106,22 @@
               class="wh-input wh-textarea"
               rows="3"
               :disabled="store.saving"
-              placeholder="What the trigger should do with each event. Optional."
+              :placeholder="t('What the trigger should do with each event. Optional.')"
             />
           </DictationField>
         </div>
         <!-- The project is said here or nowhere: the row has no Edit and it is
              create-only on the route. -->
-        <p class="wh-hint wh-field--wide">Each event opens a new chat with the same permissions as any new chat. The project cannot be changed after the trigger is created.</p>
+        <p class="wh-hint wh-field--wide">{{ t('Each event opens a new chat with the same permissions as any new chat. The project cannot be changed after the trigger is created.') }}</p>
         <div class="wh-actions wh-field--wide">
           <button type="button" class="btn-small" :disabled="store.saving" @click="closeForm">
-            Cancel
+            {{ t('Cancel') }}
           </button>
           <button
             type="submit"
             class="btn-small btn-primary"
             :disabled="createBlocked"
-          >{{ store.saving ? 'Creating…' : 'Create trigger' }}</button>
+          >{{ store.saving ? t('Creating…') : t('Create trigger') }}</button>
         </div>
       </form>
 
@@ -130,23 +130,23 @@
            is never collapsed into a generic failure. -->
       <div v-if="store.error" class="wh-error" role="alert">
         <span>{{ store.error }}</span>
-        <button type="button" class="btn-small" @click="store.clearError()">Dismiss</button>
+        <button type="button" class="btn-small" @click="store.clearError()">{{ t('Dismiss') }}</button>
       </div>
 
       <!-- One wrapper per trigger, because a row and the history it opens are one
            thing: the history has to sit directly under its own row, and the row
            must keep its place in the hairline list either way. -->
       <div
-        v-for="t in store.triggers"
-        :key="t.trigger_id"
+        v-for="trigger in store.triggers"
+        :key="trigger.trigger_id"
         class="wh-block"
       >
-        <div class="ov-item wh-row" :class="{ 'ov-item--paused': !t.enabled }">
+        <div class="ov-item wh-row" :class="{ 'ov-item--paused': !trigger.enabled }">
           <span class="ov-main">
             <!-- `title` on the name: `.ov-title` ellipsizes in a narrow pane, and
                  a trigger's name is the one thing a row cannot be read without. -->
-            <span class="ov-title" :title="t.name">{{ t.name }}</span>
-            <span class="ov-sub">{{ rowSummary(t) }}</span>
+            <span class="ov-title" :title="trigger.name">{{ trigger.name }}</span>
+            <span class="ov-sub">{{ rowSummary(trigger) }}</span>
           </span>
           <!-- The state badge and the controls share one right-hand group, so they
                wrap together to a second line instead of leaving the badge stranded
@@ -154,8 +154,8 @@
                inside the title, where an ellipsized span would swallow it exactly
                at the widths where the state is hardest to read. -->
           <span class="wh-row-side">
-            <span class="badge wh-state" :class="t.enabled ? 'badge--success' : 'badge--muted'">
-              {{ t.enabled ? 'Enabled' : 'Disabled' }}
+            <span class="badge wh-state" :class="trigger.enabled ? 'badge--success' : 'badge--muted'">
+              {{ trigger.enabled ? t('Enabled') : t('Disabled') }}
             </span>
             <span class="wh-row-actions">
               <!-- One control that toggles rather than an open-only one, so the
@@ -165,28 +165,28 @@
               <button
                 type="button"
                 class="btn-small"
-                :aria-expanded="historyId === t.trigger_id"
-                :aria-controls="historyId === t.trigger_id ? historyPanelId(t) : undefined"
-                @click="toggleHistory(t)"
-              >{{ historyLabelFor(t.trigger_id) }}</button>
+                :aria-expanded="historyId === trigger.trigger_id"
+                :aria-controls="historyId === trigger.trigger_id ? historyPanelId(trigger) : undefined"
+                @click="toggleHistory(trigger)"
+              >{{ historyLabelFor(trigger.trigger_id) }}</button>
               <button
                 type="button"
                 class="btn-small"
                 :disabled="store.saving"
-                @click="toggleEnabled(t)"
-              >{{ pendingId === t.trigger_id ? 'Saving…' : (t.enabled ? 'Disable' : 'Enable') }}</button>
+                @click="toggleEnabled(trigger)"
+              >{{ pendingId === trigger.trigger_id ? t('Saving…') : (trigger.enabled ? t('Disable') : t('Enable')) }}</button>
               <button
                 type="button"
                 class="btn-small"
-                @click="toggleRecipe(t)"
-              >{{ recipeLabelFor(t.trigger_id) }}</button>
+                @click="toggleRecipe(trigger)"
+              >{{ recipeLabelFor(trigger.trigger_id) }}</button>
               <button
                 type="button"
                 class="btn-small"
                 :disabled="store.saving"
-                :title="`Replace the secret ${t.name} uses. Senders must update theirs.`"
-                @click="rotate(t)"
-              >{{ pendingId === t.trigger_id ? 'Rotating…' : 'Rotate' }}</button>
+                :title="t('Replace the secret {name} uses. Senders must update theirs.').replace('{name}', () => trigger.name)"
+                @click="rotate(trigger)"
+              >{{ pendingId === trigger.trigger_id ? t('Rotating…') : t('Rotate') }}</button>
               <!-- Delete is destructive and rare, so it is behind the row's menu
                    rather than a red control on every row. -->
               <DropdownMenuRoot :modal="false">
@@ -194,7 +194,7 @@
                   <button
                     type="button"
                     class="btn-icon wh-overflow"
-                    :aria-label="`More actions for ${t.name}`"
+                    :aria-label="t('More actions for {name}').replace('{name}', () => trigger.name)"
                   >
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                       <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
@@ -205,8 +205,8 @@
                   <DropdownMenuContent as-child align="end" :side-offset="6" :collision-padding="8">
                     <div class="wh-menu">
                       <DropdownMenuItem as-child>
-                        <button type="button" class="wh-menu-item danger" @click="remove(t)">
-                          Delete trigger…
+                        <button type="button" class="wh-menu-item danger" @click="remove(trigger)">
+                          {{ t('Delete trigger…') }}
                         </button>
                       </DropdownMenuItem>
                     </div>
@@ -227,15 +227,15 @@
              empty history would claim the trigger received nothing), a failed
              refresh keeps the rows it has, and a genuinely empty history says so
              with the reason a sender would want to hear. -->
-        <div v-if="historyId === t.trigger_id" :id="historyPanelId(t)" class="wh-history">
+        <div v-if="historyId === trigger.trigger_id" :id="historyPanelId(trigger)" class="wh-history">
           <p v-if="historyPending && !historyLoaded" class="wh-hint wh-history-status" role="status">
-            Loading received events…
+            {{ t('Loading received events…') }}
           </p>
 
           <div v-else-if="historyError && !historyLoaded" class="wh-error" role="alert">
-            <p>Could not load received events. {{ historyError }}</p>
-            <button type="button" class="btn-small" :disabled="historyPending" @click="loadHistory(t)">
-              {{ historyPending ? 'Retrying…' : 'Retry' }}
+            <p>{{ t('Could not load received events.') }} {{ historyError }}</p>
+            <button type="button" class="btn-small" :disabled="historyPending" @click="loadHistory(trigger)">
+              {{ historyPending ? t('Retrying…') : t('Retry') }}
             </button>
           </div>
 
@@ -247,15 +247,14 @@
                a moment of staleness into a claim. -->
           <template v-else>
             <div v-if="historyError" class="wh-stale" role="status">
-              <span>Could not refresh received events. {{ historyError }} Showing the last successful load.</span>
-              <button type="button" class="btn-small" :disabled="historyPending" @click="loadHistory(t)">
-                {{ historyPending ? 'Retrying…' : 'Retry' }}
+              <span>{{ t('Could not refresh received events.') }} {{ historyError }} {{ t('Showing the last successful load.') }}</span>
+              <button type="button" class="btn-small" :disabled="historyPending" @click="loadHistory(trigger)">
+                {{ historyPending ? t('Retrying…') : t('Retry') }}
               </button>
             </div>
 
             <p v-if="!historyRows.length" class="wh-hint wh-history-status">
-              No events yet. A sender's accepted event appears here the moment it
-              arrives, with the chat it becomes once the launch starts.
+              {{ t('No events yet. A sender\'s accepted event appears here the moment it arrives, with the chat it becomes once the launch starts.') }}
             </p>
 
             <template v-else>
@@ -281,9 +280,9 @@
                     v-if="r.chat_id"
                     type="button"
                     class="btn-small"
-                    aria-label="Open the chat this event became"
+                    :aria-label="t('Open the chat this event became')"
                     @click="openChat(r.chat_id)"
-                  >Open chat</button>
+                  >{{ t('Open chat') }}</button>
                 </li>
               </ul>
             </template>
@@ -292,9 +291,7 @@
       </div>
 
       <p v-if="!store.triggers.length" class="ov-empty">
-        No webhook triggers yet. One lets another tool post an event straight into
-        this workspace — create it, then hand the sender the secret it shows once.
-        New triggers start disabled. Press Enable on the row when the sender is ready.
+        {{ t('No webhook triggers yet. One lets another tool post an event straight into this workspace — create it, then hand the sender the secret it shows once. New triggers start disabled. Press Enable on the row when the sender is ready.') }}
       </p>
     </template>
 
@@ -317,19 +314,16 @@
               @open-auto-focus="onRecipeAutoFocus"
               @escape-key-down="onRecipeEscape"
             >
-              <DialogTitle as="p" class="wh-card-title">Receiver recipe</DialogTitle>
+              <DialogTitle as="p" class="wh-card-title">{{ t('Receiver recipe') }}</DialogTitle>
               <DialogDescription as="p" class="wh-card-text">
-                Post this to Ciaobot to record an event for
-                <strong>{{ recipeName }}</strong>. Send
-                <code>&lt;secret&gt;</code> as the bearer — the trigger's secret, which
-                the one-time dialog showed you and this page will not show again.
-                Use a fresh <code>Idempotency-Key</code> per event: the same key with a
-                different body is refused.
+                {{ t('Post this to Ciaobot to record an event for') }}
+                <strong>{{ recipeName }}</strong>{{ t('. Send') }}
+                <code>&lt;secret&gt;</code> {{ t('as the bearer — the trigger\'s secret, which the one-time dialog showed you and this page will not show again. Use a fresh') }} <code>Idempotency-Key</code> {{ t('per event: the same key with a different body is refused.') }}
               </DialogDescription>
               <pre class="wh-recipe"><code>{{ recipeText }}</code></pre>
               <div class="wh-card-actions">
                 <DialogClose as-child>
-                  <button type="button" class="wh-action wh-action--cancel">Done</button>
+                  <button type="button" class="wh-action wh-action--cancel">{{ t('Done') }}</button>
                 </DialogClose>
                 <button ref="recipeCopyBtn" type="button" class="wh-action wh-action--primary" @click="copyRecipe">
                   {{ recipeCopyLabel }}
@@ -363,28 +357,23 @@
               @interact-outside.prevent
             >
               <DialogTitle as="p" class="wh-card-title">
-                {{ revealed?.rotated ? 'The old secret is dead' : 'Copy this secret now' }}
+                {{ revealed?.rotated ? t('The old secret is dead') : t('Copy this secret now') }}
               </DialogTitle>
               <DialogDescription as="p" class="wh-card-text">
                 <template v-if="revealed?.rotated">
-                  The previous secret for <strong>{{ revealed.name }}</strong> stopped
-                  working just now. Update every sender that uses it, or they will be
-                  refused.
+                  {{ t('The previous secret for') }} <strong>{{ revealed.name }}</strong> {{ t('stopped working just now. Update every sender that uses it, or they will be refused.') }}
                 </template>
                 <template v-else>
-                  This is the only time Ciaobot will show the secret for
-                  <strong>{{ revealed?.name }}</strong>. There is no copy you can read
-                  again — if you lose it, rotate the trigger to get a new one. New
-                  triggers start disabled, so a sender posts a 401 until you press
-                  Enable on the row.
+                  {{ t('This is the only time Ciaobot will show the secret for') }}
+                  <strong>{{ revealed?.name }}</strong>{{ t('. There is no copy you can read again — if you lose it, rotate the trigger to get a new one. New triggers start disabled, so a sender posts a 401 until you press Enable on the row.') }}
                 </template>
               </DialogDescription>
-              <p class="wh-warning">Shown once.</p>
+              <p class="wh-warning">{{ t('Shown once.') }}</p>
               <pre class="wh-recipe"><code>{{ revealedSecret }}</code></pre>
               <div class="wh-card-actions">
                 <DialogClose as-child>
                   <button type="button" class="wh-action wh-action--cancel" @click="closeSecret">
-                    Done
+                    {{ t('Done') }}
                   </button>
                 </DialogClose>
                 <button ref="secretCopyBtn" type="button" class="wh-action wh-action--primary" @click="copySecret">
@@ -400,6 +389,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import SkeletonLoader from './SkeletonLoader.vue'
 import {
   DialogClose,
@@ -495,7 +485,7 @@ const secretCopyBtn = ref<HTMLButtonElement | null>(null)
 const recipeCopyBtn = ref<HTMLButtonElement | null>(null)
 
 const recipeName = computed(
-  () => store.triggers.find(t => t.trigger_id === recipeId.value)?.name || 'this trigger',
+  () => store.triggers.find(trigger => trigger.trigger_id === recipeId.value)?.name || t('this trigger'),
 )
 const recipeText = computed(() => webhookRecipe(recipeId.value))
 
@@ -519,13 +509,13 @@ function reload() {
   void store.reload(workspace.value)
 }
 
-function rowSummary(t: WebhookTrigger): string {
-  const target = t.project_id
-    ? projectStore.projects.find(p => p.project_id === t.project_id)?.name || 'a missing project'
-    : 'General'
+function rowSummary(trigger: WebhookTrigger): string {
+  const target = trigger.project_id
+    ? projectStore.projects.find(p => p.project_id === trigger.project_id)?.name || t('a missing project')
+    : t('General')
   return [
     target,
-    `updated ${formatRelative(t.updated_at) || 'never'}`,
+    t('updated {time}').replace('{time}', () => formatRelative(trigger.updated_at) || t('never')),
   ].join(' · ')
 }
 
@@ -588,9 +578,9 @@ const historyCaption = computed(() => {
   const limit = store.receiptsLimit
   const shown = historyRows.value.length
   if (limit > 0 && shown >= limit) {
-     return `Showing up to ${limit} recent events; older retained events are not shown.`
+    return t('Showing up to {limit} recent events; older retained events are not shown.').replace('{limit}', String(limit))
   }
-  return `${shown} event${shown === 1 ? '' : 's'}, newest first.`
+  return shown === 1 ? t('1 event, newest first.') : t('{n} events, newest first.').replace('{n}', String(shown))
 })
 
 /**
@@ -600,12 +590,12 @@ const historyCaption = computed(() => {
  * same id to two different panels across two renders, and an `aria-controls`
  * pointing at the wrong element is worse than none.
  */
-function historyPanelId(t: WebhookTrigger): string {
-  return `wh-history-${t.trigger_id}`
+function historyPanelId(trigger: WebhookTrigger): string {
+  return `wh-history-${trigger.trigger_id}`
 }
 
 function historyLabelFor(triggerId: string): string {
-  return historyId.value === triggerId ? 'Hide history' : 'History'
+  return historyId.value === triggerId ? t('Hide history') : t('History')
 }
 
 /**
@@ -616,22 +606,22 @@ function historyLabelFor(triggerId: string): string {
  * of what arrived. The read is the store's, with the same workspace and ticket
  * guards the list has.
  */
-async function toggleHistory(t: WebhookTrigger) {
-  if (historyId.value === t.trigger_id) {
+async function toggleHistory(trigger: WebhookTrigger) {
+  if (historyId.value === trigger.trigger_id) {
     closeHistory()
     return
   }
   store.clearError()
-  historyId.value = t.trigger_id
-  await loadHistory(t)
+  historyId.value = trigger.trigger_id
+  await loadHistory(trigger)
 }
 
 function closeHistory() {
   historyId.value = ''
 }
 
-function loadHistory(t: WebhookTrigger) {
-  void store.loadReceipts(workspace.value, t.trigger_id)
+function loadHistory(trigger: WebhookTrigger) {
+  void store.loadReceipts(workspace.value, trigger.trigger_id)
 }
 
 /**
@@ -644,11 +634,11 @@ function loadHistory(t: WebhookTrigger) {
  * turn ran.
  */
 function outcomeLabel(status: WebhookReceiptStatus): string {
-  if (status === 'launched') return 'Launched'
-  if (status === 'failed') return 'Failed'
-  if (status === 'interrupted') return 'Interrupted'
-  if (status === 'launching') return 'Launching'
-  return 'Accepted'
+  if (status === 'launched') return t('Launched')
+  if (status === 'failed') return t('Failed')
+  if (status === 'interrupted') return t('Interrupted')
+  if (status === 'launching') return t('Launching')
+  return t('Accepted')
 }
 
 function outcomeClass(r: WebhookReceipt): string {
@@ -666,8 +656,8 @@ function outcomeClass(r: WebhookReceipt): string {
  * button, so it is dropped there rather than saying the same thing twice.
  */
 function receiptSub(r: WebhookReceipt): string {
-  const when = `received ${formatRelative(r.created_at) || r.created_at}`
-  if (r.status === 'launched') return `${when} · chat ${r.chat_id ?? 'unknown'}`
+  const when = t('received {time}').replace('{time}', () => formatRelative(r.created_at) || r.created_at)
+  if (r.status === 'launched') return `${when} · ${t('chat {id}').replace('{id}', () => r.chat_id ?? t('unknown'))}`
   return r.detail ? `${when} · ${r.detail}` : when
 }
 
@@ -694,31 +684,31 @@ async function openChat(chatId: string) {
  * anything older with a 409 that writes nothing. Reading it here keeps every
  * write in this component presenting the same revision for the same row.
  */
-function revisionFor(t: WebhookTrigger): number {
-  return store.revisionOf(t.trigger_id) || t.revision
+function revisionFor(trigger: WebhookTrigger): number {
+  return store.revisionOf(trigger.trigger_id) || trigger.revision
 }
 
-async function toggleEnabled(t: WebhookTrigger) {
-  pendingId.value = t.trigger_id
+async function toggleEnabled(trigger: WebhookTrigger) {
+  pendingId.value = trigger.trigger_id
   try {
-    await store.update(workspace.value, t.trigger_id, revisionFor(t), { enabled: !t.enabled })
+    await store.update(workspace.value, trigger.trigger_id, revisionFor(trigger), { enabled: !trigger.enabled })
   } finally {
     pendingId.value = ''
   }
 }
 
-async function rotate(t: WebhookTrigger) {
+async function rotate(trigger: WebhookTrigger) {
   // One click retires a credential that is working right now, so it is asked for
   // first: the warning used to be a `title`, which no touch reader ever sees and
   // which arrives after the secret is already dead.
   const confirmed = await askConfirm(
-    `Rotate the secret for “${t.name}”? Every sender using it is refused until it is updated with the new one.`,
-    { title: 'Rotate this webhook secret?', confirmLabel: 'Rotate secret' },
+    t('Rotate the secret for “{name}”? Every sender using it is refused until it is updated with the new one.').replace('{name}', () => trigger.name),
+    { title: t('Rotate this webhook secret?'), confirmLabel: t('Rotate secret') },
   )
   if (!confirmed) return
-  pendingId.value = t.trigger_id
+  pendingId.value = trigger.trigger_id
   try {
-    const result = await store.rotate(workspace.value, t.trigger_id, revisionFor(t))
+    const result = await store.rotate(workspace.value, trigger.trigger_id, revisionFor(trigger))
     if (!result) return
     reveal(result.secret, result.trigger.name, true)
   } finally {
@@ -726,15 +716,15 @@ async function rotate(t: WebhookTrigger) {
   }
 }
 
-async function remove(t: WebhookTrigger) {
+async function remove(trigger: WebhookTrigger) {
   const confirmed = await askConfirm(
-    `Delete “${t.name}”? Its secret stops working at once and there is no way to read it again.`,
-    { title: 'Delete this webhook trigger?', confirmLabel: 'Delete trigger', destructive: true },
+    t('Delete “{name}”? Its secret stops working at once and there is no way to read it again.').replace('{name}', () => trigger.name),
+    { title: t('Delete this webhook trigger?'), confirmLabel: t('Delete trigger'), destructive: true },
   )
   if (!confirmed) return
-  pendingId.value = t.trigger_id
+  pendingId.value = trigger.trigger_id
   try {
-    await store.remove(workspace.value, t.trigger_id, revisionFor(t))
+    await store.remove(workspace.value, trigger.trigger_id, revisionFor(trigger))
   } finally {
     pendingId.value = ''
   }
@@ -801,13 +791,13 @@ async function copySecret() {
  * it again without the reader hunting for a dismiss — the same reason the row's
  * label changes with it.
  */
-function toggleRecipe(t: WebhookTrigger) {
-  if (recipeId.value === t.trigger_id) {
+function toggleRecipe(trigger: WebhookTrigger) {
+  if (recipeId.value === trigger.trigger_id) {
     closeRecipe()
     return
   }
   store.clearError()
-  recipeId.value = t.trigger_id
+  recipeId.value = trigger.trigger_id
 }
 
 function closeRecipe() {
@@ -835,7 +825,7 @@ function onRecipeEscape(event: KeyboardEvent) {
 }
 
 function recipeLabelFor(triggerId: string): string {
-  return recipeId.value === triggerId ? 'Hide recipe' : 'Recipe'
+  return recipeId.value === triggerId ? t('Hide recipe') : t('Recipe')
 }
 
 async function copyRecipe() {
@@ -866,11 +856,11 @@ async function flashCopy(key: string, text: string): Promise<void> {
 /** A copy button's label: the flash while it holds, otherwise its own idle word. */
 function copyLabel(key: string, idleLabel: string): string {
   if (copyState.value?.key !== key) return idleLabel
-  return copyState.value.ok ? 'Copied' : 'Copy failed'
+  return copyState.value.ok ? t('Copied') : t('Copy failed')
 }
 
-const recipeCopyLabel = computed(() => copyLabel(`recipe:${recipeId.value}`, 'Copy recipe'))
-const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
+const recipeCopyLabel = computed(() => copyLabel(`recipe:${recipeId.value}`, t('Copy recipe')))
+const secretCopyLabel = computed(() => copyLabel('secret', t('Copy secret')))
 </script>
 
 <style scoped src="./overviewSections.css"></style>

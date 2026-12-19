@@ -1,3 +1,4 @@
+import { formatLocale } from '../i18n'
 // Pure helpers for the Settings "Shared brains" card. No Vue imports.
 import type { SharedBrainState } from './types'
 
@@ -49,7 +50,7 @@ const SKIPPED_TEXT: Record<string, string> = {
 
 function localTime(at: string): string {
   const when = new Date(at)
-  return Number.isNaN(when.getTime()) ? at : when.toLocaleString()
+  return Number.isNaN(when.getTime()) ? at : when.toLocaleString(formatLocale.value)
 }
 
 /** Folder-specific words: availability on this computer, never a sync claim. */

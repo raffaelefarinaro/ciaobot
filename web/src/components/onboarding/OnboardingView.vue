@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../lib/api'
@@ -90,7 +91,7 @@ async function load(): Promise<void> {
     // A workspace target must be registered and already tracked by the receipt;
     // a stale link is an error, never an installation journey.
     if (!names.includes(target.value.name) || !progress) {
-      targetError.value = `Workspace “${target.value.name}” is not available for onboarding.`
+      targetError.value = target.value.name
       return
     }
     context.value.workspace = target.value.name
@@ -196,12 +197,12 @@ async function reload(): Promise<void> {
 
 <template>
   <section v-if="targetError" class="onboarding-error" role="alert">
-    <p>{{ targetError }}</p>
-    <button type="button" @click="router.replace('/')">Back to Ciaobot</button>
+    <p>{{ t('Workspace “{name}” is not available for onboarding.').replace('{name}', () => targetError) }}</p>
+    <button type="button" @click="router.replace('/')">{{ t('Back to Ciaobot') }}</button>
   </section>
   <p v-else-if="store.error" class="onboarding-error" role="alert">
-    {{ store.error }}
-    <button type="button" @click="reload">Retry</button>
+    {{ t(store.error) }}
+    <button type="button" @click="reload">{{ t('Retry') }}</button>
   </p>
   <OnboardingShell
     v-else-if="contextReady"
@@ -224,7 +225,7 @@ async function reload(): Promise<void> {
       <OnboardingFinishStage v-else v-bind="stageProps" @state="update" />
     </template>
   </OnboardingShell>
-  <p v-else class="onboarding-loading" role="status">Loading setup…</p>
+  <p v-else class="onboarding-loading" role="status">{{ t('Loading setup…') }}</p>
 </template>
 
 <style scoped>

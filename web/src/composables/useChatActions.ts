@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { useProjectStore } from '../stores/projects'
 import { writeClipboard } from '../lib/codeCopy'
 import { askConfirm } from '../lib/confirm'
@@ -17,9 +18,9 @@ export function useChatActions() {
   async function copyChatId(chatId: string) {
     try {
       if (!await writeClipboard(chatId)) throw new Error('copy failed')
-      store.pushToast({ chat_id: chatId, title: 'Chat ID copied', body: chatId })
+      store.pushToast({ chat_id: chatId, title: t('Chat ID copied'), body: chatId })
     } catch (e) {
-      store.pushErrorToast('Could not copy chat ID', errorMessage(e))
+      store.pushErrorToast(t('Could not copy chat ID'), errorMessage(e))
     }
   }
 
@@ -28,13 +29,13 @@ export function useChatActions() {
       await store.moveChat(chatId, targetProjectId)
       return true
     } catch (e) {
-      store.pushErrorToast('Could not move chat', errorMessage(e))
+      store.pushErrorToast(t('Could not move chat'), errorMessage(e))
       return false
     }
   }
 
   async function setRetry(chatId: string) {
-    if (!await askConfirm('This schedules the last request and its images again, and may repeat actions already performed.', {
+    if (!await askConfirm(t('This schedules the last request and its images again, and may repeat actions already performed.'), {
       title: 'Schedule literal rerun?', confirmLabel: 'Schedule rerun',
     })) return
     try {
@@ -52,7 +53,7 @@ export function useChatActions() {
   }
 
   async function stopLiteralRetry(chatId: string, scheduleId: string) {
-    if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
+    if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
       title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
     })) return
     try {
@@ -63,14 +64,14 @@ export function useChatActions() {
   }
 
   async function deleteChat(chatId: string) {
-    if (!await askConfirm('Delete this chat permanently? It cannot be recovered.', {
+    if (!await askConfirm(t('Delete this chat permanently? It cannot be recovered.'), {
       title: 'Delete chat',
       confirmLabel: 'Delete chat',
     })) return
     try {
       await store.deleteChat(chatId)
     } catch (e) {
-      store.pushErrorToast('Could not delete chat', errorMessage(e))
+      store.pushErrorToast(t('Could not delete chat'), errorMessage(e))
     }
   }
 

@@ -11,6 +11,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 
 defineProps<{ uploads: ComposerUpload[] }>()
@@ -24,7 +25,7 @@ function percent(u: ComposerUpload): number {
 }
 
 function phaseLabel(u: ComposerUpload): string {
-  return isProcessing(u) ? `Processing ${u.label}…` : `Loading ${u.label}…`
+  return (isProcessing(u) ? t('Processing {name}…') : t('Loading {name}…')).replace('{name}', () => u.label)
 }
 </script>
 

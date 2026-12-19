@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import type { OnboardingStageContext, StageState } from '../../lib/onboarding'
 import type { SetupStatus } from '../../lib/types'
@@ -39,7 +40,9 @@ const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const nameTouched = ref(false)
 const validName = computed(() => NAME_PATTERN.test(name.value.trim()))
 const nameError = computed(() => {
-  if (renameError.value) return renameError.value
+  if (renameError.value) return renameUnconfirmed.value
+    ? `${t(renameError.value)} ${t('Reload setup to check the current workspace name before trying again.')}`
+    : renameError.value
   if (!nameTouched.value) return ''
   if (!name.value.trim()) return 'Enter a workspace name.'
   return validName.value ? '' : 'Use letters, numbers, dashes or underscores; start with a letter or number.'
@@ -158,7 +161,7 @@ async function save(): Promise<boolean> {
     // make a fresh read the only way forward. The canonical store reconciliation
     // still runs on its own; nothing here adopts what it reports.
     renameUnconfirmed.value = true
-    renameError.value = `${apiErrorMessage(reason, 'The workspace name could not be confirmed.')} Reload setup to check the current workspace name before trying again.`
+    renameError.value = apiErrorMessage(reason, 'The workspace name could not be confirmed.')
     return false
   } finally {
     savingName.value = false
@@ -191,31 +194,31 @@ defineExpose({ save })
   <OnboardingStack as="form" gap="xl" class="location-stage" @submit.prevent>
     <div v-if="context.provisioned" class="set-row">
       <div class="set-text">
-        <span class="set-label">Ciaobot folder</span>
-        <span class="set-value">{{ chosenFolder || 'Loading…' }}</span>
-        <span v-if="folderError" class="error" role="alert">{{ folderError }}</span>
+        <span class="set-label">{{ t('Ciaobot folder') }}</span>
+        <span class="set-value">{{ chosenFolder || t('Loading…') }}</span>
+        <span v-if="folderError" class="error" role="alert">{{ t(folderError) }}</span>
       </div>
-      <a class="change" href="/settings/advanced#settings-ciaobot-folder">Change</a>
+      <a class="change" href="/settings/advanced#settings-ciaobot-folder">{{ t('Change') }}</a>
     </div>
-    <OnboardingField v-else id="onboarding-folder" label="Main Ciaobot folder" :error="folderError">
+    <OnboardingField v-else id="onboarding-folder" :label="t('Main Ciaobot folder')" :error="t(folderError)">
       <template #default="{ describedby }">
         <input id="onboarding-folder" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
       </template>
       <template #help>
-        <p>Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.</p>
-        <p v-if="!onHost">The Ciaobot folder lives on the computer running Ciaobot. This browser cannot access folders on that computer.</p>
-        <p v-if="existingNotes">Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.</p>
+        <p>{{ t('Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.') }}</p>
+        <p v-if="!onHost">{{ t('The Ciaobot folder lives on the computer running Ciaobot. This browser cannot access folders on that computer.') }}</p>
+        <p v-if="existingNotes">{{ t('Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.') }}</p>
       </template>
     </OnboardingField>
 
     <div v-if="nameSet" class="set-row">
       <div class="set-text">
-        <span class="set-label">Workspace</span>
+        <span class="set-label">{{ t('Workspace') }}</span>
         <span class="set-value">{{ name }}</span>
       </div>
-      <OnboardingButton variant="link" class="change-name" :disabled="savingName || renameUnconfirmed" @click="editingName = true">Change</OnboardingButton>
+      <OnboardingButton variant="link" class="change-name" :disabled="savingName || renameUnconfirmed" @click="editingName = true">{{ t('Change') }}</OnboardingButton>
     </div>
-    <OnboardingField v-else id="onboarding-name" label="Workspace name" help="You can add more workspaces later." :error="nameError">
+    <OnboardingField v-else id="onboarding-name" :label="t('Workspace name')" :help="t('You can add more workspaces later.')" :error="t(nameError)">
       <template #default="{ describedby, invalid }">
         <input
           id="onboarding-name"

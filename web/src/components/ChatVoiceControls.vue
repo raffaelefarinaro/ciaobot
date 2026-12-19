@@ -1,26 +1,26 @@
 <template>
   <div class="controls" :class="{ 'draft-tools': dictating || editing, 'controls--embedded': embedded }">
-    <button v-if="!embedded && (dictating || editing)" class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
+    <button v-if="!embedded && (dictating || editing)" class="btn-icon" type="button" :aria-label="t('Cancel')" :title="t('Cancel dictation')" @click="emit('end')">
       <AppIcon name="close" :size="20" />
     </button>
     <button v-if="phase === 'thinking'" class="btn-icon" type="button"
-      aria-label="Dictate follow-up" title="Dictate follow-up" @click="emit('followUp')">
+      :aria-label="t('Dictate follow-up')" :title="t('Dictate follow-up')" @click="emit('followUp')">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
       </svg>
     </button>
-    <button v-if="editing" class="btn-icon" type="button" aria-label="Continue dictating" title="Continue dictating" @click="emit('resume')">
+    <button v-if="editing" class="btn-icon" type="button" :aria-label="t('Continue dictating')" :title="t('Continue dictating')" @click="emit('resume')">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
       </svg>
     </button>
     <button v-else-if="reviewing || (!embedded && capturing)" class="btn-icon edit-action" type="button"
-      :disabled="!reviewing && !caption.trim()" aria-label="Edit transcript" title="Edit transcript"
+      :disabled="!reviewing && !caption.trim()" :aria-label="t('Edit transcript')" :title="t('Edit transcript')"
       @pointerdown="canExtend && emit('extend')" @click="emit('edit')">
       <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M15 5l4 4M4 20l4.5-1L21 6.5a1.4 1.4 0 0 0 0-2l-1.5-1.5a1.4 1.4 0 0 0-2 0L5 15.5Z" />
       </svg>
-      <span class="edit-text">Edit</span>
+      <span class="edit-text">{{ t('Edit') }}</span>
     </button>
     <button v-if="!reviewing && ((!embedded && showMic) || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -29,13 +29,13 @@
       </svg>
     </button>
     <button v-if="phase === 'speaking'" class="btn-icon" type="button"
-      aria-label="Interrupt" title="Skip narration" @click="emit('interrupt')">
+      :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
       Skip
     </button>
     <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
       :class="{ 'voice-send': embedded && phase === 'listening' }"
       :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
-      <span v-if="phase === 'paused'">Resume</span>
+      <span v-if="phase === 'paused'">{{ t('Resume') }}</span>
       <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
       <svg v-else-if="embedded" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6zM12 13l7-8" /></svg>
       <AppIcon v-else class="up" name="arrow" :size="18" />
@@ -43,7 +43,7 @@
     <Teleport :to="headerTarget || 'body'" :disabled="!embedded || !headerTarget">
     <div :class="embedded ? 'controls voice-header-tools' : 'standalone-tools'">
     <DialogRoot v-model:open="settings">
-      <DialogTrigger class="btn-icon" aria-label="Voice settings" title="Voice settings">
+      <DialogTrigger class="btn-icon" :aria-label="t('Voice settings')" :title="t('Voice settings')">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 6h18M3 12h18M3 18h18M9 3v6m8 0v6M6 15v6" />
         </svg>
@@ -52,49 +52,49 @@
         <DialogOverlay class="modal-backdrop voice-backdrop">
           <DialogContent class="modal-sheet voice-sheet" aria-modal="true">
             <div class="row">
-              <DialogTitle>Voice</DialogTitle>
-              <DialogClose class="btn-icon done">Done</DialogClose>
+              <DialogTitle>{{ t('Voice') }}</DialogTitle>
+              <DialogClose class="btn-icon done">{{ t('Done') }}</DialogClose>
             </div>
             <DialogDescription v-if="library">
-              Choose voices for each language in Settings → Advanced. Apple output overrides those choices.
+              {{ t('Choose voices for each language in Settings → Advanced. Apple output overrides those choices.') }}
             </DialogDescription>
             <DialogDescription v-else>
-              Apple transcribes speech on this device and reads non-English replies.
-              Toby uses about 65 MB of local voice data (Phonon Q8).
+              {{ t('Apple transcribes speech on this device and reads non-English replies.') }}
+              {{ t('Toby uses about 65 MB of local voice data (Phonon Q8).') }}
             </DialogDescription>
-            <div v-if="embedded && (showMic || micPaused) && !reviewing" class="row">Microphone
+            <div v-if="embedded && (showMic || micPaused) && !reviewing" class="row">{{ t('Microphone') }}
               <SettingsSwitch :aria-label="muteLabel" :checked="!muted" @toggle="emit('mute')" />
             </div>
-            <DialogClose v-if="embedded && canExtend && !reviewing" class="btn-icon" aria-label="Edit transcript" @click="emit('edit')">Edit transcript</DialogClose>
-            <div v-if="!dictating" class="row">Spoken replies
+            <DialogClose v-if="embedded && canExtend && !reviewing" class="btn-icon" :aria-label="t('Edit transcript')" @click="emit('edit')">{{ t('Edit transcript') }}</DialogClose>
+            <div v-if="!dictating" class="row">{{ t('Spoken replies') }}
               <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
             </div>
-            <label class="row">Output
-              <select v-model="output" aria-label="Output">
-                <option value="phonon">{{ library ? 'Phonon · by language' : 'Phonon · Toby (English)' }}</option>
+            <label class="row">{{ t('Output') }}
+              <select v-model="output" :aria-label="t('Output')">
+                <option value="phonon">{{ library ? t('Phonon · by language') : t('Phonon · Toby (English)') }}</option>
                 <option value="apple">Apple</option>
               </select>
             </label>
-            <label class="row">Language
-              <select aria-label="Language" :value="language" @change="emit('update:language', ($event.target as HTMLSelectElement).value)">
-                <option v-for="(name, code) in languages" :key="code" :value="code">{{ name }}</option>
+            <label class="row">{{ t('Language') }}
+              <select :aria-label="t('Language')" :value="language" @change="emit('update:language', ($event.target as HTMLSelectElement).value)">
+                <option v-for="(name, code) in languages" :key="code" :value="code">{{ t(name) }}</option>
               </select>
             </label>
-            <label class="row">Speech rate
-              <select aria-label="Speech rate" :value="rate" @change="emit('update:rate', Number(($event.target as HTMLSelectElement).value))">
+            <label class="row">{{ t('Speech rate') }}
+              <select :aria-label="t('Speech rate')" :value="rate" @change="emit('update:rate', Number(($event.target as HTMLSelectElement).value))">
                 <option v-for="speed in rates" :key="speed" :value="speed">{{ speed }}×</option>
               </select>
             </label>
-            <div class="row">Listen after replies
-              <SettingsSwitch aria-label="Listen after replies" :checked="follow" @toggle="emit('update:follow', !follow)" />
+            <div class="row">{{ t('Listen after replies') }}
+              <SettingsSwitch :aria-label="t('Listen after replies')" :checked="follow" @toggle="emit('update:follow', !follow)" />
             </div>
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>
     </DialogRoot>
     <button v-if="embedded" class="btn-icon end" type="button"
-      :aria-label="dictating || editing ? 'Cancel' : 'End voice mode'"
-      :title="dictating || editing ? 'Cancel dictation' : 'End voice mode'" @click="emit('end')">
+      :aria-label="dictating || editing ? t('Cancel') : t('End voice mode')"
+      :title="dictating || editing ? t('Cancel dictation') : t('End voice mode')" @click="emit('end')">
       <AppIcon name="close" :size="20" />
     </button>
     </div>
@@ -102,18 +102,19 @@
     <template v-if="dictating || editing">
       <div v-if="!reviewing || editing" class="draft-actions">
         <button :disabled="emptyEdit" class="btn-icon draft-action" type="button"
-          aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
-        <button :disabled="emptyEdit" class="btn-icon send-action accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">
+          :aria-label="t('Use text')" :title="t('Insert text into draft')" @click="emit('submit')">{{ t('Use text') }}</button>
+        <button :disabled="emptyEdit" class="btn-icon send-action accept" type="button" :aria-label="t('Send')" :title="t('Send message with dictation')" @click="emit('send')">
           <AppIcon class="up" name="arrow" :size="22" />
-          <span>Send</span>
+          <span>{{ t('Send') }}</span>
         </button>
       </div>
     </template>
-    <button v-else-if="!embedded" class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
+    <button v-else-if="!embedded" class="btn-icon end" type="button" :aria-label="t('End voice mode')" @click="emit('end')">{{ t('End') }}</button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref } from 'vue'
 import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
@@ -163,12 +164,12 @@ const canExtend = computed(() => capturing.value && !props.editing && !!props.ca
 const preparing = computed(() => props.phase === 'speaking' && /^Preparing (Phonon|voice)\b/.test(props.caption))
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
-const soundLabel = computed(() => props.sound ? 'Mute replies' : 'Enable replies')
-const muteLabel = computed(() => props.muted ? 'Unmute' : 'Mute')
+const soundLabel = computed(() => props.sound ? t('Mute replies') : t('Enable replies'))
+const muteLabel = computed(() => props.muted ? t('Unmute') : t('Mute'))
 const submitLabel = computed(() => {
-  if (props.phase === 'error') return 'Try again'
-  if (props.phase === 'paused') return 'Resume'
-  return 'Send'
+  if (props.phase === 'error') return t('Try again')
+  if (props.phase === 'paused') return t('Resume')
+  return t('Send')
 })
 </script>
 

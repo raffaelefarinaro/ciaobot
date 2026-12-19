@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { COPY_FEEDBACK_MS, writeClipboard } from '../lib/codeCopy'
 import { errorMessage } from '../lib/errorMessage'
@@ -40,15 +41,14 @@ onBeforeUnmount(() => {
 
 const folderLabel = computed(() => {
   const platform = status.value?.platform
-  if (platform === 'darwin') return 'Show in Finder'
-  return 'Open folder'
+  if (platform === 'darwin') return t('Show in Finder')
+  return t('Open folder')
 })
 
-const PASSWORD_ERROR = 'Could not get the password. Check that Ciaobot is running and try again.'
-
 function passwordError(e: unknown): string {
+  const fallback = t('Could not get the password. Check that Ciaobot is running and try again.')
   // The engine's own wording for a browser that is not on the host.
-  return (e as { status?: number } | null)?.status === 403 ? errorMessage(e, PASSWORD_ERROR) : PASSWORD_ERROR
+  return (e as { status?: number } | null)?.status === 403 ? errorMessage(e, fallback) : fallback
 }
 
 /** True when the password is held and the card is still the one that asked. */
@@ -87,7 +87,7 @@ async function copy() {
       window.clearTimeout(copiedTimer)
       copiedTimer = window.setTimeout(() => { copied.value = false }, COPY_FEEDBACK_MS)
     } else {
-      error.value = 'Could not copy. Select the password and copy it instead.'
+      error.value = t('Could not copy. Select the password and copy it instead.')
     }
   } catch (e) {
     error.value = passwordError(e)
@@ -117,38 +117,38 @@ async function close() {
 </script>
 
 <template>
-  <section v-if="visible && status && !noticeWindows.isClosed(NOTICE_KEY)" class="home-welcome" aria-label="Your Ciaobot">
-    <HomeNoticeWindow title="Your Ciaobot" :notice-key="NOTICE_KEY" close-label="Dismiss this card on every device" @close="close">
+  <section v-if="visible && status && !noticeWindows.isClosed(NOTICE_KEY)" class="home-welcome" :aria-label="t('Your Ciaobot')">
+    <HomeNoticeWindow :title="t('Your Ciaobot')" :notice-key="NOTICE_KEY" :close-label="t('Dismiss this card on every device')" @close="close">
       <dl class="home-welcome-rows">
         <div class="home-welcome-row">
-          <dt>Folder</dt>
+          <dt>{{ t('Folder') }}</dt>
           <dd>
             <code class="home-welcome-path">{{ status.workspace_root }}</code>
-            <span class="hint">Your notes, memory and settings live here.</span>
+            <span class="hint">{{ t('Your notes, memory and settings live here.') }}</span>
           </dd>
           <button v-if="status.on_host" class="btn-small" type="button" :disabled="busy === 'folder'" @click="reveal">{{ folderLabel }}</button>
         </div>
         <div class="home-welcome-row">
-          <dt>Password</dt>
+          <dt>{{ t('Password') }}</dt>
           <dd v-if="status.on_host">
             <code class="home-welcome-secret">
               <template v-if="revealed">{{ password }}</template>
-              <template v-else><span aria-hidden="true">••••••••••••</span><span class="sr-only">Password hidden</span></template>
+              <template v-else><span aria-hidden="true">••••••••••••</span><span class="sr-only">{{ t('Password hidden') }}</span></template>
             </code>
-            <span class="hint">Save it in your password manager — you need it to sign in from other devices.</span>
+            <span class="hint">{{ t('Save it in your password manager — you need it to sign in from other devices.') }}</span>
           </dd>
-          <dd v-else><span class="hint">The password is shown on the computer running Ciaobot.</span></dd>
+          <dd v-else><span class="hint">{{ t('The password is shown on the computer running Ciaobot.') }}</span></dd>
           <div v-if="status.on_host" class="home-welcome-actions">
-            <button class="btn-small" type="button" :aria-pressed="revealed" :disabled="busy === 'show'" @click="toggleShow">{{ revealed ? 'Hide' : 'Show' }}</button>
-            <button class="btn-small" type="button" :disabled="busy === 'copy'" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
+            <button class="btn-small" type="button" :aria-pressed="revealed" :disabled="busy === 'show'" @click="toggleShow">{{ revealed ? t('Hide') : t('Show') }}</button>
+            <button class="btn-small" type="button" :disabled="busy === 'copy'" @click="copy">{{ copied ? t('Copied') : t('Copy') }}</button>
           </div>
         </div>
         <div class="home-welcome-row">
-          <dt>AI tool</dt>
-          <dd>{{ status.provider_label }} <RouterLink class="home-welcome-link" to="/settings/providers#chat-providers">Providers</RouterLink></dd>
+          <dt>{{ t('AI tool') }}</dt>
+          <dd>{{ status.provider_label }} <RouterLink class="home-welcome-link" to="/settings/providers#chat-providers">{{ t('Providers') }}</RouterLink></dd>
         </div>
       </dl>
-      <p class="sr-only" aria-live="polite">{{ copied ? 'Password copied' : '' }}</p>
+      <p class="sr-only" aria-live="polite">{{ copied ? t('Password copied') : '' }}</p>
       <p v-if="error" class="action-result" role="alert">{{ error }}</p>
     </HomeNoticeWindow>
   </section>

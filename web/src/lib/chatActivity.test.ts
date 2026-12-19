@@ -178,6 +178,12 @@ describe('outputActionTag', () => {
 })
 
 describe('formatTokenUsage', () => {
+  it('keeps malformed counts out of the formatted HTML', () => {
+    expect(formatTokenUsage({ input_tokens: '<b>bad</b>', output_tokens: 42 }))
+      .toBe('<span class="token-number">42</span> out')
+    expect(formatTokenUsage({ input_tokens: '123oops', output_tokens: Infinity })).toBe('')
+  })
+
   it('spells out input and output token labels with thousands separators and styled spans', () => {
     expect(formatTokenUsage({ input_tokens: '2', output_tokens: '1079' }))
       .toBe('<span class="token-number">2</span> in / <span class="token-number">1,079</span> out')

@@ -1,27 +1,27 @@
 <template>
   <div class="mud" :class="{ 'mud--compact': compact }">
     <p class="mud-meta">
-      <span class="mud-kind" :class="{ 'mud-kind--chat': effect.chat }" :title="kindTitle">{{ discussionOnly ? 'conflict' : item.malformed ? 'line' : kindLabel(item.kind) }}</span>
+      <span class="mud-kind" :class="{ 'mud-kind--chat': effect.chat }" :title="kindTitle">{{ discussionOnly ? t('conflict') : item.malformed ? t('line') : t(kindLabel(item.kind)) }}</span>
       <span v-if="metaLine" class="mud-meta-text">{{ metaLine }}</span>
-      <span v-if="item.checked" class="mud-state">Previously checked</span>
+      <span v-if="item.checked" class="mud-state">{{ t('Previously checked') }}</span>
     </p>
 
     <section v-if="sources.length" class="mud-section" :aria-labelledby="`${titleId}-from`">
-      <h4 :id="`${titleId}-from`" class="mud-label">Sources</h4>
+      <h4 :id="`${titleId}-from`" class="mud-label">{{ t('Sources') }}</h4>
       <ReviewSources :sources="sources" :vault-root="vaultRoot" />
     </section>
     <h3 :id="titleId" class="mud-title" tabindex="-1">{{ heading.title }}</h3>
     <p v-if="more" class="mud-more">{{ more }}</p>
 
     <section v-if="item.reason" class="mud-section" :aria-labelledby="`${titleId}-why`">
-      <h4 :id="`${titleId}-why`" class="mud-label">Why it is unsure</h4>
+      <h4 :id="`${titleId}-why`" class="mud-label">{{ t('Why it is unsure') }}</h4>
       <p class="mud-reason">
         <template v-for="(part, n) in reason" :key="n">
           <button
             v-if="part.path"
             type="button"
             class="mud-inline-link"
-            :title="`Open ${part.path}`"
+            :title="`${t('Open')} ${part.path}`"
             @click="openFile(part.path)"
           >{{ part.text }}</button>
           <template v-else>{{ part.text }}</template>
@@ -30,22 +30,22 @@
     </section>
 
     <section v-if="!item.checked || !discussionOnly" class="mud-section" :aria-labelledby="`${titleId}-approve`">
-      <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? 'Needs an answer' : 'Proposed change' }}</h4>
+      <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? t('Needs an answer') : t('Proposed change') }}</h4>
       <div class="mud-effect">
         <p v-if="effect.line" class="mud-effect-line">
-          <span v-if="effect.lineRole !== 'write'" class="mud-effect-role">{{ effect.lineRole === 'remove' ? 'Removed:' : 'Put back:' }}</span>
+          <span v-if="effect.lineRole !== 'write'" class="mud-effect-role">{{ effect.lineRole === 'remove' ? t('Removed:') : t('Put back:') }}</span>
           {{ effect.line }}
         </p>
-        <p v-if="rule" class="mud-effect-line"><span class="mud-effect-role">Rule {{ item.qualifier }}:</span> {{ rule.from }} → {{ rule.to }}</p>
+        <p v-if="rule" class="mud-effect-line"><span class="mud-effect-role">{{ t('Rule') }} {{ item.qualifier }}:</span> {{ rule.from }} → {{ rule.to }}</p>
         <p v-if="effect.blocked" class="mud-effect-where mud-effect-blocked" role="note">
-          <svg class="mud-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v6M12 16.5v.5" /></svg> Not allowed as a destination: <span class="mud-mono">{{ effect.where }}</span>
+          <svg class="mud-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v6M12 16.5v.5" /></svg> {{ t('Not allowed as a destination:') }} <span class="mud-mono">{{ effect.where }}</span>
         </p>
         <p v-else-if="effect.where" class="mud-effect-where">
           <svg class="mud-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v4h4" /></svg> {{ whereLead }} <button
             v-if="effect.whereIsNote && whereFile"
             type="button"
             class="mud-inline-link mud-mono"
-            :title="`Open ${effect.where}`"
+            :title="`${t('Open')} ${effect.where}`"
             @click="openFile(whereFile)"
           >{{ effect.where }}</button>
           <span v-else class="mud-mono">{{ effect.where }}</span>
@@ -55,8 +55,8 @@
     </section>
 
     <div v-if="!item.checked && discussionOnly && context !== undefined" class="mud-context">
-      <label :for="`${titleId}-context`">Add context (optional)</label>
-      <p :id="`${titleId}-context-hint`">Discuss opens a draft with your comment.</p>
+      <label :for="`${titleId}-context`">{{ t('Add context (optional)') }}</label>
+      <p :id="`${titleId}-context-hint`">{{ t('Discuss opens a draft with your comment.') }}</p>
       <DictationField :key="item.id" @recording="emit('recording', $event)">
         <textarea
           :id="`${titleId}-context`"
@@ -72,6 +72,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import DictationField from './DictationField.vue'
 import { computed } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
@@ -117,20 +118,21 @@ const sources = computed(() => {
 const whereFile = computed(() => (effect.value.whereIsNote ? vaultFile(props.listPath, effect.value.where) : ''))
 const whereLead = computed(() => {
   switch (effect.value.lineRole) {
-    case 'remove': return 'From the region'
-    case 'restore': return 'Back into the region'
-    default: return props.item.kind === 'repo' ? 'Added to' : props.item.kind === 'rule' ? 'Rule' : 'Saved to'
+    case 'remove': return t('From the region')
+    case 'restore': return t('Back into the region')
+    default: return props.item.kind === 'repo' ? t('Added to') : props.item.kind === 'rule' ? t('Rule') : t('Saved to')
   }
 })
 const kindTitle = computed(() => {
-  if (discussionOnly.value) return 'Unresolved conflict'
-  if (props.item.malformed) return 'Not in the list\'s format'
-  return props.item.qualifier ? `${kindLabel(props.item.kind)}: ${props.item.qualifier}` : kindLabel(props.item.kind)
+  if (discussionOnly.value) return t('Unresolved conflict')
+  if (props.item.malformed) return t('Not in the list\'s format')
+  const label = t(kindLabel(props.item.kind))
+  return props.item.qualifier ? `${label}: ${props.item.qualifier}` : label
 })
 const metaLine = computed(() => {
   const found = foundDate(props.item.date)
   const chats = unsureChatCount(props.item)
-  return [found && `Found ${found}`, chats && `${chats} ${chats === 1 ? 'chat' : 'chats'}`].filter(Boolean).join(' · ')
+  return [found && t('Found {date}').replace('{date}', found), chats && `${chats} ${chats === 1 ? t('chat') : t('chats')}`].filter(Boolean).join(' · ')
 })
 
 function openFile(path: string): void {

@@ -114,7 +114,7 @@
                   <button
                     type="button"
                     class="narrow-pin-close btn-icon"
-                    :aria-label="isFolderPin(narrowSharedPin) ? 'Unpin folder' : 'Unpin file'"
+                    :aria-label="isFolderPin(narrowSharedPin) ? t('Unpin folder') : t('Unpin file')"
                     :disabled="pinWritePending"
                     @click="unpinCurrent"
                   >
@@ -137,7 +137,7 @@
             :class="{ 'home-boot': !store.bootstrapped }"
             :aria-busy="!store.bootstrapped || undefined"
           >
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader :page-tag="t('Home')" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <HomeBootSkeleton v-if="!store.bootstrapped" />
             <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>
@@ -193,6 +193,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
@@ -1257,7 +1258,7 @@ const pullTarget = computed<'chat' | 'schedule' | 'project' | 'task'>(() =>
   viewMode.value === 'schedules' ? 'schedule'
     : viewMode.value === 'project' ? 'project'
       : viewMode.value === 'tasks' ? 'task' : 'chat')
-const pullHint = computed(() => pullTarget.value === 'schedule' ? 'Automations' : pullTarget.value === 'task' ? 'Tasks' : 'Home')
+const pullHint = computed(() => pullTarget.value === 'schedule' ? t('Automations') : pullTarget.value === 'task' ? t('Tasks') : t('Home'))
 const {
   pullY,
   pullStyle,

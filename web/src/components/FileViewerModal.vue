@@ -31,9 +31,9 @@
             class="fv-continue-btn"
             @click="continueFromTranscript"
             :disabled="isContinuing"
-            title="Start a new chat seeded with this transcript"
+            :title="t('Start a new chat seeded with this transcript')"
           >
-            {{ isContinuing ? 'Continuing…' : 'Continue this chat' }}
+            {{ isContinuing ? t('Continuing…') : t('Continue this chat') }}
           </button>
           <!-- Two text actions and the pin stay visible; the file utilities
                (copy path, download, open elsewhere, memory map) share one
@@ -45,28 +45,28 @@
             type="button"
             class="fv-text-btn"
             @click="store.startEditing"
-          >Edit</button>
+          >{{ t('Edit') }}</button>
           <button
             v-if="store.path && !store.imageUrl && store.kind !== 'folder'"
             type="button"
             class="fv-text-btn fv-discuss-btn"
-            title="Discuss in chat"
+            :title="t('Discuss in chat')"
             @click="discussInChat"
-          >Discuss</button>
+          >{{ t('Discuss') }}</button>
           <button
             v-if="canPin"
             class="btn-icon"
             :class="{ active: isPinned }"
             :disabled="pinPending"
-            :title="isPinned ? 'Unpin from sidebar' : 'Pin to sidebar'"
-            :aria-label="isPinned ? 'Unpin from sidebar' : 'Pin to sidebar'"
+            :title="isPinned ? t('Unpin from sidebar') : t('Pin to sidebar')"
+            :aria-label="isPinned ? t('Unpin from sidebar') : t('Pin to sidebar')"
             @click="togglePin"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a3 3 0 0 0-6 0z"/></svg>
           </button>
           <DropdownMenuRoot :modal="false">
             <DropdownMenuTrigger as-child>
-              <button type="button" class="btn-icon" aria-label="More file actions" title="More">
+              <button type="button" class="btn-icon" :aria-label="t('More file actions')" :title="t('More')">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
               </button>
             </DropdownMenuTrigger>
@@ -74,30 +74,30 @@
               <div class="fv-actions-menu">
                 <!-- On a phone Discuss moves here, so the filename keeps the bar. -->
                 <DropdownMenuItem v-if="store.path && !store.imageUrl && store.kind !== 'folder'" as-child class="fv-menu-discuss" @select="discussInChat">
-                  <button type="button">Discuss in chat</button>
+                  <button type="button">{{ t('Discuss in chat') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="!!store.path" as-child :disabled="!!store.imageUrl" @select.prevent="copyPath">
-                  <button type="button">{{ copyState === 'ok' ? 'Copied' : 'Copy path' }}</button>
+                  <button type="button">{{ copyState === 'ok' ? t('Copied') : t('Copy path') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canShowInFolder" as-child @select="showInFolder">
-                  <button type="button">Show in folder</button>
+                  <button type="button">{{ t('Show in folder') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="downloadHref" as-child>
-                  <a :href="downloadHref" :download="store.imageUrl ? basename : ''">Download</a>
+                  <a :href="downloadHref" :download="store.imageUrl ? basename : ''">{{ t('Download') }}</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canShareFile && store.kind !== 'folder'" as-child :disabled="store.loading || !!store.error" @select="shareFile">
-                  <button type="button">Share file…</button>
+                  <button type="button">{{ t('Share file…') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canOpenExternally && !!store.path" as-child :disabled="store.loading || !!store.error || openExternalState === 'loading'" @select="openExternally">
-                  <button type="button">{{ openExternalState === 'ok' ? 'Opened' : 'Open in default app' }}</button>
+                  <button type="button">{{ openExternalState === 'ok' ? t('Opened') : t('Open in default app') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="memoryPath" as-child @select="openInMemoryMap">
-                  <button type="button">Open in memory map</button>
+                  <button type="button">{{ t('Open in memory map') }}</button>
                 </DropdownMenuItem>
               </div>
             </DropdownMenuContent>
           </DropdownMenuRoot>
-          <button class="btn-icon" @click="requestClose" title="Close (Esc)" aria-label="Close">
+          <button class="btn-icon" @click="requestClose" :title="t('Close (Esc)')" :aria-label="t('Close')">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
@@ -105,11 +105,11 @@
 
       <div class="fv-main" ref="mainEl">
         <div class="fv-body" :class="{ 'fv-body-image': store.kind === 'image', 'fv-body-csv': isCsv, 'fv-body-html': store.kind === 'html', 'fv-body-folder': store.kind === 'folder' }" ref="bodyEl">
-          <div v-if="store.loading" class="fv-loading">Loading…</div>
+          <div v-if="store.loading" class="fv-loading">{{ t('Loading…') }}</div>
           <div v-else-if="store.error" class="fv-error">
-            {{ downloadHref && store.error === 'Unsupported file type.' ? 'No preview available for this file.' : store.error }}
-            <button v-if="store.canDisplayAnyway" type="button" class="fv-text-btn file-download-recovery" @click="store.displayAnyway">Display anyway</button>
-            <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>Download original</a>
+            {{ downloadHref && store.error === 'Unsupported file type.' ? t('No preview available for this file.') : store.error }}
+            <button v-if="store.canDisplayAnyway" type="button" class="fv-text-btn file-download-recovery" @click="store.displayAnyway">{{ t('Display anyway') }}</button>
+            <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </div>
           <div v-else-if="store.kind === 'image' && imageError" class="fv-error" role="alert">{{ imageError }}</div>
           <img
@@ -149,9 +149,9 @@
               </DictationField>
               <div v-if="store.editError" class="fv-error">{{ store.editError }}</div>
               <div class="fv-edit-actions">
-                <button class="fv-btn" @click="store.cancelEditing" :disabled="store.editSaving">Cancel</button>
+                <button class="fv-btn" @click="store.cancelEditing" :disabled="store.editSaving">{{ t('Cancel') }}</button>
                 <button class="fv-btn primary" @click="store.saveEdits" :disabled="dictatingEdit || store.editSaving">
-                  {{ store.editSaving ? 'Saving…' : 'Save' }}
+                  {{ store.editSaving ? t('Saving…') : t('Save') }}
                 </button>
               </div>
             </div>
@@ -160,13 +160,13 @@
           <pre v-else-if="store.plainTextDisplay" class="fv-pre">{{ store.content }}</pre>
           <template v-else>
             <div v-if="store.kind === 'pdf' && store.pptxNeedsLibreoffice" class="fv-libreoffice-notice hint hint--warn">
-              <strong>LibreOffice is required to preview PowerPoint files.</strong>
+              <strong>{{ t('LibreOffice is required to preview PowerPoint files.') }}</strong>
               <span v-if="store.libreofficeInstallError"> {{ store.libreofficeInstallError }}</span>
-              <a v-if="downloadHref" class="fv-text-btn" :href="downloadHref" download>Download original</a>
+              <a v-if="downloadHref" class="fv-text-btn" :href="downloadHref" download>{{ t('Download original') }}</a>
               <button
                 class="btn-primary btn-small"
                 @click="store.installLibreofficeInChat"
-              >Install in Chat</button>
+              >{{ t('Install in Chat') }}</button>
             </div>
             <iframe
               v-else-if="store.kind === 'pdf'"
@@ -203,7 +203,7 @@
             <template v-else>
             <!-- Document properties from YAML frontmatter: a quiet header in
                  the document's own measure, not a card of uppercase pills. -->
-            <section v-if="metadata.frontmatter" class="fv-meta" aria-label="Document properties">
+            <section v-if="metadata.frontmatter" class="fv-meta" :aria-label="t('Document properties')">
               <div class="fv-meta-line">
                 <span class="fv-meta-kind">
                   <template v-if="metadata.type">{{ humanizeVaultMetadata(metadata.type) }}</template>
@@ -211,7 +211,7 @@
                   <span v-if="metadata.status" class="fv-meta-status" :class="`fv-meta-status--${metadata.status}`">{{ humanizeVaultMetadata(metadata.status) }}</span>
                 </span>
                 <span v-if="metadata.updated" class="fv-meta-date">Updated {{ metadata.updated }}</span>
-                <span v-else-if="metadata.created" class="fv-meta-date">Created {{ metadata.created }}</span>
+                <span v-else-if="metadata.created" class="fv-meta-date">{{ t('Created') }} {{ metadata.created }}</span>
               </div>
               <p v-if="metadata.showName" class="fv-meta-name" :title="metadata.name">{{ metadata.name }}</p>
               <p v-if="metadata.summary" class="fv-meta-summary">{{ metadata.summary }}</p>
@@ -303,10 +303,10 @@
           @mousedown.prevent
           @click="onCommentTriggerClick"
           type="button"
-          :title="isCsv ? 'Comment on this cell' : 'Comment on this selection'"
+          :title="isCsv ? t('Comment on this cell') : t('Comment on this selection')"
         >
           <svg class="fv-comment-trigger-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>
-          Comment
+          {{ t('Comment') }}
         </button>
 
         <!-- Read-only comment popover. Triggered by tapping/clicking a highlight. -->
@@ -327,7 +327,7 @@
             ref="popupEl"
             class="fv-comment-pop"
             role="dialog"
-            aria-label="Comment"
+            :aria-label="t('Comment')"
             tabindex="-1"
             :style="{ top: placedPopupAnchor.top + 'px', left: placedPopupAnchor.left + 'px' }"
             @mousedown.stop
@@ -339,8 +339,8 @@
             </div>
             <div class="fv-sidebar-card-note">{{ activePopupComment.comment }}</div>
             <div class="fv-pop-actions">
-              <button type="button" class="fv-sidebar-card-edit" @click.stop="editFromPopup(activePopupComment)">Edit</button>
-              <button type="button" class="fv-sidebar-card-remove" @click.stop="deletePopupComment">Delete</button>
+              <button type="button" class="fv-sidebar-card-edit" @click.stop="editFromPopup(activePopupComment)">{{ t('Edit') }}</button>
+              <button type="button" class="fv-sidebar-card-remove" @click.stop="deletePopupComment">{{ t('Delete') }}</button>
             </div>
           </div>
         </FocusScope>
@@ -353,6 +353,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import DictationField from './DictationField.vue'
 import {
   DialogContent,
@@ -505,7 +506,7 @@ async function continueFromTranscript(): Promise<void> {
     await projectsStore.continueArchivedChat(chatId)
     store.close()
   } catch (e) {
-    projectsStore.pushErrorToast('Could not continue chat', `${errorMessage(e)}`)
+    projectsStore.pushErrorToast(t('Could not continue chat'), `${errorMessage(e)}`)
   } finally {
     isContinuing.value = false
   }
@@ -784,7 +785,7 @@ function onMdClick(e: MouseEvent): void {
   // The task opens behind this dialog, so the dialog closes first; a refused
   // close (unsaved edits kept) leaves the user where they were.
   if (handleAppLinkClick(e, () => store.close())) return
-  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast('Could not open file', m))) return
+  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast(t('Could not open file'), m))) return
 
   const fileLink = target.closest('a.file-link') as HTMLAnchorElement | null
   if (fileLink) {
@@ -1202,7 +1203,7 @@ const basename = computed(() => {
 })
 
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(store.path))
-const titleText = computed(() => (store.kind === 'folder' ? basename.value || 'Files' : basename.value))
+const titleText = computed(() => (store.kind === 'folder' ? basename.value || t('Files') : basename.value))
 const isCsv = computed(() => store.kind !== 'folder' && isCsvPath(store.path))
 // A text document reads at its measure, so the window is sized to it rather
 // than leaving the prose on the left of a 1200px box. Images, PDFs, artifacts
@@ -1354,7 +1355,7 @@ async function openExternally(): Promise<void> {
     return
   }
   openExternalState.value = ''
-  projectsStore.pushErrorToast('Could not open file', result.error)
+  projectsStore.pushErrorToast(t('Could not open file'), result.error)
 }
 
 async function discussInChat(): Promise<void> {
@@ -1385,17 +1386,17 @@ async function shareFile(): Promise<void> {
         ? store.imageUrl
         : `${endpoint}?path=${encodeURIComponent(cleaned)}${binary ? '&raw=1' : ''}`
       const response = await fetch(url, { credentials: 'same-origin' })
-      if (!response.ok) throw new Error('Could not load the file to share.')
+      if (!response.ok) throw new Error(t('Could not load the file to share.'))
       const blob = await response.blob()
       file = new File([blob], name, { type: blob.type || 'application/octet-stream' })
     } else {
       file = new File([store.content], name, { type: 'text/plain' })
     }
-    if (!navigator.canShare?.({ files: [file] })) throw new Error('This browser cannot share this file type. Use Download instead.')
+    if (!navigator.canShare?.({ files: [file] })) throw new Error(t('This browser cannot share this file type. Use Download instead.'))
     await navigator.share({ files: [file], title: name })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return
-    projectsStore.pushErrorToast('Could not share file', error instanceof Error ? error.message : String(error))
+    projectsStore.pushErrorToast(t('Could not share file'), error instanceof Error ? error.message : String(error))
   }
 }
 

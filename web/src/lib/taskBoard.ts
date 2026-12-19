@@ -1,3 +1,5 @@
+import { formatLocale } from '../i18n'
+
 /**
  * The task board's pure half: the four columns, how rows are bucketed and
  * ordered, the filters, and the one envelope reader `/api/tasks*` needs.
@@ -498,7 +500,7 @@ export function taskReconcileNotes(
 export function taskAttemptWhen(attempt: TaskAttempt): string {
   const date = new Date(attempt.ended_at || attempt.updated_at)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(formatLocale.value, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   })
 }
@@ -555,7 +557,7 @@ export function formatTaskDue(due: unknown): string {
   if (!isDueDate(due)) return ''
   const date = new Date(`${due}T00:00:00`)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return date.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
 /** The due date as a card's meta line reads it: Today, Tomorrow, otherwise the short date. */
@@ -571,7 +573,7 @@ export function formatShortDate(iso: string | null): string {
   if (!iso) return ''
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return date.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
 type CardAgentTone = 'running' | 'needs' | 'review' | 'settled'
@@ -719,7 +721,7 @@ export function formatCompletedAt(completedAt: string | null): string {
   if (!completedAt) return ''
   const date = new Date(completedAt)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(formatLocale.value, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   })
 }

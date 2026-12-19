@@ -9,14 +9,14 @@
       <span class="schedule-card-text">
         <span class="schedule-card-title" :title="title">{{ title }}</span>
         <span class="schedule-card-meta">
-          <span class="schedule-card-action">{{ card.action === 'create' ? 'Created' : 'Updated' }}</span>
-          <template v-if="state === 'loading'"> · Checking schedule…</template>
-          <template v-else-if="state === 'unavailable'"> · Could not load automations</template>
-          <template v-else-if="state === 'removed'"> · Removed</template>
+          <span class="schedule-card-action">{{ card.action === 'create' ? t('Created') : t('Updated') }}</span>
+          <template v-if="state === 'loading'"> · {{ t('Checking schedule…') }}</template>
+          <template v-else-if="state === 'unavailable'"> · {{ t('Could not load automations') }}</template>
+          <template v-else-if="state === 'removed'"> · {{ t('Removed') }}</template>
           <template v-else-if="schedule"> · {{ cadenceSummary(schedule) }}</template>
         </span>
-        <span v-if="state === 'paused'" class="schedule-card-meta">Paused</span>
-        <span v-else-if="state === 'active' && nextRun" class="schedule-card-meta">Next {{ nextRun }}</span>
+        <span v-if="state === 'paused'" class="schedule-card-meta">{{ t('Paused') }}</span>
+        <span v-else-if="state === 'active' && nextRun" class="schedule-card-meta">{{ t('Next run') }} {{ nextRun }}</span>
       </span>
     </component>
     <SettingsSwitch
@@ -25,7 +25,7 @@
       :checked="state === 'active'"
       :busy="updating"
       :disabled="updating"
-      :aria-label="`${title}: runs on schedule`"
+      :aria-label="`${title}: ${t('runs on schedule')}`"
       @toggle="toggle"
     />
     <p v-if="error" class="schedule-card-error" role="alert">{{ error }}</p>
@@ -33,6 +33,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * A schedule the agent saved in this chat, as a card in the turn.
  *

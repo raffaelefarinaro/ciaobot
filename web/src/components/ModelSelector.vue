@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   PopoverAnchor,
   PopoverContent,
@@ -57,8 +58,6 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   modelValue: '',
   multiple: false,
-  placeholder: 'Select model',
-  emptyPlaceholder: 'None selected',
   searchable: true,
   disabled: false,
   placement: 'bottom-start',
@@ -166,10 +165,10 @@ function displayModelLabel(model: string): string {
 const triggerLabel = computed(() => {
   if (props.multiple) {
     const models = effectiveValue.value as string[]
-    return models.length > 0 ? models.map(displayModelLabel).join(', ') : props.emptyPlaceholder
+    return models.length > 0 ? models.map(displayModelLabel).join(', ') : props.emptyPlaceholder ?? t('None selected')
   }
   const v = effectiveValue.value as string
-  return v ? displayModelLabel(v) : props.placeholder
+  return v ? displayModelLabel(v) : props.placeholder ?? t('Select model')
 })
 
 const explicitActiveModels = computed(() =>
@@ -499,23 +498,23 @@ onMounted(() => {
         <div
           class="model-selector__popover"
           :class="[`model-selector__popover--${placement}`, 'model-selector__popover--placed']"
-          aria-label="Model selector"
+          :aria-label="t('Model selector')"
         >
           <div v-if="mobileSheet" class="model-selector__mobile-header">
-            <span>Choose model</span>
+            <span>{{ t('Choose model') }}</span>
             <button
               v-if="$slots.footer"
               type="button"
               class="model-selector__options"
-              aria-label="Model options"
+              :aria-label="t('Model options')"
               :aria-controls="footerId"
               :aria-expanded="optionsExpanded"
               @click="toggleOptions"
-            >Options <AppIcon name="chevron" :size="14" /></button>
+            >{{ t('Options') }} <AppIcon name="chevron" :size="14" /></button>
             <button
               type="button"
               class="model-selector__close"
-              aria-label="Close model picker"
+              :aria-label="t('Close model picker')"
               @click.stop="close('close')"
             ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
           </div>
@@ -531,7 +530,7 @@ onMounted(() => {
               type="text"
               class="model-selector__search"
               :class="{ 'model-selector__search--with-refresh': refreshable }"
-              placeholder="Search models"
+              :placeholder="t('Search models')"
               :aria-describedby="describedBy || undefined"
               @keydown="onKeydown"
             />
@@ -539,8 +538,8 @@ onMounted(() => {
               v-if="refreshable"
               type="button"
               class="model-selector__refresh"
-              :aria-label="refreshing ? 'Refreshing models' : 'Refresh models'"
-              :title="refreshing ? 'Refreshing models' : 'Refresh models'"
+              :aria-label="refreshing ? t('Refreshing models') : t('Refresh models')"
+              :title="refreshing ? t('Refreshing models') : t('Refresh models')"
               :aria-busy="refreshing ? 'true' : undefined"
               :disabled="disabled || refreshing"
               @click.stop="emit('refresh')"
@@ -611,7 +610,7 @@ onMounted(() => {
           </div>
 
           <div v-else class="model-selector__empty" role="status">
-            {{ normalizedQuery ? `No models match "${query}"` : 'No models listed.' }}
+            {{ normalizedQuery ? t('No models match "{query}"').replace('{query}', () => query) : t('No models listed.') }}
           </div>
 
           </div>

@@ -7,7 +7,7 @@
       @click="emit('toggle')"
     >
       <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-      <span class="trace-label">{{ durationMs ? `Worked for ${formatDuration(durationMs)}` : 'Activity' }}</span>
+      <span class="trace-label">{{ durationMs ? t('Worked for {time}').replace('{time}', formatDuration(durationMs)) : t('Activity') }}</span>
       <span class="trace-meta">
         <span
           v-for="part in traceSummaryMetaParts(steps)"
@@ -72,7 +72,7 @@
               :aria-expanded="thinkingExpanded"
               @click.stop="emit('toggle-thinking')"
             >
-              <span>{{ thinkingExpanded ? 'Thought' : 'Thought (collapsed)' }}</span>
+              <span>{{ thinkingExpanded ? t('Thought') : t('Thought (collapsed)') }}</span>
             </button>
             <div v-if="thinkingExpanded" class="trace-text trace-thinking">
               <button
@@ -81,7 +81,7 @@
                 class="thinking-load"
                 @click.stop="emit('expand-step', step)"
               >
-                Load full reasoning…
+                {{ t('Load full reasoning…') }}
               </button>
               <div v-else v-html="renderMarkdown(step.content)"></div>
             </div>
@@ -101,7 +101,7 @@
           @click.stop="emit('toggle-outputs')"
         >
           <span class="outputs-chevron" aria-hidden="true">{{ outputsOpen ? '▾' : '▸' }}</span>
-          <span class="outputs-label">Outputs</span>
+          <span class="outputs-label">{{ t('Outputs') }}</span>
           <span class="outputs-count">&middot; {{ outputs.length }} {{ outputs.length === 1 ? 'file' : 'files' }}</span>
           <span class="sr-only">, {{ outputsOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
@@ -130,6 +130,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * One completed turn's collapsed `Activity` row.
  *
@@ -191,9 +192,9 @@ const bodySteps = computed(() => props.steps.filter(step => step.tool_name !== '
 // The file row's verb, from the tool's recorded action.
 function fileCardVerb(action?: string): string {
   const value = (action || '').toLowerCase()
-  if (value.startsWith('creat') || value === 'new' || value.startsWith('writ')) return 'Wrote'
-  if (value.startsWith('edit') || value.startsWith('modif') || value.startsWith('updat')) return 'Edited'
-  return 'Touched'
+  if (value.startsWith('creat') || value === 'new' || value.startsWith('writ')) return t('Wrote')
+  if (value.startsWith('edit') || value.startsWith('modif') || value.startsWith('updat')) return t('Edited')
+  return t('Touched')
 }
 
 const emit = defineEmits<{

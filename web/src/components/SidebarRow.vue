@@ -4,9 +4,9 @@
     <slot />
   </a>
   <RouterLink v-else-if="to" :to="to" class="sidebar-row" :class="{ active }" active-class="active">
-    <span v-if="pending" class="title-shimmer" aria-hidden="true" title="Naming conversation" />
+    <span v-if="pending" class="title-shimmer" aria-hidden="true" :title="t('Naming conversation')" />
     <span v-else class="sidebar-row-title" :class="titleClass">{{ text }}</span>
-    <span v-if="pending" class="sr-only">Naming conversation</span>
+    <span v-if="pending" class="sr-only">{{ t('Naming conversation') }}</span>
     <span v-if="meta" class="sidebar-row-meta">{{ meta }}</span>
     <slot />
   </RouterLink>
@@ -17,15 +17,16 @@
     <!-- A bare span is role=generic, which cannot be named: the bar is hidden
          from assistive tech and the name travels as text beside it. The row is
          not a live region; only the open item's header announces the naming. -->
-    <span v-if="pending" class="title-shimmer" aria-hidden="true" title="Naming conversation" />
+    <span v-if="pending" class="title-shimmer" aria-hidden="true" :title="t('Naming conversation')" />
     <span v-else class="sidebar-row-title" :class="titleClass">{{ text }}</span>
-    <span v-if="pending" class="sr-only">Naming conversation</span>
+    <span v-if="pending" class="sr-only">{{ t('Naming conversation') }}</span>
     <span v-if="meta" class="sidebar-row-meta">{{ meta }}</span>
     <slot />
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 /*
  * One sidebar list row: a chat under its project, an automation under its group.
  * Title on the left, then an optional muted mono badge (an automation's time or

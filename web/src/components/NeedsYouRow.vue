@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { nextTick, onBeforeUnmount, ref, useId } from 'vue'
 
 /** One row of Home's "Needs you" list: a title, one line, one primary control
@@ -111,9 +112,9 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
     <div class="needs-you-text">
       <p class="needs-you-title">
         <span v-if="tone" class="needs-you-marker" aria-hidden="true"></span>
-        <span v-if="tone === 'error'" class="sr-only">Error: </span>
-        <span v-else-if="tone === 'blocking'" class="sr-only">Blocking: </span>
-        <span v-else-if="tone === 'attention'" class="sr-only">Needs attention: </span>
+        <span v-if="tone === 'error'" class="sr-only">{{ t('Error:') }} </span>
+        <span v-else-if="tone === 'blocking'" class="sr-only">{{ t('Blocking:') }} </span>
+        <span v-else-if="tone === 'attention'" class="sr-only">{{ t('Needs attention:') }} </span>
         <span class="needs-you-title-text" :title="title">{{ title }}</span>
       </p>
       <p class="needs-you-line" :class="{ 'needs-you-line--alert': alert }" :role="alert ? 'alert' : undefined" :title="line">{{ line }}</p>
@@ -125,7 +126,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
           ref="trigger"
           type="button"
           class="btn-icon needs-you-more"
-          :aria-label="`More actions for ${title}`"
+          :aria-label="t('More actions for {title}').replace('{title}', () => title)"
           aria-haspopup="menu"
           :aria-expanded="open ? 'true' : 'false'"
           :aria-controls="open ? menuId : undefined"
@@ -141,7 +142,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
           ref="menu"
           class="needs-you-popover"
           role="menu"
-          :aria-label="`Actions for ${title}`"
+          :aria-label="t('Actions for {title}').replace('{title}', () => title)"
           @keydown="onMenuKeydown"
         >
           <template v-for="item in items" :key="item.id">

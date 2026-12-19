@@ -56,10 +56,10 @@
     <div
       :id="popoverId"
       class="composer-activity-popover"
-      aria-label="Running work"
+      :aria-label="t('Running work')"
     >
       <template v-if="agents.length > 0">
-        <p class="composer-activity-pop-head">Agents</p>
+        <p class="composer-activity-pop-head">{{ t('Agents') }}</p>
         <ul class="composer-activity-pop-list">
           <li v-for="row in agents" :key="row.tool_use_id" class="composer-activity-pop-item">
             <ActivityGlyph kind="working" />
@@ -70,7 +70,7 @@
         </ul>
       </template>
       <template v-if="shells.length > 0">
-        <p class="composer-activity-pop-head">Shells</p>
+        <p class="composer-activity-pop-head">{{ t('Shells') }}</p>
         <ul class="composer-activity-pop-list">
           <li v-for="row in shells" :key="row.tool_use_id" class="composer-activity-pop-item">
             <ActivityGlyph kind="run" />
@@ -87,6 +87,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { PopoverAnchor, PopoverContent, PopoverRoot } from 'reka-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'

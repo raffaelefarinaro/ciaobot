@@ -1,14 +1,15 @@
 <template>
   <span class="comment-chip image-preview" :title="title">
     <img v-if="url" :src="url" alt="" aria-hidden="true" class="image-preview-thumb" @click="open" />
-    <button type="button" class="comment-chip-body image-ref-chip" :aria-label="`Open ${label.toLowerCase()}`" title="Open image" @click.stop.prevent="open">
+    <button type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
       <span class="comment-chip-note">{{ label }}</span>
     </button>
-    <button type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="`Remove ${label.toLowerCase()}`" title="Remove" @click="emit('remove')">&times;</button>
+    <button type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref, watch } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import './composerAttachments.css'

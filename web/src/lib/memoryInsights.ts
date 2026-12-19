@@ -157,7 +157,7 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
 }
 
 /** One compact row in At a glance, only while archives are in flight. */
-export function activeInsightSummary(count: number): string {
+export function activeInsightSummary(count: number, t: (text: string) => string = text => text): string {
   if (count < 1) return ''
-  return `Archiving ${count} chat${count === 1 ? '' : 's'}`
+  return count === 1 ? t('Archiving 1 chat') : t('Archiving {n} chats').replace('{n}', String(count))
 }

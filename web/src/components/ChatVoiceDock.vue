@@ -45,7 +45,7 @@
       />
     </Teleport>
   </template>
-  <ComposerSurface v-else class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
+  <ComposerSurface v-else class="voice-dock" role="group" :aria-label="dictating ? t('Dictation') : t('Voice mode')">
     <div class="top" :class="{ editing }">
       <ChatVoiceText
         :editing="editing"
@@ -89,6 +89,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import type { VoiceOutput } from '../composables/useChatVoice'
 import ChatVoiceControls from './ChatVoiceControls.vue'

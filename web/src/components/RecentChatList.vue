@@ -1,20 +1,23 @@
 <template>
-  <p :id="headingId" class="recent-chat-heading">Recently opened<span v-if="workspace"> in {{ workspace }}</span></p>
+  <p :id="headingId" class="recent-chat-heading">
+    {{ workspace ? t('Recently opened in {workspace}').replace('{workspace}', () => workspace) : t('Recently opened') }}
+  </p>
   <ul v-if="entries.length" class="recent-chat-list">
     <li v-for="{ chat, project } in entries" :key="chat.chat_id">
       <button type="button" class="recent-chat-row" @click="$emit('select', chat.chat_id)">
         <span class="recent-chat-copy">
-          <span class="recent-chat-title" :title="chat.title">{{ chat.title || 'New chat' }}</span>
+          <span class="recent-chat-title" :title="chat.title">{{ chat.title || t('New chat') }}</span>
           <span class="recent-chat-project" :title="project">{{ project }}</span>
         </span>
         <ChatSignals :chat-id="chat.chat_id" :hue="hue" />
       </button>
     </li>
   </ul>
-  <p v-else class="recent-chat-empty">No other chats opened in this workspace yet.</p>
+  <p v-else class="recent-chat-empty">{{ t('No other chats opened in this workspace yet.') }}</p>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { isRecentChat, RECENT_CHAT_LIMIT, recentlyOpenedChatIds } from '../lib/recentChats'
 import { workspaceAccent } from '../lib/workspaceColors'

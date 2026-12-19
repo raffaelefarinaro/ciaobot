@@ -2,7 +2,7 @@
   <div class="card">
     <div class="settings-card-header settings-card-header--split">
       <div>
-        <p class="section-title">Memory backup</p>
+        <p class="section-title">{{ t('Memory backup') }}</p>
         <p class="hint">{{ cadenceText }}</p>
       </div>
       <!-- The configured state's two controls. One primary (Back up now), one
@@ -14,29 +14,29 @@
           class="btn-secondary btn-small"
           :disabled="flagPending"
           @click="toggleFlag"
-        >{{ flagPending ? 'Working...' : flagControl.label }}</button>
+        >{{ flagPending ? t('Working...') : t(flagControl.label) }}</button>
         <button
           type="button"
           class="btn-primary btn-small"
           :disabled="runPending"
           @click="runNow"
-        >{{ runPending ? 'Backing up...' : 'Back up now' }}</button>
+        >{{ runPending ? t('Backing up...') : t('Back up now') }}</button>
       </div>
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!loaded" label="Checking your backup" variant="backup" :count="2" />
+    <SettingsListSkeleton v-if="!loaded" :label="t('Checking your backup')" variant="backup" :count="2" />
 
     <!-- First-load failure: an error and a retry, not an empty-state claim. The
          unconfigured setup actions live behind a successful read, because
          "not configured" and "could not ask" are different answers. -->
     <template v-else-if="loadError && !status">
       <p class="action-result action-result--error" role="alert">
-        Could not read the backup status: {{ loadError }}
+        {{ t('Could not read the backup status:') }} {{ t(loadError) }}
       </p>
       <div class="action-row settings-actions">
         <button type="button" class="btn-secondary btn-small" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking...' : 'Check again' }}
+          {{ loading ? t('Checking...') : t('Check again') }}
         </button>
       </div>
     </template>
@@ -46,26 +46,23 @@
            says they are stale. Only the read failed; the last known answer is
            still the best one the user has. -->
       <p v-if="loadError" class="hint hint--warn" role="alert">
-        Could not refresh: {{ loadError }}. Showing the last known status.
-        <button type="button" class="set-link" :disabled="loading" @click="load()">Check again</button>
+        {{ t('Could not refresh: {error}. Showing the last known status.').replace('{error}', () => t(loadError)) }}
+        <button type="button" class="set-link" :disabled="loading" @click="load()">{{ t('Check again') }}</button>
       </p>
 
       <!-- Not set up: say what is true now, and offer both ways forward. -->
       <div v-if="!showConfigured" class="backup-setup">
         <p class="backup-lede">
-          Your memory is saved on this device. Connect a private GitHub repository to back it up
-          automatically.
+          {{ t('Your memory is saved on this device. Connect a private GitHub repository to back it up automatically.') }}
         </p>
         <p class="hint hint--compact">
-          Ciaobot keeps this folder as a Git repository, and creates one if it is not already. Once
-          it is connected to a private GitHub repository, it syncs on its own. Ciao can do the
-          connection for you here, or you can copy the same instructions to any agent.
+          {{ t('Ciaobot keeps this folder as a Git repository, and creates one if it is not already. Once it is connected to a private GitHub repository, it syncs on its own. Ciao can do the connection for you here, or you can copy the same instructions to any agent.') }}
           <a
             class="settings-help-link"
             href="https://www.raffaelefarinaro.com/ciaobot/memory.html#backup"
             target="_blank"
             rel="noopener noreferrer"
-          >How backup works</a>
+          >{{ t('How backup works') }}</a>
         </p>
         <div class="action-row settings-actions">
           <button
@@ -73,21 +70,20 @@
             class="btn-primary btn-small"
             :disabled="setupPending"
             @click="startSetup"
-          >{{ setupPending ? 'Starting setup...' : 'Set up in Ciaobot' }}</button>
+          >{{ setupPending ? t('Starting setup...') : t('Set up in Ciaobot') }}</button>
           <button
             type="button"
             class="btn-secondary btn-small"
             :disabled="copyPending"
             @click="copyPrompt"
-          >{{ copyPending ? 'Copying...' : 'Copy setup prompt' }}</button>
+          >{{ copyPending ? t('Copying...') : t('Copy setup prompt') }}</button>
         </div>
         <p v-if="setupChatId" class="action-result" role="status">
-          Ciao is setting this up in a chat. This page updates on its own once the repository is
-          connected.
-          <button type="button" class="set-link" @click="openChat">Open the setup chat</button>
+          {{ t('Ciao is setting this up in a chat. This page updates on its own once the repository is connected.') }}
+          <button type="button" class="set-link" @click="openChat">{{ t('Open the setup chat') }}</button>
         </p>
-        <p v-if="setupResult" class="action-result" role="status">{{ setupResult }}</p>
-        <p v-if="error" class="action-result action-result--error" role="alert">{{ error }}</p>
+        <p v-if="setupResult" class="action-result" role="status">{{ t(setupResult) }}</p>
+        <p v-if="error" class="action-result action-result--error" role="alert">{{ t(error) }}</p>
       </div>
 
       <!-- The online copy has its own status and timestamp; local saves are not
@@ -96,11 +92,11 @@
         <div class="backup-status">
           <p class="backup-state-line" role="status">
             <span class="backup-dot" :class="`backup-dot--${stateView.tone}`" aria-hidden="true" />
-            {{ stateView.label }}
+            {{ t(stateView.label) }}
           </p>
-          <p class="backup-detail">Last online backup: {{ lastSuccessText }}</p>
+          <p class="backup-detail">{{ t('Last online backup:') }} {{ lastSuccessText }}</p>
           <p v-if="status.state !== 'ready' && status.state !== 'paused'" class="backup-detail">
-            {{ stateView.detail }}
+            {{ t(stateView.detail) }}
           </p>
           <!-- A coverage gap is a permanent fact about a repository that also
                holds something else (application source, say), not something
@@ -110,26 +106,26 @@
             {{ scopeGapText }}
           </p>
           <details class="backup-details">
-            <summary>{{ status.state === 'needs_attention' ? 'Review details' : 'Backup details' }}</summary>
+            <summary>{{ status.state === 'needs_attention' ? t('Review details') : t('Backup details') }}</summary>
             <div class="backup-details-body">
               <p v-if="serverReason" class="backup-reason">{{ serverReason }}</p>
-              <p><strong>Backed up:</strong> {{ status.scope }}</p>
-              <p><strong>Repository:</strong>
+              <p><strong>{{ t('Backed up:') }}</strong> {{ status.scope }}</p>
+              <p><strong>{{ t('Repository:') }}</strong>
                 <a v-if="repoHref" :href="repoHref" target="_blank" rel="noopener noreferrer">{{ repoText }}</a>
-                <code v-else>{{ repoText }}</code>
+                <code v-else>{{ repoText || t('Not recorded yet') }}</code>
                 <template v-if="status.branch"> &middot; {{ status.branch }}</template>
               </p>
               <button v-if="status.state === 'ready'" type="button" class="set-link set-link--quiet" :disabled="loading" @click="load()">
-                {{ loading ? 'Checking...' : 'Check again' }}
+                {{ loading ? t('Checking...') : t('Check again') }}
               </button>
             </div>
           </details>
           <button v-if="status.state !== 'ready'" type="button" class="set-link set-link--quiet backup-recheck" :disabled="loading" @click="load()">
-            {{ loading ? 'Checking...' : 'Check again' }}
+            {{ loading ? t('Checking...') : t('Check again') }}
           </button>
         </div>
-        <p v-if="actionResult" class="action-result" role="status">{{ actionResult }}</p>
-        <p v-if="error" class="action-result action-result--error" role="alert">{{ error }}</p>
+        <p v-if="actionResult" class="action-result" role="status">{{ t(actionResult) }}</p>
+        <p v-if="error" class="action-result action-result--error" role="alert">{{ t(error) }}</p>
       </template>
     </template>
 
@@ -137,6 +133,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../lib/api'
 import { writeClipboard } from '../../lib/codeCopy'
@@ -285,12 +282,12 @@ const scopeGap = computed(() => status.value?.coverage_gap || 0)
 
 const scopeGapText = computed(() =>
   scopeGap.value === 1
-    ? '1 tracked file is outside the backup scope and will not be included online.'
-    : `${scopeGap.value} tracked files are outside the backup scope and will not be included online.`,
+    ? t('1 tracked file is outside the backup scope and will not be included online.')
+    : t('{count} tracked files are outside the backup scope and will not be included online.').replace('{count}', String(scopeGap.value)),
 )
 
 /** The live origin, falling back to where the last run actually pushed. */
-const repoText = computed(() => status.value?.remote || status.value?.last_remote || 'Not recorded yet')
+const repoText = computed(() => status.value?.remote || status.value?.last_remote || '')
 
 const lastSuccessText = computed(() => {
   const at = status.value?.last_success_at
@@ -298,9 +295,9 @@ const lastSuccessText = computed(() => {
     // Two different "never" answers. With a repository there is a next
     // automatic run to wait for; without one there is a setup to do, and
     // saying "the first backup runs soon" would promise a run that is gated.
-    return repoText.value === 'Not recorded yet'
-      ? 'None yet. The first backup runs once a repository is connected.'
-      : 'None yet. The first backup has not reached the repository yet.'
+    return !repoText.value
+      ? t('None yet. The first backup runs once a repository is connected.')
+      : t('None yet. The first backup has not reached the repository yet.')
   }
   const when = formatRelative(at)
   const exact = formatTime(at)
@@ -320,8 +317,9 @@ const repoHref = computed(() => {
 const cadenceText = computed(() => {
   const seconds = status.value?.interval_s || 0
   const minutes = Math.round(seconds / 60)
-  if (!minutes) return 'Automatic backups run while Ciaobot is running on this computer.'
-  return `Automatic backup every ${minutes} minute${minutes === 1 ? '' : 's'} while Ciaobot is running.`
+  if (!minutes) return t('Automatic backups run while Ciaobot is running on this computer.')
+  if (minutes === 1) return t('Automatic backup every 1 minute while Ciaobot is running.')
+  return t('Automatic backup every {minutes} minutes while Ciaobot is running.').replace('{minutes}', String(minutes))
 })
 
 const flagControl = computed(() => {
@@ -438,7 +436,7 @@ async function runNow(): Promise<void> {
     const failed = statusFromError(err)
     if (failed) status.value = failed
     error.value = failed
-      ? `The backup could not run. Your memory is still safe on this computer. ${failed.reason || stateView.value.detail}`
+      ? `${t('The backup could not run. Your memory is still safe on this computer.')} ${failed.reason || t(stateView.value.detail)}`
       : apiErrorMessage(err, 'The backup could not run. Your memory is still safe on this computer.')
   } finally {
     runPending.value = false

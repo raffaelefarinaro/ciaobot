@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import { installI18n } from './i18n'
 import { createPinia } from 'pinia'
 import { router } from './router'
 import App from './App.vue'
@@ -30,6 +31,7 @@ try {
 }
 
 const app = createApp(App)
+app.use(installI18n)
 app.use(createPinia())
 app.use(router)
 app.mount('#app')

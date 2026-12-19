@@ -20,18 +20,18 @@
           :aria-describedby="mac.available ? undefined : reasonId"
           @click="check"
         >
-          Check for Updates&hellip;
+          {{ t('Check for Updates…') }}
         </button>
       </div>
     </div>
     <div class="mac-updates-row">
-      <span class="mac-updates-key">Install Updates Automatically</span>
+      <span class="mac-updates-key">{{ t('Install Updates Automatically') }}</span>
       <span class="mac-updates-value mac-updates-switch">
         <SettingsSwitch
           :checked="mac.automatic"
           :disabled="!mac.available || busy"
           :busy="busy"
-          aria-label="Install Updates Automatically"
+          :aria-label="t('Install Updates Automatically')"
           :aria-describedby="mac.available ? undefined : reasonId"
           @toggle="toggleAutomatic"
         />
@@ -42,6 +42,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   MAC_APP_SETTINGS_CHANGED,
@@ -108,9 +109,9 @@ const tone = computed<Tone>(() => {
 const statusLabel = computed(() => {
   const m = mac.value
   if (!m) return ''
-  if (!m.available) return 'Updates are unavailable'
-  if (!m.canCheck) return 'Checking for updates'
-  return m.automatic ? 'Installs updates automatically' : 'Asks before installing updates'
+  if (!m.available) return t('Updates are unavailable')
+  if (!m.canCheck) return t('Checking for updates')
+  return m.automatic ? t('Installs updates automatically') : t('Asks before installing updates')
 })
 
 const statusDetail = computed(() => {

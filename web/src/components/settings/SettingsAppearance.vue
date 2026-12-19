@@ -1,12 +1,12 @@
 <template>
   <div class="setting-row setting-row--inline">
     <div class="routine-info">
-      <span class="routine-name">Text contrast</span>
-      <span class="routine-detail">Soft makes body text a little dimmer so it glows less on dark backgrounds.</span>
+      <span class="routine-name">{{ t('Text contrast') }}</span>
+      <span class="routine-detail">{{ t('Soft makes body text a little dimmer so it glows less on dark backgrounds.') }}</span>
     </div>
     <div class="settings-control">
       <SettingsRadioGroup
-        label="Text contrast"
+        :label="t('Text contrast')"
         :options="TEXT_CONTRAST_OPTIONS"
         :model-value="textContrast.desired.value ?? settings.text_contrast"
         @update:model-value="textContrast.choose"
@@ -15,12 +15,12 @@
   </div>
   <div class="setting-row setting-row--inline">
     <div class="routine-info">
-      <span class="routine-name">Body font</span>
-      <span class="routine-detail">Applies to chat text and menus. Code stays monospace.</span>
+      <span class="routine-name">{{ t('Body font') }}</span>
+      <span class="routine-detail">{{ t('Applies to chat text and menus. Code stays monospace.') }}</span>
     </div>
     <div class="settings-control">
       <SettingsRadioGroup
-        label="Body font"
+        :label="t('Body font')"
         :options="BODY_FONT_OPTIONS"
         :model-value="bodyFont.desired.value ?? settings.body_font"
         @update:model-value="bodyFont.choose"
@@ -29,11 +29,11 @@
   </div>
   <div class="setting-row setting-row--inline">
     <div class="routine-info">
-      <span class="routine-name">Custom colours</span>
+      <span class="routine-name">{{ t('Custom colours') }}</span>
       <span class="routine-detail">{{ customColorsDetail }}</span>
     </div>
     <div class="settings-control custom-colors-actions">
-      <button class="btn-small" type="button" @click="customOpen = true">Customise…</button>
+      <button class="btn-small" type="button" @click="customOpen = true">{{ t('Customise…') }}</button>
       <button
         v-if="hasCustomColors"
         class="btn-small"
@@ -41,18 +41,19 @@
         :disabled="resetting"
         @click="resetCustomColors"
       >
-        Reset
+        {{ t('Reset') }}
       </button>
     </div>
   </div>
   <p v-if="softIgnored" class="hint">
-    Soft text contrast has no effect while custom colours are on for this theme.
+    {{ t('Soft text contrast has no effect while custom colours are on for this theme.') }}
   </p>
   <CustomColorsDialog v-model:open="customOpen" />
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, ref } from 'vue'
 import { useAppearanceSettings } from '../../composables/useAppearanceSettings'
 import CustomColorsDialog from './CustomColorsDialog.vue'
@@ -61,16 +62,16 @@ import { isLightTheme } from '../../lib/theme'
 import { checkCustomPair } from '../../lib/contrast'
 import type { AppearancePayload, BodyFont, TextContrast } from '../../lib/appearance'
 
-const TEXT_CONTRAST_OPTIONS: { value: TextContrast; label: string }[] = [
-  { value: 'normal', label: 'Normal' },
-  { value: 'soft', label: 'Soft' },
-]
+const TEXT_CONTRAST_OPTIONS = computed<{ value: TextContrast; label: string }[]>(() => [
+  { value: 'normal', label: t('Normal') },
+  { value: 'soft', label: t('Soft') },
+])
 // Each option is drawn in its own face so the choice is visible before it is made.
-const BODY_FONT_OPTIONS: { value: BodyFont; label: string; fontFamily: string }[] = [
-  { value: 'system', label: 'System', fontFamily: 'var(--font-sans)' },
-  { value: 'serif', label: 'Serif', fontFamily: 'var(--font-serif)' },
-  { value: 'mono', label: 'Mono', fontFamily: 'var(--font-mono)' },
-]
+const BODY_FONT_OPTIONS = computed<{ value: BodyFont; label: string; fontFamily: string }[]>(() => [
+  { value: 'system', label: t('System'), fontFamily: 'var(--font-sans)' },
+  { value: 'serif', label: t('Serif'), fontFamily: 'var(--font-serif)' },
+  { value: 'mono', label: t('Mono'), fontFamily: 'var(--font-mono)' },
+])
 
 const { settings, load, save } = useAppearanceSettings()
 const error = ref('')
@@ -85,9 +86,10 @@ function paintedPair(mode: 'dark' | 'light'): boolean {
 const customModes = computed(() => (['dark', 'light'] as const).filter(paintedPair))
 const hasCustomColors = computed(() => customModes.value.length > 0)
 const customColorsDetail = computed(() => {
-  if (customModes.value.length === 2) return 'Using your own colours for both themes.'
-  if (customModes.value.length === 1) return `Using your own colours for the ${customModes.value[0]} theme.`
-  return 'Choose your own background and text colours.'
+  if (customModes.value.length === 2) return t('Using your own colours for both themes.')
+  if (customModes.value[0] === 'dark') return t('Using your own colours for the dark theme.')
+  if (customModes.value[0] === 'light') return t('Using your own colours for the light theme.')
+  return t('Choose your own background and text colours.')
 })
 const softIgnored = computed(() => settings.value.text_contrast === 'soft'
   && paintedPair(isLightTheme.value ? 'light' : 'dark'))
@@ -98,14 +100,14 @@ async function resetCustomColors() {
   try {
     await save({ custom_colors: {} })
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not save appearance settings.'
+    error.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
   } finally {
     resetting.value = false
   }
 }
 
 onMounted(() => {
-  void load().catch(() => { error.value = 'Could not load appearance settings.' })
+  void load().catch(() => { error.value = t('Could not load appearance settings.') })
 })
 
 /**
@@ -127,7 +129,7 @@ function useChoice<K extends 'text_contrast' | 'body_font'>(key: K) {
         await save({ [key]: desired.value } as Partial<AppearancePayload>)
       }
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : 'Could not save appearance settings.'
+      error.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
     } finally {
       desired.value = null
       pending.value = false

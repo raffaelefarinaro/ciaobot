@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 /**
  * The workspace's automations, sorted the way the Automations pages list them,
  * shared by those pages, the sidebar's Next up and the open automation's title
@@ -105,11 +107,13 @@ export function relativeOffset(iso: string | null | undefined, now: number = Dat
   const diffMs = at - now
   // Floored to the unit: 23h30m away is "in 23h", never a rounded-up "in 24h".
   const absMin = Math.floor(Math.abs(diffMs) / 60000)
-  if (absMin < 1) return 'now'
-  let rel: string
-  if (absMin < 60) rel = `${absMin}m`
-  else if (absMin < 60 * 24) rel = `${Math.floor(absMin / 60)}h`
-  else rel = `${Math.floor(absMin / 1440)}d`
+  if (absMin < 1) return t('now')
+  const unit = absMin < 60 ? 'minute' : absMin < 1440 ? 'hour' : 'day'
+  const amount = Math.floor(absMin / (unit === 'minute' ? 1 : unit === 'hour' ? 60 : 1440))
+  if (!formatLocale.value.startsWith('en')) {
+    return new Intl.RelativeTimeFormat(formatLocale.value, { style: 'short' }).format(Math.sign(diffMs) * amount, unit)
+  }
+  const rel = `${amount}${unit[0]}`
   return diffMs < 0 ? `${rel} ago` : `in ${rel}`
 }
 
@@ -118,9 +122,8 @@ export function relativeOffset(iso: string | null | undefined, now: number = Dat
  * the engine has not picked up yet is due, not "63d ago"); '' when unknown.
  */
 export function untilNext(iso: string | null | undefined, now: number = Date.now()): string {
-  const offset = relativeOffset(iso, now)
-  if (!offset || offset === 'now' || offset.startsWith('in ')) return offset
-  return 'due'
+  if (iso && Date.parse(iso) <= now - 60000) return t('due')
+  return relativeOffset(iso, now)
 }
 
 /**
@@ -132,7 +135,7 @@ export function untilNext(iso: string | null | undefined, now: number = Date.now
 export function relativeWhen(iso: string | null | undefined, now: number = Date.now()): string {
   const offset = relativeOffset(iso, now)
   if (!offset) return '—'
-  const clock = new Date(iso!).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+  const clock = new Date(iso!).toLocaleString(formatLocale.value, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
   return `${clock} · ${offset}`
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * The workspace task board surface.
  *
@@ -374,12 +375,12 @@ const projectOptions = computed(() => {
 
 /** The filter's list: General first, then the same projects. */
 const filterProjectOptions = computed(() => [
-  { value: TASK_NO_PROJECT, label: 'General' },
+  { value: TASK_NO_PROJECT, label: t('General') },
   ...projectOptions.value,
 ])
 
 const projectName = (projectId: string): string => {
-  if (!ownProject(projectId)) return 'General'
+  if (!ownProject(projectId)) return t('General')
   return projectStore.workspaceProjects.find((p) => p.project_id === projectId)?.name || projectId
 }
 
@@ -503,7 +504,7 @@ async function commitDrag(commit: DragCommit): Promise<boolean> {
       if (result.ok) return true
       placementMessage.value = result.conflict
         ? `Could not save the new order. ${result.message}`
-        : 'Could not save the new order.'
+        : t('Could not save the new order.')
       return false
     }
     if (dest === 'done') {
@@ -515,7 +516,7 @@ async function commitDrag(commit: DragCommit): Promise<boolean> {
       return opened
     }
     const moved = await moveTo(task, dest, anchors)
-    if (!moved) placementMessage.value = 'Could not save the new order.'
+    if (!moved) placementMessage.value = t('Could not save the new order.')
     return moved
   } finally {
     placing = false
@@ -532,7 +533,7 @@ const drag = useDragSort({
   // Labels come from the fixed status options, not the drawn lanes: a menu
   // placement can target a lane the status filter has hidden, and the live
   // announcement must name that destination.
-  scopeLabel: (scope) => TASK_STATUS_OPTIONS.find((option) => option.status === scope)?.label ?? scope,
+  scopeLabel: (scope) => t(TASK_STATUS_OPTIONS.find((option) => option.status === scope)?.label ?? scope),
   onCommit: commitDrag,
 })
 
@@ -634,10 +635,10 @@ const moveDoneAppends = computed(
 const movePositions = computed<Array<{ index: number; label: string }>>(() => {
   const task = moveTask.value
   if (!task || !moveLane.value) return []
-  if (moveDoneAppends.value) return [{ index: 0, label: 'Appends when completed' }]
+  if (moveDoneAppends.value) return [{ index: 0, label: t('Appends when completed') }]
   const others = laneIds(moveLane.value).filter((id) => id !== task.id)
   return [
-    { index: 0, label: 'Top' },
+    { index: 0, label: t('Top') },
     ...others.map((id, i) => ({
       index: i + 1,
       label: `After ${taskById.value.get(id)?.title ?? 'task'}`,
@@ -750,7 +751,7 @@ onBeforeUnmount(() => {
 watch([() => board.remoteChangeEpoch, () => taskSignals.tasks], () => {
   if (!drag.drag.value || placing) return
   drag.cancel()
-  placementMessage.value = 'The board changed, so your move was cancelled.'
+  placementMessage.value = t('The board changed, so your move was cancelled.')
 })
 
 /**
@@ -793,7 +794,7 @@ async function releaseForDone(task: Task): Promise<boolean> {
     open
       ? 'The agent\'s attempt on this task is still open. Detach it and mark the task done? The chat and its transcript stay as they are.'
       : `This task is still linked to its last attempt (${taskAttemptLabel(task.attempt_state, task.attempt_outcome, task.attempt_detail)}). Unlink it and mark the task done? The chat and its transcript stay as they are.`,
-    { title: 'Mark done', confirmLabel: open ? 'Detach and mark done' : 'Unlink and mark done' },
+    { title: t('Mark done'), confirmLabel: open ? 'Detach and mark done' : 'Unlink and mark done' },
   )
   if (!ok) return false
   board.clearError()
@@ -919,7 +920,7 @@ const delegatePreview = computed(() => {
     project: projectName(task.project_id),
     // Named as the fact it is, since the client cannot read the chat's mode before
     // the chat exists.
-    attendance: 'Attended — approval cards ask you in the chat',
+    attendance: t('Attended — approval cards ask you in the chat'),
   }
 })
 
@@ -944,7 +945,7 @@ const delegateModelView = computed(() => newChatModelView(taskStore.models, dele
 const delegateModelLabel = computed(() => (
   delegateModelView.value.providerLabel
     ? [delegateModelView.value.providerLabel, delegateModelView.value.modelLabel].filter(Boolean).join(' · ')
-    : 'Loading model…'
+    : t('Loading model…')
 ))
 const delegateModelSections = computed<ModelSection[]>(() => delegateModelView.value.sections)
 
@@ -1046,16 +1047,16 @@ function isSettledLinked(task: Task): boolean {
  * label could mean two of those is a button the user has to guess at.
  */
 const delegateButtonLabel = computed(() => {
-  if (delegateBusy.value) return 'Working…'
+  if (delegateBusy.value) return t('Working…')
   switch (delegateMode.value) {
     case 'open_chat':
-      return 'Open chat'
+      return t('Open chat')
     case 'resume':
-      return 'Resume'
+      return t('Resume')
     case 'retry':
-      return 'Start a new attempt'
+      return t('Start a new attempt')
     default:
-      return 'Delegate'
+      return t('Delegate')
   }
 })
 
@@ -1259,8 +1260,8 @@ async function landOnChat(chatId: string): Promise<void> {
     if (projectStore.activeChatId !== before) return
     projectStore.pushToast({
       chat_id: '',
-      title: 'Chat not opened',
-      body: 'The agent is working in its own chat. Find it in the sidebar.',
+      title: t('Chat not opened'),
+      body: t('The agent is working in its own chat. Find it in the sidebar.'),
       variant: 'info',
     })
     return
@@ -1323,7 +1324,7 @@ async function actOnAttempt(
 async function rejectResult(task: Task) {
   const { confirmed, reason } = await askConfirmReason(
     'Release this result without approving it? The chat and the agent\'s report stay; the task goes back to In progress.',
-    { title: 'Reject result', confirmLabel: 'Reject' },
+    { title: t('Reject result'), confirmLabel: t('Reject') },
   )
   if (confirmed) await actOnAttempt(task, 'detach', reason)
 }
@@ -1349,7 +1350,7 @@ function openAttemptChat(task: Task) {
 /** The title a linked chat is listed under; a chat the store no longer knows reads as "Chat". */
 function linkedChatTitle(chatId: string): string {
   const chat = projectStore.chats.find((entry) => entry.chat_id === chatId)
-  if (!chat) return 'Chat'
+  if (!chat) return t('Chat')
   return chat.archived ? `${chat.title} (archived)` : chat.title
 }
 
@@ -1366,7 +1367,7 @@ async function unlinkChat(chatId: string) {
   linkedChatsError.value = ''
   const saved = await board.linkChat(workspace.value, task.id, task.revision, chatId, true)
   if (!saved) {
-    linkedChatsError.value = board.error || 'Could not update the linked chats.'
+    linkedChatsError.value = board.error || t('Could not update the linked chats.')
     board.clearError()
   }
 }
@@ -1423,20 +1424,20 @@ function bandAction(task: Task): { label: string; aria: string; run: () => void 
     if (!isSettledLinked(task)) return null
     if (!chatArchived(task)) {
       return {
-        label: 'Resume',
+        label: t('Resume'),
         aria: `Resume the attempt on ${task.title} in its own chat`,
         run: () => { void actOnAttempt(task, 'resume') },
       }
     }
     return {
-      label: 'Continue in new chat',
+      label: t('Continue in new chat'),
       aria: `Start a new attempt at ${task.title}`,
       run: () => { void actOnAttempt(task, 'retry') },
     }
   }
   if (!task.chat_id) return null
   return {
-    label: 'Open chat',
+    label: t('Open chat'),
     aria: awaitsReview(task)
       ? `Review the agent's result for ${task.title} in its chat`
       : `Open the chat working on ${task.title}`,
@@ -1578,14 +1579,14 @@ useModalFocus(resolutionEl, resolutionFocusActive, {
 })
 
 const resolutionTitle = computed(() => {
-  if (resolutionMode.value === 'edit') return 'Edit resolution'
+  if (resolutionMode.value === 'edit') return t('Edit resolution')
   return resolutionTask.value && isReviewReady(resolutionTask.value)
-    ? 'Approve with resolution'
-    : 'Complete with resolution'
+    ? t('Approve with resolution')
+    : t('Complete with resolution')
 })
 const resolutionSubmitLabel = computed(() => {
-  if (resolutionMode.value === 'edit') return 'Save resolution'
-  return resolutionTask.value && isReviewReady(resolutionTask.value) ? 'Approve done' : 'Mark done'
+  if (resolutionMode.value === 'edit') return t('Save resolution')
+  return resolutionTask.value && isReviewReady(resolutionTask.value) ? t('Approve done') : t('Mark done')
 })
 
 /** Open the sheet for one task. `draft` is what the field starts with. */
@@ -1663,7 +1664,7 @@ async function submitResolution() {
   let saved: TaskDetail | null = null
   try {
     if (detailOpen.value && detailId.value === task.id && !(await flushDetail())) {
-      resolutionError.value = board.error || 'Could not save the task edits.'
+      resolutionError.value = board.error || t('Could not save the task edits.')
       board.clearError()
       return
     }
@@ -1674,7 +1675,7 @@ async function submitResolution() {
     }
     const revision = board.revisionOf(task.id)
     if (!revision) {
-      resolutionError.value = 'Refresh the task before saving this.'
+      resolutionError.value = t('Refresh the task before saving this.')
       return
     }
     saved = resolutionMode.value === 'edit'
@@ -1688,7 +1689,7 @@ async function submitResolution() {
     resolutionBusy.value = false
   }
   if (!saved) {
-    resolutionError.value = board.error || 'Could not save the resolution.'
+    resolutionError.value = board.error || t('Could not save the resolution.')
     board.clearError()
     return
   }
@@ -1738,7 +1739,7 @@ async function refreshResolutionTask() {
   await board.reload(workspace.value)
   const read = await board.get(workspace.value, id)
   if (!read) {
-    resolutionError.value = board.error || board.loadError || 'Could not re-read the task.'
+    resolutionError.value = board.error || board.loadError || t('Could not re-read the task.')
     board.clearError()
     return
   }
@@ -1767,7 +1768,7 @@ async function saveProgress(send: boolean) {
   if (!task || !text || progressBusy.value || progressRecording.value) return
   const revision = board.revisionOf(task.id)
   if (!revision) {
-    progressError.value = 'Refresh the task before saving this.'
+    progressError.value = t('Refresh the task before saving this.')
     return
   }
   progressBusy.value = true
@@ -1776,7 +1777,7 @@ async function saveProgress(send: boolean) {
   const saved = await board.addUpdate(workspace.value, task.id, revision, text, send)
   progressBusy.value = false
   if (!saved) {
-    progressError.value = board.error || 'Could not save the progress note.'
+    progressError.value = board.error || t('Could not save the progress note.')
     board.clearError()
     return
   }
@@ -1791,7 +1792,7 @@ async function saveEditedProgress() {
   if (!task || !updateId || !text || progressBusy.value || progressRecording.value) return
   const revision = board.revisionOf(task.id)
   if (!revision) {
-    progressError.value = 'Refresh the task before saving this.'
+    progressError.value = t('Refresh the task before saving this.')
     return
   }
   progressBusy.value = true
@@ -1800,7 +1801,7 @@ async function saveEditedProgress() {
   const saved = await board.editUpdate(workspace.value, task.id, updateId, revision, text)
   progressBusy.value = false
   if (!saved) {
-    progressError.value = board.error || 'Could not save the progress note.'
+    progressError.value = board.error || t('Could not save the progress note.')
     board.clearError()
     return
   }
@@ -1973,7 +1974,7 @@ const detailHeld = computed(() => heldDescription(detailTask.value))
 
 /** "Add" only when the read says there is no note; otherwise, or until read, "Edit". */
 const resolutionEditLabel = computed(() =>
-  detailHeld.value && !detailHeld.value.resolution ? 'Add resolution' : 'Edit resolution',
+  detailHeld.value && !detailHeld.value.resolution ? t('Add resolution') : t('Edit resolution'),
 )
 
 const detailValid = computed(() => detailForm.title.trim() !== '')
@@ -2024,16 +2025,16 @@ const detailAttemptBadgeClass = computed(() =>
  */
 const detailDelegateLabel = computed(() => {
   const task = detailTask.value
-  if (!task) return 'Delegate to agent'
+  if (!task) return t('Delegate to agent')
   switch (delegateModeFor(task)) {
     case 'open_chat':
-      return 'Open chat'
+      return t('Open chat')
     case 'resume':
-      return 'Resume'
+      return t('Resume')
     case 'retry':
-      return 'Continue in a new chat'
+      return t('Continue in a new chat')
     default:
-      return 'Delegate to agent'
+      return t('Delegate to agent')
   }
 })
 
@@ -2425,9 +2426,9 @@ useModalFocus(overlayStatusEl, overlayStatusFocusActive, {
 })
 
 const overlayStateTitle = computed(() => {
-  if (overlayState.value === 'failed') return 'Could not load task'
-  if (overlayState.value === 'missing') return 'Task not found'
-  return 'Task'
+  if (overlayState.value === 'failed') return t('Could not load task')
+  if (overlayState.value === 'missing') return t('Task not found')
+  return t('Task')
 })
 
 /** Tell the host the surface is done, once. */
@@ -2957,8 +2958,8 @@ async function deleteTask(reviewRevision = '') {
   cancelledDeleteReview.value = ''
   cancelAutosave()
   const { confirmed, reason } = await askConfirmReason(
-    `"${task.title}" will be deleted from this workspace. The record is a file in your vault and this unlinks it — there is no trash.`,
-    { title: 'Delete task', confirmLabel: 'Delete', destructive: true },
+    t('"{title}" will be deleted from this workspace. The record is a file in your vault and this unlinks it — there is no trash.').replace('{title}', () => task.title),
+    { title: t('Delete task'), confirmLabel: t('Delete'), destructive: true },
   )
   if (workspace.value !== originalWorkspace || detailId.value !== task.id) return
   if (!confirmed) {
@@ -3041,9 +3042,9 @@ async function copyDetailDraft(): Promise<void> {
     // No legacy path: the Clipboard API is the browser's copy contract. A
     // refusal is reported, and the text stays selectable in the editor.
     await navigator.clipboard.writeText(text)
-    draftCopyStatus.value = 'Draft copied.'
+    draftCopyStatus.value = t('Draft copied.')
   } catch {
-    draftCopyStatus.value = 'Could not copy the draft. Select the text in the editor to copy it.'
+    draftCopyStatus.value = t('Could not copy the draft. Select the text in the editor to copy it.')
   }
 }
 
@@ -3053,8 +3054,8 @@ async function discardMissingDraft(): Promise<void> {
   const id = detailId.value
   const origin = workspace.value
   const confirmed = await askConfirm(
-    'This task no longer exists. Discard your unsaved draft? This cannot be undone.',
-    { title: 'Discard draft', confirmLabel: 'Discard draft', destructive: true },
+    t('This task no longer exists. Discard your unsaved draft? This cannot be undone.'),
+    { title: t('Discard draft'), confirmLabel: t('Discard draft'), destructive: true },
   )
   if (!confirmed || !detailOpen.value || detailId.value !== id || workspace.value !== origin || detailTask.value) return
   const replacing = overlay.value && Boolean(props.taskId) && props.taskId !== id
@@ -3110,15 +3111,15 @@ const detailPage = computed(() => detailOpen.value && !overlay.value)
 
 /** Where the autosave stands, said the same way in the header and its ⋯ menu. */
 const detailSaveLine = computed(() => {
-  if (reviewDictation.value) return 'Check dictation before saving.'
-  if (detailRecording.value) return 'Stop dictation to save.'
+  if (reviewDictation.value) return t('Check dictation before saving.')
+  if (detailRecording.value) return t('Stop dictation to save.')
   return !detailValid.value
-    ? 'Add a title to save.'
+    ? t('Add a title to save.')
     : autosaving.value || autosavePending.value
-      ? 'Saving…'
+      ? t('Saving…')
       : savedAt.value
-        ? 'Saved'
-        : 'Changes save as you go.'
+        ? t('Saved')
+        : t('Changes save as you go.')
 })
 
 /** A sheet or confirm over the page: its keys and its draft come first. */
@@ -3177,10 +3178,10 @@ const taskRailEntries = computed<RailItem[]>(() => lanes.value.flatMap((lane) =>
   return {
     id: task.id,
     title: task.title,
-    subtitle: lane.label,
+    subtitle: t(lane.label),
     mark,
     titlePending: false,
-    label: taskRailLabel(task.title, lane.label, mark),
+    label: taskRailLabel(task.title, t(lane.label), mark),
   }
 })))
 
@@ -3270,9 +3271,9 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
          and the sheets it opens, over whatever screen the host is showing. -->
     <!-- The board steps aside while a task is open as a page (kept mounted, so
          its filters, scroll and Done tab are where the user left them). -->
-    <PaneHeader v-if="!overlay" v-show="!detailPage" page-tag="Tasks" @open-sidebar="emit('open-sidebar')">
+    <PaneHeader v-if="!overlay" v-show="!detailPage" :page-tag="t('Tasks')" @open-sidebar="emit('open-sidebar')">
       <template #actions>
-        <button type="button" class="btn-primary btn-small task-new" @click="openCreate">New task</button>
+        <button type="button" class="btn-primary btn-small task-new" @click="openCreate">{{ t('New task') }}</button>
       </template>
     </PaneHeader>
 
@@ -3282,14 +3283,14 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
              board holds, not whether it has answered yet, so they are never the
              thing that disappears on a slow GET. -->
         <div class="task-filters">
-          <div class="task-chips" role="group" aria-label="Filter by status">
+          <div class="task-chips" role="group" :aria-label="t('Filter by status')">
             <button
               type="button"
               class="btn-chip task-chip"
               :class="{ active: statusFilter === 'all' }"
               :aria-pressed="statusFilter === 'all' ? 'true' : 'false'"
               @click="statusFilter = 'all'"
-            >All <span class="task-chip-count">{{ tasks.length }}</span></button>
+            >{{ t('All') }} <span class="task-chip-count">{{ tasks.length }}</span></button>
             <button
               v-for="option in TASK_STATUS_OPTIONS"
               :key="option.status"
@@ -3298,21 +3299,21 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               :class="{ active: statusFilter === option.status }"
               :aria-pressed="statusFilter === option.status ? 'true' : 'false'"
               @click="statusFilter = option.status"
-            >{{ option.label }} <span class="task-chip-count">{{ counts[option.status] }}</span></button>
+            >{{ t(option.label) }} <span class="task-chip-count">{{ counts[option.status] }}</span></button>
           </div>
 
           <div class="task-selects">
-            <label class="sr-only" for="task-filter-project">Filter by project</label>
+            <label class="sr-only" for="task-filter-project">{{ t('Filter by project') }}</label>
             <select id="task-filter-project" v-model="projectFilter" class="task-filter">
-              <option value="">All projects</option>
+              <option value="">{{ t('All projects') }}</option>
               <option v-for="option in filterProjectOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
               </option>
             </select>
-            <label class="sr-only" for="task-filter-due">Filter by due date</label>
+            <label class="sr-only" for="task-filter-due">{{ t('Filter by due date') }}</label>
             <select id="task-filter-due" v-model="dueFilter" class="task-filter">
               <option v-for="option in TASK_DUE_FILTERS" :key="option.value" :value="option.value">
-                {{ option.label }}
+                {{ t(option.label) }}
               </option>
             </select>
             <!-- One way back, never two: while the board is showing nothing
@@ -3323,12 +3324,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               type="button"
               class="btn-chip task-chip"
               @click="clearFilters"
-            >Clear filters</button>
+            >{{ t('Clear filters') }}</button>
           </div>
         </div>
 
         <!-- 1 · first load in flight -->
-        <div v-if="firstLoad" class="task-loading" role="status" aria-label="Loading tasks">
+        <div v-if="firstLoad" class="task-loading" role="status" :aria-label="t('Loading tasks')">
           <div
             class="task-lanes"
             :class="columnsShown ? 'task-lanes--columns' : 'task-lanes--list'"
@@ -3336,7 +3337,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           >
             <section v-for="lane in boardLanes" :key="lane.status || 'all'" class="task-lane">
               <h3 class="task-lane-head">
-                <span class="task-lane-label">{{ lane.label }}</span>
+                <span class="task-lane-label">{{ t(lane.label) }}</span>
                 <span class="task-loading-bar task-loading-bar--count"></span>
               </h3>
               <ul class="task-cards">
@@ -3347,7 +3348,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               </ul>
             </section>
             <div v-if="columnsShown && !doneShown" class="task-done-toggle">
-              <span class="task-done-toggle-label">Done</span>
+              <span class="task-done-toggle-label">{{ t('Done') }}</span>
             </div>
           </div>
         </div>
@@ -3356,24 +3357,24 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
              "empty board" claim, which is what a failed GET would be read as. -->
         <div v-else-if="loadFailed" class="task-failed" role="alert">
           <p class="task-failed-text">{{ board.loadError }}</p>
-          <button type="button" class="btn-small" @click="reloadBoard">Retry</button>
+          <button type="button" class="btn-small" @click="reloadBoard">{{ t('Retry') }}</button>
         </div>
 
         <template v-else>
           <!-- 3 · a refresh failed over rows that are still on screen: they stay,
                marked stale, with the same Retry. -->
           <p v-if="loadStale" class="task-stale" role="status">
-            <span>{{ board.loadError }} These are the tasks as they were last read.</span>
-            <button type="button" class="btn-chip task-chip" @click="reloadBoard">Retry</button>
+            <span>{{ board.loadError }} {{ t('These are the tasks as they were last read.') }}</span>
+            <button type="button" class="btn-chip task-chip" @click="reloadBoard">{{ t('Retry') }}</button>
           </p>
 
           <p v-if="missingTaskId" class="task-stale" role="status">
-            <span>The linked task is not on the {{ workspace }} board. It may have been deleted, or it belongs to another workspace.</span>
-            <button type="button" class="btn-chip task-chip" @click="missingTaskId = ''">Dismiss</button>
+            <span>{{ t('The linked task is not on the {workspace} board. It may have been deleted, or it belongs to another workspace.').replace('{workspace}', () => workspace) }}</span>
+            <button type="button" class="btn-chip task-chip" @click="missingTaskId = ''">{{ t('Dismiss') }}</button>
           </p>
 
           <p class="task-lede">
-            {{ openCount }} open of {{ tasks.length }} in {{ workspace }}.
+            {{ t('{open} open of {total} in {workspace}.').replace('{open}', String(openCount)).replace('{total}', String(tasks.length)).replace('{workspace}', () => workspace) }}
           </p>
 
           <!-- A file the server could not read as a task is shown, never dropped:
@@ -3384,7 +3385,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             aria-labelledby="task-unreadable-title"
           >
             <h3 id="task-unreadable-title" class="section-title">
-              {{ unreadable.length }} task file{{ unreadable.length === 1 ? '' : 's' }} could not be read
+              {{ unreadable.length === 1 ? t('1 task file could not be read') : t('{n} task files could not be read').replace('{n}', String(unreadable.length)) }}
             </h3>
             <ul class="task-unreadable-list">
               <li v-for="row in unreadable" :key="row.path || row.id">
@@ -3402,16 +3403,14 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           <!-- 4 · a filter hides a non-empty set. -->
           <div v-if="filteredEmpty" class="task-filtered-empty">
             <p class="hint">
-              No task here matches these filters. {{ tasks.length }} task{{ tasks.length === 1 ? '' : 's' }} in
-              {{ workspace }}.
+              {{ (tasks.length === 1 ? t('No task here matches these filters. 1 task in {workspace}.') : t('No task here matches these filters. {n} tasks in {workspace}.').replace('{n}', String(tasks.length))).replace('{workspace}', () => workspace) }}
             </p>
-            <button type="button" class="btn-small" @click="clearFilters">Clear filters</button>
+            <button type="button" class="btn-small" @click="clearFilters">{{ t('Clear filters') }}</button>
           </div>
 
           <!-- 5 · genuinely empty. -->
           <p v-else-if="boardEmpty" class="task-empty hint">
-            No tasks in {{ workspace }} yet. Add one with New task,
-            or ask Ciaobot to file one in a chat.
+            {{ t('No tasks in {workspace} yet. Add one with New task, or ask Ciaobot to file one in a chat.').replace('{workspace}', () => workspace) }}
           </p>
 
           <!-- One card, one render path. The unfiltered board is its lanes side
@@ -3433,24 +3432,24 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               :ref="(el) => setLaneEl(lane.status, el)"
               class="task-lane"
               :class="{ 'task-lane--drop': drag.drag.value?.toScope === lane.status }"
-              :aria-label="lane.label"
+              :aria-label="t(lane.label)"
               :data-lane="lane.status || undefined"
             >
               <h3 class="task-lane-head">
-                <span class="task-lane-label">{{ lane.label }}</span>
+                <span class="task-lane-label">{{ t(lane.label) }}</span>
                 <span class="task-lane-count">
                   <span class="badge badge--muted">{{ lane.tasks.length }}</span>
                   <button
                     v-if="columnsShown && lane.status === 'done'"
                     type="button"
                     class="task-lane-hide"
-                    aria-label="Hide done tasks"
+                    :aria-label="t('Hide done tasks')"
                     @click="doneShown = false"
-                  >Hide</button>
+                  >{{ t('Hide') }}</button>
                 </span>
               </h3>
               <p v-if="!laneEntries(lane.status).length" class="task-lane-empty">
-                {{ drag.drag.value && drag.drag.value.toScope !== lane.status ? 'Drop here.' : lane.status === 'done' && lane.earlierDone ? 'Nothing done today.' : 'Nothing here.' }}
+                {{ drag.drag.value && drag.drag.value.toScope !== lane.status ? t('Drop here.') : lane.status === 'done' && lane.earlierDone ? t('Nothing done today.') : t('Nothing here.') }}
               </p>
               <!-- One element per entry, never a fragment: TransitionGroup moves its
                    direct children, and the engine's placeholder shares that shape.
@@ -3488,8 +3487,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                       class="task-check"
                       :class="{ 'task-check--approve': isReviewReady(task) }"
                       :disabled="busyTaskId === task.id"
-                      :aria-label="isReviewReady(task) ? 'Approve and mark done' : `Mark ${task.title} done`"
-                      :title="isReviewReady(task) ? 'Approve and mark done' : 'Mark done'"
+                      :aria-label="isReviewReady(task) ? t('Approve and mark done') : t('Mark {title} done').replace('{title}', () => task.title)"
+                      :title="isReviewReady(task) ? t('Approve and mark done') : t('Mark done')"
                       @click.stop="markDone(task)"
                     ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.5l2.5 2.5L12 5.5" /></svg></button>
                     <span v-else-if="task.status === 'done'" class="task-check task-check--done" aria-hidden="true">
@@ -3516,7 +3515,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     <button
                       type="button"
                       class="task-open"
-                      :aria-label="`Edit ${task.title}`"
+                      :aria-label="t('Edit {title}').replace('{title}', () => task.title)"
                       :aria-keyshortcuts="columnsShown ? 'Shift+ArrowLeft Shift+ArrowRight' : undefined"
                       @click.stop="openDetail(task)"
                       @keydown="onCardKeydown(task, $event)"
@@ -3530,7 +3529,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                         <button
                           type="button"
                           class="task-more"
-                          :aria-label="`Actions for ${task.title}`"
+                        :aria-label="t('Actions for {title}').replace('{title}', () => task.title)"
                           @click.stop
                         >&#8943;</button>
                       </DropdownMenuTrigger>
@@ -3545,22 +3544,22 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                           @close-auto-focus="onCardMenuCloseAutoFocus"
                         >
                           <DropdownMenuItem v-if="task.chat_id" as-child>
-                            <button type="button" :disabled="busyTaskId === task.id" @click.stop="openAttemptChat(task)">Open chat</button>
+                            <button type="button" :disabled="busyTaskId === task.id" @click.stop="openAttemptChat(task)">{{ t('Open chat') }}</button>
                           </DropdownMenuItem>
                           <template v-if="!isReviewReady(task) && isSettledLinked(task)">
                             <DropdownMenuItem v-if="!chatArchived(task)" as-child>
-                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'resume')">Resume</button>
+                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'resume')">{{ t('Resume') }}</button>
                             </DropdownMenuItem>
                             <DropdownMenuItem as-child>
-                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'retry')">{{ chatArchived(task) ? 'Continue in new chat' : 'Retry' }}</button>
+                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'retry')">{{ chatArchived(task) ? t('Continue in new chat') : t('Retry') }}</button>
                             </DropdownMenuItem>
                           </template>
                           <template v-else-if="!isReviewReady(task) && task.live_attempt_id">
                             <DropdownMenuItem as-child>
-                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'stop')">Stop</button>
+                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'stop')">{{ t('Stop') }}</button>
                             </DropdownMenuItem>
                             <DropdownMenuItem as-child>
-                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'detach')">Detach</button>
+                              <button type="button" :disabled="busyTaskId === task.id" @click.stop="actOnAttempt(task, 'detach')">{{ t('Detach') }}</button>
                             </DropdownMenuItem>
                           </template>
                           <DropdownMenuItem as-child :disabled="stepDisabled(task, -1)">
@@ -3570,7 +3569,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                               :aria-disabled="stepDisabled(task, -1)"
                               :title="orderNotice || undefined"
                               @click.stop="stepTask(task, 'up')"
-                            >Move up</button>
+                            >{{ t('Move up') }}</button>
                           </DropdownMenuItem>
                           <DropdownMenuItem as-child :disabled="stepDisabled(task, 1)">
                             <button
@@ -3579,7 +3578,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                               :aria-disabled="stepDisabled(task, 1)"
                               :title="orderNotice || undefined"
                               @click.stop="stepTask(task, 'down')"
-                            >Move down</button>
+                            >{{ t('Move down') }}</button>
                           </DropdownMenuItem>
                           <DropdownMenuItem as-child :disabled="moveDisabled(task)">
                             <button
@@ -3588,7 +3587,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                               :aria-disabled="moveDisabled(task)"
                               :title="orderNotice || undefined"
                               @click.stop="openMove(task)"
-                            >Move…</button>
+                            >{{ t('Move…') }}</button>
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenuPortal>
@@ -3603,13 +3602,13 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     class="task-meta"
                   >
                     <span v-if="ownProject(task.project_id)" class="task-project" :title="projectName(task.project_id)">{{ projectName(task.project_id) }}</span>
-                    <span v-if="task.status === 'done' && task.attempt_outcome === 'done'" class="task-done-by">Done by agent</span>
+                    <span v-if="task.status === 'done' && task.attempt_outcome === 'done'" class="task-done-by">{{ t('Done by agent') }}</span>
                     <span
                       v-if="cardDate(task)"
                       class="task-due"
                       :class="{ 'task-due--over': isOverdue(task, today) }"
-                      :title="isOverdue(task, today) ? 'Overdue' : undefined"
-                    ><span v-if="isOverdue(task, today)" class="visually-hidden">Overdue: </span>{{ cardDate(task) }}</span>
+                      :title="isOverdue(task, today) ? t('Overdue') : undefined"
+                    ><span v-if="isOverdue(task, today)" class="visually-hidden">{{ t('Overdue') }}: </span>{{ cardDate(task) }}</span>
                   </p>
                   <!-- Where the answer is, and when it ended. Never a summary of it:
                        the board holds no copy of the agent's reply, so it names the
@@ -3618,8 +3617,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                        note when it said nothing. Clamped: the editor has the rest. -->
                   <p v-if="attemptNote(task) && task.status !== 'done'" class="task-agent-note">{{ attemptNote(task) }}</p>
                   <p v-if="chatArchived(task) && !isReviewReady(task)" class="task-changed">
-                    The chat was archived. Continue in a new chat — it is handed what
-                    this one did.
+                    {{ t('The chat was archived. Continue in a new chat — it is handed what this one did.') }}
                   </p>
                   <!-- Inconsistency, said rather than repaired: the board may report
                        that a row disagrees with itself, never quietly rewrite it. -->
@@ -3660,7 +3658,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 type="button"
                 class="task-lane-more"
                 @click="statusFilter = 'done'"
-              >{{ lane.earlierDone }} done earlier · Show all</button>
+              >{{ lane.earlierDone }} {{ t('done earlier · Show all') }}</button>
             </section>
             <button
               v-if="columnsShown && !doneShown && doneLane"
@@ -3672,7 +3670,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               :aria-label="doneTabLabel"
               @click="showDone"
             >
-              <span class="task-done-toggle-label">Done</span>
+              <span class="task-done-toggle-label">{{ t('Done') }}</span>
               <span class="badge badge--muted">{{ doneLane.tasks.length }}</span>
             </button>
           </div>
@@ -3684,7 +3682,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                how this board catches up. -->
           <p v-if="board.error" class="task-action-error" role="alert">
             {{ board.error }}
-            <button type="button" class="btn-chip task-chip" @click="reloadBoard">Reload</button>
+            <button type="button" class="btn-chip task-chip" @click="reloadBoard">{{ t('Reload') }}</button>
           </p>
           <div class="sr-only" role="status" aria-live="polite">{{ liveMessage }}</div>
         </template>
@@ -3701,12 +3699,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         aria-labelledby="task-create-title"
       >
         <header class="task-sheet-head">
-          <h3 id="task-create-title">New task</h3>
-          <button type="button" class="btn-icon" aria-label="Close" @click="closeCreate">×</button>
+          <h3 id="task-create-title">{{ t('New task') }}</h3>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" @click="closeCreate">×</button>
         </header>
         <form class="task-form" novalidate @submit.prevent="submitCreate">
           <div class="form-group">
-            <label for="task-create-name">Title</label>
+            <label for="task-create-name">{{ t('Title') }}</label>
             <DictationField @recording="recording.createTitle = $event">
               <input
                 id="task-create-name"
@@ -3719,34 +3717,34 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           </div>
           <div class="form-grid">
             <div class="form-group">
-              <label for="task-create-project">Project</label>
+              <label for="task-create-project">{{ t('Project') }}</label>
               <select id="task-create-project" v-model="createForm.project_id">
-                <option value="">General</option>
+                <option value="">{{ t('General') }}</option>
                 <option v-for="option in projectOptions" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
               </select>
             </div>
             <div class="form-group">
-              <label for="task-create-due">Due</label>
+              <label for="task-create-due">{{ t('Due') }}</label>
               <input id="task-create-due" v-model="createForm.due" type="date" />
             </div>
           </div>
           <div class="form-group">
-            <label for="task-create-body">Description</label>
+            <label for="task-create-body">{{ t('Description') }}</label>
             <DictationField @recording="recording.createBody = $event">
               <textarea id="task-create-body" v-model="createForm.body" rows="4"></textarea>
             </DictationField>
-            <p class="hint">Markdown. Optional.</p>
+            <p class="hint">{{ t('Markdown. Optional.') }}</p>
           </div>
-          <p v-if="recording.createTitle || recording.createBody" class="hint" role="status">Stop dictation to file the task.</p>
+          <p v-if="recording.createTitle || recording.createBody" class="hint" role="status">{{ t('Stop dictation to file the task.') }}</p>
           <div class="form-actions">
             <button
               type="submit"
               class="btn-primary"
               :disabled="!createValid || createSaving"
-            >{{ createSaving ? 'Filing…' : 'File task' }}</button>
-            <button type="button" class="btn-small" :disabled="createSaving" @click="closeCreate">Cancel</button>
+            >{{ createSaving ? t('Filing…') : t('File task') }}</button>
+            <button type="button" class="btn-small" :disabled="createSaving" @click="closeCreate">{{ t('Cancel') }}</button>
             <p v-if="board.error" class="task-action-error" role="alert">{{ board.error }}</p>
           </div>
         </form>
@@ -3763,8 +3761,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         aria-labelledby="task-delegate-title"
       >
         <header class="task-sheet-head">
-          <h3 id="task-delegate-title">Hand this task to the agent</h3>
-          <button type="button" class="btn-icon" aria-label="Close" @click="closeDelegate">×</button>
+          <h3 id="task-delegate-title">{{ t('Hand this task to the agent') }}</h3>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" @click="closeDelegate">×</button>
         </header>
 
         <div class="task-form">
@@ -3774,11 +3772,11 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                that chat, answered in the ordinary way. -->
           <dl class="task-preview-facts">
             <div>
-              <dt>Chat runs in</dt>
+              <dt>{{ t('Chat runs in') }}</dt>
               <dd>{{ delegatePreview?.project }}</dd>
             </div>
             <div>
-              <dt :id="delegateModelLabelId">Provider &amp; model</dt>
+              <dt :id="delegateModelLabelId">{{ t('Provider & model') }}</dt>
               <dd>
                 <div v-if="delegateTakesInstructions" ref="delegateModelRegion" class="task-delegate-model-wrap">
                   <button
@@ -3799,25 +3797,25 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     :active-section="delegateModelView.activeSection"
                     :sections="delegateModelSections"
                     :labelled-by="delegateModelLabelId"
-                    placeholder="Model"
+                    :placeholder="t('Model')"
                     placement="bottom-start"
                     v-on="{ select: delegateSelectionHandler(taskStore.modelTransition), close: delegateCloseHandler(taskStore.modelTransition) }"
                   />
-                  <span v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
-                    <button type="button" class="btn-small" aria-label="Retry workspace list for delegation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+                  <span v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">{{ t('Workspace list unavailable.') }}
+                    <button type="button" class="btn-small" :aria-label="t('Retry workspace list for delegation models')" @click="projectStore.fetchWorkspaces()">{{ t('Retry') }}</button>
                   </span>
-                  <span v-else-if="!taskStore.modelWorkspaceEligible" role="status" aria-label="Delegation models" aria-live="polite">Delegation models unavailable until this workspace is registered.</span>
-                  <span v-else-if="taskStore.modelError" role="alert" aria-label="Delegation models">Delegation models unavailable: {{ taskStore.modelError }}
-                    <template v-if="taskStore.modelStale"> Previously loaded models may be out of date.</template>
-                    <button type="button" class="btn-small" aria-label="Retry delegation models" @click="taskStore.fetchModels()">Retry</button>
+                  <span v-else-if="!taskStore.modelWorkspaceEligible" role="status" :aria-label="t('Delegation models')" aria-live="polite">{{ t('Delegation models unavailable until this workspace is registered.') }}</span>
+                  <span v-else-if="taskStore.modelError" role="alert" :aria-label="t('Delegation models')">{{ t('Delegation models unavailable:') }} {{ taskStore.modelError }}
+                    <template v-if="taskStore.modelStale"> {{ t('Previously loaded models may be out of date.') }}</template>
+                    <button type="button" class="btn-small" :aria-label="t('Retry delegation models')" @click="taskStore.fetchModels()">{{ t('Retry') }}</button>
                   </span>
-                  <span v-else role="status" aria-label="Delegation models" aria-live="polite">{{ taskStore.modelLoading ? (taskStore.modelStale ? 'Loading delegation models; previous models may be out of date.' : 'Loading delegation models…') : taskStore.modelEmpty ? 'No models listed; availability is unknown.' : taskStore.models ? 'Delegation models loaded. Availability may be incomplete.' : 'Delegation models not loaded.' }}</span>
+                  <span v-else role="status" :aria-label="t('Delegation models')" aria-live="polite">{{ taskStore.modelLoading ? (taskStore.modelStale ? t('Loading delegation models; previous models may be out of date.') : t('Loading delegation models…')) : taskStore.modelEmpty ? t('No models listed; availability is unknown.') : taskStore.models ? t('Delegation models loaded. Availability may be incomplete.') : t('Delegation models not loaded.') }}</span>
                 </div>
-                <template v-else>The attempt's own chat</template>
+                <template v-else>{{ t('The attempt\'s own chat') }}</template>
               </dd>
             </div>
             <div>
-              <dt>Attendance</dt>
+              <dt>{{ t('Attendance') }}</dt>
               <dd>{{ delegatePreview?.attendance }}</dd>
             </div>
           </dl>
@@ -3828,27 +3826,26 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                against a description they were not shown is the one thing this
                preview exists to prevent. -->
           <p v-if="delegateBodyState === 'loading'" class="hint" role="status">
-            Loading description…
+            {{ t('Loading description…') }}
           </p>
           <template v-else-if="delegateBodyState === 'failed'">
             <p class="hint">
-              This board could not read this task's description, so it is not shown
-              here. The chat still receives the record as it stands on disk.
+              {{ t('This board could not read this task\'s description, so it is not shown here. The chat still receives the record as it stands on disk.') }}
             </p>
             <button type="button" class="btn-chip task-chip" @click="retryDelegateBody">
-              Retry
+              {{ t('Retry') }}
             </button>
           </template>
           <template v-else>
             <p class="hint">
               {{
                 delegateBody.trim()
-                  ? 'The description below is quoted into the chat as the task.'
-                  : 'This task has no description; only its title and metadata are handed over.'
+                  ? t('The description below is quoted into the chat as the task.')
+                  : t('This task has no description; only its title and metadata are handed over.')
               }}
             </p>
             <details v-if="delegateBody.trim()" class="task-preview">
-              <summary>Show the description</summary>
+              <summary>{{ t('Show the description') }}</summary>
               <div class="task-preview-body markdown" v-html="delegateBodyPreview"></div>
             </details>
           </template>
@@ -3857,7 +3854,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                edit to the description: it shapes this attempt only, and the task
                stays as filed. -->
           <div v-if="delegateTakesInstructions" class="form-group">
-            <label for="task-delegate-instructions">Instructions for the agent</label>
+            <label for="task-delegate-instructions">{{ t('Instructions for the agent') }}</label>
             <DictationField ref="instructionsField">
               <textarea
                 id="task-delegate-instructions"
@@ -3865,27 +3862,24 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 rows="8"
                 :maxlength="MAX_DELEGATE_INSTRUCTIONS"
                 :disabled="delegateBusy"
-                placeholder="How to go about it, what to avoid, what you expect when it's done"
+                :placeholder="t('How to go about it, what to avoid, what you expect when it\'s done')"
               ></textarea>
             </DictationField>
-            <p class="hint">Optional. Added after the description, for this attempt only.</p>
+            <p class="hint">{{ t('Optional. Added after the description, for this attempt only.') }}</p>
           </div>
 
           <p v-if="delegateMode === 'open_chat'" class="hint">
-            This task's attempt is still live. Confirming opens the chat it is
-            running in rather than starting a second turn.
+            {{ t('This task\'s attempt is still live. Confirming opens the chat it is running in rather than starting a second turn.') }}
           </p>
           <p v-else-if="delegateMode === 'resume'" class="hint">
-            This task's last attempt ended. Resuming continues that attempt in its
-            own chat; starting a new attempt leaves it as history.
+            {{ t('This task\'s last attempt ended. Resuming continues that attempt in its own chat; starting a new attempt leaves it as history.') }}
           </p>
           <p v-else-if="delegateMode === 'retry'" class="hint">
-            This starts a new attempt in a new chat. The previous attempt stays as
-            history and is not re-run.
+            {{ t('This starts a new attempt in a new chat. The previous attempt stays as history and is not re-run.') }}
           </p>
           <p v-if="board.error" class="task-action-error" role="alert">
             {{ board.error }}
-            <button type="button" class="btn-chip task-chip" @click="reloadBoard">Reload</button>
+            <button type="button" class="btn-chip task-chip" @click="reloadBoard">{{ t('Reload') }}</button>
           </p>
 
           <div class="form-actions">
@@ -3904,9 +3898,9 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               class="btn-small"
               :disabled="delegateBusy"
               @click="openDelegate(delegateTask!, 'retry')"
-            >Start a new attempt</button>
+            >{{ t('Start a new attempt') }}</button>
             <button type="button" class="btn-small" :disabled="delegateBusy" @click="closeDelegate">
-              Cancel
+              {{ t('Cancel') }}
             </button>
           </div>
         </div>
@@ -3929,20 +3923,19 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
       >
         <header class="task-sheet-head">
           <h3 id="task-overlay-state-title">{{ overlayStateTitle }}</h3>
-          <button type="button" class="btn-icon" aria-label="Close" @click="requestClose()">×</button>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" @click="requestClose()">×</button>
         </header>
         <div class="task-form">
-          <p v-if="overlayState === 'loading'" class="hint" role="status">Loading task…</p>
+          <p v-if="overlayState === 'loading'" class="hint" role="status">{{ t('Loading task…') }}</p>
           <template v-else-if="overlayState === 'failed'">
-            <p class="task-failed-text" role="alert">{{ board.loadError || 'Could not load tasks.' }}</p>
+            <p class="task-failed-text" role="alert">{{ board.loadError || t('Could not load tasks.') }}</p>
             <div class="form-actions">
-              <button type="button" class="btn-small" @click="retryOverlay">Retry</button>
+              <button type="button" class="btn-small" @click="retryOverlay">{{ t('Retry') }}</button>
             </div>
           </template>
           <template v-else>
             <p class="hint">
-              This task is not on the {{ workspace }} board. It may have been deleted,
-              or it belongs to another workspace.
+              {{ t('This task is not on the {workspace} board. It may have been deleted, or it belongs to another workspace.').replace('{workspace}', () => workspace) }}
             </p>
           </template>
         </div>
@@ -3964,7 +3957,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
       <PaneHeader v-if="!overlay" phone-overflow @open-sidebar="emit('open-sidebar')">
         <template #title>
           <div class="header-left">
-            <ItemTitleRow :rail="taskRailOn" close-label="Close task" @close="requestDetailClose()">
+            <ItemTitleRow :rail="taskRailOn" :close-label="t('Close task')" @close="requestDetailClose()">
               <!-- Keyed by task and by a refused switch, so a slide still pending
                    from the last task, or one whose draft could not be written,
                    never leaves the strip resting on a neighbour. -->
@@ -3974,7 +3967,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 ref="taskRailRef"
                 :items="taskRail.items.value"
                 :current-id="detailId"
-                group-label="Tasks on this board"
+                :group-label="t('Tasks on this board')"
                 :busy="taskRail.switching.value"
                 @select="onTaskRailSelect"
                 @rename="detailTitleField?.focus()"
@@ -3982,7 +3975,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 @pull="emit('pull', $event)"
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               />
-              <span v-else class="pane-title">{{ detailTask?.title || detailForm.title || 'Task' }}</span>
+              <span v-else class="pane-title">{{ detailTask?.title || detailForm.title || t('Task') }}</span>
             </ItemTitleRow>
           </div>
         </template>
@@ -3996,11 +3989,11 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             class="btn-small task-delete fold-wide"
             :disabled="detailSaving"
             @click="deleteTask()"
-          >Delete</button>
-          <ItemHeaderMenu label="More task actions" phone-only>
+          >{{ t('Delete') }}</button>
+          <ItemHeaderMenu :label="t('More task actions')" phone-only>
             <p class="item-header-menu-note" aria-hidden="true">{{ detailSaveLine }}</p>
             <DropdownMenuItem as-child :disabled="detailSaving">
-              <button type="button" class="danger" @click="deleteTask()">Delete task…</button>
+              <button type="button" class="danger" @click="deleteTask()">{{ t('Delete task…') }}</button>
             </DropdownMenuItem>
           </ItemHeaderMenu>
         </template>
@@ -4012,13 +4005,13 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         :role="overlay ? 'dialog' : 'region'"
         :aria-modal="overlay ? 'true' : undefined"
         :aria-labelledby="overlay ? 'task-detail-title' : undefined"
-        :aria-label="overlay ? undefined : 'Edit task'"
+        :aria-label="overlay ? undefined : t('Edit task')"
         :data-rail-lean="overlay ? undefined : ''"
         :style="overlay ? undefined : railLeanStyle(taskRailLean)"
         @animationend="onTaskRailArrivalEnd"
       >
         <header v-if="overlay" class="task-sheet-head">
-          <h3 id="task-detail-title">Edit task</h3>
+          <h3 id="task-detail-title">{{ t('Edit task') }}</h3>
           <!-- No Save: every field writes itself (see the Autosave section), and
                this line says where that stands. -->
           <p class="task-saved" role="status" aria-live="polite">{{ detailSaveLine }}</p>
@@ -4027,8 +4020,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             class="btn-small task-delete"
             :disabled="detailSaving"
             @click="deleteTask()"
-          >Delete</button>
-          <button type="button" class="btn-icon" aria-label="Close" @click="requestDetailClose()">×</button>
+          >{{ t('Delete') }}</button>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" @click="requestDetailClose()">×</button>
         </header>
 
         <p v-if="deleteReviewNotice" class="task-stale" role="status">{{ deleteReviewNotice }}</p>
@@ -4037,10 +4030,10 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           type="button"
           class="btn-small"
           @click="deleteTask(cancelledDeleteReview)"
-        >Review deletion again</button>
+        >{{ t('Review deletion again') }}</button>
         <form class="task-form task-detail-form" novalidate data-rail-column @submit.prevent="flushDetail">
           <div class="task-detail-title">
-            <label for="task-detail-name" class="sr-only">Title</label>
+            <label for="task-detail-name" class="sr-only">{{ t('Title') }}</label>
             <DictationField :key="detailId" @recording="recording.title = $event" @incomplete="reviewDictation = true">
               <textarea
                 id="task-detail-name"
@@ -4049,7 +4042,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 class="task-title-field"
                 rows="1"
                 autocomplete="off"
-                placeholder="Task title"
+                :placeholder="t('Task title')"
                 @input="fitTitle"
                 @keydown.enter.prevent="detailTitleField?.blur()"
                 @blur="flushDetail"
@@ -4057,25 +4050,25 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             </DictationField>
             <p v-if="detailCloseError" class="task-action-error" role="alert">{{ detailCloseError }}</p>
             <p v-if="reviewDictation" role="status">
-              Dictation stopped early. Check the text before saving.
-              <button type="button" class="btn-small" :disabled="detailRecording" @click="reviewDictation = false; flushDetail()">Keep edits</button>
+              {{ t('Dictation stopped early. Check the text before saving.') }}
+              <button type="button" class="btn-small" :disabled="detailRecording" @click="reviewDictation = false; flushDetail()">{{ t('Keep edits') }}</button>
             </p>
             <!-- The record vanished under the editor: the draft cannot be saved
                  anywhere, but it can be copied before the user leaves. -->
             <p v-if="detailRecordError" class="task-action-error" role="alert">
               <span>{{ detailRecordError }}</span>
-              <button type="button" class="btn-chip task-chip" @click="copyDetailDraft">Copy draft</button>
-              <button type="button" class="btn-chip task-chip" @click="discardMissingDraft">Discard draft</button>
+              <button type="button" class="btn-chip task-chip" @click="copyDetailDraft">{{ t('Copy draft') }}</button>
+              <button type="button" class="btn-chip task-chip" @click="discardMissingDraft">{{ t('Discard draft') }}</button>
               <span v-if="draftCopyStatus" class="hint" role="status" aria-live="polite">{{ draftCopyStatus }}</span>
             </p>
           </div>
 
-          <aside class="task-detail-side" aria-label="Task details">
+          <aside class="task-detail-side" :aria-label="t('Task details')">
             <!-- Status is a move, not a field to save: pressing one writes at once,
                  the same gesture as dragging the card. Done is the completion
                  gesture, which the store keeps as the user's own act. -->
             <div class="form-group">
-              <span id="task-detail-status-label" class="task-field-label">Status</span>
+              <span id="task-detail-status-label" class="task-field-label">{{ t('Status') }}</span>
               <div
                 class="task-status-seg"
                 role="radiogroup"
@@ -4093,21 +4086,21 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   :tabindex="detailForm.status === option.status ? 0 : -1"
                   :disabled="detailSaving || board.saving || editorRecording"
                   @click="setDetailStatus(option.status)"
-                >{{ option.label }}</button>
+                >{{ t(option.label) }}</button>
               </div>
               <p v-if="statusError" class="task-action-error" role="alert">{{ statusError }}</p>
             </div>
             <div class="form-group">
-              <label for="task-detail-project">Project</label>
+              <label for="task-detail-project">{{ t('Project') }}</label>
               <select id="task-detail-project" v-model="detailForm.project_id">
-                <option value="">General</option>
+                <option value="">{{ t('General') }}</option>
                 <option v-for="option in projectOptions" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
               </select>
             </div>
             <div class="form-group">
-              <label for="task-detail-due">Due</label>
+              <label for="task-detail-due">{{ t('Due') }}</label>
               <input
                 id="task-detail-due"
                 v-model="detailForm.due"
@@ -4122,9 +4115,9 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                the field is absent rather than an empty box whose Save would clear
                what nobody was shown. -->
           <div class="form-group">
-            <label v-if="bodyEditorShown" for="task-detail-body" class="task-field-label">Description</label>
-            <span v-else id="task-detail-body-label" class="task-field-label">Description</span>
-            <p v-if="descriptionState === 'loading'" class="hint" role="status">Loading description…</p>
+            <label v-if="bodyEditorShown" for="task-detail-body" class="task-field-label">{{ t('Description') }}</label>
+            <span v-else id="task-detail-body-label" class="task-field-label">{{ t('Description') }}</span>
+            <p v-if="descriptionState === 'loading'" class="hint" role="status">{{ t('Loading description…') }}</p>
             <template v-else-if="detailDescribed">
               <DictationField v-if="bodyEditorShown" :key="detailId" ref="bodyDictation" @recording="recording.body = $event" @incomplete="reviewDictation = true">
                 <textarea
@@ -4134,7 +4127,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   rows="10"
                   @input="editingBody = true"
                   @blur="onBodyBlur"
-                  placeholder="Markdown. What done looks like, links, notes."
+                  :placeholder="t('Markdown. What done looks like, links, notes.')"
                 ></textarea>
               </DictationField>
               <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
@@ -4148,12 +4141,11 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 @keydown.enter.self.prevent="editBody"
                 v-html="bodyPreview"
               ></div>
-              <span v-if="!bodyEditorShown" id="task-detail-body-how" class="sr-only">Click or press Enter to edit.</span>
+              <span v-if="!bodyEditorShown" id="task-detail-body-how" class="sr-only">{{ t('Click or press Enter to edit.') }}</span>
             </template>
             <p v-else class="hint">
-              This board could not read this task's description, so it will not
-              overwrite it.
-              <button type="button" class="btn-chip task-chip" @click="retryDescription">Retry</button>
+              {{ t('This board could not read this task\'s description, so it will not overwrite it.') }}
+              <button type="button" class="btn-chip task-chip" @click="retryDescription">{{ t('Retry') }}</button>
             </p>
             <p v-if="detailBodyError" class="task-action-error" role="alert">
               <span>{{ detailBodyError }}</span>
@@ -4162,15 +4154,15 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 type="button"
                 class="btn-chip task-chip"
                 @click="overwriteWithMyText"
-              >Overwrite with my text</button>
+              >{{ t('Overwrite with my text') }}</button>
             </p>
           </div>
 
           <section class="task-progress" aria-labelledby="task-progress-title">
-            <h4 id="task-progress-title" class="task-delegate-title">Activity</h4>
+            <h4 id="task-progress-title" class="task-delegate-title">{{ t('Activity') }}</h4>
             <template v-if="canAddProgress">
               <div class="form-group task-note-composer">
-                <label for="task-progress-text">Add a progress note</label>
+                <label for="task-progress-text">{{ t('Add a progress note') }}</label>
                 <DictationField @recording="recording.progress = $event">
                   <textarea
                     id="task-progress-text"
@@ -4178,21 +4170,21 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     rows="3"
                     aria-describedby="task-progress-help"
                     :disabled="progressBusy"
-                    placeholder="What moved, what's blocked, what you checked."
+                :placeholder="t('What moved, what\'s blocked, what you checked.')"
                   ></textarea>
                 </DictationField>
-                <p id="task-progress-help" class="hint">Milestones and blockers. These notes are what the next resume and the completion memory pass read. They are not a copy of the chat.</p>
+              <p id="task-progress-help" class="hint">{{ t('Milestones and blockers. These notes are what the next resume and the completion memory pass read. They are not a copy of the chat.') }}</p>
               </div>
               <div class="task-resolution-actions task-note-actions">
-                <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !progressDraft.trim()" @click="saveProgress(false)">Save note</button>
+                <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !progressDraft.trim()" @click="saveProgress(false)">{{ t('Save note') }}</button>
                 <button
                   v-if="detailTask?.live_attempt_id"
                   type="button"
                   class="btn-chip task-chip"
                   :disabled="progressBusy || progressRecording || !progressDraft.trim()"
                   @click="saveProgress(true)"
-                >Save and send to agent</button>
-                <span v-if="recording.progress" class="hint" role="status">Stop dictation to save the note.</span>
+                >{{ t('Save and send to agent') }}</button>
+                <span v-if="recording.progress" class="hint" role="status">{{ t('Stop dictation to save the note.') }}</span>
               </div>
             </template>
             <!-- A feed, newest first, under the box that adds to it: each note is a
@@ -4206,34 +4198,34 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   :disabled="progressBusy || progressRecording || detailSaving"
                   :aria-label="`Edit progress note from ${formatCompletedAt(note.recorded_at) || note.actor}`"
                   @click="beginEditProgress(note)"
-                >Edit</button>
+                >{{ t('Edit') }}</button>
               </template>
               <template #editor="{ note }">
                 <DictationField @recording="recording.editProgress = $event">
                   <textarea v-model="editingUpdateDraft" rows="4" :disabled="progressBusy" :aria-label="`Edit progress note from ${note.actor}`"></textarea>
                 </DictationField>
                 <div class="task-resolution-actions task-note-actions">
-                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy" @click="editingUpdateId = ''">Cancel</button>
-                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !editingUpdateDraft.trim()" @click="saveEditedProgress">Save</button>
-                  <span v-if="recording.editProgress" class="hint" role="status">Stop dictation to save the note.</span>
+                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy" @click="editingUpdateId = ''">{{ t('Cancel') }}</button>
+                  <button type="button" class="btn-chip task-chip" :disabled="progressBusy || progressRecording || !editingUpdateDraft.trim()" @click="saveEditedProgress">{{ t('Save') }}</button>
+                  <span v-if="recording.editProgress" class="hint" role="status">{{ t('Stop dictation to save the note.') }}</span>
                 </div>
               </template>
             </TaskNoteFeed>
-            <p v-else-if="detailHeld" class="hint">No progress notes yet.</p>
+            <p v-else-if="detailHeld" class="hint">{{ t('No progress notes yet.') }}</p>
             <p v-if="progressError" class="task-action-error" role="alert">{{ progressError }}</p>
           </section>
 
           <section v-if="detailTask?.status === 'done' || detailTask?.attempt_summary || detailHeld?.delegation_log" class="task-resolution" aria-labelledby="task-resolution-title">
             <!-- Before Done the block holds only what the agent left, so it is named for that. -->
-            <h4 id="task-resolution-title" class="task-delegate-title">{{ detailTask?.status === 'done' ? 'Resolution' : 'Agent report' }}</h4>
+            <h4 id="task-resolution-title" class="task-delegate-title">{{ detailTask?.status === 'done' ? t('Resolution') : t('Agent report') }}</h4>
             <template v-if="detailTask?.status === 'done'">
               <p class="hint">
-                Completed{{ formatCompletedAt(detailTask.completed_at) ? ` ${formatCompletedAt(detailTask.completed_at)}` : ' (no time recorded)' }}.
+                {{ t('Completed') }} {{ formatCompletedAt(detailTask.completed_at) || t('(no time recorded)') }}.
               </p>
               <p v-if="detailHeld?.resolution" class="task-resolution-text">{{ detailHeld.resolution }}</p>
-              <p v-else-if="detailHeld" class="hint">No resolution recorded.</p>
-              <p v-else-if="descriptionState === 'loading'" class="hint" role="status">Loading resolution…</p>
-              <p v-else class="hint">Open the task again to read its resolution.</p>
+              <p v-else-if="detailHeld" class="hint">{{ t('No resolution recorded.') }}</p>
+              <p v-else-if="descriptionState === 'loading'" class="hint" role="status">{{ t('Loading resolution…') }}</p>
+              <p v-else class="hint">{{ t('Open the task again to read its resolution.') }}</p>
               <!-- A legacy done task has no completion record for an edit to reword
                    (#1189): `completed_at` is null exactly when there is none, so the
                    action row is left out rather than offering a refused write. -->
@@ -4246,11 +4238,11 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 >{{ resolutionEditLabel }}</button>
               </div>
               <div v-if="detailHeld && detailHeld.completions.length > 1" class="task-completions">
-                <p class="task-field-label">Earlier completions</p>
-                <ol aria-label="Earlier completions, newest first">
+                <p class="task-field-label">{{ t('Earlier completions') }}</p>
+                <ol :aria-label="t('Earlier completions, newest first')">
                   <li v-for="item in detailHeld.completions.slice(1)" :key="item.id" class="task-completion">
-                    <span class="hint">{{ formatCompletedAt(item.completed_at) || 'No time recorded' }}</span>
-                    <p class="task-resolution-text">{{ item.resolution || 'No resolution recorded.' }}</p>
+                    <span class="hint">{{ formatCompletedAt(item.completed_at) || t('No time recorded') }}</span>
+                    <p class="task-resolution-text">{{ item.resolution || t('No resolution recorded.') }}</p>
                   </li>
                 </ol>
               </div>
@@ -4259,36 +4251,33 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                  resolution field: the note is the user's words, the report is the
                  agent's. -->
             <div v-if="detailTask?.attempt_summary" class="task-agent-report">
-              <p v-if="detailTask?.status === 'done'" class="task-field-label">Agent report</p>
+              <p v-if="detailTask?.status === 'done'" class="task-field-label">{{ t('Agent report') }}</p>
               <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
-              <div class="task-history-summary markdown" aria-label="Agent report" v-html="renderUserMarkdown(detailTask.attempt_summary)"></div>
+              <div class="task-history-summary markdown" :aria-label="t('Agent report')" v-html="renderUserMarkdown(detailTask.attempt_summary)"></div>
             </div>
             <details v-if="detailHeld?.delegation_log" class="task-log-details">
-              <summary>Delegation log</summary>
+              <summary>{{ t('Delegation log') }}</summary>
               <pre class="task-log">{{ detailHeld.delegation_log }}</pre>
             </details>
           </section>
 
           <section class="task-delegate" aria-labelledby="task-agent-title">
-            <h4 id="task-agent-title" class="task-delegate-title">Agent</h4>
+            <h4 id="task-agent-title" class="task-delegate-title">{{ t('Agent') }}</h4>
             <p v-if="!detailAttemptState" class="hint task-delegate-explain">
-              Delegating starts a new chat in
-              <strong>{{ projectName(detailForm.project_id) }}</strong> with this task as
-              its prompt. You see what it will send first, the agent asks in that chat
-              when it needs you, and the task only moves to Done when you approve it.
+              {{ t('Delegating starts a new chat in') }}
+              <strong>{{ projectName(detailForm.project_id) }}</strong> {{ t('with this task as its prompt. You see what it will send first, the agent asks in that chat when it needs you, and the task only moves to Done when you approve it.') }}
             </p>
             <p v-if="detailAttemptState" class="task-delegate-state">
               <span class="badge" :class="detailAttemptBadgeClass">{{
-                taskAttemptLabel(detailAttemptState, detailTask?.attempt_outcome, detailTask?.attempt_detail)
+                t(taskAttemptLabel(detailAttemptState, detailTask?.attempt_outcome, detailTask?.attempt_detail))
               }}</span>
               <span v-if="detailTask && chatArchived(detailTask)" class="hint">
-                The chat is archived; it opens read-only from the list below.
+                {{ t('The chat is archived; it opens read-only from the list below.') }}
               </span>
             </p>
             <p v-if="detailTask && isReviewReady(detailTask)" class="task-review">
-              <span class="task-review-lead">The agent says this is done.</span>
-              Check its summary below and the chat, then approve Done to close the
-              card.
+              <span class="task-review-lead">{{ t('The agent says this is done.') }}</span>
+              {{ t('Check its summary below and the chat, then approve Done to close the card.') }}
             </p>
             <div
               v-if="detailTask && reconcile(detailTask).length"
@@ -4322,14 +4311,14 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 class="btn-chip task-chip"
                 :disabled="detailSaving || board.saving || editorRecording"
                 @click="markDone(detailTask!)"
-              >Approve Done</button>
+              >{{ t('Approve Done') }}</button>
               <button
                 v-if="detailTask && isReviewReady(detailTask)"
                 type="button"
                 class="btn-chip task-chip"
                 :disabled="detailSaving || board.saving"
                 @click.stop="rejectResult(detailTask!)"
-              >Reject…</button>
+              >{{ t('Reject…') }}</button>
               <!-- Deliberately not a second Resume/Retry pair here: this control
                    already opens the preview in the mode the row calls for, and the
                    preview names both ways out. A duplicate that opened a sheet and a
@@ -4341,25 +4330,25 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 class="btn-chip task-chip"
                 :disabled="detailSaving || board.saving"
                 @click="actOnAttempt(detailTask!, 'stop')"
-              >Stop</button>
+              >{{ t('Stop') }}</button>
               <button
                 v-if="detailTask?.live_attempt_id && !isReviewReady(detailTask!)"
                 type="button"
                 class="btn-chip task-chip"
                 :disabled="detailSaving || board.saving"
                 @click="actOnAttempt(detailTask!, 'detach')"
-              >Detach</button>
+              >{{ t('Detach') }}</button>
             </div>
             <!-- Every attempt at this task, newest first (#1064): which chat it
                  ran in, how it ended, and what the agent said it did. Replaces
                  the History sheet, so the record is where the decision is made. -->
             <template v-if="detailTask?.attempt_state">
-              <p v-if="board.attemptsLoading && !detailAttempts.length" class="hint" role="status">Loading attempts…</p>
+              <p v-if="board.attemptsLoading && !detailAttempts.length" class="hint" role="status">{{ t('Loading attempts…') }}</p>
               <p v-else-if="board.attemptsError" class="task-action-error" role="alert">
                 {{ board.attemptsError }}
-                <button type="button" class="btn-chip task-chip" @click="retryHistory">Retry</button>
+                <button type="button" class="btn-chip task-chip" @click="retryHistory">{{ t('Retry') }}</button>
               </p>
-              <ol v-else-if="detailAttempts.length" class="task-history" aria-label="Attempts, newest first">
+              <ol v-else-if="detailAttempts.length" class="task-history" :aria-label="t('Attempts, newest first')">
                 <li
                   v-for="attempt in detailAttempts"
                   :key="attempt.attempt_id"
@@ -4367,7 +4356,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                 >
                   <div class="task-history-head">
                     <span class="badge" :class="attemptStateBadgeClass(attempt.state)">
-                      {{ taskAttemptLabel(attempt.state, attempt.outcome, attempt.detail) }}
+                      {{ t(taskAttemptLabel(attempt.state, attempt.outcome, attempt.detail)) }}
                     </span>
                     <span class="task-history-when">{{ taskAttemptWhen(attempt) }}</span>
                     <button
@@ -4376,7 +4365,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                       class="btn-chip task-chip"
                       :aria-label="`Open the chat attempt ${attempt.attempt_id} ran in`"
                       @click="openAttemptChat({ ...detailTask!, chat_id: attempt.chat_id })"
-                    >{{ chatArchived(attempt) ? 'Archived chat' : 'Chat' }}</button>
+                    >{{ chatArchived(attempt) ? t('Archived chat') : t('Chat') }}</button>
                   </div>
                   <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
                   <div
@@ -4391,7 +4380,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           </section>
 
           <section v-if="detailTask?.linked_chats.length" class="task-linked-chats" aria-labelledby="task-linked-chats-title">
-            <h4 id="task-linked-chats-title" class="task-delegate-title">Linked chats</h4>
+            <h4 id="task-linked-chats-title" class="task-delegate-title">{{ t('Linked chats') }}</h4>
             <ul class="task-linked-chat-list">
               <li v-for="chatId in detailTask.linked_chats" :key="chatId" class="task-linked-chat">
                 <button type="button" class="btn-chip task-chip" :aria-label="`Open chat ${linkedChatTitle(chatId)}`" @click="openLinkedChat(chatId)">{{ linkedChatTitle(chatId) }}</button>
@@ -4403,7 +4392,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
 
           <p v-if="board.error" class="task-action-error" role="alert">
             {{ board.error }}
-            <button type="button" class="btn-chip task-chip" @click="reloadBoard">Reload</button>
+            <button type="button" class="btn-chip task-chip" @click="reloadBoard">{{ t('Reload') }}</button>
           </p>
           </div>
         </form>
@@ -4421,30 +4410,30 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         aria-labelledby="task-move-title"
       >
         <header class="task-sheet-head">
-          <h3 id="task-move-title">Move {{ moveTask.title }}</h3>
-          <button type="button" class="btn-icon" aria-label="Close" @click="closeMove">×</button>
+          <h3 id="task-move-title">{{ t('Move') }} {{ moveTask.title }}</h3>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" @click="closeMove">×</button>
         </header>
         <form class="task-form" novalidate @submit.prevent="confirmMove">
           <div class="form-group">
-            <label for="task-move-lane">Column</label>
+            <label for="task-move-lane">{{ t('Column') }}</label>
             <select id="task-move-lane" ref="moveLaneField" v-model="moveLane">
-              <option v-for="lane in moveLanes" :key="lane.status" :value="lane.status">{{ lane.label }}</option>
+              <option v-for="lane in moveLanes" :key="lane.status" :value="lane.status">{{ t(lane.label) }}</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="task-move-position">Position</label>
+            <label for="task-move-position">{{ t('Position') }}</label>
             <select id="task-move-position" v-model.number="movePosition">
               <option v-for="position in movePositions" :key="position.index" :value="position.index">{{ position.label }}</option>
             </select>
             <p v-if="moveLane === 'done'" class="hint" role="note">
               {{ moveDoneAppends
-                ? 'This opens the completion sheet; the completed card appends to Done.'
-                : 'This opens the completion sheet; the chosen position is saved with the confirmation.' }}
+                ? t('This opens the completion sheet; the completed card appends to Done.')
+                : t('This opens the completion sheet; the chosen position is saved with the confirmation.') }}
             </p>
           </div>
           <div class="form-actions">
-            <button type="submit" class="btn-primary">Move</button>
-            <button type="button" class="btn-small" @click="closeMove">Cancel</button>
+            <button type="submit" class="btn-primary">{{ t('Move') }}</button>
+            <button type="button" class="btn-small" @click="closeMove">{{ t('Cancel') }}</button>
           </div>
         </form>
       </div>
@@ -4461,12 +4450,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
       >
         <header class="task-sheet-head">
           <h3 id="task-resolution-sheet-title">{{ resolutionTitle }}</h3>
-          <button type="button" class="btn-icon" aria-label="Close" :disabled="resolutionBusy" @click="closeResolution">×</button>
+          <button type="button" class="btn-icon" :aria-label="t('Close')" :disabled="resolutionBusy" @click="closeResolution">×</button>
         </header>
         <form class="task-form" novalidate @submit.prevent="submitResolution">
           <div class="form-group">
-            <label for="task-resolution-text">Resolution (optional)</label>
-            <p id="task-resolution-help" class="hint">How was this completed? What worked, and how did you check it?</p>
+            <label for="task-resolution-text">{{ t('Resolution (optional)') }}</label>
+            <p id="task-resolution-help" class="hint">{{ t('How was this completed? What worked, and how did you check it?') }}</p>
             <DictationField @recording="recording.resolution = $event">
               <textarea
                 id="task-resolution-text"
@@ -4487,16 +4476,16 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
           />
           <div v-if="resolutionError" class="task-action-error" role="alert">
             <span>{{ resolutionError }}</span>
-            <button type="button" class="btn-chip task-chip" :disabled="resolutionBusy" @click="refreshResolutionTask">Refresh task</button>
+            <button type="button" class="btn-chip task-chip" :disabled="resolutionBusy" @click="refreshResolutionTask">{{ t('Refresh task') }}</button>
           </div>
-          <p v-if="resolutionRecording" class="hint" role="status">Stop dictation to save.</p>
+          <p v-if="resolutionRecording" class="hint" role="status">{{ t('Stop dictation to save.') }}</p>
           <div class="form-actions">
             <button
               type="submit"
               class="btn-primary"
               :disabled="resolutionBusy || resolutionRecording"
-            >{{ resolutionBusy ? 'Saving…' : resolutionSubmitLabel }}</button>
-            <button type="button" class="btn-small" :disabled="resolutionBusy" @click="closeResolution">Cancel</button>
+            >{{ resolutionBusy ? t('Saving…') : resolutionSubmitLabel }}</button>
+            <button type="button" class="btn-small" :disabled="resolutionBusy" @click="closeResolution">{{ t('Cancel') }}</button>
           </div>
         </form>
       </div>

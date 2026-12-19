@@ -4,7 +4,7 @@
       <!-- The rows' own shape: the tier label, then ListRow's title over a
            sub-line with the time at the end, so the first chats land in the
            same boxes. -->
-      <SkeletonLoader label="Loading chats" variant="custom">
+      <SkeletonLoader :label="t('Loading chats')" variant="custom">
         <section class="home-lane">
           <div class="home-lane-body">
             <div class="home-tier-label"><span class="sk-line sk-line--sub" style="width: 64px"></span></div>
@@ -27,7 +27,7 @@
   <div v-else-if="hasHomeActivity" class="home-recent">
     <!-- No visible heading: the composer above and the tier labels say what the
          list is. The heading stays for screen readers' page outline. -->
-    <h2 class="sr-only">Your chats</h2>
+    <h2 class="sr-only">{{ t('Your chats') }}</h2>
     <div ref="lanesEl" class="home-lanes">
       <section
         v-for="lane in lanes"
@@ -51,7 +51,7 @@
             <div class="home-lane-heading">
               <template v-if="!isActiveLane(lane)">
                 <span class="home-lane-shortcut">{{ lane.shortcut }}</span>
-                <span class="home-lane-name">{{ lane.label || 'unassigned' }}</span>
+                <span class="home-lane-name">{{ lane.label || t('unassigned') }}</span>
               </template>
               <span class="home-lane-status-text" aria-live="polite">{{ laneStatusText(lane) }}</span>
             </div>
@@ -62,15 +62,15 @@
               :class="{ 'home-lane-new--creating': lane.newAction.isCreating }"
               :data-workspace-color="lane.color"
               :disabled="lane.newAction.isCreating"
-              :aria-label="`Choose a project for a new chat in ${lane.label || 'workspace'}`"
+              :aria-label="t('Choose a project for a new chat in {workspace}').replace('{workspace}', () => lane.label || t('workspace'))"
               aria-haspopup="dialog"
               @click="emit('choose-new-chat', lane.workspace)"
-            ><span v-if="lane.newAction.isCreating" class="home-lane-new-spinner" aria-hidden="true" /><span>{{ lane.newAction.isCreating ? 'Creating…' : '+ new' }}</span></button>
+            ><span v-if="lane.newAction.isCreating" class="home-lane-new-spinner" aria-hidden="true" /><span>{{ lane.newAction.isCreating ? t('Creating…') : t('+ new') }}</span></button>
           </div>
         </header>
 
         <div class="home-lane-body">
-          <div v-if="!laneHasChats(lane)" class="home-lane-empty">// no active chats</div>
+          <div v-if="!laneHasChats(lane)" class="home-lane-empty">{{ t('// no active chats') }}</div>
 
           <template v-for="entry in tierEntries(lane)" :key="entry.key">
             <div
@@ -94,7 +94,7 @@
                     v-if="chat.title_status === 'pending'"
                     class="title-shimmer"
                     aria-hidden="true"
-                    title="Naming conversation"
+                    :title="t('Naming conversation')"
                   />
                   <span
                     v-else
@@ -104,7 +104,7 @@
                   <!-- A bare span is role=generic, which cannot be named: the
                        bar is hidden from assistive tech and the name travels
                        as text beside it. -->
-                  <span v-if="chat.title_status === 'pending'" class="sr-only">Naming conversation</span>
+                  <span v-if="chat.title_status === 'pending'" class="sr-only">{{ t('Naming conversation') }}</span>
                   <span
                     v-if="taskSignals.isTaskChat(chat)"
                     class="home-chat-task"
@@ -130,7 +130,7 @@
                     </template>
                   </span>
                   <span class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
-                  <span v-if="chat.local === false" class="remote-chip">remote</span>
+                  <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                 </template>
                 <template #detail>
                   <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
@@ -158,7 +158,7 @@
 
           <!-- Only passes that need the owner have an individual row. -->
           <div v-if="lane.insights.length" class="home-insights">
-            <div class="home-tier-label"><span>memory insights</span></div>
+            <div class="home-tier-label"><span>{{ t('memory insights') }}</span></div>
             <div
               v-for="insight in lane.insights"
               :key="`insight-${insight.sourceChatId}`"
@@ -168,7 +168,7 @@
               <ListRow
                 class="home-chat-item home-chat-item--insight"
                 :class="`home-chat-item--insight-${insight.phase}`"
-                :title="`Open the memory insight for ${insight.title}`"
+                :title="t('Open the memory insight for {title}').replace('{title}', () => insight.title)"
                 @click="store.switchChat(insight.passChatId)"
               >
                 <template #heading><span class="list-row-title home-chat-title">{{ insight.title }}</span></template>
@@ -183,7 +183,7 @@
                 <template #end>
                   <span class="home-chat-insight-end">
                     <span class="home-chat-tidy-note">
-                      {{ insight.label }}
+                      {{ t(insight.label) }}
                     </span>
                     <span class="list-row-when home-chat-time">{{ formatRelative(insight.timestamp) }}</span>
                   </span>
@@ -198,6 +198,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '@/i18n'
 import { computed, ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
@@ -422,12 +423,12 @@ function laneStatusText(lane: HomeLane): string {
   const needs = laneNeedsCount(lane) + laneUnreadCount(lane) + lane.insights.length
   const sentences: string[] = []
   sentences.push(needs
-    ? `${needs} chat${needs === 1 ? '' : 's'} need${needs === 1 ? 's' : ''} your attention`
-    : 'nothing needs your attention')
+    ? needs === 1 ? t('1 chat needs your attention') : t('{n} chats need your attention').replace('{n}', String(needs))
+    : t('nothing needs your attention'))
   const working = laneWorkingCount(lane)
   sentences.push(working
-    ? `${working} agent${working === 1 ? '' : 's'} still working`
-    : 'no agents working')
+    ? working === 1 ? t('1 agent still working') : t('{n} agents still working').replace('{n}', String(working))
+    : t('no agents working'))
   return sentences.join('. ') + '.'
 }
 
@@ -455,21 +456,21 @@ function projectsFor(workspace: string | null): ProjectInfo[] {
 
 function tierEntries(lane: HomeLane): Array<{ key: HomeTierKey; label: string; chats: ChatInfo[] }> {
   return [
-    { key: 'needsYou', label: 'needs you', chats: lane.tiers.needsYou },
-    { key: 'unread', label: 'unread', chats: lane.tiers.unread },
-    { key: 'working', label: 'working', chats: lane.tiers.working },
-    { key: 'retry', label: 'waiting to retry', chats: lane.tiers.retry },
-    { key: 'quiet', label: 'earlier', chats: [...lane.tiers.quiet, ...lane.tiers.older] },
+    { key: 'needsYou', label: t('needs you'), chats: lane.tiers.needsYou },
+    { key: 'unread', label: t('unread'), chats: lane.tiers.unread },
+    { key: 'working', label: t('working'), chats: lane.tiers.working },
+    { key: 'retry', label: t('waiting to retry'), chats: lane.tiers.retry },
+    { key: 'quiet', label: t('earlier'), chats: [...lane.tiers.quiet, ...lane.tiers.older] },
   ]
 }
 
 // The sub-line's status phrase. The tier was derived from the store's
 // needs-input / working / unread signals, so it restates that fact in words.
 function tierPhrase(tier: HomeTierKey): string {
-  if (tier === 'needsYou') return 'waiting for you'
-  if (tier === 'working') return 'agent is working'
-  if (tier === 'unread') return 'new reply'
-  return 'no new activity'
+  if (tier === 'needsYou') return t('waiting for you')
+  if (tier === 'working') return t('agent is working')
+  if (tier === 'unread') return t('new reply')
+  return t('no new activity')
 }
 
 // A delegated chat's sub-line names where its task stands, in the board's
@@ -480,30 +481,30 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   // whatever the attempt says (a running turn that raised an approval card).
   if (tier === 'needsYou' && store.chatNeedsInput(chat.chat_id)) return tierPhrase(tier)
   if (tier === 'needsYou' && store.chatNeedsManualRetry(chat)) {
-    if (chat.retry?.status === 'pending' && chat.retry.manual_only) return 'draft waiting for retry'
-    return `${classifyError(chat.last_error || '').label.toLowerCase()} · switch model or retry`
+    if (chat.retry?.status === 'pending' && chat.retry.manual_only) return t('draft waiting for retry')
+    return `${t(classifyError(chat.last_error || '').label).toLocaleLowerCase(formatLocale.value)} · ${t('switch model or retry')}`
   }
   if (tier === 'retry') {
     const at = formatTime(chat.retry?.next_at || '')
-    const status = at ? `automatic retry at ${at}` : 'automatic retry scheduled'
+    const status = at ? t('automatic retry at {time}').replace('{time}', at) : t('automatic retry scheduled')
     const error = chat.last_error || chat.retry?.last_error || ''
-    return hasRetryError(error) ? `${status} · ${classifyError(error).label.toLowerCase()}` : status
+    return hasRetryError(error) ? `${status} · ${t(classifyError(error).label).toLocaleLowerCase(formatLocale.value)}` : status
   }
   if (tier === 'working' && hasAutomaticRetry(chat)) {
     const at = formatTime(chat.retry?.next_at || '')
-    const retry = at ? `retry scheduled for ${at}` : 'retry scheduled'
+    const retry = at ? t('retry scheduled for {time}').replace('{time}', at) : t('retry scheduled')
     return `${workingPhrase(chat)} · ${retry}`
   }
   const task = taskSignals.taskForChat(chat)
   // A chat from an earlier attempt does not speak for the newer one.
   if (task && taskSignals.chatHoldsTask(chat, task)) {
     if (taskSignals.isWaitingOnUser(task)) {
-      if (task.attempt_outcome === 'needs_input') return 'needs input'
-      if (task.attempt_outcome === 'blocked') return 'blocked'
-      return 'waiting on you'
+      if (task.attempt_outcome === 'needs_input') return t('needs input')
+      if (task.attempt_outcome === 'blocked') return t('blocked')
+      return t('waiting on you')
     }
-    if (taskSignals.isAwaitingReview(task)) return 'ready for review'
-    if (tier === 'working' || task.attempt_state === 'running') return 'working'
+    if (taskSignals.isAwaitingReview(task)) return t('ready for review')
+    if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
@@ -511,7 +512,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
 function workingPhrase(chat: ChatInfo): string {
   if (!store.chatIsWorking(chat.chat_id)) {
     const agents = store.chatRunningAgents(chat.chat_id)
-    if (agents > 0) return `${agents} subagent${agents === 1 ? '' : 's'} running`
+    if (agents > 0) return agents === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(agents))
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }
@@ -529,11 +530,11 @@ function relativeActivity(chat: ChatInfo): string {
  * chat never claims to be the task's attempt.
  */
 function taskBadgeTitle(chat: ChatInfo): string {
-  return taskSignals.isDelegatedChat(chat) ? 'Delegated board task' : 'Linked to a board task'
+  return taskSignals.isDelegatedChat(chat) ? t('Delegated board task') : t('Linked to a board task')
 }
 
 function homeRowTitle(chat: ChatInfo): string {
-  if (chat.local === false) return 'This chat lives on another instance'
+  if (chat.local === false) return t('This chat lives on another instance')
   return taskSignals.isTaskChat(chat) ? `${chat.title}\n${taskBadgeTitle(chat)}` : chat.title
 }
 

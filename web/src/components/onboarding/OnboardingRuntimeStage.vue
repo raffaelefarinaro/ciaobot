@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../../lib/api'
 import type { HostTerminalAction, ModelsResponse, ProviderState, RuntimeProvider, WorkspaceInfo } from '../../lib/types'
@@ -240,74 +241,74 @@ defineExpose({ refresh: checkAgain, save })
 <template>
   <OnboardingStack as="section" gap="xl" class="runtime-stage" aria-labelledby="runtime-title">
     <OnboardingStack>
-      <h2 id="runtime-title">Choose your AI and model</h2>
-      <p class="quiet">Ciaobot runs chats through one of these tools. You can switch later in Settings → Providers.</p>
+      <h2 id="runtime-title">{{ t('Choose your AI and model') }}</h2>
+      <p class="quiet">{{ t('Ciaobot runs chats through one of these tools. You can switch later in Settings → Providers.') }}</p>
     </OnboardingStack>
 
     <div v-if="!editing && current" class="set-row">
       <div class="set-text">
-        <span class="set-label">AI and model</span>
+        <span class="set-label">{{ t('AI and model') }}</span>
         <span class="set-value">{{ providerName(current.provider) }} · <code>{{ current.model }}</code></span>
       </div>
-      <OnboardingButton variant="link" class="change" @click="change">Change</OnboardingButton>
+      <OnboardingButton variant="link" class="change" @click="change">{{ t('Change') }}</OnboardingButton>
     </div>
 
     <template v-else>
-      <OnboardingChoiceGroup label="AI tool" name="runtime" layout="cards" class="runtimes" :model-value="provider" @update:model-value="selectProvider">
+      <OnboardingChoiceGroup :label="t('AI tool')" name="runtime" layout="cards" class="runtimes" :model-value="provider" @update:model-value="selectProvider">
         <OnboardingChoice v-for="item in providers" :key="item.id" :value="item.id">
           {{ item.label }}
-          <template #description>{{ item.availability }}</template>
+          <template #description>{{ t(item.availability) }}</template>
         </OnboardingChoice>
       </OnboardingChoiceGroup>
     </template>
 
     <OnboardingStack v-if="loadingStatus || error || connection" gap="sm" class="status">
-      <p v-if="loadingStatus" role="status" class="quiet">Checking which AI tools are on this computer…</p>
-      <p v-else-if="connection && signedIn" class="quiet">{{ providerLabel }} is ready on this computer.</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <div v-if="error && !loadingStatus"><OnboardingButton class="retry" @click="retry">Retry</OnboardingButton></div>
+      <p v-if="loadingStatus" role="status" class="quiet">{{ t('Checking which AI tools are on this computer…') }}</p>
+      <p v-else-if="connection && signedIn" class="quiet">{{ t('{provider} is ready on this computer.').replace('{provider}', () => providerLabel) }}</p>
+      <p v-if="error" class="error" role="alert">{{ t(error) }}</p>
+      <div v-if="error && !loadingStatus"><OnboardingButton class="retry" @click="retry">{{ t('Retry') }}</OnboardingButton></div>
     </OnboardingStack>
-    <p v-else-if="connections" class="error" role="alert">Ciaobot couldn't check this tool. Check again.</p>
+    <p v-else-if="connections" class="error" role="alert">{{ t('Ciaobot couldn\'t check this tool. Check again.') }}</p>
 
     <template v-if="connections && !connection && !loadingStatus">
-      <div><OnboardingButton :disabled="loadingStatus" @click="checkAgain">Check again</OnboardingButton></div>
+      <div><OnboardingButton :disabled="loadingStatus" @click="checkAgain">{{ t('Check again') }}</OnboardingButton></div>
     </template>
 
     <template v-else-if="connection">
       <OnboardingStack v-if="!signedIn" class="repair">
         <p v-if="provider === 'agy' && connection.detail">{{ connection.detail }}</p>
-        <p v-else>{{ providerLabel }} is not ready on this computer. Install or sign in, then check again.</p>
+        <p v-else>{{ t('{provider} is not ready on this computer. Install or sign in, then check again.').replace('{provider}', () => providerLabel) }}</p>
         <p v-if="connection.command"><code>{{ connection.command }}</code></p>
         <div class="row">
-          <HostTerminalButton v-if="terminalAction" :action="terminalAction" label="Open Terminal" />
-          <OnboardingButton :disabled="loadingStatus" @click="checkAgain">Check again</OnboardingButton>
+          <HostTerminalButton v-if="terminalAction" :action="terminalAction" :label="t('Open Terminal')" />
+          <OnboardingButton :disabled="loadingStatus" @click="checkAgain">{{ t('Check again') }}</OnboardingButton>
         </div>
       </OnboardingStack>
 
       <template v-if="editing">
-        <OnboardingChoiceGroup v-if="signedIn && models !== null && reported.length" label="Model" name="model" :model-value="selection" @update:model-value="choose">
+        <OnboardingChoiceGroup v-if="signedIn && models !== null && reported.length" :label="t('Model')" name="model" :model-value="selection" @update:model-value="choose">
           <OnboardingChoice v-for="model in reported" :key="model.id" :value="model.id">
             {{ model.label }}
             <template #description><code :title="model.id">{{ model.id }}</code></template>
           </OnboardingChoice>
         </OnboardingChoiceGroup>
-        <OnboardingChoiceGroup v-else-if="signedIn && models !== null && configured.length" label="Model" name="model" :model-value="selection" @update:model-value="choose">
+        <OnboardingChoiceGroup v-else-if="signedIn && models !== null && configured.length" :label="t('Model')" name="model" :model-value="selection" @update:model-value="choose">
           <OnboardingChoice v-for="model in configured" :key="model" :value="model"><code>{{ model }}</code></OnboardingChoice>
-          <template #after><p class="quiet">Couldn't list models from this tool; these are common choices.</p></template>
+          <template #after><p class="quiet">{{ t('Couldn\'t list models from this tool; these are common choices.') }}</p></template>
         </OnboardingChoiceGroup>
-        <p v-else-if="signedIn && models !== null">This tool didn't list any models. You can choose one later in Settings → Providers.</p>
-        <p v-else-if="signedIn && loadingModels" role="status" class="quiet">Loading models…</p>
+        <p v-else-if="signedIn && models !== null">{{ t('This tool didn\'t list any models. You can choose one later in Settings → Providers.') }}</p>
+        <p v-else-if="signedIn && loadingModels" role="status" class="quiet">{{ t('Loading models…') }}</p>
 
         <p v-if="signedIn && models !== null" class="quiet">
-          Not sure which model? Compare them on
-          <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer">Artificial Analysis</a> or
+          {{ t('Not sure which model? Compare them on') }}
+          <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer">Artificial Analysis</a> {{ t('or') }}
           <a href="https://arena.ai/leaderboard" target="_blank" rel="noopener noreferrer">Arena</a>.
         </p>
 
         <div class="row">
-          <OnboardingButton class="defer" :disabled="saving" :aria-pressed="deferred" @click="defer">Decide later</OnboardingButton>
+          <OnboardingButton class="defer" :disabled="saving" :aria-pressed="deferred" @click="defer">{{ t('Decide later') }}</OnboardingButton>
         </div>
-        <p v-if="deferred" role="status" class="quiet">No AI chosen yet. You can pick one later in Settings → Providers.</p>
+        <p v-if="deferred" role="status" class="quiet">{{ t('No AI chosen yet. You can pick one later in Settings → Providers.') }}</p>
       </template>
     </template>
   </OnboardingStack>
