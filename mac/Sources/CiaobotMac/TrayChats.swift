@@ -5,9 +5,8 @@ import WebKit
 
 /// The three states Home puts above "quiet": a chat that is blocked on the
 /// owner, a chat whose agent is still running, and a finished reply that has
-/// not been read. The order here is the order the menu renders them; selection
-/// precedence is different (see `TrayChatList`). The menu carries the tier as
-/// each row's glyph rather than as a repeated header.
+/// not been read. The order here is also the selection precedence.
+/// Each row's glyph identifies its tier.
 enum TrayChatTier: Int, CaseIterable, Equatable {
     case needsYou
     case working
@@ -41,8 +40,7 @@ struct TrayChatRow: Equatable {
     /// send a parseable timestamp. Absence is not rendered as "now": the tray
     /// must not claim an activity time it does not have.
     let relativeTime: String?
-    /// True when the live event stream says this chat is running, even when
-    /// `needsYou` or `unread` outranks `working` for placement.
+    /// A running chat can also need an answer.
     let working: Bool
 }
 
@@ -136,10 +134,8 @@ enum TrayChatGlyph {
 }
 
 /// The tray list: only chats Home would show above its quiet tier, one row per
-/// chat, with Home's precedence. `needsYou` outranks `unread`, which outranks
-/// `working`, exactly as `groupHomeTiers` does. Working is only known while the
-/// authenticated event stream has delivered its snapshot for this origin; no
-/// event state is inferred for another origin or while the socket is down.
+/// chat. Keep the row's working flag scoped to its snapshot: a stream ending
+/// can leave subagents running, and the next poll can clear them without an event.
 enum TrayChatList {
     static func sections(
         snapshot: ChatListSnapshot,
@@ -162,14 +158,14 @@ enum TrayChatList {
 
         for chat in ordered {
             guard seen.insert(chat.chatID).inserted else { continue }
-            let isWorking = workingIDs?.contains(chat.chatID) ?? false
+            let isWorking = chat.working == true || workingIDs?.contains(chat.chatID) == true
             let tier: TrayChatTier?
             if chat.needsInput {
                 tier = .needsYou
-            } else if chat.unread {
-                tier = .unread
             } else if isWorking {
                 tier = .working
+            } else if chat.unread {
+                tier = .unread
             } else {
                 tier = nil
             }
@@ -303,6 +299,8 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
     var statePublisher: AnyPublisher<ChatActivityState, Never> { $state.eraseToAnyPublisher() }
     private let tasksChanged = PassthroughSubject<String, Never>()
     var tasksChangedPublisher: AnyPublisher<String, Never> { tasksChanged.eraseToAnyPublisher() }
+    private let chatChanges = PassthroughSubject<String, Never>()
+    private var refreshSubscription: AnyCancellable?
 
     private let context: ConnectionContext
     private let transport: EventStreamTransport
@@ -326,13 +324,25 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
         transport: EventStreamTransport = URLSessionEventStreamTransport(),
         cookieProviderFactory: @escaping (WKWebsiteDataStore) -> ChatCookieProviding = { WebKitCookieProvider(dataStore: $0) },
         now: @escaping () -> Date = Date.init,
-        hostStoreTracking: HostStoreTrackingBundle? = nil
+        hostStoreTracking: HostStoreTrackingBundle? = nil,
+        refreshChats: (() -> Void)? = nil
     ) {
         self.context = context
         self.transport = transport
         self.cookieProviderFactory = cookieProviderFactory
         self.now = now
         self.hostStoreTracking = hostStoreTracking
+        // A done event can mean either a finished reply or a handoff to
+        // subagents. Re-read the shared feed once per burst of turn events.
+        if let refreshChats {
+            refreshSubscription = chatChanges
+                .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
+                .sink { [weak self] key in
+                    guard let self, self.started, self.context.currentOrigin?.canonicalKey == key,
+                          self.state.isLive(for: key) else { return }
+                    refreshChats()
+                }
+        }
     }
 
     deinit {
@@ -494,18 +504,15 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
             guard snapshotReceived else { return }
             activeChatIDs.insert(chatID)
             state = .live(origin: origin.canonicalKey, activeChatIDs: activeChatIDs)
+            chatChanges.send(origin.canonicalKey)
 
-        case .streamingDone(let chatID):
-            guard snapshotReceived else { return }
-            activeChatIDs.remove(chatID)
-            state = .live(origin: origin.canonicalKey, activeChatIDs: activeChatIDs)
-
-        case .resultReady(let chatID, _, _, _, _, _, _):
+        case .streamingDone(let chatID), .resultReady(let chatID, _, _, _, _, _, _):
             guard snapshotReceived else { return }
             // A finished result is no longer a running turn, even if the
             // stream's own done event is delayed or lost.
             activeChatIDs.remove(chatID)
             state = .live(origin: origin.canonicalKey, activeChatIDs: activeChatIDs)
+            chatChanges.send(origin.canonicalKey)
 
         case .tasksChanged(let workspace):
             tasksChanged.send(workspace)

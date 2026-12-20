@@ -177,12 +177,89 @@ async def test_last_reader_releases_parked_native_reply_without_ending_drain(
         await _until(lambda: not session.workflow_open)
         await _ticks(20)
         assert not task.done()
-        assert [item[-1] for item in announced] == ([] if shell_running else [answer])
-        assert (chat.chat_id in manager._parked_result_announce) is shell_running
+        assert [item[-1] for item in announced] == [answer]
+        assert chat.chat_id not in manager._parked_result_announce
         assert manager.get_active_stream(chat.chat_id) is None
     finally:
         task.cancel()
         await _join(task)
+        await session.close()
+        manager._providers.pop(chat.chat_id, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["none", "queued", "interrupted", "interrupted_with_retry"])
+async def test_agent_exit_drains_queued_answer_before_releasing_park(
+    workflow, tmp_path, monkeypatch, admission_case, answer,
+):
+    manager, chat, _ = admission_case
+    session = launched(tmp_path)
+    provider = ClaudeAcpProvider(tmp_path)
+    provider._session = session
+    provider._connection = session._connection
+    session._connection.wait_exited = AsyncMock()
+    manager._providers[chat.chat_id] = provider
+    events = []
+    monkeypatch.setattr(manager._events, "publish", events.append)
+    manager._park_result_announce(chat.chat_id, chat.project_id, chat.title, "Earlier answer")
+    task = asyncio.create_task(manager._drain_between_turns(chat.chat_id, chat.project_id))
+    try:
+        await _ticks(2)
+        assert manager.result_pending(chat.chat_id)
+        if answer == "queued":
+            session.on_update({"sessionUpdate": "agent_message_chunk",
+                               "content": {"type": "text", "text": "Queued answer"}})
+            session._close_late()
+        elif answer.startswith("interrupted"):
+            if answer == "interrupted_with_retry":
+                chat.failure_resend = {"prompt": "Unsent request"}
+                chat.last_response_status = "error"
+                chat.last_error = "Earlier failure"
+            session.on_update({"sessionUpdate": "agent_message_chunk",
+                               "content": {"type": "text", "text": "Partially streamed answer"}})
+            assert session.own_late_turn_open
+        await provider._report_exit(session._connection)
+        await asyncio.wait_for(task, 2)
+        assert not manager.result_pending(chat.chat_id)
+        assert chat.chat_id not in manager._parked_result_announce
+        ready = [e for e in events if e["type"] == "chat_result_ready"]
+        if answer.startswith("interrupted"):
+            [result] = [r for r in SessionJournal.read(session._journal.path) if r["type"] == "result"]
+            assert result["is_error"] and "disconnected" in result["text"]
+            assert chat.last_response_status == "error"
+            assert any(e["type"] == "chat_streaming_done" and e["is_error"] for e in events)
+            if answer == "interrupted_with_retry":
+                assert chat.last_error == "Earlier failure" and not ready
+            else:
+                [notice] = ready
+                assert notice["event_id"].startswith("notice:")
+                assert notice["snippet"] == chat.last_error == result["text"]
+        else:
+            assert [e["snippet"] for e in ready] == ["Queued answer" if answer == "queued" else "Earlier answer"]
+    finally:
+        task.cancel()
+        await _join(task)
+        await session.close()
+        manager._providers.pop(chat.chat_id, None)
+
+
+@pytest.mark.asyncio
+async def test_chat_stop_between_monitor_updates_cancels_the_monitor(tmp_path, admission_case):
+    manager, chat, _ = admission_case
+    service = manager._get_provider(chat.chat_id)
+    provider = service.ensure_provider("claude")
+    session = _session(tmp_path)
+    session._connection.conn = SimpleNamespace(cancel=AsyncMock())
+    provider._session = session
+    provider._connection = session._connection
+    try:
+        session.on_update({"sessionUpdate": "tool_call", "toolCallId": "watch", "title": "Monitor"})
+        session._close_late()
+        assert not session.late_turn_open and manager.result_pending(chat.chat_id)
+        assert await manager.stop_chat(chat.chat_id)
+        session._connection.conn.cancel.assert_awaited_once_with(session.session_id)
+        assert not session.monitor_open and not manager.result_pending(chat.chat_id)
+    finally:
         await session.close()
         manager._providers.pop(chat.chat_id, None)
 

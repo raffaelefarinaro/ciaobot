@@ -724,7 +724,7 @@ describe('continue recovery transport', () => {
 
   it('holds the cross-tab lock while a receipt is being issued', async () => {
     const first = useProjectStore()
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const second = useProjectStore()
     let rejectIssue!: (error: Error) => void
     apiPost.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectIssue = reject }))
@@ -811,7 +811,7 @@ describe('continue recovery transport', () => {
     })
     await expect(first.continueRecovery('chat-a', 'failure-a', false)).rejects.toThrow('tab died')
     expect(delayed.request_id).toBeTruthy()
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const reloaded = useProjectStore()
     await reloaded.acknowledgeRecoveryReconciled('chat-a')
     expect(journal.get(delayed.request_id)).toBe('cancelled')
@@ -886,7 +886,7 @@ describe('continue recovery transport', () => {
     expect(await store.checkRecoveryStatus('recovery-chat')).toMatchObject({ recovery_state: 'prepared' })
     expect(apiPost).toHaveBeenLastCalledWith('/api/chats/recovery-chat/retry', { action: 'recovery_status' })
     await expect(store.continueRecovery('recovery-chat', 'failure-1', true)).rejects.toThrow('outcome is unknown')
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const reloaded = useProjectStore()
     expect(reloaded.unknownRecoveryOutcomes['recovery-chat']).toBe(true)
     await expect(reloaded.continueRecovery('recovery-chat', 'failure-1', false)).rejects.toThrow('outcome is unknown')
@@ -894,7 +894,7 @@ describe('continue recovery transport', () => {
 
   it('preserves overlapping unknown outcomes from independent stores', async () => {
     const first = useProjectStore()
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const second = useProjectStore()
     let finish!: (value: unknown) => void
     apiPost.mockImplementation(async (path: string, body: { action: string }) => {
@@ -908,7 +908,7 @@ describe('continue recovery transport', () => {
     apiGet.mockResolvedValueOnce({ chat_id: 'chat-a' })
     finish({ request_id: requestId, status: 'completed', result: { http_status: 200 } })
     await pending
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const reloaded = useProjectStore()
     expect(reloaded.unknownRecoveryOutcomes['chat-b']).toBe(true)
     await expect(reloaded.continueRecovery('chat-b', 'failure-b', false)).rejects.toThrow('outcome is unknown')
@@ -916,7 +916,7 @@ describe('continue recovery transport', () => {
 
   it('cannot reconcile while another store has a request in flight', async () => {
     const first = useProjectStore()
-    setActivePinia(newPinia())
+    setActivePinia(createPinia())
     const second = useProjectStore()
     let fail!: (reason: Error) => void
     issueReceipt()
@@ -1503,6 +1503,23 @@ describe('a push handed over by the service worker', () => {
     const store = useProjectStore()
     store.projects = [{ project_id: 'project-a', workspace: store.activeWorkspace }] as ProjectInfo[]
     store.chats = [{ chat_id: push.chat_id, project_id: 'project-a' }] as ChatInfo[]
+  })
+
+  test('leaves system delivery enabled when a stale agent count hides a final push', async () => {
+    front()
+    const store = useProjectStore()
+    store.runningAgents = { [push.chat_id]: 1 }
+    const deliver = () => new Promise<boolean>(resolve => {
+      const event = new MessageEvent('ciaobot-present-notification', {
+        data: { ...push, kind: 'result', event_id: 'result-1', deadline: Date.now() + 5000 },
+      })
+      Object.defineProperty(event, 'ports', { value: [{ postMessage: ({ shown }: { shown: boolean }) => resolve(shown), close() {} }] })
+      window.dispatchEvent(event)
+    })
+    expect(await deliver()).toBe(false)
+    store.runningAgents = {}
+    expect(await deliver()).toBe(true)
+    expect(store.chatUnread(push.chat_id)).toBe(1)
   })
 
   test('declines when the toast stack cannot show the chat', () => {
@@ -3693,6 +3710,35 @@ describe('trace-only history tails', () => {
 })
 
 describe('result frames and unread state', () => {
+  test('an intermediate turn never persists an unread flag while children run', () => {
+    const store = useProjectStore()
+    const chatId = 'c-progress'
+    store.messages[chatId] = []
+    store.connectEventsWs()
+    store.connectWs(chatId)
+    const [events, chat] = fakeSockets
+    events.onmessage?.({ data: JSON.stringify({
+      type: 'snapshot', active_streams: [], chat_pins: {}, running_agents: { [chatId]: 1 },
+      running_shells: { [chatId]: 1 },
+    }) })
+    chat.onmessage?.({ data: JSON.stringify({
+      type: 'RUN_FINISHED', threadId: chatId, runId: 'run', result: { text: 'One check left.' },
+    }) })
+    expect(store.unread[chatId]).toBeUndefined()
+    apiGet.mockResolvedValue([])
+    const result = { type: 'chat_result_ready', chat_id: chatId, project_id: 'p1' }
+    events.onmessage?.({ data: JSON.stringify({ ...result, snippet: 'One check left.' }) })
+    expect(store.unread[chatId]).toBeUndefined()
+    events.onmessage?.({ data: JSON.stringify({ type: 'chat_result_pending', chat_id: chatId, pending: true }) })
+    events.onmessage?.({ data: JSON.stringify({ type: 'chat_agents', chat_id: chatId, running_agents: 0 }) })
+    expect(store.chatUnread(chatId)).toBe(0)
+    events.onmessage?.({ data: JSON.stringify({ ...result, snippet: 'Checks passed.' }) })
+    expect(store.chatUnread(chatId)).toBe(0)
+    events.onmessage?.({ data: JSON.stringify({ type: 'chat_result_pending', chat_id: chatId, pending: false }) })
+    expect(store.chatUnread(chatId)).toBe(1)
+    expect(store.lastResultSnippet[chatId]).toBe('Checks passed.')
+  })
+
   test('a stopped turn renders its partial text without badging the chat', () => {
     // Every connected client gets this frame, so a backgrounded tab or a second
     // device would otherwise show an unread marker for the half sentence the
@@ -6954,10 +7000,11 @@ describe('memoryInsightRows', () => {
 
     store.connectEventsWs()
     const sock = fakeSockets[fakeSockets.length - 1]
-    const resultReady = (chatId: string, title: string, projectId = 'p-mem') =>
+    const resultReady = (chatId: string, title: string, projectId = 'p-mem', event_id = 'reply-1') =>
       sock.onmessage?.({
         data: JSON.stringify({
           type: 'chat_result_ready',
+          event_id,
           chat_id: chatId,
           project_id: projectId,
           title,
@@ -6973,13 +7020,16 @@ describe('memoryInsightRows', () => {
     expect(store.chatUnread('blocked')).toBe(0)
     expect(store.chatUnread('fallback')).toBe(0)
 
-    // An ordinary chat in the same state still notifies, or the guard is
-    // swallowing real results too.
+    // Ordinary replies still set unread without interrupting the user.
     store.chats = [
       { chat_id: 'plain', project_id: 'p1', title: 'Pricing rework', archived: false, local: true, created_at: '', last_activity_at: '' },
     ] as unknown as typeof store.chats
     resultReady('plain', 'Pricing rework', 'p1')
-    expect(store.toasts.map(t => t.title)).toEqual(['Pricing rework'])
+    expect(store.toasts).toHaveLength(0)
+    expect(store.chatUnread('plain')).toBe(1)
+    resultReady('plain', 'Loop stopped', 'p1', 'notice:stop')
+    resultReady('plain', 'Loop stopped', 'p1', 'notice:stop')
+    expect(store.toasts.map(t => t.title)).toEqual(['Loop stopped'])
   })
 
   test('a pass never toasts its question or permission', () => {
@@ -7045,7 +7095,7 @@ describe('memoryInsightRows', () => {
       }),
     })
 
-    expect(store.toasts.map(t => t.title)).toEqual(['Memory pass · my own notes'])
+    expect(store.chatUnread('c-mem')).toBe(1)
   })
 })
 
@@ -11468,6 +11518,35 @@ describe('running background shells from /ws/events', () => {
   }
   const snapshot = (running_shells?: Record<string, number>) => ({
     type: 'snapshot', active_streams: [], chat_pins: {}, chat_actions: {}, ...(running_shells ? { running_shells } : {}),
+  })
+
+  it('keeps progress quiet from catalog reload through the gap before synthesis', async () => {
+    const store = useProjectStore()
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/workspaces') return { workspaces: [], active: 'personal', provider_options: [] }
+      if (path === '/api/chats?active_only=1') return [
+        { chat_id: 'a', project_id: 'p1', last_activity_at: '2026-12-20', last_read_at: '2026-12-19' },
+      ]
+      return []
+    })
+    await store.fetchAll()
+    expect(store.totalUnread).toBe(0)
+    const sock = fakeSockets.at(-1)!
+    send(sock, { ...snapshot(), running_agents: { a: 1 } })
+    send(sock, { type: 'chat_result_pending', chat_id: 'a', pending: true })
+    send(sock, { type: 'chat_agents', chat_id: 'a', running_agents: 0 })
+    expect(store.chatReplyPending('a')).toBe(true)
+    expect(store.chatIsRunning('a')).toBe(true)
+    expect(store.isChatStreaming('a')).toBe(false)
+    expect(store.totalUnread).toBe(0)
+    send(sock, { ...snapshot({ a: 1 }), result_pending: ['a', 'other'] })
+    expect(store.totalUnread).toBe(0)
+    send(sock, { type: 'chat_result_pending', chat_id: 'a', pending: false })
+    expect(store.chatReplyPending('a')).toBe(false)
+    expect(store.totalUnread).toBe(1)
+    expect(store.chatReplyPending('other')).toBe(true)
+    send(sock, { ...snapshot(), result_pending: [] })
+    expect(store.chatReplyPending('other')).toBe(false)
   })
 
   it('projects live subagents across reconnect and drops them only at completion', () => {

@@ -7209,7 +7209,10 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
             continue
         activity = chat.last_activity_at or ""
         read = chat.last_read_at or ""
-        unread = bool(activity) and activity > read
+        # Progress can advance last_activity_at before the final reply.
+        # Keep it out of both the tray badge and widget attention count.
+        working = pcm.result_pending(chat.chat_id)
+        unread = not working and bool(activity) and activity > read
         needs_input = _menubar_chat_needs_input(
             chat.pending_question, getattr(chat, "pending_permission", "")
         )
@@ -7225,6 +7228,7 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
                 "last_activity_at": activity,
                 "unread": unread,
                 "needs_input": needs_input,
+                **({"working": True} if working else {}),
             }
         )
     rows.sort(key=lambda row: str(row.get("last_activity_at") or ""), reverse=True)

@@ -1194,6 +1194,7 @@ class AcpProvider(BaseProvider):
         if self._connection is connection:
             if self._session is not None:
                 self._session.on_agent_exit()
+                self._session.finish_late_reader()
             self._shells_changed()
 
     async def _session_for(
@@ -1375,7 +1376,9 @@ class AcpProvider(BaseProvider):
     @property
     def late_turn_open(self) -> bool:
         session = self._session
-        return session is not None and session.late_turn_open
+        # Between Monitor updates the foreground handle is gone. Stop must
+        # still reach the session through the background cancellation path.
+        return session is not None and (session.late_turn_open or session.monitor_open)
 
     @property
     def running_shells(self) -> int:
@@ -1403,6 +1406,11 @@ class AcpProvider(BaseProvider):
     def background_work_outstanding(self) -> bool:
         session = self._session
         return session is not None and (session.late_turn_open or session.background_shells_running)
+
+    @property
+    def result_work_pending(self) -> bool:
+        session = self._session
+        return session is not None and session.result_work_pending
 
     @property
     def native_followups_unsettled(self) -> bool:

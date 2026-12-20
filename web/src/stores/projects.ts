@@ -435,8 +435,7 @@ export const useProjectStore = defineStore('projects', () => {
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
   const unread = ref<Record<string, number>>({})  // per-chat unread assistant message count
-  // Per-chat truncated text of the last assistant response, from the same
-  // `chat_result_ready` snippet already used for the toast body. Session-only
+  // Per-chat truncated text from `chat_result_ready`. Session-only
   // (not persisted, not backfilled from `/api/chats`): a chat that finished
   // before this tab loaded shows no preview until its next turn completes.
   // Each entry is stamped with the chat's activity time as of the event, so
@@ -1099,6 +1098,7 @@ export const useProjectStore = defineStore('projects', () => {
     ]
   }
   const eventsSocket = ref<WebSocket | null>(null)
+  const awaitingActivitySnapshot = ref(false)
   const toasts = ref<InAppToast[]>([])
   let toastCounter = 0
   const packageStatus = ref<PackageStatus | null>(null)
@@ -1404,6 +1404,17 @@ export const useProjectStore = defineStore('projects', () => {
   // This is the one per-chat source: the composer's shell chip and every chat row read it.
   const runningShells = ref<Record<string, number>>({})
   const runningAgents = ref<Record<string, number>>({})
+  // A completion may still be queued for synthesis after the last child exits.
+  // Keep this separate from streaming: a pending result never locks the composer.
+  const pendingResults = ref(new Set<string>())
+
+  function resultOutstanding(chatId: string): boolean {
+    return chatRunningAgents(chatId) > 0 || pendingResults.value.has(chatId)
+  }
+
+  function chatReplyPending(chatId: string): boolean {
+    return chatIsWorking(chatId) || resultOutstanding(chatId)
+  }
 
   function chatRunningAgents(chatId: string): number {
     return runningAgents.value[chatId] ?? 0
@@ -1428,7 +1439,7 @@ export const useProjectStore = defineStore('projects', () => {
    * Home's Working tier uses this; attention (`chatFailed`, needs-you) still reads chatIsWorking.
    */
   function chatIsRunning(chatId: string): boolean {
-    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0 || chatRunningAgents(chatId) > 0
+    return chatReplyPending(chatId) || chatRunningShells(chatId) > 0
   }
 
   /**
@@ -1515,8 +1526,12 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  /** Stage this occurrence for display. The caller must verify the actual
-   *  rendered toast before acknowledging it to the worker or native client. */
+  // Native and browser handoffs carry the same engine occurrence ID.
+  function isNotice(id: unknown): boolean {
+    return typeof id === 'string' && id.startsWith('notice:')
+  }
+
+  /** Only routine replies can be acknowledged without a rendered toast. */
   function presentForegroundPush(push: ForegroundNotice): boolean {
     if (typeof document === 'undefined') return false
     const eventId = push.event_id
@@ -1524,16 +1539,17 @@ export const useProjectStore = defineStore('projects', () => {
     const kind = push.kind
     if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
-    const viewed = isViewedChat(chatId)
-    // The toast stack only renders chats in this workspace. An unknown chat
-    // or another workspace's chat still needs its system notification.
+    // Unknown chats and other workspaces still need system delivery.
     if (!chatId || projectFor(chatId)?.workspace !== activeWorkspace.value) return false
+    // Ordinary replies use the transcript or unread state, even when the
+    // handoff arrives before the events socket.
+    if (kind === 'result' && !isNotice(eventId)) return document.visibilityState === 'visible' && document.hasFocus()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      viewed: viewed && kind !== 'result',
+      viewed: kind !== 'result' && isViewedChat(chatId),
       matchingToast: toasts.value.some(t => t.notificationEventId === eventId && t.notificationKind === kind && t.chat_id === chatId),
     })
     if (decision === 'toast') {
@@ -1858,6 +1874,10 @@ export const useProjectStore = defineStore('projects', () => {
   // if set it wins. The getter returns 0 or 1 — the bell dropdown surfaces
   // the list, so an exact per-chat count isn't needed.
   function chatUnread(chatId: string): number {
+    // Activity can advance between turns, and an optimistic mark can survive
+    // reload. Neither is a finished reply while the agent or its children work.
+    // Independent shells can outlive the answer, so don't use chatIsRunning.
+    if (awaitingActivitySnapshot.value || chatReplyPending(chatId)) return 0
     // A memory pass is app housekeeping, not mail: its own activity moves while
     // it works. A declared pass's blocked state is on its memory-insight row; a
     // malformed-helper fallback stays reachable but is never unread mail.
@@ -1908,7 +1928,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function chatNeedsManualRetry(chat: ChatInfo): boolean {
-    if (chat.archived || hasAutomaticRetry(chat) || chatIsRunning(chat.chat_id)) return false
+    if (chat.archived || hasAutomaticRetry(chat) || chatIsWorking(chat.chat_id)) return false
     return Boolean(chat.retry?.status === 'pending' && chat.retry.manual_only) || chatFailed(chat.chat_id)
   }
 
@@ -2161,6 +2181,12 @@ export const useProjectStore = defineStore('projects', () => {
       settleBootWorkspace(workspaceResponse, registryReadEpoch)
       // Keep an archived deep link's prefetched history through reconciliation.
       if (initialDetail) await initialDetail
+      // The catalog precedes the activity snapshot on reload. Don't briefly
+      // publish its progress timestamps as unread to Home or the OS badge.
+      if (!bootstrapped.value && !eventsSocket.value) {
+        awaitingActivitySnapshot.value = true
+        scheduleTimer(() => { awaitingActivitySnapshot.value = false }, WS_STALE_MS)
+      }
       reconcileActiveChats(c, listReadStart)
       // Offer back any draft whose chat no longer exists — most likely swept
       // as an abandoned empty chat before its unsent text could be sent (#277).
@@ -5060,8 +5086,16 @@ export const useProjectStore = defineStore('projects', () => {
         // Vue commits before this frame paints. A paused frame must not
         // produce a late toast after the system already chose its fallback.
         await nextTick()
-        const shown = current() && notificationOnScreen(data)
+        const quietReply = data.kind === 'result' && !isNotice(data.event_id)
+        const shown = current() && (quietReply || notificationOnScreen(data))
         if (!shown && stagedId !== null) dismissToast(stagedId)
+        // The push can beat a settle frame (or arrive during a socket gap).
+        // Don't claim delivery when the page can't yet display its unread mark.
+        if (shown && quietReply && !isViewedChat(data.chat_id) &&
+            (awaitingActivitySnapshot.value || chatReplyPending(data.chat_id))) {
+          reply(false)
+          return
+        }
         if (shown && !isViewedChat(data.chat_id)) {
           unread.value[data.chat_id] = 1
           persistUnread()
@@ -5211,6 +5245,7 @@ export const useProjectStore = defineStore('projects', () => {
         eventsSocket.value = null
       }
       if (!isCurrent) return
+      awaitingActivitySnapshot.value = false
       // The handshake was refused (no session, or an origin the server will
       // not serve). Re-dialling it would spin forever against the same answer.
       if (isTerminalWsClose(event?.code)) return
@@ -5336,6 +5371,8 @@ export const useProjectStore = defineStore('projects', () => {
         for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
         runningAgents.value = {}
         for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
+        pendingResults.value = new Set(msg.result_pending ?? [])
+        awaitingActivitySnapshot.value = false
         if (msg.restarting) {
           beginServerRestart()
         }
@@ -5379,6 +5416,10 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_agents':
         applyRunningAgents(msg.chat_id, msg.running_agents)
+        break
+      case 'chat_result_pending':
+        if (msg.pending) pendingResults.value.add(msg.chat_id)
+        else pendingResults.value.delete(msg.chat_id)
         break
       case 'chat_streaming_started':
         {
@@ -5452,8 +5493,9 @@ export const useProjectStore = defineStore('projects', () => {
           // so the delayed-push scheduler skips this chat and our other
           // devices clear their unread automatically.
           void markRead(msg.chat_id)
-        } else if (!resultIsPass) {
-          // Optimistic local flag: binary, hydrated by the server fetch below.
+        } else if (!resultIsPass && (isNotice(msg.event_id) || !chatRunningAgents(msg.chat_id))) {
+          // The final wake can announce just before pending clears. Keep its
+          // snippet and flag now; chatUnread exposes them only once settled.
           unread.value[msg.chat_id] = 1
           persistUnread()
           if (msg.snippet) {
@@ -5473,19 +5515,12 @@ export const useProjectStore = defineStore('projects', () => {
               lastResultSnippetNeedsRebase.add(msg.chat_id)
             }
           }
-          // In-app toast for the document-visible-but-different-chat case.
-          // A memory pass is app housekeeping, not a conversation the owner
-          // started: it never sets unread or toasts. Its lifecycle is reported
-          // by the memory-insight row on Home, including a blocked pass.
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible' &&
-              !(msg.event_id && toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result'))) {
+          if (isNotice(msg.event_id) && typeof document !== 'undefined' && document.visibilityState === 'visible' &&
+              !toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result')) {
             pushToast({
-              chat_id: msg.chat_id,
-              notificationEventId: msg.event_id,
-              project_id: msg.project_id,
-              notificationKind: 'result',
-              title: msg.title || 'ciaobot',
-              body: msg.snippet || 'New message',
+              chat_id: msg.chat_id, project_id: msg.project_id,
+              notificationEventId: msg.event_id, notificationKind: 'result',
+              title: msg.title || 'ciaobot', body: msg.snippet || 'New message',
             })
           }
         }
@@ -6743,7 +6778,7 @@ export const useProjectStore = defineStore('projects', () => {
           // badging it would put an unread marker on the half sentence they
           // just cancelled -- on their other devices too, since every client
           // receives this frame.
-          if (!isActive && !event.stopped) {
+          if (!isActive && !event.stopped && (event.is_error || !resultOutstanding(chatId))) {
             unread.value[chatId] = 1
             persistUnread()
           }
@@ -7186,7 +7221,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,
