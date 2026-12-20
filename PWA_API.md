@@ -171,7 +171,7 @@ edited text or sends mail.
 | POST | `/api/webhooks/{trigger_id}/rotate` | Rotate a trigger's secret; returns the trigger plus the new one-time secret |
 | DELETE | `/api/webhooks/{trigger_id}` | Delete a trigger and its verifier (`?expected_revision=`, revision-checked) |
 | POST | `/hooks/v1/{trigger_id}` | Webhook receiver (machine surface, bearer + `Idempotency-Key`, not the session cookie): records a durable receipt for one event and answers `202 accepted` — recorded, not dispatched; the background launch turns it into an ordinary chat in the trigger's own project. See `docs/WEBHOOK_TRIGGER_STORE.md` |
-| GET | `/api/commands` | List slash commands; `?workspace=<name>` scopes them to that workspace's agent root |
+| GET | `/api/commands` | Returns `{commands, skills}` for `workspace` and `provider`. Add `chat_id` in chat or `project_id` before chat creation to include the matching workspace project's linked `skills/<name>/SKILL.md` entries. Missing, mismatched or ineligible targets contribute no repository skills. The server resolves the checkout; no path parameter is accepted. Entries contain metadata only. Case-insensitive priority: commands, installed workspace skills, linked skills, provider inventory. |
 | GET | `/api/agent-assets` | List subagents, slash commands, and workspace health for Settings; `?workspace=<name>` scopes the subagent and command lists to that workspace's agent root |
 | GET | `/api/workspace-health` | Scan workspace/vault/discovery-file health |
 | POST | `/api/workspace-health/fix` | Apply the automatic remedies (create missing scaffold files, re-link skills); returns the fresh report |

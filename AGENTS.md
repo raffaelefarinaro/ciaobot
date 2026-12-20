@@ -49,6 +49,9 @@
   misses that cleanup.
 - UI: use the [browser QA checklist](web/README.md#testing) before pushing.
   OpenCode provider changes: follow [ACP verification](docs/DEVELOPMENT.md#provider-context-and-native-memory).
+- For [linked project skills](docs/DEVELOPMENT.md#skills-subagents-and-slash-commands),
+  verify both picker scope and the outgoing ACP prompt. Keep contributor skills
+  in the linked checkout, outside workspace sync.
 - Antigravity or managed MCP changes: verify an actual `context` call in a
   disposable chat. AGY can complete `tools/list` and then drop every tool if
   `notifications/roots/list_changed` is rejected.

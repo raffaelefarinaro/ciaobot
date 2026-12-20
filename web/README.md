@@ -966,7 +966,14 @@ heading bars and project indentation as the loaded sidebar.
   `ChatPanel` keeps the send path, the @-mention picker, the trace
   open/closed map, the memoised markdown cache, scroll anchoring and
   the live streaming trace. The slash-command list is shared with Home:
-  `composables/useSlashCommands.ts` owns its state and text surgery,
+  `composables/useSlashCommands.ts` owns its state and text surgery.
+  Chat scopes `/api/commands` by pane chat ID; Home and quick entry use the
+  selected linked project ID. Reload on provider, workspace, project or link
+  changes, clearing old matches immediately and ignoring late responses.
+  Selection inserts `/name` at the caret and preserves following punctuation.
+  Chat, Home and quick entry scroll the highlighted option inside the picker
+  when arrow keys wrap. The engine reads the linked skill on send, skipping
+  quoted references and code.
   `SlashCommandPicker.vue` renders it, and `components/slashCommands.css`
   (scoped `src`, because the @-mention picker also uses those classes) styles
   it. Trace CSS lives in `components/chatTrace.css` and

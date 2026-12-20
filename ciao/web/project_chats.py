@@ -374,6 +374,7 @@ from ciao.transcripts import (
 )
 from ciao import loop_wake, shell_wake
 from ciao.web import chat_service, conversation_log
+from ciao.web.commands import RepoSkillScope
 from ciao.web import restart_resume
 from ciao.web.chat_broker import (
     BackgroundFollowupScope,
@@ -615,7 +616,12 @@ def _stored_failure_resend(value: object) -> dict:
         return {}
     if not isinstance(images, list) or not all(isinstance(ref, str) for ref in images):
         return {}
-    return {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
+    saved: dict = {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
+    if value.get("human_input") is True:
+        saved["human_input"] = True
+    elif parts := verified_prompt_parts(value.get("prompt_parts"), prompt.strip()):
+        saved["prompt_parts"] = [list(part) for part in parts]
+    return saved
 
 
 def _recovery_state(marker: object) -> str:
@@ -7512,6 +7518,19 @@ class ProjectChatManager:
         except OSError:
             logger.exception("Failed writing agent tool telemetry")
 
+    def repo_skill_scope(self, chat: ChatInfo) -> RepoSkillScope | None:
+        """Snapshot only engine-owned scope; filesystem work belongs on the worker."""
+        project = self._projects.get(chat.project_id)
+        if (self._chats.get(chat.chat_id) is not chat or chat.archived or not project
+                or not project.repo_path or is_memory_pass_chat(chat, project)
+                or not self._is_known_workspace(project.workspace)):
+            return None
+        workspace = self._config.workspace(project.workspace)
+        return RepoSkillScope(
+            self._agent_root_for_chat(chat.chat_id), chat.provider, project.repo_path,
+            chat.project_id, workspace.lifetime_id if workspace else "", id(project),
+        )
+
     def build_agent_request(
         self,
         chat: ChatInfo,
@@ -7523,6 +7542,7 @@ class ProjectChatManager:
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        skill_instructions: str = "",
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7532,6 +7552,8 @@ class ProjectChatManager:
         ``compact`` marks a context compaction: the prompt is the bare command,
         so no capsule, file expansion, images or stable-context marker apply.
         """
+        project = self._projects.get(chat.project_id)
+        linked = self.linked_repo_for_chat(chat)
         if compact:
             images = None
             prefix = ""
@@ -7551,6 +7573,9 @@ class ProjectChatManager:
                 chat
             )
             provider_prompt = self.expand_file_refs(prompt, chat.chat_id)
+            if skill_instructions and linked and project and linked == project.repo_path and not unattended:
+                provider_prompt = skill_instructions + provider_prompt
+                display_prompt = display_prompt or prompt
             full_prompt = prefix + provider_prompt if prefix else provider_prompt
             final_display_prompt = prefix + display_prompt if prefix else display_prompt
 
@@ -7560,7 +7585,6 @@ class ProjectChatManager:
         # an agent that silently cannot reach Ciaobot. stream_chat's caller
         # turns this into a durable error turn in the transcript.
         service = self._mcp_service
-        project = self._projects.get(chat.project_id)
         if service is None or project is None:
             if require_mcp:
                 logger.error(
@@ -7597,7 +7621,7 @@ class ProjectChatManager:
             managed_mcp=managed_mcp,
             disallowed_tools=self.disallowed_tools_for_chat(chat),
             claude_settings=self.claude_settings_for_chat(chat),
-            linked_repo=self.linked_repo_for_chat(chat),
+            linked_repo=linked,
             thinking_level=self._thinking_level_for_chat(chat),
             context_digest=context_digest,
             context_session_id=context_session_id,
@@ -9341,6 +9365,10 @@ class ProjectChatManager:
         unattended = resend.get("unattended") is True
         provenance = self._failed_turn_provenance(chat)
         origin = str(provenance.get("origin") or "")
+        parts = verified_prompt_parts(resend.get("prompt_parts"), prompt.strip())
+        if not parts:
+            author = origin or ("" if resend.get("human_input") is True else "excluded")
+            parts = ((author, prompt.strip()),)
         images = []
         for ref in resend["images"]:
             attachment = self.resolve_image_ref(ref)
@@ -9353,7 +9381,7 @@ class ProjectChatManager:
             stream = self.start_stream(
                 chat_id, prompt, images=images or None, is_retry=True, unattended=unattended,
                 origin=origin or "retry", hops=int(provenance.get("hops", 0) or 0),
-                _archive_prompt_parts=() if unattended else ((origin, prompt.strip()),),
+                _archive_prompt_parts=() if unattended else parts,
                 _failed_turn_expected={
                     "failure_id": failure_id, "failure_resend": resend, "archived": False,
                     "last_response_status": "error", "session_id": chat.session_id,

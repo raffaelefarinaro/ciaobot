@@ -110,6 +110,9 @@ async function mountPanel(): Promise<VueWrapper> {
   vi.spyOn(api, 'get').mockImplementation((path: string) => {
     if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE) as never
     if (path.startsWith('/api/commands')) {
+      if (path.includes('chat_id=chat-1') && store.projects[0].repo) {
+        return Promise.resolve({ commands: [], skills: [command('ciao-release')] }) as never
+      }
       return Promise.resolve({ commands: [command('review'), command('mcp')], skills: [] }) as never
     }
     return Promise.resolve([]) as never
@@ -121,6 +124,7 @@ async function mountPanel(): Promise<VueWrapper> {
       plugins: [pinia],
       stubs: {
         ComposerSurface: false,
+        SlashCommandPicker: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -148,6 +152,26 @@ describe('ChatPanel slash-command picker', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('refreshes linked skills on relink and unlink, preserving mid-message insertion', async () => {
+    const wrapper = await mountPanel()
+    const store = useProjectStore()
+    store.chats[0].provider = 'opencode'
+    await flushPromises()
+    store.projects[0].repo = { path: '/repo', branch: '', dirty: false, missing: false }
+    await flushPromises()
+    const input = wrapper.get('textarea.chat-input')
+    await input.setValue('then /ciao-')
+    await nextTick()
+    expect(wrapper.text()).toContain('/ciao-release')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(textareaValue(wrapper)).toBe('then /ciao-release')
+    store.projects[0].repo = undefined
+    await flushPromises()
+    await input.setValue('/ciao-')
+    expect(wrapper.text()).not.toContain('/ciao-release')
+    wrapper.unmount()
   })
 
   it('Escape dismisses the picker without touching the draft', async () => {

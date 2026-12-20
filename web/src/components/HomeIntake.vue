@@ -404,10 +404,16 @@ const sendKeyshortcuts = computed(() => enterSends() ? 'Enter' : (isApplePlatfor
 // Commands and skills follow the provider the next chat starts on and the
 // workspace whose assets they come from.
 watch(
-  () => [selectedModel.value?.provider ?? defaultProvider.value, store.activeWorkspace] as const,
-  ([provider, workspace]) => {
+  [
+    () => selectedModel.value?.provider ?? defaultProvider.value,
+    () => store.activeWorkspace,
+    () => defaultProject.value?.project_id,
+    () => defaultProject.value?.repo?.path,
+    () => defaultProject.value?.repo?.missing,
+  ],
+  ([provider, workspace, projectId, path]) => {
     slash.dismiss()
-    void slash.load(provider, workspace)
+    void slash.load(provider, workspace, projectId && path ? { project_id: projectId } : undefined)
   },
   { immediate: true },
 )

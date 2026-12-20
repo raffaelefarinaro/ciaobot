@@ -1692,7 +1692,7 @@ import { useMentionPicker,
   type MentionFile,
   type MentionProject,
 } from '../composables/useMentionPicker'
-import { useSlashCommands } from '../composables/useSlashCommands'
+import { revealHighlightedPickerRow, useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
@@ -1951,8 +1951,7 @@ function primaryAction() {
 }
 
 // Slash-command picker: the composable owns the trigger, matches and text
-// surgery; commands load from /api/commands on mount and when the provider
-// changes.
+// surgery; the watcher below reloads for the pane's provider and project.
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
 const messagesContentEl = ref<HTMLElement>()
@@ -2078,9 +2077,6 @@ function openMemoryPassSource(): void {
 function openWorkspaceFolder(): void {
   void fileViewer.openFolder('', chat.value?.chat_id || '')
 }
-watch(() => chat.value.provider, () => {
-  void slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
-})
 
 const queueEditNotice = ref('')
 
@@ -2260,6 +2256,16 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+watch([
+  () => chat.value?.chat_id,
+  () => chat.value?.provider,
+  () => chat.value?.project_id,
+  () => project.value?.workspace || store.activeWorkspace || '',
+  () => project.value?.repo?.path,
+  () => project.value?.repo?.missing,
+], ([id, provider, , workspace]) => {
+  if (id) void slash.load(provider || '', workspace, { chat_id: id })
+}, { immediate: true })
 // Archived and solitary chats have no swipe neighbours, but use the same title and project row.
 const headerItems = computed<RailItem[]>(() => {
   if (titleRailOn.value) return titleRail.items.value
@@ -4196,7 +4202,6 @@ onMounted(async () => {
     messagesResizeObserver.observe(messagesContentEl.value)
   }
   await loadModels()
-  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
   await loadMentionAgents()
   notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
@@ -6089,21 +6094,8 @@ onMounted(() => {
   })
 })
 
-// Keyboard selection must remain visible without scrolling the surrounding pane.
-function revealHighlightedPickerRow(selector: string) {
-  const picker = chatColumnEl.value?.querySelector<HTMLElement>(selector)
-  const row = picker?.querySelector<HTMLElement>('[aria-selected="true"]')
-  if (!picker || !row) return
-  const bounds = picker.getBoundingClientRect(), item = row.getBoundingClientRect()
-  const top = bounds.top + picker.clientTop, bottom = top + picker.clientHeight
-  const delta = item.bottom > bottom ? item.bottom - bottom : item.top < top ? item.top - top : 0
-  if (Math.abs(delta) > 1) picker.scrollTop += delta
-}
-watch(() => [slash.visible.value, slash.highlight.value, slash.matches.value.length], () => {
-  if (slash.visible.value) revealHighlightedPickerRow('.commands-picker:not(.mention-picker)')
-}, { flush: 'post' })
 watch(() => [showMentionPicker.value, mentionHighlightIdx.value, filteredMentions.value.length], () => {
-  if (showMentionPicker.value) revealHighlightedPickerRow('.mention-picker')
+  if (showMentionPicker.value) revealHighlightedPickerRow(chatColumnEl.value?.querySelector<HTMLElement>('.mention-picker'))
 }, { flush: 'post' })
 
 onMounted(() => {

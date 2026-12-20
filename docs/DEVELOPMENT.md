@@ -792,6 +792,20 @@ exit code). Exit 0 clean, 1 findings, 2 a region could not be read.
 
 ## Skills, subagents, and slash commands
 
+To use a contributor skill in a project, link its checkout and type `/name`
+in the composer. `ciao/web/commands.py` reads `skills/<name>/SKILL.md`
+directly for that project. Leave these skills out of startup sync. Use a
+single ASCII alphanumeric name (hyphens and underscores allowed after the
+first character, 128 characters maximum) matching any frontmatter `name`.
+The reader skips links, empty bodies, invalid UTF-8, files over 64 KiB and
+`user-invocable: false`. Place `/name` at the start or after whitespace;
+sentence punctuation may follow it. Composer references, Markdown code and
+block quotes are skipped. More than 32 distinct candidate names disables
+expansion for the turn. Complete skill blocks are added in mention order
+until the next would exceed 128 KiB, including labels and paths.
+Test discovery and ACP prompt delivery together
+with `tests/test_commands_api.py` and `tests/test_agent_request_linked_repo.py`.
+
 No slash commands are bundled. `/remember` was removed first: its installed
 copies and stock markers remain in the workspace, where ordinary command sync
 and discovery still apply (see the upgrade guide for manual removal).
