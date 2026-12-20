@@ -4,7 +4,7 @@ export default {
   "Follow Ciaobot": "Seguir a Ciaobot",
   "Hide Dock icon": "Ocultar el icono del Dock",
   "Hides the icon only when the window is closed and Ciaobot is in the menu bar.": "Solo oculta el icono cuando la ventana está cerrada y Ciaobot aparece en la barra de menús.",
-  "In Ciaobot for Mac, look for Keep this Mac awake in Settings → Avanzado → This Mac. On Linux, use the system power settings.": "En Ciaobot para Mac, busca Mantener este Mac activo en Ajustes → Avanzado → Este Mac. En Linux, usa los ajustes de energía del sistema.",
+  "In Ciaobot for Mac, look for Keep this Mac awake in Settings → Advanced → This Mac. On Linux, use the system power settings.": "En Ciaobot para Mac, busca Mantener este Mac activo en Ajustes → Avanzado → Este Mac. En Linux, usa los ajustes de energía del sistema.",
   "Keep this Mac awake": "Mantener este Mac activo",
   "Prevents idle sleep while Ciaobot runs, even on battery. The display can still turn off. Closing the lid or choosing Sleep still works as usual.": "Evita el reposo por inactividad mientras Ciaobot está en marcha, incluso con batería. La pantalla puede apagarse. Cerrar la tapa o elegir Reposo funciona como siempre.",
   "The Mac app did not change this setting. Try again.": "La app de Mac no ha cambiado este ajuste. Inténtalo de nuevo.",
