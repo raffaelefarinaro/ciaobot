@@ -406,6 +406,9 @@ jobs:
     needs: mac-scope
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.mac-scope.outputs.mac_changed == 'true' && 'macos-15' || 'ubuntu-24.04' }}
+    env:
+      # FluidAudio references Core ML int8, absent from the runner's default SDK.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
     steps:
     - name: Require successful mac scope detection

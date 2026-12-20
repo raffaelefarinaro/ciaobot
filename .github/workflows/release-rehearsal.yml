@@ -316,6 +316,8 @@ jobs:
     # signed and notarized DMG comes from #3128 G's mac-app-signing-rehearsal.yml
     # when the credentials exist. Do not duplicate it here.
     runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 60
     steps:
       - name: Refuse refs other than develop and main
