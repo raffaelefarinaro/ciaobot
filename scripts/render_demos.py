@@ -93,8 +93,10 @@ def wave(x, y, c):
 
 def send(x, y):
     dot(x, y, 34, gold)
-    line([(x, y + 16), (x, y - 16)], ink, 5)
-    line([(x - 15, y), (x, y - 16), (x + 15, y)], ink, 5)
+    tip = (x + 16, y - 16)
+    fold = (x, y + 2)
+    line([(x - 16, y), tip, (x + 7, y + 16), fold, (x - 16, y)], ink, 4)
+    line([fold, tip], ink, 4)
 
 
 def pulse(x, y, u):
@@ -146,22 +148,25 @@ def window(label):
 def composer(t, voice):
     box(107, 186, 746, 251, 31, ink, edge)
     active = t >= 1.45
-    rec = active and t < 4.85
+    rec = active and t < 3.9
     if voice or not active:
         txt(143, 253, "Describe a task or ask a question", 36, faint, 0)
+    elif rec:
+        wave(165, 253, "#61ce85")
+        txt(206, 253, "Dictating…", 36, faint, 0)
     else:
-        phrase = "Find a lunch spot near the lake."
-        if rec:
-            phrase = phrase[: int(len(phrase) * min(1, (t - 1.45) / 2.55))]
-        x = txt(143, 253, phrase, 41, paper, 0)
+        # Mac dictation inserts one final transcript after Stop.
+        x = txt(143, 253, "Find a lunch spot near the lake.", 41, paper, 0)
         line([(x + 3, 231), (x + 3, 275)], gold, 3)
     line([(143, 375), (177, 375)], faint, 4)
     line([(160, 358), (160, 392)], faint, 4)
     if rec:
+        line([(626, 362), (652, 388)], faint, 4)
+        line([(626, 388), (652, 362)], faint, 4)
         box(694, 358, 34, 34, 6, "#ff8989")
         for i in range(20):
             h = 9 + 31 * sin(i * 0.7 + t * 8) ** 2
-            box(208 + 11 * i, 375 - h / 2, 6, h, 3, gold)
+            box(370 + 11 * i, 218 - h / 2, 6, h, 3, gold)
     else:
         mic(711, 375)
     if active:
@@ -175,11 +180,11 @@ def composer(t, voice):
         w = font(29, 1).getlength(text) / 2 + 42
         box(x + 29 - w, 287, w, 51, 14, paper)
         mid(x + 29 - w / 2, 312, text, 29, ink, 1)
-        if rec and t < 4.2:
+        if rec and t < 3.1:
             return
-        u = ease((t - (4.2 if rec else 0.35)) / 0.64)
+        u = ease((t - (3.1 if rec else 0.35)) / 0.64)
         pointer(x + 8 - 95 * (1 - u), 382 + 62 * (1 - u))
-        pulse(x, 375, t - (4.64 if rec else 1.23))
+        pulse(x, 375, t - (3.67 if rec else 1.23))
     elif t > 5:
         u = ease((t - 5) / 0.55)
         pointer(796 - 95 * (1 - u), 382 + 62 * (1 - u))
@@ -292,14 +297,32 @@ def voice(t):
     window("Voice mode" if t >= 1.45 else "Ciaobot")
     if t < 1.45:
         return composer(t, True)
-    speak = t >= 3.65
-    think = 3.1 <= t < 3.65
+    paused = t < 2.45
+    speak = t >= 4.6
+    think = 4.05 <= t < 4.6
     c = violet if speak else gold
-    txt(
-        128, 213, "Speaking…" if speak else "Thinking" if think else "Listening…", 34, c
-    )
+    status = "Paused" if paused else "Listening…"
+    if think or speak:
+        status = "Speaking…" if speak else "Thinking · Mic paused"
+    txt(128, 213, status, 34, c)
     box(725, 184, 105, 57, 28, "#353859")
     mid(777, 213, "End", 30, paper, 1)
+    if paused:
+        mid(480, 303, "Select Resume to keep talking.", 38, paper, 0)
+        box(383, 365, 194, 68, 34, gold)
+        mid(480, 399, "Resume", 32, ink, 1)
+        u = ease((t - 1.6) / 0.6)
+        pointer(510 + 95 * (1 - u), 407 + 45 * (1 - u))
+        pulse(510, 407, t - 2.2)
+        return
+    if speak:
+        mid(655, 213, "Skip", 30, paper, 1)
+    elif not think:
+        send(653, 213)
+        if t >= 3.25:
+            u = ease((t - 3.25) / 0.54)
+            pointer(660 + 85 * (1 - u), 219 + 45 * (1 - u))
+            pulse(653, 213, t - 3.82)
     for i in range(57):
         h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
             0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
@@ -308,7 +331,7 @@ def voice(t):
     msg = (
         "The train leaves at 10:15."
         if speak
-        else "When is my train?"[: max(0, int((t - 1.45) * 15))]
+        else "When is my train?"[: int((t - 2.45) * 16)]
     )
     mid(480, 413, msg, 43, paper, 1)
 
@@ -439,8 +462,8 @@ def recent_chats(t):
 SCENES = {
     "recent-chats": (recent_chats, 3.25),
     "shortcut": (shortcut, 4.4),
-    "dictation": (dictation, 4.1),
-    "voice": (voice, 4.6),
+    "dictation": (dictation, 2.8),
+    "voice": (voice, 5.0),
     "widgets": (widgets, 1.2),
     "second-brain": (second_brain, 2.8),
     "shared-brains": (shared_brains, 2.0),
