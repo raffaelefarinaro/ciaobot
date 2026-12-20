@@ -37,7 +37,7 @@ export interface QuickItem {
   preview?: string
 }
 
-type TrackUpload = <T>(label: string, total: number, run: (onProgress: UploadProgressHandler) => Promise<T>) => Promise<T>
+type TrackUpload = <T>(item: QuickItem, total: number, run: (onProgress: UploadProgressHandler) => Promise<T>) => Promise<T>
 
 export interface QuickSendContext {
   store: ReturnType<typeof useProjectStore>
@@ -108,20 +108,20 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
     try {
       if (item.file && item.image) {
         const file = item.file
-        const upload = await trackUpload(item.name, file.size, onProgress => store.uploadImagesUnstaged(retry.chatId, [file], onProgress))
+        const upload = await trackUpload(item, file.size, onProgress => store.uploadImagesUnstaged(retry.chatId, [file], onProgress))
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
         else if (upload.refs.length + upload.files.length !== 1) failed(item.name, 'The upload did not finish.')
         else retry.uploaded[item.id] = { imageRefs: upload.refs, files: upload.files }
       } else if (item.file) {
         const file = item.file
-        const upload = await trackUpload(item.name, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
+        const upload = await trackUpload(item, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
         else if (!upload.files.length) failed(item.name, 'The upload did not finish.')
         else retry.uploaded[item.id] = { imageRefs: [], files: upload.files }
       } else if (item.grantId) {
         const grantId = item.grantId
-        const upload = await trackUpload(item.name, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
+        const upload = await trackUpload(item, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
         else if (!upload.imageRefs.length && !upload.files.length) failed(item.name, 'Drop the files again.')

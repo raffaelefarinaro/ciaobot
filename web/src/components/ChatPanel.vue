@@ -1149,11 +1149,16 @@
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
                chat-comment chip opens an edit popover anchored to it. -->
-          <ComposerUploadProgress :uploads="uploads" />
           <div
-            v-if="view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
+            v-if="uploads.length || view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
+            <ComposerAttachmentChip
+              v-for="upload in uploads"
+              :key="`upload-${upload.id}`"
+              :name="upload.label"
+              :upload="upload"
+            />
             <ComposerImageChip
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
@@ -1648,7 +1653,6 @@ import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
 import { formatTime, formatDuration } from '../lib/time'
-import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
@@ -7743,8 +7747,7 @@ onMounted(() => {
     align-items: flex-end;
     gap: 4px;
   }
-  .composer-surface--question > .pending-attachments,
-  .composer-surface--question > .composer-uploads { flex: 1 0 100%; }
+  .composer-surface--question > .pending-attachments { flex: 1 0 100%; }
   .composer-surface--question > .chat-input { flex: 1 1 0; width: auto; min-width: 0; }
   .composer-surface--question > .composer-bar {
     /* The folded bar takes its width from the action button. */

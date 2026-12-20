@@ -1407,8 +1407,9 @@ A subsequent turn runs beside background shells and subagents: it reuses the
 agent process, whose fixed MCP credential is linked to the new turn's grant;
 each turn's grant is revoked on completion. Tool calls made by earlier turns'
 background work carry the least-trusted provenance of every turn since the
-oldest one with work outstanding (`background_turn_floor`). A request refused
-between turns invalidates earlier discovery. The next turn respawns the process
+oldest one with work outstanding (`background_turn_floor`). A between-turn
+409 preserves discovery, including after an interrupted or deferred prompt.
+A 403 on a linked grant invalidates discovery. The next turn respawns the process
 if no background work or unread native follow-ups remain. If it reuses the
 live session, the process must list the Ciaobot tools successfully on the new
 grant before the prompt is sent. A discovery timeout closes the new grant

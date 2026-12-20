@@ -2126,6 +2126,20 @@ async function confirmDeleteChat(chatId: string) {
 
 .sidebar.collapsed .sidebar-header {
   justify-content: center;
+  padding-inline: 0;
+}
+
+/* Reserve the entire target. The default negative touch-hit margins would
+   overlap adjacent controls and give the next button part of the hit area. */
+.sidebar.collapsed :deep(.touch-hit) {
+  --touch-hit-visual: var(--touch);
+  width: var(--touch);
+  height: var(--touch);
+  flex: none;
+  border-radius: var(--radius-sm);
+}
+.sidebar.collapsed :deep(.touch-hit:enabled:active::before) {
+  background: var(--bg3);
 }
 
 /* The header only scrolls when the pane is too short to fit it. */
@@ -2161,7 +2175,11 @@ async function confirmDeleteChat(chatId: string) {
 /* Touch targets grow the row's controls to 44px boxes; the tighter gap keeps
    the collapse control inside the 320px phone drawer. */
 @media (pointer: coarse) {
-  .sidebar-header--expanded .sidebar-brand-row { gap: 6px; }
+  .sidebar-header--expanded .sidebar-brand-row { gap: 2px; flex-wrap: wrap; }
+  .sidebar-header--expanded .sidebar-brand-row :deep(.touch-hit) {
+    flex: none;
+    margin: 0;
+  }
 }
 
 .sidebar-brand-row :deep(.sidebar-brand) {
@@ -2192,8 +2210,9 @@ async function confirmDeleteChat(chatId: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding: 8px 0;
+  overflow-y: auto;
 }
 .sidebar-history--rail {
   flex-direction: column;
@@ -2380,8 +2399,8 @@ async function confirmDeleteChat(chatId: string) {
 /* A destination-style row: .nav-item supplies height, hover and focus; this
    only resets the native button chrome. */
 .sidebar-search-item { box-sizing: border-box; width: 100%; background: transparent; font: inherit; text-align: left; cursor: pointer; }
-.sidebar-search-rail:hover { background: var(--bg2); color: var(--fg); }
-.sidebar-search-rail { display: flex; align-items: center; justify-content: center; width: 44px; color: var(--fg2); background: transparent; border: 0; border-radius: var(--radius); }
+.sidebar-search-rail:hover { color: var(--fg); }
+.sidebar-search-rail { display: flex; align-items: center; justify-content: center; color: var(--fg2); background: transparent; border: 0; cursor: pointer; }
 
 .nav-item {
   position: relative;
@@ -3028,7 +3047,10 @@ async function confirmDeleteChat(chatId: string) {
     position: relative;
     --chat-row-fill: var(--bg2);
   }
-  .chat-item:hover { --chat-row-fill: var(--bg-elev); }
+  .chat-item:hover:not(.active) {
+    --chat-row-fill: color-mix(in srgb, var(--bg3) 75%, var(--bg2));
+    background: var(--chat-row-fill);
+  }
   .chat-item.active { --chat-row-fill: var(--bg3); }
   .chat-actions-btn {
     position: absolute;
