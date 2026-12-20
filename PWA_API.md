@@ -1428,6 +1428,10 @@ Managed Queue question rows are `{id,revision,question,choices:[{id,label}],sour
 Sources use vault-relative paths; `item_id` is an Unsure exact-line ID or null.
 Bound rows also have `binding_current`, true only while the exact unticked line
 exists. There is one question per bound line ID in a workspace lifetime.
+Managed Queue GETs wait briefly for a busy workspace registry, then return
+503 if it remains busy. A changed registration returns 409. The server
+does not retry POSTs.
+
 `GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
 question regardless of its page or either cursor. It returns the same page
 shape with just that question, empty `captures` and `proposals`, and both
