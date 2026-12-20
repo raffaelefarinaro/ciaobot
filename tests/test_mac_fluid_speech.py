@@ -49,28 +49,33 @@ def test_bad_weight_never_becomes_visible(model, monkeypatch):
     assert not list(root.parent.iterdir())
 
 
-def test_embed_reuses_only_pinned_files_and_never_links_the_cache(model, monkeypatch):
+def test_check_is_offline_and_rejects_linked_model(model, monkeypatch):
     root, files = model
+    monkeypatch.setattr(fluid, "download", lambda *_: pytest.fail("offline"))
+    with pytest.raises(ValueError, match="Missing"):
+        fluid.install(root, check_only=True)
+    assert not root.exists()
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    (root / "private.txt").write_text("local only")
-    monkeypatch.setattr(fluid, "download", lambda *_: pytest.fail("offline"))
-    bundled = root.parent / "Resources/FluidSpeechPro"
-    fluid.embed(bundled, root, root.parent / "cache")
-    assert not (bundled / "private.txt").exists()
-    (root / "config.json").write_bytes(b"[]")
-    fluid.install(bundled, check_only=True)
+    fluid.install(root, check_only=True)
+    linked = root.parent / "linked"
+    linked.symlink_to(root, target_is_directory=True)
+    with pytest.raises(ValueError, match="linked model"):
+        fluid.install(linked, check_only=True)
 
 
-def test_embed_cold_then_warm_cache_and_reject_linked_model(model, monkeypatch):
-    root, files = model
-    cache = root.parent / "cache"
-    monkeypatch.setattr(fluid, "download", lambda name, size, target: target.write_bytes(files[name]))
-    fluid.embed(root.parent / "first", root, cache)
-    monkeypatch.setattr(fluid, "download", lambda *_: pytest.fail("offline"))
-    fluid.embed(root.parent / "second", root, cache)
-    root.symlink_to(cache, target_is_directory=True)
-    with pytest.raises(ValueError):
-        fluid.install(root, check_only=True)
+def test_optional_model_not_provisioned_by_build_or_ci():
+    assert SCRIPT.name not in SCRIPT.with_name("build-app.sh").read_text()
+    workflows = SCRIPT.parents[2] / ".github/workflows"
+    for workflow in workflows.glob("*.yml"):
+        text = workflow.read_text()
+        assert SCRIPT.name not in text
+        assert "mac/.build/fluid-speech-" not in text
+
+
+def test_download_includes_notices_and_matches_attributed_revision():
+    assert {"LICENSE", "NOTICE"} <= {name for name, _, _ in fluid.FILES}
+    credits = fluid.MANIFEST.with_name("FluidSpeechPro-Attribution.txt").read_text()
+    assert fluid.BASE.replace("/resolve/", "/tree/") in credits

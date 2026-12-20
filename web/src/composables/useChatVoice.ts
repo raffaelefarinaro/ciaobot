@@ -4,7 +4,8 @@ import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { LiveDictation } from '../lib/liveDictation'
 import type { listenHighlight } from '../lib/listenHighlight'
 import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
+import { dictationHandler } from '../lib/voiceModels'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
@@ -158,6 +159,13 @@ export function useChatVoice(
   const hasTranscript = () => voice.open && (voice.phase === 'dictating' || voice.reviewing)
   let finishAction: 'draft' | 'send' | undefined
   let exitPrompt: typeof pendingConfirm.value = null
+  let finishExit: ((saved: boolean) => void) | undefined
+  const batchCapable = isDesktopClient() || !!dictationHandler()
+  // Only iOS Fluid inference survives backgrounding. The model bridge
+  // alone doesn't identify the engine chosen for this recording.
+  let iosFluid = false
+  const pendingIosFinal = () => iosFluid && !!inline && !!finishAction &&
+    state.active && !state.blocked && !state.loading
   let automaticReply = false
   // Only explicit Listen owns the message-row Stop button.
   let replyKey = ''
@@ -236,6 +244,9 @@ export function useChatVoice(
     clearHighlight()
     exitPrompt?.resolve(false)
     exitPrompt = null
+    finishExit?.(false)
+    finishExit = undefined
+    iosFluid = false
     finishAction = undefined
     silence()
     clearCue()
@@ -288,13 +299,14 @@ export function useChatVoice(
   function requestEnd() {
     // Before the first transcript everything in the field is the user's own
     // writing. Cancel the recording immediately, retaining those edits.
-    if (voice.preparing || (isDesktopClient() && inline?.awaitingSpeech)) return saveDictation()
+    if (voice.preparing || ((batchCapable || iosFluid) && inline?.awaitingSpeech)) return saveDictation()
     if (hasTranscript() && voice.caption.trim()) return confirmDictationExit(true)
     if (voice.followUp) return cancelFollowUp()
     end()
   }
   function confirmDictationExit(discard = false) {
     if (!hasTranscript()) return
+    if (finishExit && !discard) return Promise.resolve(false)
     // A native final can arrive while the dialog is open, even after Send.
     if (finishAction === 'send') finishAction = 'draft'
     const answer = discard
@@ -311,7 +323,14 @@ export function useChatVoice(
       if (!confirmed) return false
       if (discard && voice.followUp) cancelFollowUp()
       else if (discard) end()
-      else saveDictation()
+      else if ((batchCapable || iosFluid) && inline?.awaitingSpeech && !voice.preparing && current && capture) {
+        // Batch recognition has no partial text to save. Keep the original
+        // composer mounted until its final is persisted or capture fails.
+        return new Promise<boolean>(resolve => {
+          finishExit = resolve
+          finishCapture('draft')
+        })
+      } else saveDictation()
       return true
     })
   }
@@ -350,7 +369,7 @@ export function useChatVoice(
     voice.phase = dictation ? 'dictating' : 'listening'
     if (dictation && !session) {
       original = selection?.text ?? ''
-      inline = new LiveDictation(selection)
+      inline = new LiveDictation(selection ?? (batchCapable ? { text: '', start: 0, end: 0 } : undefined))
       voice.inlineFinal = false
       showDraft(original)
       voice.inline = true
@@ -549,10 +568,13 @@ export function useChatVoice(
       }
       return
     }
-    if (!id || current !== id || !active()) return
+    if (!id || current !== id) return
+    const backgroundFinal = !visible.value && pendingIosFinal() && (type === 'final' || type === 'error')
+    if (!active() && !backgroundFinal) return
     // Older bridges begin capture immediately and never send these events.
     if (inline && (type === 'preparing' || type === 'recording')) {
       voice.preparing = type === 'preparing'
+      iosFluid = type === 'recording' && text === 'fluid' && isIosClient()
       return
     }
     if (type === 'phrase' && text && /^\d+$/.test(text)) {
@@ -597,7 +619,7 @@ export function useChatVoice(
     }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
-    if (!capture || !ready(!session) || voice.muted) return
+    if (!capture || (!ready(!session) && !backgroundFinal) || voice.muted) return
     if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {
       if (inline) showDraft(inline.recognize(text ?? ''))
@@ -626,6 +648,13 @@ export function useChatVoice(
       if (words) showDraft(inline.recognize(words))
       voice.inlineFinal = !inline.awaitingSpeech
       words = voice.caption
+      if (finishExit) {
+        const resolve = finishExit
+        finishExit = undefined
+        saveDictation()
+        resolve(true)
+        return
+      }
       if (!words.trim()) {
         const cleared = edited && original !== ''
         end()
@@ -732,8 +761,8 @@ export function useChatVoice(
     if (voice.open && voice.phase === 'dictating') finishCapture('send')
   }
   function finishCapture(action: 'draft' | 'send') {
-    if (voice.preparing) return
-    if ((state.dictationOnly || (inline && isDesktopClient())) && finishAction === 'draft' && action === 'send') {
+    if (voice.preparing || (inline && action === 'send' && (finishExit || exitPrompt || !visible.value))) return
+    if ((state.dictationOnly || (inline && batchCapable)) && finishAction === 'draft' && action === 'send') {
       finishAction = 'send'
       return
     }
@@ -783,6 +812,7 @@ export function useChatVoice(
     // WebKit revokes capture when the native window is fully covered.
     // Returning to the window isn't itself a trusted microphone gesture.
     if (document.hidden && session) session.needsGesture = true
+    if (document.hidden && pendingIosFinal()) finishAction = 'draft'
     visible.value = !document.hidden
   }
   function shortcut(e: KeyboardEvent) {
@@ -799,7 +829,9 @@ export function useChatVoice(
     if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, { heard: latest(), muted: false, waiting: false })
     return sessions.get(key)
   }
-  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
+  // Pane deactivation must still trigger cleanup while the document is hidden.
+  watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
+    if (!visible.value && pendingIosFinal()) return
     if (!active() || state.blocked || state.loading) { leave(); return }
     if (voice.open && !session) return
     if (state.hasDraft) {

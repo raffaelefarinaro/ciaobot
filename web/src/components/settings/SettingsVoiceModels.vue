@@ -114,7 +114,7 @@ onUnmounted(stopPreview)
 </script>
 
 <style scoped>
-#voice-models :deep(button) { scroll-margin-block: var(--space-2); }
+[aria-labelledby="voice-models-title"] :deep(button) { scroll-margin-block: var(--space-2); }
 .picker {
   display: flex;
   align-items: center;

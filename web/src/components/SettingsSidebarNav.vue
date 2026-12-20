@@ -37,7 +37,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { t } from '../i18n'
 import { isDesktopClient, isIosClient, isPhone } from '../lib/pwaPlatform'
-import { hasVoiceModels } from '../lib/voiceModels'
+import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
 import { SETTINGS_NAV_GROUPS, SETTINGS_RESOURCES, SETTINGS_SEARCH_TARGETS, settingsSection } from '../lib/settingsNav'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import AppIcon from './AppIcon.vue'
@@ -105,6 +105,9 @@ async function activate(event: MouseEvent, navigate: (event: MouseEvent) => Prom
 
 function available(keyword: string) {
   switch (keyword) {
+    case 'Voice models': return hasVoiceModels()
+    case 'Dictation':
+    case 'Fluid Speech Pro': return !!dictationHandler()
     case 'Install Updates Automatically':
     case 'Show in menu bar':
     case 'Hide Dock icon':
@@ -122,7 +125,7 @@ const groups = computed(() => SETTINGS_NAV_GROUPS.map(group => {
   const matches = (text: string) => text.toLocaleLowerCase().includes(filter.value)
   const items = group.items.flatMap(entry => {
     if (entry.id === 'keyboard' && isPhone()) return []
-    if (entry.id === 'voice' && !hasVoiceModels()) return []
+    if (entry.id === 'voice' && !hasVoiceModels() && !dictationHandler()) return []
     const keyword = filter.value && !matches(entry.label)
       ? entry.keywords.find(key => available(key) && (matches(t(key)) || matches(key))) : undefined
     const hit = keyword && t(keyword)
@@ -135,6 +138,7 @@ const housekeeping = useHousekeepingStore()
 const healthSignal = computed(() => {
   const count = housekeeping.healthIssueCount
   if (count) return count === 1 ? t('1 health issue') : `${count} ${t('health issues')}`
+  return undefined
 })
 </script>
 

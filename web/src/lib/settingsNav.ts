@@ -16,7 +16,7 @@ export const SETTINGS_NAV_GROUPS = [
     item('notifications', '/settings#settings-notifications', 'Notifications', 'activity', 'device', ['Chat notifications', 'Sound', 'Push']),
     item('language', '/settings#interface-language', 'Language', 'doc', 'device', ['Interface language']),
     item('keyboard', '/settings#settings-keyboard-shortcuts', 'Keyboard shortcuts', 'terminal', 'install', ['Send with Enter', 'Recent chats', 'Key bindings']),
-    item('voice', '/settings/advanced#voice-models', 'Voice', 'activity', 'device', ['Voice models', 'Download', 'Apple']),
+    item('voice', '/settings/advanced#voice-models', 'Voice', 'activity', 'device', ['Voice models', 'Dictation', 'Fluid Speech Pro', 'Download', 'Apple']),
   ] },
   { id: 'tools', get label() { return t('AI & tools') }, items: [
     item('providers', '/settings/providers', 'Providers', 'model', 'providers', ['Claude Code', 'OpenCode', 'Codex', 'Antigravity', 'Models', 'Effort', 'Permissions', 'Claude context trimming']),
@@ -43,6 +43,7 @@ export const SETTINGS_NAV = SETTINGS_NAV_GROUPS.flatMap(group => group.items)
 
 // Keys stay in the source language even when the displayed match is translated.
 export const SETTINGS_SEARCH_TARGETS: Record<string, string> = {
+  'Voice models': '[aria-labelledby="voice-models-title"]', Dictation: '#dictation-title', 'Fluid Speech Pro': '#dictation-title',
   'Font size': '#font-size', 'Text size': '#font-size', 'Text contrast': '#text-contrast',
   'Body font': '#body-font', 'Custom colours': '#custom-colours', Colors: '#custom-colours',
   Password: '#password input', 'Install app': '#install-app',

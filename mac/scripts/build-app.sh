@@ -140,7 +140,6 @@ if [ -f Package.swift ]; then
 fi
 if [ -n "$phonon" ]; then
     sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
-    "$engine_python" -I -S scripts/install-fluid-speech.py --embed "$resources/FluidSpeechPro"
 fi
 
 command -v otool >/dev/null || { echo "otool is required to verify Sparkle linkage" >&2; exit 1; }
