@@ -438,6 +438,8 @@ def test_the_pointer_runtime_root_reaches_the_config(
 ) -> None:
     """The pointer names both roots; the runtime one carries `state.json`."""
     _app_mode(monkeypatch)
+    # A configured working directory takes precedence over the app pointer.
+    monkeypatch.chdir(tmp_path)
     from ciao import app_engine
 
     workspace = _workspace_with_env(
