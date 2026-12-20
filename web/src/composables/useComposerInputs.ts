@@ -152,20 +152,21 @@ export function resizeComposerInput(input?: HTMLTextAreaElement): void {
   else if (height < 80) bar?.classList.remove('tall')
 }
 
-/** One upload in flight; the shared progress tray renders the list. */
-export interface ComposerUpload { id: number; label: string; loaded: number; total: number }
+/** Chat tracks a request (possibly a batch); Home already has a staged item. */
+export interface ComposerUpload { id: number; itemId?: number; label: string; loaded: number; total: number }
 
 export function useComposerUploads() {
   const uploads = ref<ComposerUpload[]>([])
   let seq = 0
 
   async function trackUpload<T>(
-    label: string,
+    target: string | { id: number; name: string },
     total: number,
     run: (onProgress: UploadProgressHandler) => Promise<T>,
   ): Promise<T> {
     const id = ++seq
-    uploads.value = [...uploads.value, { id, label, loaded: 0, total }]
+    const identity = typeof target === 'string' ? { label: target } : { label: target.name, itemId: target.id }
+    uploads.value = [...uploads.value, { id, ...identity, loaded: 0, total }]
     const onProgress: UploadProgressHandler = (loaded, nextTotal) => {
       uploads.value = uploads.value.map(upload => upload.id === id ? { ...upload, loaded, total: nextTotal } : upload)
     }

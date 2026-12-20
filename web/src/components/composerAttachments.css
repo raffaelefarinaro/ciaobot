@@ -26,6 +26,10 @@
   line-height: 1.35;
   box-sizing: border-box;
 }
+.composer-surface .comment-chip.is-uploading {
+  position: relative;
+  max-width: 100%;
+}
 .composer-surface .image-preview { padding-left: 3px; }
 .composer-surface .image-preview-thumb {
   flex: none;
