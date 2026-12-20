@@ -254,9 +254,11 @@ export const HtmlPreview: Story = {
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
     await waitFor(() => expect(screen.getByRole('group', { name: 'Artifact view' })).toBeTruthy())
-    const tabs = [...screen.getByRole('group', { name: 'Artifact view' }).querySelectorAll('button')]
+    const toolbar = screen.getByRole('group', { name: 'Artifact view' })
+    const tabs = [...toolbar.querySelectorAll('button[aria-pressed]')]
     expect(tabs.map(tab => tab.textContent)).toEqual(['Preview', 'Code'])
     expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Create artifact' })).toBeEnabled()
     expect(canvasElement.querySelector('.hav-frame')).toBeTruthy()
     // Preview never fetched the source, so the header offers no Edit yet.
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()

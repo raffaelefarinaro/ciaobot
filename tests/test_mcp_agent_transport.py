@@ -799,10 +799,10 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     await session.initialize()
                     listed = await session.list_tools()
                     tools = {tool.name: tool for tool in listed.tools}
-                    assert len(listed.tools) == 12
+                    assert len(listed.tools) == 13
                     assert set(tools) == {
                         "chat", "task", "project", "schedule", "loop", "webhook", "memory",
-                        "vault", "context", "request_action", "request_input", "file_surface",
+                        "vault", "artifact", "context", "request_action", "request_input", "file_surface",
                     }
                     for item in listed.tools:
                         if item.name in {"request_input", "file_surface"}:
@@ -828,6 +828,8 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     assert "provider_settings" in properties["request_action"]["action"]["enum"]
                     assert set(properties["context"]["action"]["enum"]) == {"get", "logs", "usage", "workspaces"}
                     assert set(properties["vault"]["action"]["enum"]) == {"search", "create_note", "related"}
+                    assert set(properties["artifact"]["action"]["enum"]) == {"list", "get", "create", "publish"}
+                    assert "artifact_id" in properties["schedule"]
                     assert set(properties["memory"]["action"]["enum"]) == {
                         "status", "add", "replace", "remove", "ask", "get_question",
                     }
@@ -1182,6 +1184,82 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
 
 
 @pytest.mark.asyncio
+async def test_artifact_sdk_workspace_revision_and_mode(managed_memory_turn, monkeypatch) -> None:
+    from ciao.artifacts import ArtifactStore
+
+    service, chat, project, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    chat.to_dict = lambda local: {"chat_id": chat.chat_id}
+    project.to_dict = lambda: {"project_id": chat.project_id}
+    service.control_plane.pcm.is_session_local = lambda _: True
+    service.control_plane.pcm.active_chat_ids = lambda: [chat.chat_id]
+    root = service.config.workspace_vault_root("personal")
+    other = service.config.workspace_vault_root("work")
+    other.mkdir(parents=True, exist_ok=True)
+    foreign = ArtifactStore(other).create("Private", "<p>Private</p>")
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        await session.list_tools()
+        await session.send_roots_list_changed()
+        context = await session.call_tool("context", {"action": "get"})
+        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+
+        async def call(action, **kwargs):
+            return (await session.call_tool("artifact", {"action": action, **kwargs})).structuredContent
+
+        html = "<p>Sales</p><script>JSON.parse(document.getElementById('artifact-data').textContent)</script>"
+        create = {"title": "Sales", "html": html}
+        assert (await call("create", **create))["error"]["code"] == "execution_unverified"
+        assert service.registry.begin_execution(token, unattended=True)
+        chat.mode = "plan"
+        assert (await call("list"))["data"] == []
+        assert (await call("create", **create))["error"]["code"] == "plan_mode_read_only"
+        assert (await call("get", artifact_id=foreign["id"]))["error"]["code"] == "artifact_not_found"
+        chat.mode = "auto"
+        created = (await call("create", **create))["data"]
+        assert created["origin_chat_id"] == chat.chat_id and created["project_id"] == chat.project_id
+        assert created["saved"] and (await call("list"))["data"] == [created]
+        target = {"artifact_id": created["id"], "expected_revision": created["revision"]}
+        chat.schedule_artifact_id = "another-target"
+        assert (await call("publish", **target, html="wrong"))["error"]["code"] == "artifact_target_mismatch"
+        assert (await call("create", **create))["error"]["code"] == "artifact_target_mismatch"
+        chat.schedule_artifact_id = created["id"]
+        assert (await call("publish", **target))["error"]["code"] == "invalid_request"
+        for invalid in ("null", "[]oops", "NaN"):
+            assert (await call("publish", **target, data_json=invalid))["error"]["code"] == "invalid_artifact_data"
+        first = (await call("publish", **target, data_json='{"total":42}', summary="Updated"))["data"]
+        assert first["summary"] == "Updated" and first["revision"] != created["revision"]
+        assert (root / first["folder"] / "index.html").read_text() == html
+        assert (await call("publish", **target, html="stale"))["error"]["code"] == "artifact_conflict"
+        current = (await call("get", artifact_id=created["id"]))["data"]
+        target["expected_revision"] = current["revision"]
+        chat.mode = "plan"
+        assert (await call("publish", **target, html="blocked"))["error"]["code"] == "plan_mode_read_only"
+        chat.mode = "auto"
+        assert (await call("publish", **target, html="<p>New</p>"))["ok"]
+        assert json.loads((root / first["folder"] / "data.json").read_text()) == {"total": 42}
+        latest = (await call("get", artifact_id=created["id"]))["data"]
+        target["expected_revision"] = latest["revision"]
+        both = await call("publish", **target, html="<p>Both</p>", data_json="[1,2]")
+        assert both["ok"], both
+        assert json.loads((root / first["folder"] / "data.json").read_text()) == [1, 2]
+        assert (root / first["folder"] / "index.html").read_text() == "<p>Both</p>"
+        archived = ArtifactStore(root).update(created["id"], archived=True)
+        target["expected_revision"] = archived["revision"]
+        assert (await call("publish", **target, html="blocked"))["error"]["code"] == "artifact_archived"
+        assert ArtifactStore(other).get(foreign["id"]) == foreign
+
+
+@pytest.mark.asyncio
 async def test_attended_note_creates_canonical_workspace_note(managed_memory_turn) -> None:
     service, _, _, stream, _ = managed_memory_turn
     token = stream.managed_mcp.bearer
@@ -1471,6 +1549,60 @@ async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended
     assert paused["data"]["enabled"] is False
     service.registry.stop_execution(token)
     assert (await call("schedule_action", action="resume", schedule_id=schedule_id))["error"]["code"] == "execution_unverified"
+
+
+@pytest.mark.asyncio
+async def test_managed_schedule_artifact_binding(tmp_path) -> None:
+    from ciao.artifacts import ArtifactStore
+    from ciao.web.project_chats import ProjectChatManager
+    from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
+
+    pcm = _work_project_pcm()
+    chat = pcm.get_chat("chat-1")
+    chat.provider, chat.archived, chat.project_id = "opencode", False, "project-1"
+    pcm.get_chat = lambda _: chat
+    pcm._config = SimpleNamespace(workspace_names=lambda: ["personal", "work"])
+    pcm._projects = pcm.projects
+    pcm.projects["project-1"].kind = ""
+    pcm._workspace_vault_root = lambda name: tmp_path / name
+    pcm.resolve_schedule_artifact = ProjectChatManager.resolve_schedule_artifact.__get__(pcm)
+    for name in ("personal", "work"):
+        (tmp_path / name).mkdir()
+    store = ArtifactStore(tmp_path / "personal")
+    first, second = [store.create(title, "<p>Data</p>", project_id="project-1")["id"] for title in ("A", "B")]
+    foreign = ArtifactStore(tmp_path / "work").create("Foreign", "<p>Private</p>")["id"]
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    service, _ = _service(tmp_path)
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **values):
+        op = "schedule_action" if action == "resume" else "schedule"
+        return (await dispatcher.dispatch(token, op, {"action": action, **values}))[1]
+
+    assert (await call("create", artifact_id=foreign, prompt="Refresh"))["error"]["code"] == "artifact_not_found"
+    assert not (await call("create", artifact_id=first, project_id="project-1", prompt="Refresh"))["ok"]
+    assert not schedules.list_entries()
+    preview = await call("preview", artifact_id=first, prompt="Refresh")
+    assert preview["data"]["artifact_id"] == first and not preview["data"]["web_project_id"]
+    created = (await call("create", artifact_id=first, prompt="Refresh"))["data"]
+    sid = created["schedule_id"]
+    assert created["artifact_id"] == first and created["workspace"] == "personal"
+    switched = await call("update", schedule_id=sid, project_id="project-1")
+    assert not switched["data"]["artifact_id"] and switched["data"]["web_project_id"] == "project-1"
+    rebound = await call("update", schedule_id=sid, artifact_id=second)
+    assert rebound["ok"], rebound
+    stored, _ = schedules.get_with_revision(sid)
+    assert stored.artifact_id == second and not stored.web_project_id and not stored.web_chat_id
+    store.update(second, archived=True)
+    assert (await call("resume", schedule_id=sid))["error"]["code"] == "artifact_not_found"
+    detached = await call("update", schedule_id=sid, artifact_id="")
+    assert detached["data"]["web_project_id"] == "project-1" and not detached["data"]["artifact_id"]
 
 
 @pytest.mark.asyncio

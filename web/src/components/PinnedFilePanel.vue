@@ -165,7 +165,11 @@
           @selection="artifactSelection.onSelection"
           @selection-cleared="artifactSelection.clear"
           @type-comment="onArtifactTypeComment"
-        />
+        >
+          <template #actions>
+            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @published="refreshAfterWrite" />
+          </template>
+        </HtmlArtifactViewer>
         <pre v-else-if="plainTextDisplay" class="pfp-pre">{{ content }}</pre>
         <template v-else>
           <!-- Text Editing Mode -->
@@ -394,6 +398,7 @@ import type { FileViewerKind, HtmlArtifactView } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
 import { router } from '../router'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
+import CreateArtifact from './CreateArtifact.vue'
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 
@@ -1497,7 +1502,8 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
    Chat details' padding, so both windows start their titles alike. */
 .pinned-file-panel > :deep(.pane-header) {
   height: 44px;
-  padding: 0 4px 0 16px;
+  /* Keep the last icon's extended hit area inside the clipped tile. */
+  padding: 0 max(var(--space-2), calc((var(--touch) - 30px) / 2)) 0 16px;
   background: transparent;
 }
 

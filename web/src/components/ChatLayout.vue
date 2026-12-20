@@ -80,6 +80,17 @@
             @open-sidebar="sidebarCollapsed = false"
           />
           <UsageView v-else-if="viewMode === 'stats'" @open-sidebar="sidebarCollapsed = false" />
+          <ArtifactView
+            v-else-if="viewMode === 'artifacts'"
+            ref="artifactRef"
+            :key="`${store.activeWorkspace}:${route.params.artifactId || ''}:${route.query.manage === '1'}`"
+            :workspace="store.activeWorkspace"
+            :artifact-id="String(route.params.artifactId || '')"
+            :manage="route.query.manage === '1'"
+            :mobile="isMobile"
+            @opening="!isMobile && besideWanted && setBeside('')"
+            @open-sidebar="sidebarCollapsed = false"
+          />
           <ProjectView
             v-else-if="projectIdParam"
             ref="projectViewRef"
@@ -235,6 +246,8 @@ const SettingsView = defineAsyncComponent({
   errorComponent: chunkError('Settings'),
 })
 const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
+const ArtifactView = defineAsyncComponent(() => import('./ArtifactView.vue'))
+const artifactRef = ref<InstanceType<typeof ArtifactView> | null>(null)
 const loadHome = () => import('./HomeSurface.vue')
 const HomeSurface = defineAsyncComponent({
   loader: loadHome,
@@ -574,12 +587,13 @@ const chatRoutePending = computed(() => {
   if (!id || store.activeChat) return false
   return chatLookupPendingId.value === id
 })
-const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'>(() => {
+const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'>(() => {
   const path = route.path
   if (path.startsWith('/settings')) return 'settings'
   if (isAutomationsPath(path)) return 'schedules'
   if (path.startsWith('/tasks')) return 'tasks'
   if (path.startsWith('/stats')) return 'stats'
+  if (path.startsWith('/artifacts')) return 'artifacts'
   if (path.startsWith('/memory')) return 'memory'
   if (projectIdParam.value) return 'project'
   return 'chat'
@@ -607,7 +621,7 @@ const viewShortcutsActive = computed(() =>
 // themselves. `1`–`9` keep switching workspaces from all of them: they are gated
 // on `viewShortcutsActive`, which the board does not exclude.
 const shortcutsActive = computed(() =>
-  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
+  viewShortcutsActive.value && (viewMode.value === 'chat' || viewMode.value === 'project'),
 )
 const sidebarCollapsed = ref(false)
 // On a phone the drawer slides out on close the way it slides in on open: for the
@@ -675,6 +689,7 @@ const pageDocumentTitle = computed(() => {
   if (viewMode.value === 'memory') return 'memory'
   if (viewMode.value === 'tasks') return 'tasks'
   if (viewMode.value === 'stats') return 'usage'
+  if (viewMode.value === 'artifacts') return artifactRef.value?.title || 'artifacts'
   if (projectIdParam.value) {
     const project = store.projects.find(p => p.project_id === projectIdParam.value)
     return project?.name || 'project'
@@ -1377,8 +1392,16 @@ function onUnreservedKeydown(e: KeyboardEvent) {
       // into: switching workspace there re-reads the page in place, and
       // navigating to `/` would throw the user off the surface they pressed a
       // number on.
+      const from = router.currentRoute.value
+      const leaveArtifactSchedules = viewMode.value === 'schedules' && !!route.query.artifact_id
+        && store.activeWorkspace !== workspace.name
       void store.switchWorkspace(workspace.name, {
-        transition: viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
+        transition: shortcutsActive.value || (viewMode.value === 'artifacts' && !!(route.params.artifactId || route.query.project_id)),
+      }).then(switched => {
+        if (!leaveArtifactSchedules || !switched || store.activeWorkspace !== workspace.name
+          || router.currentRoute.value !== from) return
+        showNewSchedule.value = false
+        return router.replace('/schedules')
       })
       return
     }
@@ -1435,6 +1458,11 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     if (viewMode.value === 'memory' && memoryMapStore.selectedId) {
       e.preventDefault()
       memoryMapStore.selectNode(null)
+      return
+    }
+    if (viewMode.value === 'artifacts') {
+      e.preventDefault()
+      if (!artifactRef.value?.dismiss?.()) void router.push(route.params.artifactId ? '/artifacts' : '/')
       return
     }
     if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'stats') {

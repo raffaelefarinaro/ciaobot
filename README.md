@@ -48,6 +48,8 @@ Work is organised as **workspace → project → chat**. A workspace is a big ar
 
 Attach a document to give your agent the file in its original format. Uploaded documents are saved in the project folder.
 
+For a dashboard you'll revisit, choose **Create artifact** in the HTML viewer or start in **Artifacts**. Save it to Home, open its chat to make changes, and choose **Keep updated** to schedule a refresh. For example, ask for last week's orders every Monday at 08:00 and specify which changes to flag. Each artifact has its own vault folder and can optionally link to a project. Removing it from Home leaves its routines running. Archiving pauses them.
+
 A project can also be linked to a git repository on your machine. Chats in a project with a linked repository work in **code mode** automatically: the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot. Put a chat in a project without a repository to keep it out.
 
 Everything you can click, you can also ask for in a chat.

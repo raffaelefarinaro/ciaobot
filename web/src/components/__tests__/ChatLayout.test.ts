@@ -3083,6 +3083,31 @@ describe('ChatLayout home arrow navigation', () => {
     wrapper.unmount()
   })
 
+  it('leaves the artifact filter and creation form only after a workspace shortcut succeeds', async () => {
+    const wrapper = await mountHome('/schedules?artifact_id=report')
+    const store = useProjectStore()
+    const panel = () => wrapper.findAllComponents(EmptyStub).find(c => 'showNew' in c.vm.$attrs || 'show-new' in c.vm.$attrs)!
+    const creating = () => panel().vm.$attrs.showNew ?? panel().vm.$attrs['show-new']
+    const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValueOnce(false)
+    const shortcut = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true }))
+    try {
+      panel().vm.$emit('new')
+      await nextTick()
+      shortcut()
+      await flushPromises()
+      expect(switchWorkspace).toHaveBeenCalledWith('work', { transition: false })
+      expect(router.currentRoute.value.fullPath).toBe('/schedules?artifact_id=report')
+      expect(creating()).toBe(true)
+      shortcut()
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(router.currentRoute.value.fullPath).toBe('/schedules')
+      expect(creating()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['/', '/memory', '/tasks', '/schedules'])('does not switch sections or roam the home grid with Option+Arrow from %s', async (path) => {
     const wrapper = await mountHome(path)
     const before = document.activeElement

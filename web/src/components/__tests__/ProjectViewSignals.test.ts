@@ -63,6 +63,7 @@ async function mountView(options: { attach?: boolean } = {}) {
     // Focus assertions need the tabs in the real document.
     ...(options.attach ? { attachTo: document.body } : {}),
     global: { stubs: {
+      RouterLink: { props: ['to'], template: '<a :href="to.path + `?project_id=` + to.query.project_id"><slot /></a>' },
       PaneHeader: { template: '<div><slot name="title" /><slot name="actions" /></div>' },
       NewScheduleForm: { props: ['initialProjectId'], template: '<form :data-project="initialProjectId" />' },
     } },
@@ -514,5 +515,6 @@ describe('ProjectView automations load state', () => {
     seed()
     const wrapper = await mountView()
     expect(wrapper.find('.rail-browse').exists()).toBe(false)
+    expect(wrapper.get('.rail-artifacts').attributes('href')).toBe('/artifacts?project_id=project-1')
   })
 })

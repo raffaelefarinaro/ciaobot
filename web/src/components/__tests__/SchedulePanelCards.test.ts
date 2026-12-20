@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import type { Schedule } from '../../lib/types'
+import { api } from '../../lib/api'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import { useWebhookStore } from '../../stores/webhooks'
@@ -91,6 +92,7 @@ async function mountPanel(
       { path: '/', component: Stub },
       { path: '/chat/:chatId?', name: 'chat-detail', component: Stub },
       { path: '/schedules/:scheduleId?', name: 'schedules', component: Stub },
+      { path: '/artifacts/:artifactId', component: Stub },
     ],
   })
   await router.push(`/schedules/${schedule.schedule_id}`)
@@ -127,6 +129,109 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('scopes the list and new weekly routine to one artifact, keeping paused siblings visible', async () => {
+    const row = makeSchedule({ artifact_id: 'report', web_project_id: null, context_label: 'Revenue' })
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue', archived: false },
+      { id: 'old', title: 'Archived', archived: true },
+    ] })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ ...row, schedule_id: 'created' })
+    const wrapper = await mountPanel(row, false, store => {
+      store.schedules.push({ ...row, schedule_id: 'second', title: 'Month end', enabled: false },
+        makeSchedule({ schedule_id: 'other', title: 'Unrelated', missed: true }))
+    })
+    await wrapper.vm.$router.push('/schedules?artifact_id=report')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/artifacts?workspace=work')
+    expect(wrapper.findAll('.automation-row').map(r => r.attributes('href'))).toEqual([
+      '/schedules/sched-1?artifact_id=report', '/schedules/second?artifact_id=report',
+    ])
+    expect(wrapper.text()).toContain('Month end')
+    expect(wrapper.text()).not.toContain('Unrelated')
+    expect(wrapper.find('.ov-run-all').exists()).toBe(false)
+    await wrapper.get('.automations-new').trigger('click')
+    expect(wrapper.emitted('new')).toHaveLength(1)
+    await wrapper.setProps({ showNew: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#nsf-target').element.value).toBe('artifact:report')
+    expect(wrapper.get('#nsf-target').text()).not.toContain('Archived')
+    expect(wrapper.get<HTMLTextAreaElement>('#nsf-prompt').element.value).toContain('Refresh this artifact')
+    await wrapper.get('#nsf-time').setValue('08:00')
+    await wrapper.get('.nsf-day[aria-label="Monday"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/api/schedules', expect.objectContaining({
+      artifact_id: 'report', workspace: 'work', frequency: 'weekly', days_of_week: ['mon'], time: '08:00',
+    }))
+    for (const key of ['web_project_id', 'web_chat_id', 'chat_id', 'thread_id']) {
+      expect(post.mock.calls[0]?.[1]).not.toHaveProperty(key)
+    }
+    await wrapper.setProps({ showNew: false })
+    await flushPromises()
+    expect(wrapper.findAll('.automation-row')).toHaveLength(3)
+  })
+
+  it('keeps the artifact when editing time and exclusively targets the new artifact when retargeting', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue' }, { id: 'other', title: 'Forecast' },
+    ] })
+    const wrapper = await mountPanel(makeSchedule({ artifact_id: 'report', web_project_id: null, context_label: 'Revenue' }))
+    expect(card(wrapper, 'Where it runs').get('a').attributes('href')).toBe('/schedules?artifact_id=report')
+    await card(wrapper, 'When').get('.card-edit').trigger('click')
+    await card(wrapper, 'When').get('input[type="time"]').setValue('09:15')
+    await card(wrapper, 'When').get('.btn-primary').trigger('click')
+    await flushPromises()
+    await card(wrapper, 'Where it runs').get('.card-edit').trigger('click')
+    await flushPromises()
+    const select = card(wrapper, 'Where it runs').get<HTMLSelectElement>('select[aria-label="Deliver to"]')
+    expect(select.element.value).toBe('artifact:report')
+    await select.setValue('artifact:other')
+    await card(wrapper, 'Where it runs').get('.btn-primary').trigger('click')
+    await flushPromises()
+    const calls = vi.mocked(useTaskStore().updateSchedule).mock.calls
+    expect(calls[0]?.[1]).toMatchObject({ artifact_id: 'report', time: '09:15' })
+    expect(calls[1]?.[1]).toMatchObject({ artifact_id: 'other' })
+    for (const [, body] of calls) {
+      for (const key of ['web_project_id', 'web_chat_id', 'chat_id', 'thread_id']) expect(body).not.toHaveProperty(key)
+    }
+  })
+
+  it.each([
+    ['artifact:other', 'other', '?artifact_id=other'],
+    ['proj:general', '', ''],
+  ])('returns to the correct list after retargeting a filtered routine to %s', async (target, artifactId, query) => {
+    vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue' }, { id: 'other', title: 'Forecast' },
+    ] })
+    const row = makeSchedule({ artifact_id: 'report', web_project_id: null })
+    const wrapper = await mountPanel(row)
+    const router = wrapper.vm.$router
+    await router.replace('/schedules/sched-1?artifact_id=report')
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'general', name: 'General', workspace: 'work' }] as typeof projects.projects
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async () => {
+      const saved = { ...row, artifact_id: artifactId, web_project_id: artifactId ? null : 'general' }
+      store.schedules = [saved]
+      return saved
+    })
+    await card(wrapper, 'Where it runs').get('.card-edit').trigger('click')
+    await flushPromises()
+    const delivery = card(wrapper, 'Where it runs')
+    await delivery.get('select[aria-label="Deliver to"]').setValue(target)
+    await delivery.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/schedules/sched-1?artifact_id=report')
+    await delivery.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(`/schedules/sched-1${query}`)
+    await wrapper.get('.close-btn').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(`/schedules${query}`)
+    expect(wrapper.findAll('.automation-row')).toHaveLength(1)
   })
 
   it('joins a schedule read already in flight instead of starting another on mount', async () => {
@@ -236,6 +341,23 @@ describe('SchedulePanel property cards', () => {
   it('shows no command block when the schedule has none', async () => {
     const wrapper = await mountPanel()
     expect(wrapper.find('.full-command').exists()).toBe(false)
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    expect(wrapper.find('.schedule-command').exists()).toBe(false)
+    await wrapper.get('.content-form textarea[id$="-prompt"]').setValue('Review pull requests.')
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    const changes = vi.mocked(useTaskStore().updateSchedule).mock.calls[0]?.[1]
+    expect(changes).toMatchObject({ prompt: 'Review pull requests.' })
+    expect(changes).not.toHaveProperty('command')
+  })
+
+  it.each(['./scripts/check.sh', ''])('lets the operator change or clear an existing command to "%s"', async command => {
+    const wrapper = await mountPanel(makeSchedule({ command: './scripts/sync.sh' }))
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    const field = wrapper.get<HTMLInputElement>('.schedule-command')
+    expect(field.element.value).toBe('./scripts/sync.sh')
+    await field.setValue(command)
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ command }))
   })
 
   it('groups the properties into When, Where it runs, Model and Results sections', async () => {

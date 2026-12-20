@@ -151,6 +151,11 @@
             </span>
             <span class="nav-item-label" aria-hidden="true">{{ t('Tasks') }}</span>
           </router-link>
+          <router-link to="/artifacts" class="nav-item" :class="{ 'nav-item--active': mode === 'artifacts' }"
+                       :title="t('Artifacts')" :aria-label="t('Artifacts')">
+            <span class="nav-item-icon"><AppIcon name="grid" :size="18" /></span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Artifacts') }}</span>
+          </router-link>
           <!-- Usage: the read-only look back at runs, tokens and time. Also
                reached from Home's At a glance. -->
           <router-link
@@ -998,6 +1003,7 @@ import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
 import ActivityGlyph from './ActivityGlyph.vue'
+import AppIcon from './AppIcon.vue'
 import TaskGlyph from './TaskGlyph.vue'
 import { chatCodeFacts } from '../lib/repoLocation'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
@@ -1030,7 +1036,7 @@ import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean
-  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'
+  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'
   /** The layout can show a second chat beside the open one (a desktop pane wide enough). */
   canOpenBeside?: boolean
   /** The second chat of a split, when its pane has the focus: a row click then replaces it,
@@ -1393,7 +1399,8 @@ function selectWorkspaceScope(workspace: string): void {
   // From a chat or project, switching lands on the new workspace's Home, the
   // same as its number key. Views with no chat to leave stay where they are.
   void store.switchWorkspace(workspace, {
-    transition: !props.mode || props.mode === 'chat' || props.mode === 'project',
+    transition: !props.mode || props.mode === 'chat' || props.mode === 'project'
+      || (props.mode === 'artifacts' && !!(route.params.artifactId || route.query.project_id)),
   })
 }
 

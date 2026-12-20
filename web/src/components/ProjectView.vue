@@ -176,6 +176,9 @@
                 <button v-if="project.vault_folder" type="button" class="rail-browse" @click="browseProjectFolder">
                   <AppIcon name="folder" :size="19" />{{ t('Browse files') }}
                 </button>
+                <RouterLink class="rail-artifacts" :to="{ path: '/artifacts', query: { project_id: project.project_id } }">
+                  <AppIcon name="grid" :size="19" />{{ t('Project artifacts') }}
+                </RouterLink>
               </div>
               <p v-if="browseError" class="rail-note rail-browse-error" role="alert">{{ browseError }}</p>
             </section>
@@ -1326,7 +1329,8 @@ watch([() => props.projectId, () => project.value?.project_id, () => project.val
   margin-top: 22px;
   border-bottom: 1px solid var(--border);
 }
-.project-tabs button, .resources button {
+.rail-artifacts { text-decoration: none; }
+.project-tabs button, .resources button, .resources .rail-artifacts {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -1346,7 +1350,7 @@ watch([() => props.projectId, () => project.value?.project_id, () => project.val
   color: var(--fg);
   font-weight: 600;
 }
-.project-tabs button:hover, .resources button:hover { color: var(--fg); }
+.project-tabs button:hover, .resources button:hover, .resources .rail-artifacts:hover { color: var(--fg); }
 .project-create { padding: 0; }
 .project-search {
   width: 100%;

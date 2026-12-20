@@ -18,7 +18,7 @@
         </div>
         <p v-if="restartable.length" class="ov-intro automations-missed-text">{{ missedSentence }}</p>
         <div v-for="{ s, chat } in recoverable" :key="s.schedule_id" class="recovery-row">
-          <ListRow :to="chat ? `/chat/${chat.chat_id}` : `/schedules/${s.schedule_id}`" :text="scheduleTitle(s)">
+          <ListRow :to="chat ? `/chat/${chat.chat_id}` : { path: `/schedules/${s.schedule_id}`, query: artifactId ? { artifact_id: artifactId } : {} }" :text="scheduleTitle(s)">
             <template #sub>{{ s.last_status === 'retrying' ? t('Retrying automatically') : t('Last run failed') }}</template>
             <template #end>{{ chat ? t('Open run chat') : t('View routine') }}</template>
           </ListRow>
@@ -42,15 +42,22 @@
       <section class="ov-section" aria-labelledby="ov-routines-title">
         <div class="ov-head ov-head--stacked ov-head--action">
           <div class="ov-head-text">
-            <h2 id="ov-routines-title">{{ t('Your routines') }}</h2>
+            <h2 id="ov-routines-title">
+              <RouterLink v-if="artifact" class="text-link" :to="`/artifacts/${encodeURIComponent(artifact.id)}`">{{ artifact.title || artifact.id }}</RouterLink>
+              <template v-else>{{ artifactId ? t('Scheduled runs') : t('Your routines') }}</template>
+            </h2>
+            <RouterLink v-if="artifactId" class="text-link" to="/schedules">{{ t('Back to {page}').replace('{page}', t('Schedules')) }}</RouterLink>
             <p v-if="groups.routines.length" class="ov-intro">{{ t('Sorted by next run. Paused ones last.') }}</p>
           </div>
-          <button type="button" class="btn-primary automations-new" @click="emit('new')">{{ t('New routine') }}</button>
+          <button type="button" class="btn-primary automations-new" :disabled="!!artifactId && !artifact" @click="emit('new')">{{ t('New routine') }}</button>
         </div>
-        <AutomationListRow v-for="s in groups.routines" :key="s.schedule_id" :schedule="s" />
-        <div v-if="!groups.routines.length" class="ov-empty automations-empty">
+        <p v-if="loading" role="status">{{ t('Loading artifacts…') }}</p>
+        <p v-else-if="failed" role="alert">{{ t('Could not load artifacts.') }} <button type="button" class="btn-small" @click="retry">{{ t('Retry') }}</button></p>
+        <p v-else-if="artifactId && !artifact" role="alert">{{ t('Artifacts') }}: {{ t('Unavailable') }}</p>
+        <AutomationListRow v-for="s in groups.routines" :key="s.schedule_id" :schedule="s" :artifact-id="artifactId" />
+        <div v-if="!groups.routines.length && (!artifactId || artifact)" class="ov-empty automations-empty">
           <p class="automations-empty-title">{{ t('No routines yet') }}</p>
-          <p>
+          <p v-if="!artifactId">
             {{ t('A routine runs a prompt for you on a schedule: at a time of day, every few minutes, or once. Each run opens a new chat in a project, or continues one chat you pick. Start one with New routine.') }}
           </p>
         </div>
@@ -85,16 +92,19 @@ import AutomationListRow from './AutomationListRow.vue'
 import DockedWindow from './DockedWindow.vue'
 import ListRow from './ListRow.vue'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
+import { useScheduleArtifacts } from '../composables/useScheduleArtifacts'
 import { availableRunChat, bulkStartEligible, groupAutomations, relativeWhen, scheduleTitle } from '../lib/scheduleList'
 import { isOwnedLoop } from '../lib/loops'
 import { useProjectStore } from '../stores/projects'
 import type { Schedule } from '../lib/types'
 
-defineProps<{ runningAllMissed: boolean; runBlocked: (s: Schedule) => boolean }>()
+const props = defineProps<{ artifactId: string; runningAllMissed: boolean; runBlocked: (s: Schedule) => boolean }>()
 const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'run-again', s: Schedule): void; (e: 'new'): void }>()
 
 const projects = useProjectStore()
-const schedules = useWorkspaceSchedules()
+const schedules = useWorkspaceSchedules(() => props.artifactId)
+const { artifacts, loading, failed, retry } = useScheduleArtifacts(() => props.artifactId ? projects.activeWorkspace : '')
+const artifact = computed(() => artifacts.value.find(a => a.id === props.artifactId))
 const groups = computed(() => groupAutomations(schedules.value))
 
 const recoverable = computed(() => schedules.value
@@ -166,8 +176,11 @@ const recentRuns = computed(() =>
   min-height: 36px;
 }
 
+.ov-head-text { overflow-wrap: anywhere; }
+
 @media (pointer: coarse) {
   .automations-new { min-height: var(--touch); }
+  .ov-head-text .text-link { display: flex; align-items: center; min-height: var(--touch); }
 }
 
 .automations-empty-title {

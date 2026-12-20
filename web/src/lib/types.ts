@@ -753,6 +753,7 @@ export interface Schedule {
   run_at_date: string | null
   web_chat_id: string | null
   web_project_id: string | null
+  artifact_id?: string | null
   workspace: WorkspaceName
   model: string
   provider?: RuntimeProvider

@@ -97,6 +97,10 @@ _SCHEDULE_CREATE_DEFAULTS: dict[str, Any] = {
 def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
     """Keep the domain code, never exception messages or untrusted details."""
     message = {
+        "artifact_conflict": "The artifact changed. Get its current revision and review the changes before publishing.",
+        "artifact_not_found": "No such artifact in this workspace.",
+        "artifact_archived": "Restore this artifact in the app before updating it or scheduling a refresh.",
+        "invalid_artifact_data": "Provide valid non-null JSON in data_json.",
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "execution_unverified": "This managed MCP operation requires a current chat execution.",
         "agent_hop_limit": (
@@ -646,7 +650,7 @@ async def _op_note_create(
             tags=tags,
             body_file=body_file,
             path=path,
-            effect_guard=service._note_effect_guard(p),
+            effect_guard=service._vault_effect_guard(p),
         ),
         mutating=True,
         managed_write=True,
@@ -1042,6 +1046,41 @@ async def _op_chat_stop(service: CiaoMcpService, chat_id: str) -> dict[str, Any]
     )
 
 
+async def _op_artifact_list(service: CiaoMcpService) -> dict[str, Any]:
+    """List HTML artifacts in this workspace with their saved and archived status."""
+    return await service._invoke("artifact_list", lambda cp, p: cp.artifact(p, "list"))
+
+
+async def _op_artifact_get(service: CiaoMcpService, artifact_id: StrictStr) -> dict[str, Any]:
+    """Read metadata, folder and revision. Use the returned id as artifact_id."""
+    return await service._invoke("artifact_get", lambda cp, p: cp.artifact(p, "get", artifact_id=artifact_id))
+
+
+async def _op_artifact_create(service: CiaoMcpService, title: StrictStr, html: StrictStr) -> dict[str, Any]:
+    """Save self-contained HTML in this workspace, linked to this project and chat."""
+    return await service._invoke(
+        "artifact_create", lambda cp, p: cp.artifact(
+            p, "create", title=title, html=html, effect_guard=service._vault_effect_guard(p),
+        ), mutating=True, managed_write=True,
+    )
+
+
+async def _op_artifact_publish(
+    service: CiaoMcpService, artifact_id: StrictStr, expected_revision: StrictStr,
+    data_json: StrictStr = "", html: StrictStr | None = None, summary: StrictStr = "",
+) -> dict[str, Any]:
+    """Publish replacement data_json (JSON text), HTML, or both. Omit unchanged fields.
+    Use the revision from get. HTML reads data.json from the #artifact-data application/json script.
+    """
+    # FastMCP pre-parses JSON strings for union annotations, so keep data_json a plain string.
+    return await service._invoke(
+        "artifact_publish", lambda cp, p: cp.artifact(
+            p, "publish", artifact_id=artifact_id, expected_revision=expected_revision,
+            data_json=data_json or None, html=html, summary=summary, effect_guard=service._vault_effect_guard(p),
+        ), mutating=True, managed_write=True,
+    )
+
+
 async def _op_schedules_list(service: CiaoMcpService) -> dict[str, Any]:
     """List schedules in the active workspace with their next run."""
     return await service._invoke("schedules_list", lambda cp, p: cp.schedules_list(p))
@@ -1088,6 +1127,7 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
                        description: str | None = None, provider: str | None = None,
                        model: str | None = None, archive_policy: str | None = None,
                        workspace: str | None = None, command: str | None = None,
+                       artifact_id: StrictStr | None = None,
                        schedule_id: str = "", revision: str | None = None) -> dict[str, Any]:
     """Preview, create, or update a Ciaobot schedule (recurring, one-off, or manual-only).
 
@@ -1137,14 +1177,15 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
         day_of_month: monthly only, 1-31.
         run_at_date: once only, future "YYYY-MM-DD".
         project_id: id or case-insensitive name; each run opens a fresh chat
-            there. Defaults to this chat's project. Schedules bind to a
-            project, never a chat: there is no chat_id parameter.
+            there. Defaults to this chat's project unless artifact_id is set.
         provider, model: empty inherits the workspace default at dispatch.
         archive_policy: "manual" (default) | "auto".
         command: optional shell command run before the prompt. Exit 0 with
             empty stdout records the run as done with no chat; otherwise the
             chat opens with the exit code and output ahead of the prompt.
             Setting a new command requires Bypass mode; "" clears it.
+        artifact_id: artifact to refresh in this workspace instead of project_id.
+            Pass "" on update to switch back to this chat's project.
         workspace: omit. Another workspace is refused: a schedule runs
             unattended with that workspace's authority. To automate another
             workspace, work from a chat scoped to it or ask the operator.
@@ -1174,6 +1215,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
             "sidebar) — chat_id bindings fail silently once their target "
             "chat is archived.",
         )
+    if artifact_id and service.control_plane is not None:
+        # Check the target off-loop before _invoke rechecks live execution for the write.
+        await service.control_plane.check_schedule_artifact(service._principal(), artifact_id)
     if action in {"preview", "create"}:
         values = {
             key: _SCHEDULE_CREATE_DEFAULTS.get(key, value) if value is None else value
@@ -1290,6 +1334,8 @@ async def _op_schedule_action(
         raise ControlPlaneError(
             "invalid_action", "action must be pause, resume, run, or delete."
         )
+    if action == "resume" and service.control_plane is not None:
+        await service.control_plane.check_schedule_artifact(service._principal(), resume_id=schedule_id)
     return await service._invoke("schedule_action", op, mutating=True, starts_turn=action == "run")
 
 
@@ -1708,6 +1754,10 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_archive", _WRITE, _op_chat_archive.__doc__ or "", _op_chat_archive),
     Operation("chat_delete", _DESTRUCTIVE, _op_chat_delete.__doc__ or "", _op_chat_delete),
     Operation("chat_stop", _DESTRUCTIVE, _op_chat_stop.__doc__ or "", _op_chat_stop),
+    Operation("artifact_list", _READ, _op_artifact_list.__doc__ or "", _op_artifact_list),
+    Operation("artifact_get", _READ, _op_artifact_get.__doc__ or "", _op_artifact_get),
+    Operation("artifact_create", _WRITE, _op_artifact_create.__doc__ or "", _op_artifact_create),
+    Operation("artifact_publish", _WRITE, _op_artifact_publish.__doc__ or "", _op_artifact_publish),
     Operation("schedules_list", _READ, _op_schedules_list.__doc__ or "", _op_schedules_list),
     Operation("schedule", _WRITE, _op_schedule.__doc__ or "", _op_schedule),
     Operation("schedule_draft", _WRITE, _op_schedule_draft.__doc__ or "", _op_schedule_draft),
@@ -1890,7 +1940,7 @@ class CiaoMcpService:
         except WorkspaceRegistryConflict as exc:
             raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
-    def _note_effect_guard(
+    def _vault_effect_guard(
         self, principal: AgentPrincipal,
     ) -> Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]]:
         """Capture admission state; the worker never reads the live chat stream."""
@@ -1980,7 +2030,9 @@ class CiaoMcpService:
             if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             queue_question = name in {"memory_queue_question_ask", "memory_queue_question_get"}
-            if queue_question or name in {"memory_update", "note_create", "chat_archive", "chat_follow_up"}:
+            if queue_question or name in {
+                "memory_update", "note_create", "artifact_create", "artifact_publish", "chat_archive", "chat_follow_up",
+            }:
                 assert access is not None
                 with self._workspace_guard(principal, access.token, verify_turn=queue_question):
                     value = operation(self.control_plane, principal)

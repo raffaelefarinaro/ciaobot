@@ -18,7 +18,7 @@ def test_catalog_covers_every_operation_and_advertises_conservative_hints(servic
     tools = {tool.name: tool for tool in domain_tools(service)}
     assert set(tools) == {
         "chat", "task", "project", "schedule", "loop", "webhook", "memory",
-        "vault", "context", "request_action", "request_input", "file_surface",
+        "vault", "artifact", "context", "request_action", "request_input", "file_surface",
     }
     covered = set()
     for name, tool in tools.items():

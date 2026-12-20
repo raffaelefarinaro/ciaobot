@@ -55,6 +55,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.doUnmock('../../router')
   document.body.innerHTML = ''
   pendingNewChat.value?.resolve(null)
   vi.restoreAllMocks()
@@ -71,6 +72,9 @@ describe('workspace shortcuts follow the persisted order', () => {
     })
     await router.push('/')
     await router.isReady()
+    // The store dynamically imports the router. Use the same memory router
+    // as ChatLayout so the production login guard never runs in this test.
+    vi.doMock('../../router', () => ({ router }))
     const wrapper = mount(ProjectSidebar, {
       attachTo: document.body,
       props: { collapsed: false, mode: 'chat' },
@@ -128,10 +132,14 @@ describe('workspace shortcuts follow the persisted order', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', cancelable: true }))
     await flushPromises()
     expect(switchWorkspace).toHaveBeenLastCalledWith('gamma', { transition: true })
+    await switchWorkspace.mock.results.at(-1)!.value
+    expect(store.activeWorkspace).toBe('gamma')
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', cancelable: true }))
     await flushPromises()
     expect(switchWorkspace).toHaveBeenLastCalledWith('beta', { transition: true })
+    await switchWorkspace.mock.results.at(-1)!.value
+    expect(store.activeWorkspace).toBe('beta')
     wrapper.unmount()
   })
 

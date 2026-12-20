@@ -14,7 +14,13 @@
     :role="label ? 'img' : undefined"
   >
     <!-- Framed picture: rect, sun, horizon. -->
-    <template v-if="name === 'image'">
+    <template v-if="name === 'grid'">
+      <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+    </template>
+    <template v-else-if="name === 'list'">
+      <path d="M3 5h1m5 0h12M3 12h1m5 0h12M3 19h1m5 0h12" />
+    </template>
+    <template v-else-if="name === 'image'">
       <rect x="3" y="4" width="18" height="16" />
       <path d="M3 16l5-5 4 4 3-3 6 6" />
       <rect x="15" y="7" width="2" height="2" fill="currentColor" stroke="none" />
@@ -189,6 +195,8 @@
  */
 export type AppIconName =
   | 'image'
+  | 'grid'
+  | 'list'
   | 'doc'
   | 'file'
   | 'model'

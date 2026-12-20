@@ -41,7 +41,9 @@ test.describe('sidebar project reordering', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `sidebar-project-reorder-${testInfo.workerIndex}`)
     await seed(page)
-    await page.setViewportSize({ width: 1440, height: 700 })
+    // Keep Notes through filler-02 clear of the fixed navigation, footer and
+    // auto-scroll zones. The long list still overflows for the edge drag.
+    await page.setViewportSize({ width: 1440, height: 900 })
     await boot(page, '/', READY)
     // The sidebar keeps loading sections after the project rows appear; measure
     // only once its layout has stopped moving.
@@ -106,10 +108,8 @@ test.describe('sidebar project reordering', () => {
     await expect(page.locator('.project-list > .drag-placeholder')).toHaveCount(1)
 
     // Move above Notes and release in one task: the drawn placeholder is still
-    // at the old slot while targetAt recomputes for the new one. The pointer
-    // sits low in the sidebar, in the auto-scroll zone, so the list keeps
-    // scrolling between Playwright tasks and Notes' offset depends on how many
-    // frames have run. Scroll and release in the same browser task, with Notes
+    // at the old slot while targetAt recomputes for the new one. To avoid
+    // depending on auto-scroll timing, scroll and release in one task, with Notes
     // placed a fixed distance under the scroller's top: the target must be
     // measured at the release, after the scroll, and the aim is always inside
     // Notes' top half.

@@ -187,6 +187,24 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
+- **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
+  between the composer and recent chats. Square, scriptless previews link to the
+  full artifact; list view keeps titles and timestamps and loads no frames.
+  The library shares this browser preference and separates archived work.
+  Keep the last change summary and failed refresh warning together in either
+  view. Project pages open the library with their project filter selected.
+- Label the timestamp **Last updated** and link the folder badge to the
+  project when one is assigned. Open active artifacts in their dedicated
+  chat with the ordinary pinned HTML viewer. Use the existing full-screen
+  viewer on narrow screens. Keep management accessible from the library.
+- Lead new routines with the prompt. Separate timing, destination and
+  optional details with space. Only show host commands for existing routines
+  or when reviewing a proposed command that needs explicit approval.
+- Archive and restore preserve files and history.
+  Restoring an archive leaves schedules paused unless explicitly selected.
+  Permanent deletion requires an archived artifact, no linked schedules and
+  a separate confirmation with Cancel focused.
+
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Home keeps its accessible heading without a desktop header, even with the sidebar collapsed; the collapsed desktop rail is 48px wide. Protect the prompt, title and transcript before secondary controls. At phone widths an open item's header is one row with the menu button, the title on one line at body size with its project beneath, and a ⋯ control. In a chat, the title and project align left, and Archive sits next to ⋯ as a 44px icon button that opens the existing confirmation. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Project panes below 768px move **New chat** and **Complete** into the header’s ⋯ menu and keep a visible **New chat** button by the project description. Center the title between the header controls. This applies with the desktop sidebar open as well as on a phone.
 - Project Overview puts chats awaiting a decision before recent conversations. Keep the project note and folder close at hand. Chats holds history, Project automations names the project in its heading, and Details groups context and configuration. Only the workspace-wide automation destination activates Automations in the sidebar.

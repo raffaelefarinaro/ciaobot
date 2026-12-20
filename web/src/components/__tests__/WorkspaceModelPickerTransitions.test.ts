@@ -25,6 +25,18 @@ vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
 
+// Keep the deferred model responses and read counts independent of the
+// artifact picker. Its workspace transitions have their own form tests.
+vi.mock('../../composables/useScheduleArtifacts', async () => {
+  const { ref } = await import('vue')
+  return {
+    useScheduleArtifacts: () => ({
+      artifacts: ref([]), group: ref({ label: 'Artifacts', items: [] }),
+      loading: ref(false), failed: ref(false), retry: vi.fn(),
+    }),
+  }
+})
+
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.resetAllMocks()

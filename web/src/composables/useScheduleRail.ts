@@ -47,10 +47,10 @@ function railGroup(s: Schedule): string {
  * system routines, then the user's routines and one-offs by next run with the
  * paused ones last, then the Loops page.
  */
-export function useScheduleRail(currentId: () => string): TitleRail {
+export function useScheduleRail(currentId: () => string, artifactId?: () => string): TitleRail {
   const store = useProjectStore()
   const router = useRouter()
-  const schedules = useWorkspaceSchedules()
+  const schedules = useWorkspaceSchedules(artifactId)
 
   const entries = computed<RailItem[]>(() => {
     const item = (s: Schedule): RailItem => {
@@ -78,7 +78,9 @@ export function useScheduleRail(currentId: () => string): TitleRail {
     // A push a guard cancels or redirects resolves with a failure instead of
     // rejecting; rethrow it so the rail drops its travel order and arrival.
     navigate: async id => {
-      const failure = await router.push(`/schedules/${id}`)
+      const artifact = artifactId?.()
+      const path = `/schedules/${id}`
+      const failure = await router.push(artifact ? { path, query: { artifact_id: artifact } } : path)
       if (failure) throw failure
     },
   })
