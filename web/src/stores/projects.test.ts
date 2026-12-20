@@ -2849,6 +2849,22 @@ describe('deferred send visibility and re-send de-duplication', () => {
     return (store.messages[chatId] || []).filter(m => m.role === 'user' && m.content === text)
   }
 
+  test('an indented slash example and a command stay distinct on reconnect', async () => {
+    try {
+      const store = useProjectStore()
+      const id = 'chat-deferred-code'
+      store.activeChatId = id
+      store.sendMessage(id, '    /release')
+      store.sendMessage(id, '/release')
+      lateSockets[0].open()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(messageFrames(lateSockets[0]).map(frame => frame.text)).toEqual(['    /release', '/release'])
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
   test('three presses while the socket is down send the message exactly once', async () => {
     try {
       const store = useProjectStore()

@@ -1326,7 +1326,6 @@
               @copy="openAttachPicker"
               @in-place="pickInPlace"
             />
-            <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
               :chat-id="chatId"
               :agents="runningWork.agents"
@@ -1594,7 +1593,7 @@ import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
-import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { splitAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
@@ -1692,7 +1691,7 @@ import { useMentionPicker,
   type MentionFile,
   type MentionProject,
 } from '../composables/useMentionPicker'
-import { useSlashCommands } from '../composables/useSlashCommands'
+import { revealHighlightedPickerRow, useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
@@ -1951,8 +1950,7 @@ function primaryAction() {
 }
 
 // Slash-command picker: the composable owns the trigger, matches and text
-// surgery; commands load from /api/commands on mount and when the provider
-// changes.
+// surgery; the watcher below reloads for the pane's provider and project.
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
 const messagesContentEl = ref<HTMLElement>()
@@ -2078,9 +2076,6 @@ function openMemoryPassSource(): void {
 function openWorkspaceFolder(): void {
   void fileViewer.openFolder('', chat.value?.chat_id || '')
 }
-watch(() => chat.value.provider, () => {
-  void slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
-})
 
 const queueEditNotice = ref('')
 
@@ -2260,6 +2255,16 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+watch([
+  () => chat.value?.chat_id,
+  () => chat.value?.provider,
+  () => chat.value?.project_id,
+  () => project.value?.workspace || store.activeWorkspace || '',
+  () => project.value?.repo?.path,
+  () => project.value?.repo?.missing,
+], ([id, provider, , workspace]) => {
+  if (id) void slash.load(provider || '', workspace, { chat_id: id })
+}, { immediate: true })
 // Archived and solitary chats have no swipe neighbours, but use the same title and project row.
 const headerItems = computed<RailItem[]>(() => {
   if (titleRailOn.value) return titleRail.items.value
@@ -4196,7 +4201,6 @@ onMounted(async () => {
     messagesResizeObserver.observe(messagesContentEl.value)
   }
   await loadModels()
-  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
   await loadMentionAgents()
   notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
@@ -5200,7 +5204,7 @@ function send() {
     voice.sendDictation()
     return
   }
-  const text = inputText.value.trim()
+  const text = trimPrompt(inputText.value)
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
   if (!text && !hasAttachments) return
@@ -6089,21 +6093,8 @@ onMounted(() => {
   })
 })
 
-// Keyboard selection must remain visible without scrolling the surrounding pane.
-function revealHighlightedPickerRow(selector: string) {
-  const picker = chatColumnEl.value?.querySelector<HTMLElement>(selector)
-  const row = picker?.querySelector<HTMLElement>('[aria-selected="true"]')
-  if (!picker || !row) return
-  const bounds = picker.getBoundingClientRect(), item = row.getBoundingClientRect()
-  const top = bounds.top + picker.clientTop, bottom = top + picker.clientHeight
-  const delta = item.bottom > bottom ? item.bottom - bottom : item.top < top ? item.top - top : 0
-  if (Math.abs(delta) > 1) picker.scrollTop += delta
-}
-watch(() => [slash.visible.value, slash.highlight.value, slash.matches.value.length], () => {
-  if (slash.visible.value) revealHighlightedPickerRow('.commands-picker:not(.mention-picker)')
-}, { flush: 'post' })
 watch(() => [showMentionPicker.value, mentionHighlightIdx.value, filteredMentions.value.length], () => {
-  if (showMentionPicker.value) revealHighlightedPickerRow('.mention-picker')
+  if (showMentionPicker.value) revealHighlightedPickerRow(chatColumnEl.value?.querySelector<HTMLElement>('.mention-picker'))
 }, { flush: 'post' })
 
 onMounted(() => {
@@ -7522,8 +7513,11 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
 }
-.composer-bar--voice {
+/* Allow a second line when activity, loops or voice exhaust the bar.
+   ComposerActivity grows into the space before the trailing actions. */
+.input-actions {
   flex-wrap: wrap;
+  justify-content: flex-end;
   row-gap: 2px;
 }
 .composer-bar--voice .composer-kbd { display: none; }
@@ -8112,7 +8106,8 @@ onMounted(() => {
 .btn-deny:active { transform: scale(0.96); }
 
 .model-picker-wrap {
-  position: relative;
+  flex: 1 0 7em;
+  max-width: max-content;
   display: inline-flex;
   align-items: center;
 }
@@ -8352,7 +8347,6 @@ onMounted(() => {
     flex-shrink: 0;
     gap: var(--space-2);
   }
-  .model-picker-wrap { min-width: 0; }
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }

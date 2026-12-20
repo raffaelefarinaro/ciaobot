@@ -2951,8 +2951,8 @@ async def chat_prompt(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
     body = await request.json()
-    prompt = body.get("prompt", "").strip()
-    if not prompt:
+    prompt = body.get("prompt", "")
+    if not isinstance(prompt, str) or not prompt.strip():
         return JSONResponse({"error": "prompt is required"}, status_code=400)
 
     chat = pcm.get_chat(chat_id)

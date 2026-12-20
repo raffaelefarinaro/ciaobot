@@ -1527,6 +1527,10 @@ def _align_user_turns(
             "turn_index": abs_turn,
             "sent_at": str(row.get("sent_at") or ""),
         }
+        # The journal never saw this send. Only the durable turn itself can
+        # identify a wake safely when the two histories have different gaps.
+        if row.get("origin") == "loop":
+            user_row.update(origin="loop", unattended=True)
         refs = chat.user_turn_images.get(str(abs_turn))
         if refs is None:
             refs = chat.user_turn_images.get(abs_turn)
@@ -1575,6 +1579,20 @@ def _align_user_turns(
     # the durable row itself.
     shifts: list[tuple[int, str, int, dict]] = []
     session_pos = 0
+    # A truncated transcript may start at a failure absent from the journal.
+    # Locate it between sends only when the complete, ordered UTC timeline
+    # accounts for exactly one gap. Counts alone cannot distinguish a missing
+    # prefix from later journal-only sends.
+    if (surplus == 1 and len(durable) < expected and is_lost_like(0)
+            and durable_texts[0] not in session_counts and count - base == expected):
+        recorded = str(durable[0][1].get("sent_at") or "")
+        starts = [
+            str(chat.user_turn_timings.get(str(i), {}).get("sent_at") or "")
+            for i in range(base, count)
+        ]
+        if (all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) for stamp in [recorded, *starts])
+                and all(a < b for a, b in zip(starts, starts[1:]))):
+            session_pos = max(0, sum(stamp <= recorded for stamp in starts) - 1)
     for position, (index, row) in enumerate(durable):
         text = durable_texts[position]
         if session_pos >= len(session_user_rows):

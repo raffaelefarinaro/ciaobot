@@ -112,6 +112,14 @@ which Ciaobot does not support, and `opencode upgrade` does not move 1.x to 2.x.
 Run `npm uninstall -g opencode-ai` first, since it also provides an `opencode`
 command. Set `CIAO_OPENCODE_BIN` if OpenCode is installed outside the PATH.
 
+### Linked project skills
+
+In a linked project, type `/` in chat to see the checkout's
+`skills/<name>/SKILL.md` alongside workspace and provider skills. On send,
+Ciaobot reads the selected instructions from the current checkout and includes
+them in the ACP prompt. This works across providers without installing the
+skill or changing global configuration. Only link repositories you trust.
+
 ### MCP servers
 
 Each CLI owns its MCP configuration, sign-in and on/off state. Settings → Extensions → MCP servers

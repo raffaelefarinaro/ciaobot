@@ -22,6 +22,11 @@ from typing import cast
 import pytest
 
 from ciao import loop_wake
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ResultEvent
+from ciao.providers.acp.permissions import PermissionBroker
+from ciao.providers.acp.session import AcpSession, SessionJournal
+from tests.test_project_chats_queue import _make_manager, _wait_for
 from ciao.schedules import ScheduleEntry, ScheduleManager, ScheduleStore
 from ciao.web import transcript_service
 from ciao.web.chat_broker import TURN_ORIGINS
@@ -194,7 +199,125 @@ def test_preparing_a_loop_leaves_the_owner_chat_unstamped(tmp_path: Path) -> Non
     assert host._chats["chat-1"].schedule_title == ""
 
 
-# ── Busy, not error, while the chat waits on the user ───────────────────
+# ── Busy while native output drains or the chat waits on the user ───────
+
+
+@pytest.mark.parametrize("timing", ["before_tick", "unread", "after_claim", "at_entry"])
+async def test_loop_waits_for_native_reply(tmp_path, monkeypatch, timing):
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("Loop", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="Check", provider="claude", mode="auto")
+    chat.session_id = "native-session"
+    store = pcm.schedule_store = ScheduleStore(tmp_path)
+    now = datetime.now(UTC)
+    loop = store.create_owned_loop(
+        owner_chat_id=chat.chat_id, workspace="work", prompt="check", interval_minutes=5,
+        max_runs=3, now=now - timedelta(minutes=5),
+    )
+    service = pcm._get_provider(chat.chat_id)
+    provider = service.provider
+    connection = provider._connection = SimpleNamespace(alive=True)
+    session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "native.jsonl"), broker=PermissionBroker(lambda _: None),
+        managed=True,
+    )
+
+    async def open_session(*args, **kwargs):
+        return session, False
+
+    monkeypatch.setattr(AcpSession, "open", open_session)
+    initial = pcm.build_agent_request(chat, prompt="initial", resume_session=chat.session_id)
+    await provider._session_for(connection, initial)
+    jobs = []
+    monkeypatch.setattr("ciao.web.schedule_dispatch.job_runs.record_run", jobs.append)
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id):
+        if timing == "after_claim" and not injected:
+            native_reply()
+        return await pcm.dispatch_schedule(
+            entry, entry.prompt, model, mode, provider, target_chat_id=target_chat_id,
+        )
+
+    manager = ScheduleManager(
+        store, dispatch_to_web=dispatch, prepare_chat=pcm.prepare_schedule_chat,
+        chat_busy=pcm.chat_stream_active, chat_awaiting_answer=pcm.chat_needs_person,
+        owner_alive=pcm.loop_owner_alive,
+    )
+
+    injected = False
+
+    def native_reply():
+        nonlocal injected
+        injected = True
+        session.on_update({
+            "sessionId": chat.session_id, "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "native reply"},
+        })
+
+    original = provider.run_streaming
+    attempts = []
+
+    async def run(request, register_handle):
+        attempts.append(request)
+        if timing == "at_entry" and len(attempts) == 1:
+            native_reply()
+        if service.native_followups_unsettled:
+            async for event in original(request, register_handle):
+                assert not isinstance(event, ResultEvent), event.result
+                yield event
+        else:
+            request.managed_mcp.registry.revoke(request.managed_mcp.bearer)
+            yield ResultEvent(type="result", result="done", session_id=chat.session_id)
+
+    monkeypatch.setattr(provider, "run_streaming", run)
+
+    async def tick(seconds):
+        await manager.tick(now + timedelta(seconds=seconds))
+        await asyncio.wait_for(asyncio.gather(*manager._run_tasks), 5)
+
+    try:
+        if timing in {"before_tick", "unread"}:
+            native_reply()
+            if timing == "unread":
+                session._close_late()
+        await tick(0)
+        row = store.get(loop.schedule_id)
+        assert row.last_status == "busy", [job.error for job in jobs]
+        assert row.run_count == row.fail_streak == chat.user_turn_count == 0
+        assert row.last_dispatched_at == loop.last_dispatched_at
+        assert row.last_dispatch_id == loop.last_dispatch_id
+        assert not chat.user_turn_origin and not chat.user_turn_ids
+        assert not jobs and not chat.pending_queue
+        assert len(attempts) == int(timing == "at_entry")
+        if timing != "unread":
+            session._close_late()
+        await _wait_for(lambda: not service.native_followups_unsettled)
+        assert chat.last_response == "native reply"
+        await tick(20)
+        await tick(40)
+        row = store.get(loop.schedule_id)
+        assert row.run_count == 1 and row.last_status == "ok"
+        assert len(jobs) == 1 and attempts[-1].unattended
+        assert "run 1 of 3" in attempts[-1].visible_prompt
+    finally:
+        await pcm._streaming.await_between_turns_drain(chat.chat_id)
+
+
+def test_busy_release_cannot_refund_a_superseding_or_completed_loop_run(tmp_path: Path) -> None:
+    store = ScheduleStore(tmp_path)
+    before = store.create_owned_loop(
+        owner_chat_id="chat-1", prompt="check", interval_minutes=5, now=NOW,
+    )
+    current = replace(before, run_count=1, last_dispatch_id="current", last_status="running")
+    store.replace(current, base=before)
+    store._release_loop_reservation(before, "older")
+    assert store.get(before.schedule_id) == current
+    completed = replace(current, last_status="ok")
+    store.replace(completed, base=current)
+    store._release_loop_reservation(before, "current")
+    assert store.get(before.schedule_id) == completed
 
 
 async def _tick_once(store: ScheduleStore, *, awaiting: bool, now: datetime) -> tuple[list[str], str]:

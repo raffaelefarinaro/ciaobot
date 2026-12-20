@@ -20,7 +20,7 @@ Build the list of what ships or is invoked, then diff it against the file:
   `ciao/providers/acp/agents.py` (adapter, CLI it drives, licence).
 - External tools the engine runs: `git grep -ohE 'resolve_tool\("[a-z]+"' ciao`,
   `_find_soffice`, and the optional CLIs in `INTEGRATIONS.md`.
-- Mac and installers: `mac/Package.swift` (Sparkle), `mac/engine-runtime.json`
+- Mac and installers: `mac/Package.swift` (Sparkle and FluidAudio), `mac/engine-runtime.json`
   (python-build-standalone), uv in `scripts/install.sh`.
 - Fonts, icons, artwork: `@font-face` and font files under `web/`, `site/`,
   `mac/`; icon packages in `web/package.json`.

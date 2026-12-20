@@ -1,5 +1,5 @@
 <template>
-  <div class="commands-picker" role="listbox" :aria-label="t('Slash commands')">
+  <div ref="picker" class="commands-picker" role="listbox" :aria-label="t('Slash commands')">
     <div
       v-for="(cmd, i) in commands"
       :key="cmd.name"
@@ -21,8 +21,15 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, onUpdated, ref } from 'vue'
+import { revealHighlightedPickerRow } from '../composables/useSlashCommands'
 import { t } from '../i18n'
 import type { SlashCommand } from '../lib/types'
+
+const picker = ref<HTMLElement>()
+const reveal = () => revealHighlightedPickerRow(picker.value)
+onMounted(reveal)
+onUpdated(reveal)
 
 defineProps<{
   commands: SlashCommand[]

@@ -74,8 +74,7 @@ ciao update status</code></pre>
       <h2>On a Mac</h2>
       <p>2.0 runs on Apple silicon Macs with macOS 14 or newer. An Intel Mac can still use Ciaobot by connecting to a server running elsewhere.</p>
       <ol>
-        <li><strong>Update the engine once more from Settings.</strong> The 1.10.0 engine finds 2.0.0 in Settings → Update, as usual. This works while 2.0.0 is the latest release; an install that is still on 1.x after 2.0.1 ships has to be reinstalled by hand.</li>
-        <li><strong>Download the Ciaobot app.</strong> After the update, Home shows where to get it, or take the DMG from the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/latest">latest release</a>. From then on the app updates itself.</li>
+        <li><strong>Download the Ciaobot app.</strong> Once you’re on 1.10.0, get the DMG from the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/latest">latest release</a>. The 1.x updater in Settings can no longer fetch the latest release. After this manual install, the app updates itself.</li>
         <li><strong>Open it.</strong> On first launch the app finds your 1.x engine and offers to move it. If chats are still running it asks first, and you can choose <em>Later</em>. It then stops the old background service, starts its own engine on the same workspace and port, and moves the old engine's files to the Trash. If anything fails it puts the old engine back.</li>
       </ol>
       <p><strong>Kept:</strong> your workspace folder with its <code>.env</code>, notes, vault and chats, every other workspace, <code>~/.ciao</code>, and any source checkout. <strong>Moved to the Trash:</strong> the old engine's tool environment and install record, its <code>uv</code> copy and the <code>~/.local/bin/ciao</code> command (or the old <code>Ciaobot Server.app</code>).</p>

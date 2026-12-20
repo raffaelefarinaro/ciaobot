@@ -200,7 +200,7 @@ async function onStop(event: Event, id: string) {
 }
 
 /* Narrow composers: the short form, which never wraps the bar. */
-@media (max-width: 700px) {
+@container chat-composer (max-width: 700px) {
   .chat-loop-chip__label--full { display: none; }
   .chat-loop-chip__label--short { display: inline; }
 }

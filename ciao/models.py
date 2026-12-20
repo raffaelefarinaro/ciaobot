@@ -196,8 +196,8 @@ class AgentRequest:
     compact: bool = False
     # Automation-driven turn: the ACP layer rejects permission requests instead of raising a card.
     unattended: bool = False
-    # Resolved path of the project's linked git repository ("" = none). Both
-    # providers load its skills; it is fixed when the provider process starts.
+    # Resolved linked checkout ("" = none), part of the ACP connection key.
+    # The engine expands explicitly requested repo skills before dispatch.
     linked_repo: str = ""
     # An intentionally empty display prompt must not fall back to provider
     # text when the engine supplied a private context attachment.

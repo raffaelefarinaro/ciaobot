@@ -225,7 +225,7 @@ import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { isImageUpload, readDesktopPaths } from '../lib/chatAttachments'
+import { isImageUpload, readDesktopPaths, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
@@ -404,10 +404,16 @@ const sendKeyshortcuts = computed(() => enterSends() ? 'Enter' : (isApplePlatfor
 // Commands and skills follow the provider the next chat starts on and the
 // workspace whose assets they come from.
 watch(
-  () => [selectedModel.value?.provider ?? defaultProvider.value, store.activeWorkspace] as const,
-  ([provider, workspace]) => {
+  [
+    () => selectedModel.value?.provider ?? defaultProvider.value,
+    () => store.activeWorkspace,
+    () => defaultProject.value?.project_id,
+    () => defaultProject.value?.repo?.path,
+    () => defaultProject.value?.repo?.missing,
+  ],
+  ([provider, workspace, projectId, path]) => {
     slash.dismiss()
-    void slash.load(provider, workspace)
+    void slash.load(provider, workspace, projectId && path ? { project_id: projectId } : undefined)
   },
   { immediate: true },
 )
@@ -757,7 +763,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     }
     const items = submitted.staged.slice()
     const text = submitted.prompt
-    const message = text.trim()
+    const message = trimPrompt(text)
     if (quick.value) {
       if (!message && !options.voice) return
       const project = store.projects.find(p => p.project_id === projectId)

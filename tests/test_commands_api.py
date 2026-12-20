@@ -81,6 +81,15 @@ def test_missing_dirs_return_empty(tmp_path: Path, monkeypatch) -> None:
     assert list_commands(tmp_path / "no-project") == []
 
 
+def test_command_priority_is_case_insensitive_in_picker(tmp_path, monkeypatch):
+    monkeypatch.setattr(commands_module, "_discover_provider_skill_names", lambda _: ["review"])
+    _write_cmd(Path.home() / ".claude" / "commands", "Review", "")
+    _write_cmd(tmp_path / ".claude" / "commands", "review", "")
+    commands, skills = list_picker_entries(tmp_path, "opencode")
+    assert [(entry.name, entry.source) for entry in commands] == [("review", "project")]
+    assert skills == []
+
+
 def test_provider_command_entries_reads_native_command_dir(tmp_path: Path) -> None:
     _write_cmd(
         tmp_path / ".opencode" / "commands",
