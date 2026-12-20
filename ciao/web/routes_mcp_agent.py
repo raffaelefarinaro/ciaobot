@@ -110,7 +110,7 @@ class ManagedMcpEndpoint:
         between_turns = bool(presented and not token)
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
-            # A normally completed turn leaves discovery intact. Other
+            # A process between turns keeps its discovery. Other
             # refusals of linked credentials still require fresh discovery.
             # Neither should send clients into OAuth for the engine's credential.
             if between_turns or (presented and service.registry.note_rejected(presented)):

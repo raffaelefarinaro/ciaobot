@@ -799,7 +799,10 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["first_turn", "between_turn_call", "rediscovery", "unread_followups"])
+@pytest.mark.parametrize("case", [
+    "first_turn", "between_turn_call", "deferred", "dispatch_refused", "cancelled", "max_tokens",
+    "rediscovery", "unread_followups",
+])
 async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
 ) -> None:
@@ -818,10 +821,13 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     chat = manager.create_chat(project.project_id)
     release = tmp_path / "release"
     first, between, _, _ = _turns()
+    steps = _steps(first)
+    if case in {"cancelled", "max_tokens"}:
+        steps.append({"stop": case})
     config, calls = _install(
         monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
         discover_managed_mcp=True, sessions=[ROOT], spec_subagent_sessions=True, spec_quiet_period_s=0.05,
-        prompts=[_text_turn("done") if case == "first_turn" else {"steps": _steps(first)}, _text_turn("again")],
+        prompts=[_text_turn("done") if case == "first_turn" else {"steps": steps}, _text_turn("again")],
         after_prompt=_steps(between) if case == "unread_followups" else [],
         after_prompt_release_file=str(release),
     )
@@ -844,7 +850,9 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     try:
         await _until(lambda: server.started)
         events = await _turn(provider, request)
-        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert isinstance(events[-1], ResultEvent)
+        assert events[-1].stopped == (case == "cancelled")
+        assert events[-1].is_error == (case == "max_tokens")
         assert _methods(calls, "mcp/context_get")[0]["result"]["data"]["chat_id"] == chat.chat_id
         assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "chat_not_found"
         assert not getattr(control_plane, "memory_updates", [])
@@ -863,15 +871,29 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
                 "params": {"name": "context", "arguments": {"action": "get"}}}
         registry = mcp.registry
         async with httpx.AsyncClient(headers=headers) as http:
-            if case == "between_turn_call":
+            if case in {"deferred", "dispatch_refused"}:
+                from ciao.models import PromptNotStartedEvent
+
+                refusal_event = PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
+                checks = iter([None, refusal_event] if case == "deferred" else [None, None, refusal_event])
+                deferred = replace(manager.build_agent_request(chat, prompt="defer"), resume_session=ROOT,
+                                   prompt_entry_check=lambda: next(checks))
+                assert (await _turn(provider, deferred))[-1] == refusal_event
+                assert deferred.managed_mcp and await registry.verify_token(deferred.managed_mcp.bearer) is None
+            if case in {"between_turn_call", "deferred", "dispatch_refused", "cancelled", "max_tokens"}:
                 # This client discovered tools once and will not list them
                 # again when the next prompt reuses the same session.
                 refusal = await http.post(mcp.mcp_url, json=body)
+                if case != "between_turn_call":
+                    late_grant = manager.build_agent_request(chat, prompt="late").managed_mcp
+                    assert late_grant is not None
+                    assert not registry.begin_late_execution(credential, late_grant.bearer, unattended=False)
+                    registry.revoke(late_grant.bearer)
                 with monkeypatch.context() as patch:
                     patch.setattr(acp_provider, "_MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
                     next_request = replace(manager.build_agent_request(chat, prompt="try again"), resume_session=ROOT)
                     events = await _turn(provider, next_request)
-                assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+                assert isinstance(events[-1], ResultEvent) and not events[-1].is_error, events[-1]
                 assert refusal.status_code == 409
                 assert "www-authenticate" not in refusal.headers
                 assert "active chat turn" in refusal.text

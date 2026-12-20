@@ -139,8 +139,9 @@ class AgentSessionRegistry:
         # runs now. The credential sits in the agent's MCP config for the whole
         # process, so each turn's grant is linked to it instead of respawning
         # the process (which would kill its background shells and subagents).
-        # An empty grant marks a process whose turn finished normally.
-        self._links: dict[str, str] = {}
+        # Both idle states deny calls. Only "" (normal completion) permits
+        # a late turn; None (interrupted) requires a new foreground grant.
+        self._links: dict[str, str | None] = {}
         # Credentials whose process has already listed the tools.
         self._discovered_links: set[str] = set()
         # Credentials refused since their process last listed the tools (a
@@ -245,16 +246,16 @@ class AgentSessionRegistry:
             self._discovered_links.discard(credential)
             self._rejected_links.discard(credential)
 
-    def complete_linked_turn(self, credential: str, token: str) -> None:
+    def complete_linked_turn(self, credential: str, token: str, *, completed: bool = True) -> None:
         """Close the grant without invalidating the live process's attachment."""
         with self._lock:
             item = self._by_token.get(token)
             if (
                 self._links.get(credential) == token and item is not None
-                and item.execution_active and item.expires_at > int(time.time())
+                and item.discovered and item.expires_at > int(time.time())
                 and credential in self._discovered_links and credential not in self._rejected_links
             ):
-                self._links[credential] = ""
+                self._links[credential] = "" if completed and item.execution_active else None
             self.revoke(token)
 
     def begin_late_execution(self, credential: str, token: str, *, unattended: bool) -> bool:
@@ -294,9 +295,9 @@ class AgentSessionRegistry:
             return credential in self._rejected_links
 
     def resolve(self, presented: str) -> str:
-        """Return the linked grant, empty after a normal turn, or the unlinked bearer."""
+        """Return the linked grant, empty between turns, or the unlinked bearer."""
         with self._lock:
-            return self._links.get(presented, presented)
+            return self._links.get(presented, presented) or ""
 
     def adopt_discovery(self, credential: str, token: str) -> bool:
         """Count discovery the reused process already did for this turn's linked grant.
@@ -349,7 +350,7 @@ class AgentSessionRegistry:
         """Record discovery for the grant that admitted the list, if specified."""
         with self._lock:
             token = self._links.get(presented, presented)
-            if expected_token is not None and token != expected_token:
+            if not token or (expected_token is not None and token != expected_token):
                 return False
             item = self._by_token.get(token)
             if item is None or item.expires_at <= int(time.time()):
