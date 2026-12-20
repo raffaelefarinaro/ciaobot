@@ -78,6 +78,12 @@ it('a quick send leaves every other chat\'s staged attachments and file comments
 })
 
 describe('submitPrompt', () => {
+  it('keeps a slash command inside indented code in the HTTP payload', async () => {
+    post.mockResolvedValue({ ok: true })
+    await useProjectStore().submitPrompt('c1', '    /release')
+    expect(post).toHaveBeenCalledWith('/api/chats/c1/prompt', { prompt: '    /release' })
+  })
+
   it('posts the typed text with the image refs and the attachment block', async () => {
     post.mockResolvedValue({ ok: true })
     const file: AttachedFile = { ref: 'f1', name: 'report.pdf' }

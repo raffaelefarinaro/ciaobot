@@ -137,6 +137,12 @@ function attachedFiles(entries: FileRef[] | undefined): AttachedFile[] {
     .map(entry => ({ ref: entry.ref, name: cleanName(entry.name) }))
 }
 
+/** Keep Markdown code indentation so examples cannot become slash commands. */
+export function trimPrompt(text: string): string {
+  const body = text.trimEnd().replace(/^\s*[\r\n]/, '')
+  return /^( {4}| {0,3}\t)/.test(body) ? body : body.trimStart()
+}
+
 /** The labelled block a send appends; the engine expands each token in place. */
 export function composeAttachmentBlock(files: AttachedFile[]): string {
   if (!files.length) return ''

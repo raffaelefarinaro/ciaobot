@@ -225,7 +225,7 @@ import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { isImageUpload, readDesktopPaths } from '../lib/chatAttachments'
+import { isImageUpload, readDesktopPaths, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
@@ -763,7 +763,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     }
     const items = submitted.staged.slice()
     const text = submitted.prompt
-    const message = text.trim()
+    const message = trimPrompt(text)
     if (quick.value) {
       if (!message && !options.voice) return
       const project = store.projects.find(p => p.project_id === projectId)

@@ -358,6 +358,16 @@ describe('restoreFromStorage', () => {
 })
 
 describe('prepare and consume', () => {
+  test.each([
+    ['    /release', '    /release'],
+    ['\t/release', '\t/release'],
+    ['\n    /release\n\n/review', '    /release\n\n/review'],
+    ['  /release  ', '/release'],
+    [' \t  ', ''],
+  ])('preserves Markdown code indentation when preparing %j', (input, expected) => {
+    expect(make().a.prepareMessage('c1', input).composed).toBe(expected)
+  })
+
   test('reference blocks lead, the typed prompt follows', () => {
     const { a } = make()
     a.addPendingComment({ path: 'a.md', selection: 'quoted', comment: 'why?' })

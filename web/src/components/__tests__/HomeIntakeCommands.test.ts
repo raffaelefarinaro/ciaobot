@@ -36,6 +36,25 @@ describe('HomeIntake slash commands', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['home', 'quick'] as const)('preserves indented slash examples on %s', async variant => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal' }] as typeof store.projects
+    vi.spyOn(api, 'get').mockResolvedValue([] as never)
+    const chat = { chat_id: 'new' } as ChatInfo
+    vi.spyOn(store, 'newChatInProject').mockResolvedValue(chat)
+    vi.spyOn(store, 'createChat').mockResolvedValue(chat)
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const submit = vi.spyOn(store, 'submitPrompt').mockResolvedValue(undefined)
+    const wrapper = mount(HomeIntake, { props: variant === 'quick' ? { variant } : {} })
+    await wrapper.get('textarea').setValue('    /release')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    expect((variant === 'quick' ? submit : send).mock.calls[0]?.[1]).toBe('    /release')
+    wrapper.unmount()
+  })
+
   it.each(['home', 'quick'] as const)('keeps the wrapped selection visible on %s', async variant => {
     vi.spyOn(api, 'get').mockImplementation(async path => (
       path.startsWith('/api/commands') ? { skills: [command('ciao-release'), command('ciao-upkeep')] } : []

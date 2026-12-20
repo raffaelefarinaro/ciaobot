@@ -154,6 +154,18 @@ describe('ChatPanel slash-command picker', () => {
     localStorage.clear()
   })
 
+  it('sends indented slash examples as code and ignores blank input', async () => {
+    const wrapper = await mountPanel()
+    const send = vi.spyOn(useProjectStore(), 'sendMessage').mockReturnValue(true)
+    const input = wrapper.get('textarea.chat-input')
+    for (const text of ['    ', '    /release', '/release']) {
+      await input.setValue(text)
+      await wrapper.get('.send-btn').trigger('click')
+    }
+    expect(send.mock.calls.map(call => call[1])).toEqual(['    /release', '/release'])
+    wrapper.unmount()
+  })
+
   it('refreshes linked skills on relink and unlink, preserving mid-message insertion', async () => {
     const wrapper = await mountPanel()
     const store = useProjectStore()

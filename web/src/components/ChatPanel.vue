@@ -1593,7 +1593,7 @@ import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
-import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { splitAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
@@ -5204,7 +5204,7 @@ function send() {
     voice.sendDictation()
     return
   }
-  const text = inputText.value.trim()
+  const text = trimPrompt(inputText.value)
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
   if (!text && !hasAttachments) return
