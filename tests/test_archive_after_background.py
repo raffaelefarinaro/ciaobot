@@ -289,7 +289,8 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
                 if path == "late_call":
                     # Keep this simulated reply open through its MCP call even
                     # when the test runner takes longer than the quiet period.
-                    monkeypatch.setattr(native, "_arm_quiet", lambda: None)
+                    # Let _arm_quiet cancel the prior child-completion timer.
+                    monkeypatch.setattr(native, "_quiet_wait", asyncio.Event().wait)
                 native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
                 await _until(lambda: pcm._broker.get(cid) is not None)
                 assert pcm._broker.get(cid).background
