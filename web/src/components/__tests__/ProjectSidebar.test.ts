@@ -227,18 +227,34 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
-  it('offers Search chats as a destination-style row that opens the dialog', async () => {
+  it('groups chat search, new project and archive as labelled icons beside Projects', async () => {
     const wrapper = await mountSidebar()
-    const row = wrapper.get('button.sidebar-search-item')
-    expect(row.classes()).toContain('nav-item')
-    expect(row.find('.nav-item-icon svg').exists()).toBe(true)
-    expect(row.get('.nav-item-label').text()).toBe('Search chats')
-    expect(wrapper.find('.sidebar-search-button').exists()).toBe(false)
+    const heading = wrapper.get('.project-list-heading')
+    expect(heading.text()).toBe('Projects')
+    const buttons = heading.findAll('button')
+    expect(buttons.map(button => button.attributes('aria-label'))).toEqual([
+      'Search chats', 'New project', 'Completed projects',
+    ])
+    for (const button of buttons) {
+      expect(button.attributes('title')).toBe(button.attributes('aria-label'))
+      expect(button.get('svg').attributes('aria-hidden')).toBe('true')
+    }
+    expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
-    await row.trigger('click')
+    await buttons[0]!.trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps one search shortcut when the Projects heading collapses', async () => {
+    const wrapper = await mountSidebar()
+    await wrapper.setProps({ collapsed: true })
+    expect(wrapper.find('.project-list-heading').exists()).toBe(false)
+    expect(wrapper.findAll('button[aria-label="Search chats"]')).toHaveLength(1)
+    await wrapper.get('button[aria-label="Search chats"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true))
     wrapper.unmount()
   })
 
@@ -1091,7 +1107,7 @@ describe('ProjectSidebar global new chat', () => {
     const wrapper = await mountSidebar('chat')
     const row = wrapper.get('.sidebar-label-row')
     expect(row.text()).toContain('Projects')
-    expect(row.get('button[aria-label="New project"]').text()).toBe('New')
+    expect(row.get('button[aria-label="New project"]').text()).toBe('')
     expect(row.find('button[aria-label="Completed projects"]').exists()).toBe(true)
     expect(wrapper.find('.sidebar-footer').exists()).toBe(false)
     wrapper.unmount()

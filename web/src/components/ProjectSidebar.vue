@@ -200,15 +200,6 @@
             <span v-if="hasBlockingHousekeeping" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
           </router-link>
         </nav>
-        <div class="sidebar-search-utility">
-          <button type="button" class="nav-item sidebar-search-item" @click="chatSearchOpen = true">
-            <span class="nav-item-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-            </span>
-            <span class="nav-item-label">{{ t('Search chats') }}</span>
-          </button>
-        </div>
-
       </template>
     </div>
     <div v-if="collapsed" class="sidebar-history-rail">
@@ -500,17 +491,26 @@
         </div>
 
         <!-- Project list -->
-        <!-- The label carries the list's actions: New (it used to be a
-             footer button) and the completed-projects archive. -->
-        <div class="sidebar-label-row">
+        <div class="sidebar-label-row project-list-heading">
           <h2 class="sidebar-list-label">{{ t('Projects') }}</h2>
           <button
             type="button"
-            class="sidebar-label-link"
+            class="sidebar-label-icon sidebar-search-item"
+            :aria-label="t('Search chats')"
+            :title="t('Search chats')"
+            @click="chatSearchOpen = true"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+          </button>
+          <button
+            type="button"
+            class="sidebar-label-icon"
             :aria-label="t('New project')"
             :title="t('New project')"
             @click="addProject"
-          ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>{{ t('New') }}</button>
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
+          </button>
           <button
             type="button"
             class="sidebar-label-icon archive-btn"
@@ -2376,10 +2376,6 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
-.sidebar-search-utility { padding: 3px 0 8px; }
-/* A destination-style row: .nav-item supplies height, hover and focus; this
-   only resets the native button chrome. */
-.sidebar-search-item { box-sizing: border-box; width: 100%; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .sidebar-search-rail:hover { background: var(--bg2); color: var(--fg); }
 .sidebar-search-rail { display: flex; align-items: center; justify-content: center; width: 44px; color: var(--fg2); background: transparent; border: 0; border-radius: var(--radius); }
 
@@ -3097,8 +3093,7 @@ async function confirmDeleteChat(chatId: string) {
   }
 }
 
-/* A list label with its actions on the right: "Projects · New ⊟". The
-   actions are quiet text/icon controls at full touch size on coarse pointers. */
+/* List actions sit beside the heading and expand to full touch size on coarse pointers. */
 .sidebar-label-row {
   display: flex;
   align-items: center;
@@ -3108,6 +3103,9 @@ async function confirmDeleteChat(chatId: string) {
 }
 .sidebar-label-row .sidebar-list-label,
 .sidebar-label-row .schedule-group-header { flex: 1; min-width: 0; margin: 0; }
+.project-list-heading { flex-wrap: wrap; }
+.project-list-heading .sidebar-list-label { min-width: max-content; }
+.project-list-heading .sidebar-label-icon { flex-shrink: 0; }
 /* A ghost action: muted at rest, a fill on hover. Never the accent, which in
    the sidebar marks only the current row and the workspace. */
 .sidebar-label-link {
