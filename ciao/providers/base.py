@@ -319,6 +319,14 @@ class BaseProvider(ABC):
         return False
 
     @property
+    def result_work_pending(self) -> bool:
+        """Work that can still replace a reply. Independent shells never hold it."""
+        return bool(
+            self.running_agents or self.native_followups_unsettled
+            or (self.background_work_outstanding and not self.running_shells)
+        )
+
+    @property
     def late_managed_attachment(self) -> ManagedMcpAttachment | None:
         """The current late turn's managed grant, when it has one."""
         return None

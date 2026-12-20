@@ -200,11 +200,32 @@ final class TrayAttentionTests: XCTestCase {
 
         XCTAssertEqual(sections.map(\.tier), [.needsYou, .working, .unread])
         XCTAssertEqual(sections[0].rows.map(\.chat.chatID), ["needs", "needs-unread-working"])
-        XCTAssertEqual(sections[1].rows.map(\.chat.chatID), ["working", "working-only"])
-        XCTAssertEqual(sections[2].rows.map(\.chat.chatID), ["unread", "unread-working"])
+        XCTAssertEqual(sections[1].rows.map(\.chat.chatID), ["working", "unread-working", "working-only"])
+        XCTAssertEqual(sections[2].rows.map(\.chat.chatID), ["unread"])
         XCTAssertEqual(sections.flatMap(\.rows).count, 6, "Every chat must appear once")
         XCTAssertFalse(sections.flatMap(\.rows).contains { $0.chat.chatID == "quiet" })
-        XCTAssertTrue(sections[2].rows[1].working, "The row keeps its secondary working fact")
+        XCTAssertTrue(sections[0].rows[1].working, "The row keeps its secondary working fact")
+    }
+
+    func testWorkingFlagSurvivesStreamEndAndClearsOnNextFeed() throws {
+        func feed(_ extra: String, attention: Int) throws -> ChatListSnapshot {
+            let json = """
+            {"attention_count":\(attention),"chats":[{"chat_id":"parent","title":"Parent","workspace":"Work",
+            "last_activity_at":"","unread":true,"needs_input":false\(extra)}]}
+            """
+            let payload = try ChatListPayload.decode(Data(json.utf8)).get()
+            XCTAssertEqual(payload.attentionCount, attention)
+            return ChatListSnapshot(origin: origin.canonicalKey, chats: payload.chats,
+                                    attentionCount: payload.attentionCount, fetchedAt: now)
+        }
+        let pending = try feed(#","working":true"#, attention: 0)
+        let idle = ChatActivityState.live(origin: origin.canonicalKey, activeChatIDs: [])
+        for activity in [idle, .inactive] {
+            XCTAssertEqual(TrayChatList.sections(snapshot: pending, activity: activity).map(\.tier), [.working])
+        }
+        // The server omits working for both finished chats and independent shells.
+        let finished = try feed("", attention: 1)
+        XCTAssertEqual(TrayChatList.sections(snapshot: finished, activity: idle).map(\.tier), [.unread])
     }
 
     func testWorkingStateIsNotInferredWithoutALiveFeedForThisOrigin() {
@@ -343,6 +364,7 @@ final class TrayAttentionTests: XCTestCase {
     // MARK: Activity model
 
     func testActivityModelReadsSnapshotAndStreamingEvents() {
+        var refreshes = 0
         let status = AppSessionStatus()
         let transport = TrayFakeEventTransport()
         let provider = TrayFakeCookieProvider()
@@ -351,7 +373,8 @@ final class TrayAttentionTests: XCTestCase {
             context: status,
             transport: transport,
             cookieProviderFactory: { _ in provider },
-            now: { self.now }
+            now: { self.now },
+            refreshChats: { refreshes += 1 }
         )
         model.start()
         status.reportConnected(origin, dataStore: .nonPersistent())
@@ -385,6 +408,8 @@ final class TrayAttentionTests: XCTestCase {
             model.state,
             .live(origin: origin.canonicalKey, activeChatIDs: [])
         )
+        XCTAssertEqual(refreshes, 0)
+        XCTAssertTrue(waitUntil { refreshes == 1 }, "One burst refreshes the shared chat snapshot")
         model.stop()
         XCTAssertEqual(connection.cancelCount, 1, "Stopping the tray must close its own socket")
     }

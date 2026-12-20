@@ -413,6 +413,8 @@ async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
 @pytest.mark.parametrize("case", ["foreground_stop", "background_stop_config", "missing_reader"])
 async def test_idle_reader_releases_only_its_own_followup_once(tmp_path, monkeypatch, case):
     pcm = _make_manager(tmp_path)
+    published = []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
     pcm._mcp_service = CiaoMcpService(pcm._config)
     project = pcm.create_project("late-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="late queue")
@@ -478,6 +480,7 @@ async def test_idle_reader_releases_only_its_own_followup_once(tmp_path, monkeyp
             session.on_update(update)
         queued = pcm.queue_background_followup(chat.chat_id, "mine", send_id="my-send")
         assert queued and queued["waiting"]
+        assert pcm.result_pending(chat.chat_id)
         if case == "foreground_stop":
             for _ in range(2):
                 assert not await pcm.send_queued_now(chat.chat_id, [queued["id"]])
@@ -491,6 +494,10 @@ async def test_idle_reader_releases_only_its_own_followup_once(tmp_path, monkeyp
         pcm._native_followups_settled(chat.chat_id, service)
         assert not await pcm.send_queued_now(chat.chat_id, [queued["id"]])
         assert delivered == [(chat.chat_id, "mine")]
+        if task := pcm._streaming.drive_task(chat.chat_id):
+            await asyncio.wait_for(task, 2)
+        assert not pcm.result_pending(chat.chat_id)
+        assert [e["snippet"] for e in published if e["type"] == "chat_result_ready"] == ["ok"]
         assert pcm.find_turn_by_send_id(chat.chat_id, "my-send")["turn_index"] == 0
         assert pcm.has_pending_send(other.chat_id, "other-send")
     finally:
@@ -591,6 +598,8 @@ async def test_managed_http_followup_waits_for_late_drain_not_the_host_wake(
 
 async def test_followups_flush_while_a_child_runs_then_its_wake(tmp_path, monkeypatch):
     pcm = _make_manager(tmp_path)
+    published = []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
     pcm._mcp_service = CiaoMcpService(pcm._config)
     project = pcm.create_project("child-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="child queue")
@@ -626,9 +635,10 @@ async def test_followups_flush_while_a_child_runs_then_its_wake(tmp_path, monkey
         calls.append(request.visible_prompt)
         if len(calls) == 1:
             await provider._session_for(connection, request)
+            session._shells.track_unpolled("independent", command="sleep 3600")
             child_status("running")
         request.managed_mcp.registry.revoke(request.managed_mcp.bearer)
-        yield ResultEvent(type="result", result="done", session_id=chat.session_id)
+        yield ResultEvent(type="result", result=f"answer {len(calls)}", session_id=chat.session_id)
 
     monkeypatch.setattr(pcm, "refresh_repo_location", refresh)
     monkeypatch.setattr(provider, "run_streaming", run)
@@ -643,11 +653,19 @@ async def test_followups_flush_while_a_child_runs_then_its_wake(tmp_path, monkey
     # their own turns right after the turn they were sent during.
     await _wait_for(lambda: len(calls) >= 3 and not pcm._streaming.drive_task(chat.chat_id), timeout=10)
     assert session.running_agents == 1 and not chat.pending_queue
+    assert pcm.result_pending(chat.chat_id)
+    assert not any(e["type"] == "chat_result_ready" for e in published)
     assert calls[0].endswith("initial") and calls[1].endswith("one") and calls[2].endswith("two")
     assert [pcm.find_turn_by_send_id(chat.chat_id, text)["turn_index"] for text in ("one", "two")] == [1, 2]
     child_status("completed")
+    assert pcm.result_pending(chat.chat_id)  # The child's notice is still in transit.
     await _wait_for(lambda: len(calls) >= 4 and not pcm._streaming.drive_task(chat.chat_id), timeout=10)
     assert len(calls) == 4 and "check the queue" in calls[3]
+    assert session.running_shells == 1 and not pcm.result_pending(chat.chat_id)
+    assert [e["snippet"] for e in published if e["type"] == "chat_result_ready"] == ["answer 4"]
+    assert [e.get("pending", "ready") for e in published if e["type"].startswith("chat_result_")] == [
+        True, False, "ready",
+    ]
     assert chat.user_turn_origin == {"3": "background_run"}
     await pcm._await_between_turns_drain(chat.chat_id)
 

@@ -352,6 +352,11 @@ class UpdateNormalizer:
     def running_agents(self) -> int:
         return len(self._children)
 
+    @property
+    def monitor_open(self) -> bool:
+        """A live Monitor call can report updates before its terminal result."""
+        return any((call.claude_tool or call.name) == "Monitor" for call in self._calls.values())
+
     def take_finished_children(self) -> list[FinishedChild]:
         finished, self._finished_children = self._finished_children, []
         return finished

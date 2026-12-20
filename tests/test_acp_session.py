@@ -996,24 +996,28 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("text", "shell_running", "progress"),
+    ("text", "shell_running", "monitor", "progress"),
     [
         # A Monitor event's status line while the replay shell still runs: progress.
-        ("Second 8.7.2 run done. 3 runs left.", True, True),
+        ("Second 8.7.2 run done. 3 runs left.", True, True, True),
+        ("Both reviews are complete.", True, False, False),
         # The reply once nothing runs any more is the result.
-        ("All six replays finished. 8.9.0 is faster.", False, False),
+        ("All six replays finished. 8.9.0 is faster.", False, False, False),
         # A question needs the person even while the work runs.
-        ("The third run crashed. Should I rerun it?", True, False),
+        ("The third run crashed. Should I rerun it?", True, True, False),
     ],
 )
 async def test_late_turn_is_background_progress_only_while_work_runs(
-    tmp_path: Path, text: str, shell_running: bool, progress: bool
+    tmp_path: Path, text: str, shell_running: bool, monitor: bool, progress: bool
 ) -> None:
     async with _started(tmp_path, spec_quiet_period_s=0.2) as harness:
         await _collect(harness)
         session = harness.session
         if shell_running:
             session._shells.track_unpolled("call-replay", command="./replay.sh")
+        if monitor:
+            session.on_update({"sessionId": session.session_id, "sessionUpdate": "tool_call",
+                               "toolCallId": "monitor", "title": "Monitor"})
         session.on_update({"sessionId": session.session_id, **_text(text)})
         event = await asyncio.wait_for(_late_result(session), timeout=1.5)
         assert event.origin == "task-notification"

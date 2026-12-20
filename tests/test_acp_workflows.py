@@ -177,9 +177,45 @@ async def test_last_reader_releases_parked_native_reply_without_ending_drain(
         await _until(lambda: not session.workflow_open)
         await _ticks(20)
         assert not task.done()
-        assert [item[-1] for item in announced] == ([] if shell_running else [answer])
-        assert (chat.chat_id in manager._parked_result_announce) is shell_running
+        assert [item[-1] for item in announced] == [answer]
+        assert chat.chat_id not in manager._parked_result_announce
         assert manager.get_active_stream(chat.chat_id) is None
+    finally:
+        task.cancel()
+        await _join(task)
+        await session.close()
+        manager._providers.pop(chat.chat_id, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_agent_exit_drains_queued_answer_before_releasing_park(
+    workflow, tmp_path, monkeypatch, admission_case, queued,
+):
+    manager, chat, _ = admission_case
+    session = launched(tmp_path)
+    provider = ClaudeAcpProvider(tmp_path)
+    provider._session = session
+    provider._connection = session._connection
+    session._connection.wait_exited = AsyncMock()
+    manager._providers[chat.chat_id] = provider
+    events = []
+    monkeypatch.setattr(manager._events, "publish", events.append)
+    manager._park_result_announce(chat.chat_id, chat.project_id, chat.title, "Earlier answer")
+    task = asyncio.create_task(manager._drain_between_turns(chat.chat_id, chat.project_id))
+    try:
+        await _ticks(2)
+        assert manager.result_pending(chat.chat_id)
+        if queued:
+            session.on_update({"sessionUpdate": "agent_message_chunk",
+                               "content": {"type": "text", "text": "Queued answer"}})
+            session._close_late()
+        await provider._report_exit(session._connection)
+        await asyncio.wait_for(task, 2)
+        assert not manager.result_pending(chat.chat_id)
+        assert [e["snippet"] for e in events if e["type"] == "chat_result_ready"] == [
+            "Queued answer" if queued else "Earlier answer"
+        ]
     finally:
         task.cancel()
         await _join(task)

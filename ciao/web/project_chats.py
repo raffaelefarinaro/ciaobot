@@ -1765,6 +1765,8 @@ class ProjectChatManager:
         # replies to the same chat cancel the previous timer and start a
         # new one (coalesce rapid replies into a single push).
         self._pending_push: dict[str, asyncio.Task] = {}
+        self._held_result_push: dict[str, tuple[str, str, str]] = {}
+        self._pending_results_published: set[str] = set()
         self._archive_locks: dict[str, asyncio.Lock] = {}
         # Only tracked while an ordinary archive is in flight, including lock waiters.
         self._archive_send_generation: dict[str, int] = {}
@@ -5632,7 +5634,7 @@ class ProjectChatManager:
         # via `handover_messages` above.
         chat.previous_session_ids = []
         chat.turn_index_base = chat.user_turn_count
-        chat.last_activity_at = chat_service._now_iso()
+        chat.last_activity_at = chat_service._activity_iso()
 
         self._state.reset_active_session(ctx)
         self._cancel_between_turns_drain(chat_id)
@@ -5890,6 +5892,9 @@ class ProjectChatManager:
         if chat is None:
             return False
         self._drop_owned_loops(chat_id, "deleted")
+        self._cancel_pending_push(chat_id)
+        self._discard_result_announce(chat_id)
+        self._pending_results_published.discard(chat_id)
         self._forget_shell_wake_state(chat_id)
         self._stop_counts.pop(chat_id, None)
         self._repo_location_locks.pop(chat_id, None)
@@ -6064,6 +6069,8 @@ class ProjectChatManager:
         if chat.retry_status:
             self._clear_chat_retry(chat)
         self._cancel_pending_push(chat_id)
+        self._discard_result_announce(chat_id)
+        self._pending_results_published.discard(chat_id)
         self._cancel_between_turns_drain(chat_id)
         provider = self._pop_provider(chat_id)
         await self._disconnect_provider(chat_id, provider)
@@ -8024,6 +8031,7 @@ class ProjectChatManager:
             else:
                 self._background_followup_owners[chat.chat_id] = old_owner
             raise
+        self._publish_result_pending(chat.chat_id)
 
     def queue_background_followup(
         self, chat_id: str, text: str, images: list[ImageAttachment] | None = None,
@@ -8153,6 +8161,9 @@ class ProjectChatManager:
         """Background work settled: held follow-ups first, then a pending reload continuation."""
         self._resume_background_followups(chat_id)
         self._run_pending_reload_continuation(chat_id)
+        self._publish_result_pending(chat_id)
+        if chat_id in self._parked_result_announce:
+            self._flush_result_announce(chat_id)
 
     def defer_reload_continuation(self, chat_id: str, *, needs_reload: bool, unattended: bool, reason: str) -> None:
         """Record a `chat_reload` continuation to run once the chat's background work settles."""
@@ -8223,7 +8234,7 @@ class ProjectChatManager:
         if (
             chat_id in self._background_followup_owners and _has_running_loop()
         ):
-            asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
+            asyncio.get_running_loop().call_soon(self._background_settled, chat_id)
 
     def arm_reload_continuation(self, chat_id: str) -> bool:
         """Ask the running foreground turn to reload the provider when it ends.
@@ -9997,18 +10008,8 @@ class ProjectChatManager:
         died before producing a report, so anything the run was supposed to do
         with the results (write the log, commit) did not happen. Used by
         :meth:`dispatch_schedule` to keep such a run visible instead of
-        auto-archiving a stub (the 2026-08-30 daily-log failure), and by the
-        turn-done branch to decide whether to PARK the result announce for the
-        follow-up turn.
-
-        The patterns are deliberately broad ("waiting on ..."), which is safe
-        for parking: parking now holds the announce until the follow-up once
-        the provider reports no background work. A false positive only defers
-        the announce: the drain releases it then, or when it ends. It is not safe for
-        suppressing: a caller that drops
-        anything on the strength of this must be certain something else will
-        fire in its place. Nothing does that any more — see
-        :meth:`_park_result_announce`.
+        auto-archiving a stub (the 2026-08-30 daily-log failure). Reply delivery
+        uses tracked work independently of this schedule classification.
         """
         flat = " ".join((text or "").strip().splitlines()).strip()
         if not flat:
@@ -10250,7 +10251,7 @@ class ProjectChatManager:
                         chat_meta.turn_owner = restart_resume.PROCESS_TOKEN
                         if image_refs:
                             chat_meta.user_turn_images[str(turn_index)] = list(image_refs)
-                        sent_at_iso = chat_service._now_iso()
+                        sent_at_iso = chat_service._activity_iso()
                         chat_meta.last_activity_at = sent_at_iso
                         chat_meta.last_read_at = sent_at_iso
                         chat_meta.user_turn_timings[str(turn_index)] = {"sent_at": sent_at_iso}
@@ -10378,6 +10379,7 @@ class ProjectChatManager:
                 "chat_id": chat_id,
                 "project_id": project_id,
             })
+            self._publish_result_pending(chat_id)
         except Exception:
             logger.exception("Stream-start notification failed for chat %s", chat_id)
         if chat_meta is not None and chat_meta.pending_queue:
@@ -10543,7 +10545,7 @@ class ProjectChatManager:
         if chat is None:
             return None
         was_unread = (chat.last_activity_at or "") > (chat.last_read_at or "")
-        chat.last_read_at = chat_service._now_iso()
+        chat.last_read_at = chat_service._activity_iso()
         self._save()
         self._cancel_pending_push(chat_id)
         self._events.publish({
@@ -10583,7 +10585,7 @@ class ProjectChatManager:
         chat_ids that were touched. Emits one `chat_read` event per chat so
         WS handlers can update incrementally.
         """
-        now = chat_service._now_iso()
+        now = chat_service._activity_iso()
         touched: list[str] = []
         for chat in self._chats.values():
             if chat.archived:
@@ -10615,6 +10617,7 @@ class ProjectChatManager:
         return is_memory_pass_chat(chat, self.get_project(chat.project_id))
 
     def _cancel_pending_push(self, chat_id: str) -> None:
+        self._held_result_push.pop(chat_id, None)
         task = self._pending_push.pop(chat_id, None)
         if task is not None and not task.done():
             task.cancel()
@@ -10893,6 +10896,11 @@ class ProjectChatManager:
             # Chat deleted during the window, or already read on some device.
             if chat is None:
                 return
+            if not event_id.startswith("notice:") and self.result_pending(chat_id):
+                # The WS event was already sent. Keep only its push, with the
+                # same identity, in case the resumed turn ends without text.
+                self._held_result_push[chat_id] = (title, snippet, event_id)
+                return
             if self._is_memory_pass(chat):
                 # The classification is re-checked at fire time: a pass queued
                 # before this guard existed, or one whose helper/project the
@@ -10927,18 +10935,66 @@ class ProjectChatManager:
         finally:
             # Avoid leaking stale entries when the task finishes naturally.
             current = self._pending_push.get(chat_id)
-            if current is not None and current.done():
+            if current is asyncio.current_task():
                 self._pending_push.pop(chat_id, None)
 
     # ── the result announce, and who owns it ─────────────────────────────
-    #
-    # A turn that ends on "I'll report back once the agents finish" is not a
-    # result, so it is parked rather than announced. The CLI runs a follow-up
-    # turn per finished task, and the between-turns drain streams it. While
-    # the provider still reports background work, a follow-up replaces the
-    # parked entry; the result that lands once it reports none announces once
-    # and discards the park. The drain releases the park when it ends
-    # uncancelled; Stop releases it.
+    def _result_work_pending(self, chat_id: str) -> bool:
+        """Work beyond the current turn, including the handoff to its next reader."""
+        service = self._providers.get(chat_id)
+        if service is not None:
+            pending = getattr(service, "result_work_pending", None)
+            if pending is None:
+                pending = (
+                    getattr(service, "running_agents", 0) or self._native_followups_unsettled(chat_id)
+                    or (self._background_work_outstanding(chat_id) and not getattr(service, "running_shells", 0))
+                )
+            if pending:
+                return True
+        if any(
+            event.subagent
+            for notices in (self._shell_finished_pending, self._shell_finished_waiting, self._claimed_notices)
+            for event in notices.get(chat_id, ())
+        ):
+            return True
+        # Only an automatically resumed batch owns the next turn. A manually
+        # parked chip (e.g. after Stop) may stay in the queue indefinitely.
+        chat = self._chats.get(chat_id)
+        owner = self._background_followup_owners.get(chat_id)
+        return bool(chat and owner and any(
+            entry.get("background_batch") == owner[0] for entry in chat.pending_queue
+        ))
+
+    def result_pending(self, chat_id: str) -> bool:
+        """Whether the chat is still working on its reply for the person."""
+        if self.chat_awaiting_answer(chat_id):
+            return False
+        if self._broker.get(chat_id) is not None:
+            return True
+        chat = self._chats.get(chat_id)
+        if chat and (chat.last_error or chat.last_response_status in ("error", "failed")):
+            return False
+        return self._result_work_pending(chat_id)
+
+    def pending_result_chat_ids(self) -> list[str]:
+        """Complete working set for a reconnect, including gaps between streams."""
+        ids = [cid for cid, chat in self._chats.items() if not chat.archived and self.result_pending(cid)]
+        self._pending_results_published.update(ids)
+        return ids
+
+    def _publish_result_pending(self, chat_id: str) -> None:
+        pending = self.result_pending(chat_id)
+        if not pending and (held := self._held_result_push.pop(chat_id, None)):
+            chat = self._chats.get(chat_id)
+            if chat and not (chat.archived or chat.last_error or self.chat_awaiting_answer(chat_id)):
+                self._schedule_push(chat_id, *held)
+        if pending == (chat_id in self._pending_results_published):
+            return
+        if pending:
+            self._pending_results_published.add(chat_id)
+        else:
+            self._pending_results_published.discard(chat_id)
+        self._events.publish({"type": "chat_result_pending", "chat_id": chat_id, "pending": pending})
 
     def _park_result_announce(
         self, chat_id: str, project_id: str, title: str, snippet: str
@@ -10951,27 +11007,27 @@ class ProjectChatManager:
         self._parked_result_announce.pop(chat_id, None)
 
     def _flush_result_announce(self, chat_id: str) -> bool:
-        """Announce a parked result. Returns True when one was actually announced.
+        """Release the latest held reply once, at a drain, idle checkpoint or Stop.
 
-        Idempotent by construction — the entry is popped — so it is safe to
-        call from a `finally` that may run after an explicit flush.
-
-        Refuses while a foreground turn owns the chat, and that check lives
-        HERE rather than at the call sites. There are two of them — the
-        drain (a result once no background work remains, or its end) and
-        Stop — and a stale park pushed mid-turn looks different from each. A live turn always discards this entry at its
-        turn-done and announces its own result in its place, so the entry is
-        deliberately left there for it rather than popped. (A turn that ends
-        in an error or with no text announces nothing, but the user who sent
-        it is present and sees that failure directly — quieter than pushing an
-        older turn's interim non-answer at them mid-turn.)
+        An active foreground turn replaces the park at its own terminal. A
+        failed wake must surface the failure instead of stale progress.
         """
-        if self._foreground_turn_active(chat_id):
+        if chat_id not in self._parked_result_announce or self._foreground_turn_active(chat_id):
             return False
-        parked = self._parked_result_announce.pop(chat_id, None)
-        if parked is None:
+        chat = self._chats.get(chat_id)
+        failure = chat.last_error if chat and not chat.failure_resend else ""
+        if not failure and self._result_work_pending(chat_id):
             return False
-        project_id, title, snippet = parked
+        project_id, title, snippet = self._parked_result_announce.pop(chat_id)
+        if chat is not None:
+            if chat.archived:
+                return False
+            if failure:
+                snippet = self._result_snippet(failure)
+            chat.last_activity_at = chat_service._activity_iso()
+            chat.last_snippet = snippet
+            self._save()
+        self._publish_result_pending(chat_id)
         self._announce_result_ready(chat_id, project_id, title, snippet)
         return True
 
@@ -11203,6 +11259,7 @@ class ProjectChatManager:
         service = self._providers.get(chat_id)
         agents = service.running_agents if service is not None else 0
         if agents != self._running_agents_published.get(chat_id, 0):
+            self._publish_result_pending(chat_id)
             if agents:
                 self._running_agents_published[chat_id] = agents
             else:
@@ -11247,6 +11304,8 @@ class ProjectChatManager:
         if any(known.tool_use_id == event.tool_use_id for known in pending):
             return
         pending.append(event)
+        if event.subagent:
+            self._publish_result_pending(chat_id)
         # Each notice keeps its own deadline: a later shell does not restart an earlier one's window.
         self._shell_notice_due[(chat_id, event.tool_use_id)] = time.monotonic() + SHELL_FINISHED_WINDOW_S
         self._ensure_shell_finished_flush(chat_id)
@@ -11583,6 +11642,7 @@ class ProjectChatManager:
             if chat.pending_permission != payload:
                 chat.pending_permission = payload
                 self._save()
+                self._publish_result_pending(chat_id)
         if chat is not None and self._is_memory_pass(chat):
             # Keep the persisted card and the turn's lifecycle state; only the
             # external notification is silent. The owner reaches the pass from
@@ -11689,6 +11749,7 @@ class ProjectChatManager:
         question unless we nudge them. A memory pass never nudges: its question
         stays on the chat and on its memory-insight row.
         """
+        self._publish_result_pending(chat_id)
         chat = self._chats.get(chat_id)
         if chat is not None and self._is_memory_pass(chat):
             return
@@ -11739,6 +11800,7 @@ class ProjectChatManager:
             if request_matches and session_matches:
                 chat.pending_permission = ""
                 self._save()
+                self._publish_result_pending(chat_id)
                 cleared = True
         self._release_shell_finished_waiting(chat_id)
         stream = self._broker.get(chat_id)
@@ -11892,6 +11954,7 @@ class ProjectChatManager:
             if request_matches and session_matches:
                 chat.pending_question = ""
                 self._save()
+                self._publish_result_pending(chat_id)
                 cleared = True
         self._release_shell_finished_waiting(chat_id)
         stream = self._broker.get(chat_id)
@@ -12131,6 +12194,7 @@ class ProjectChatManager:
         # drain above: `_flush_result_announce` refuses during a live turn,
         # which discards the park and announces for itself when it ends.
         self._flush_result_announce(chat_id)
+        self._publish_result_pending(chat_id)
 
     async def stop_chat(self, chat_id: str) -> bool:
         """Stop the chat's in-flight turn.

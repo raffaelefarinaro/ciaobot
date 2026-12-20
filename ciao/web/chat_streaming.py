@@ -319,8 +319,9 @@ class ChatStreamingHost(Protocol):
     @staticmethod
     def _is_worth_announcing_follow_up(text: str) -> bool: ...
 
-    @staticmethod
-    def _is_interim_subagent_text(text: str) -> bool: ...
+    def _result_work_pending(self, chat_id: str) -> bool: ...
+
+    def _publish_result_pending(self, chat_id: str) -> None: ...
 
     def notify_turn_started(self, chat_id: str, stream: ChatStream) -> None: ...
 
@@ -341,7 +342,6 @@ class ChatStreamingHost(Protocol):
 
     def _flush_result_announce(self, chat_id: str) -> bool: ...
 
-    def _background_work_outstanding(self, chat_id: str) -> bool: ...
     def _note_turn_start(self, chat_id: str, turn_index: int) -> None: ...
     def _note_shell_finished(self, chat_id: str, event: ShellFinishedEvent) -> None: ...
     def _release_shell_finished_waiting(self, chat_id: str) -> None: ...
@@ -1484,7 +1484,7 @@ class ChatStreaming:
                             chat_meta2.user_turn_images[str(turn_index2)] = list(
                                 merged_image_refs
                             )
-                        sent_at_iso2 = chat_service._now_iso()
+                        sent_at_iso2 = chat_service._activity_iso()
                         chat_meta2.last_activity_at = sent_at_iso2
                         chat_meta2.last_read_at = sent_at_iso2
                         chat_meta2.user_turn_timings[str(turn_index2)] = {
@@ -1605,10 +1605,10 @@ class ChatStreaming:
                     failed_request if had_error and failed_request
                     and ("prompt" in failed_request or not chat_meta.session_id) else {}
                 )
-                if not had_error and last_answer_text.strip():
+                if not had_error and last_answer_text.strip() and not self._host._result_work_pending(chat_id):
                     # The sidebar snippet rides this save rather than a second
                     # full registry write after the repo refresh below.
-                    chat_meta.last_activity_at = chat_service._now_iso()
+                    chat_meta.last_activity_at = chat_service._activity_iso()
                     chat_meta.last_snippet = self._host._result_snippet(last_answer_text)
                     snippet_saved_on = chat_meta
                 # A terminal result event is not proof that a pending permission
@@ -1632,6 +1632,7 @@ class ChatStreaming:
                 stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
+            self._host._publish_result_pending(chat_id)
             done: dict[str, Any] = {
                 "type": "chat_streaming_done",
                 "chat_id": chat_id,
@@ -1644,19 +1645,12 @@ class ChatStreaming:
                 done["repo_location"] = repo_loc
             self._host._events.publish(done)
             chat_for_drain = self._host._chats.get(chat_id)
-            follow_up_expected = False
             if (
                 chat_for_drain is not None
                 and chat_for_drain.session_id
                 and capabilities_for(chat_for_drain.provider).background_subagents
             ):
                 self._host._start_between_turns_drain(chat_id, project_id)
-                # A chat with a live drain gets a native follow-up turn when
-                # its background work finishes; an interim "I'll report back"
-                # announce is parked for it and released when the provider
-                # reports no background work, or when the drain ends (see
-                # `drain_between_turns`).
-                follow_up_expected = True
             self._host._discard_result_announce(chat_id)
             # A loop run that failed, was denied or waits on the owner notifies
             # here; a clean one stays quiet (see ProjectChatManager._loop_run_quiet).
@@ -1694,16 +1688,13 @@ class ChatStreaming:
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
-                if chat_now is not None and chat_now is not snippet_saved_on:
-                    chat_now.last_activity_at = chat_service._now_iso()
+                pending = self._host._result_work_pending(chat_id)
+                if not pending and chat_now is not None and chat_now is not snippet_saved_on:
+                    chat_now.last_activity_at = chat_service._activity_iso()
                     chat_now.last_snippet = snippet
                     self._save_at_turn_end(chat_id)
                 title = chat_now.title if chat_now else "Ciaobot"
-                # Interim "I'll report back" text parks the announce for the wake.
-                interim = follow_up_expected and self._host._is_interim_subagent_text(
-                    last_answer_text
-                )
-                if interim:
+                if pending:
                     self._host._park_result_announce(
                         chat_id, project_id, title, snippet
                     )
@@ -2579,6 +2570,7 @@ class ChatStreaming:
             stream.finish()
             self._host._broker.clear(chat_id, stream)
             if owned:
+                self._host._publish_result_pending(chat_id)
                 self._host._events.publish(
                     {
                         "type": "chat_streaming_done",
@@ -2627,8 +2619,9 @@ class ChatStreaming:
                 if isinstance(event, WorkflowSettledEvent):
                     # A final reply may have arrived during journal reconciliation.
                     # Check again here: another run or native turn may have begun.
-                    if stream is None and not self._host._background_work_outstanding(chat_id):
+                    if stream is None:
                         self._host._flush_result_announce(chat_id)
+                        self._host._publish_result_pending(chat_id)
                     continue
                 if isinstance(event, ContextCompactedEvent):
                     self._clear_stable_context(chat_id)
@@ -2691,6 +2684,7 @@ class ChatStreaming:
                     if drain_chat is not None:
                         drain_chat.archive_drain_generation += 1
                     self._host._broker.register(chat_id, stream)
+                    self._host._publish_result_pending(chat_id)
                     self._host._events.publish(
                         {
                             "type": "chat_streaming_started",
@@ -2736,7 +2730,6 @@ class ChatStreaming:
                             event.wake_notice = claimed
                             claimed_turn = True
                     self._record_wake_turn(chat_id, event, claimed=claimed_turn)
-                    settled = not self._host._background_work_outstanding(chat_id)
                     chat_now = self._host._chats.get(chat_id)
                     last_error = (
                         annotate_reauth(
@@ -2753,6 +2746,7 @@ class ChatStreaming:
                     ):
                         stream.completed_execution = execution
                     close_stream(is_error, last_error)
+                    settled = not self._host._result_work_pending(chat_id)
                     if (
                         not is_error
                         and answer_text
@@ -2760,8 +2754,9 @@ class ChatStreaming:
                     ):
                         snippet = self._host._result_snippet(answer_text)
                         if chat_now is not None:
-                            chat_now.last_activity_at = chat_service._now_iso()
-                            chat_now.last_snippet = snippet
+                            if settled:
+                                chat_now.last_activity_at = chat_service._activity_iso()
+                                chat_now.last_snippet = snippet
                             # This earlier work can announce normally without
                             # replacing an unsent foreground turn's Retry.
                             if not chat_now.failure_resend:
@@ -2807,8 +2802,9 @@ class ChatStreaming:
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
                             self._host._save()
-                        if settled:
+                        if settled or is_error:
                             self._host._flush_result_announce(chat_id)
+                    self._host._publish_result_pending(chat_id)
         except asyncio.CancelledError:
             cancelled = True
             raise
@@ -2833,3 +2829,4 @@ class ChatStreaming:
                 )
             if not cancelled and not superseded:
                 self._host._flush_result_announce(chat_id)
+                self._host._publish_result_pending(chat_id)

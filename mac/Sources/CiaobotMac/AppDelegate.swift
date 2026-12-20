@@ -574,7 +574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
             )
             serverOverviewFeed = chatList
-            let activity = ChatActivityModel(context: session)
+            let activity = ChatActivityModel(context: session, refreshChats: { [weak chatList] in
+                chatList?.refresh()
+            })
             widgetFeed?.start(list: chatList, activity: activity, session: session)
             let quickPanel = QuickPanelController(session: session, presentMain: present, sessionViews: sessionViews)
             self.quickPanel = quickPanel

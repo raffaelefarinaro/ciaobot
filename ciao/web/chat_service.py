@@ -111,6 +111,15 @@ def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _activity_iso() -> str:
+    """Use the same fixed precision for sends, replies and read receipts.
+
+    A reply can finish within the second of the send that marked it read.
+    These timestamps are compared as strings by the engine and clients.
+    """
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
 def _restored_postprocess(raw: object) -> dict:
     """Keep only the memory-pass step of a persisted post-archive record.
 

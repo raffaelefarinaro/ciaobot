@@ -129,6 +129,24 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(content.attention, 2, "Home's attention sentence counts needs-you and unread chats")
     }
 
+    func testWorkspaceWidgetKeepsSubagentWorkingAndCountsOnlyNeedsYou() throws {
+        let json = """
+        {"chats":[],"widget_workspaces":[{"name":"Work","color":"blue","chats":[
+          {"chat_id":"parent","title":"Parent","workspace":"Work","last_activity_at":"",
+           "unread":false,"needs_input":false,"working":true},
+          {"chat_id":"question","title":"Question","workspace":"Work","last_activity_at":"",
+           "unread":false,"needs_input":true,"working":true}
+        ]}]}
+        """
+        let payload = try ChatListPayload.decode(Data(json.utf8)).get()
+        let list = ChatListSnapshot(origin: "https://example.test", chats: [], attentionCount: nil, fetchedAt: .now)
+        let content = WidgetFeed.content(list, activity: .live(origin: list.origin, activeChatIDs: []),
+                                         workspace: try XCTUnwrap(payload.widgetWorkspaces.first))
+        XCTAssertEqual(content.rows.map(\.id), ["question", "parent"])
+        XCTAssertEqual(content.rows.map(\.section), [.needsYou, .working])
+        XCTAssertEqual(content.attention, 1)
+    }
+
     func testWidgetWordsAreHomeWords() {
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.heading), ["needs you", "unread", "working", "earlier"])
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.phrase), ["waiting for you", "new reply", "agent is working", "no new activity"])
