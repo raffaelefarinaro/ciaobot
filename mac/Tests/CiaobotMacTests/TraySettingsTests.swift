@@ -449,6 +449,11 @@ final class TraySettingsTests: XCTestCase {
 
         let item = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.hideDockIconTitle))
         XCTAssertEqual(item.state, .on)
+        let bridge = AppSettingsBridge()
+        bridge.bindDeviceSettings(controller)
+        XCTAssertEqual(bridge.snapshot()["hideDockIcon"] as? Bool, true)
+        XCTAssertTrue(bridge.setDevicePreference("setHideDockIcon", on: false))
+        XCTAssertEqual(bridge.snapshot()["hideDockIcon"] as? Bool, false)
     }
 
     func testDockPreferenceAppliesOnlyWhileTheMainWindowIsClosed() {

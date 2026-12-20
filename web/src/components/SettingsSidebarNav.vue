@@ -107,6 +107,9 @@ function available(keyword: string) {
   switch (keyword) {
     case 'Install Updates Automatically':
     case 'Show in menu bar':
+    case 'Hide Dock icon':
+    case 'Keep this Mac awake':
+    case 'Widget workspace':
     case 'New chat shortcut': return isDesktopClient()
     case 'Start at sign-in': return !isPhone()
     case 'Install app': return !isDesktopClient() && !isIosClient()

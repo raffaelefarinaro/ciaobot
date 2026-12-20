@@ -706,6 +706,8 @@ async function handleNewChatShortcut() {
   await chooseNewChat()
 }
 
+const macNavigation = isDesktopClient() ? new AbortController() : null
+
 async function handleWidgetNewChat(request: Event) {
   if (!isDesktopClient() || !store.bootstrapped) return
   request.preventDefault()
@@ -1767,6 +1769,9 @@ onMounted(() => {
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  if (macNavigation) void import('../lib/macAppSettings')
+    .then(m => m.bindMacSettingsNavigation(router, macNavigation.signal))
+    .catch(() => { /* The native menu stays available if the chunk cannot load. */ })
 })
 
 onBeforeUnmount(() => {
@@ -1781,6 +1786,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  macNavigation?.abort()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)

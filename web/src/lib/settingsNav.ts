@@ -34,7 +34,7 @@ export const SETTINGS_NAV_GROUPS = [
     item('devices', '/settings/devices', 'Devices & access', 'shield', 'host', ['Password', 'Pair a device', 'iPhone', 'HTTPS', 'Wi-Fi', 'Install app']),
     item('workspaces', '/settings/workspace#settings-all-workspaces', 'Workspaces', 'folder', 'all', ['New workspace', 'Archived workspaces', 'Restore', 'Reorder']),
     item('updates', '/settings#updates', 'Updates', 'refresh', 'host', ['Check for updates', 'Install Updates Automatically', 'Release notes', 'Version']),
-    item('advanced', '/settings/advanced', 'Advanced', 'terminal', 'host', ['Start at sign-in', 'Show in menu bar', 'New chat shortcut', 'Restart host', 'Developer', 'Ciaobot folder', 'Deploy', 'Source checkout']),
+    item('advanced', '/settings/advanced', 'Advanced', 'terminal', 'host', ['Start at sign-in', 'Show in menu bar', 'Hide Dock icon', 'Keep this Mac awake', 'New chat shortcut', 'Widget workspace', 'Restart host', 'Developer', 'Ciaobot folder', 'Deploy', 'Source checkout']),
     item('about', '/settings#settings-open-source', 'About Ciaobot', 'question', 'about', ['Open source', 'What can Ciaobot do?', 'Star on GitHub', 'Tool pairing']),
   ] },
 ]
@@ -56,6 +56,9 @@ export const SETTINGS_SEARCH_TARGETS: Record<string, string> = {
   'New workspace': '#settings-all-workspaces .settings-card-header-actions button',
   'Install Updates Automatically': '.mac-updates-switch',
   'Show in menu bar': '[aria-describedby="mac-menu-bar-detail"]',
+  'Hide Dock icon': '[aria-describedby="mac-dock-detail"]',
+  'Keep this Mac awake': '[aria-describedby="mac-awake-detail"]',
+  'Widget workspace': '[aria-labelledby="mac-widget-title"]',
   'New chat shortcut': '[aria-describedby="mac-new-chat-shortcut-detail"]',
   'Start at sign-in': '#settings-this-mac, #settings-start-at-sign-in',
   'Restart host': '#restart-host', Deploy: '#restart-host', 'Ciaobot folder': '#settings-ciaobot-folder',
@@ -90,7 +93,7 @@ export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 export const TAB_ANCHORS: Record<string, string[]> = {
   home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
-  advanced: ['#restart-host', '#voice-models', '#settings-source-checkout'],
+  advanced: ['#settings-this-mac', '#restart-host', '#voice-models', '#settings-source-checkout'],
   workspace: ['#workspace-health', '#settings-memory-backup'],
   extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
 }

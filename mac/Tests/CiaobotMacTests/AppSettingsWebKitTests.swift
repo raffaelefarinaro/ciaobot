@@ -158,7 +158,10 @@ final class AppSettingsWebKitTests: XCTestCase {
             </script>
             """, baseURL: origin.url)
         let deadline = ContinuousClock.now + .seconds(10)
-        while page.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        // isLoading can still be false before WebKit starts the first navigation.
+        while h.coordinator.committedNavigation == nil || page.isLoading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         let initial = try XCTUnwrap(h.coordinator.committedNavigation)
         let initialURL = try XCTUnwrap(page.url)
         // A cancelled provisional load leaves the live PWA and its drafts
@@ -497,18 +500,54 @@ final class AppSettingsWebKitTests: XCTestCase {
         XCTAssertEqual(h.updates.automaticSets, [false])
     }
 
+    func testSettingsNavigationRequiresReadyPageAndDoesNotReload() throws {
+        let session = AppSessionStatus()
+        let h = try makeHarness()
+        try load(h)
+        let view = h.webView
+        session.loadChatURL = { _, _ in XCTFail("Settings must respect router guards") }
+        session.reportConnected(origin)
+        session.attachWebView(view, for: origin)
+        XCTAssertFalse(session.canOpenMacSettings)
+        _ = js(view, "window.addEventListener('ciaobot-open-mac-settings', () => window.openedSettings = true)")
+        assertRefused(try post(view, "{op:'settingsNavigation', on:1}"))
+        _ = try post(view, "{op:'settingsNavigation', on:true}")
+        XCTAssertTrue(session.canOpenMacSettings)
+        session.openMacSettings()
+        XCTAssertEqual(js(view, "window.openedSettings") as? Bool, true)
+        _ = try post(view, "{op:'settingsNavigation', on:false}")
+        XCTAssertFalse(session.canOpenMacSettings)
+        _ = try post(view, "{op:'settingsNavigation', on:true}")
+        _ = js(view, "window.__ready = false")
+        try load(h)
+        XCTAssertFalse(session.canOpenMacSettings)
+        session.reportDisconnected()
+        XCTAssertFalse(session.canOpenMacSettings)
+    }
+
     func testDeviceSwitchesUseNativeStateThroughWebKit() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let factory = FakeStatusItemFactory()
         let login = LoginItem()
+        let power = KeepAwake(defaults: defaults, acquire: { 7 }, release: { _ in true })
         let controller = MenuBarController(
             status: AppSessionStatus(), statusItemFactory: factory, image: nil,
-            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults
+            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults, keepAwake: power
         )
         controller.start()
         defer { controller.stop() }
         let h = try makeHarness(deviceSettings: controller)
         try load(h)
+
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: true}"))
+        click(h)
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: 1}"))
+        let awake = try XCTUnwrap(try post(h.webView, "{op: 'setKeepAwake', on: true}")["ok"] as? [String: Any])
+        XCTAssertEqual(awake["keepAwake"] as? Bool, true)
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: false}"))
+        XCTAssertTrue(power.active)
+        controller.toggleKeepAwake(nil)
+        XCTAssertFalse(power.active)
 
         assertRefused(try post(h.webView, "{op: 'setStartAtSignIn', on: true}"))
         click(h)

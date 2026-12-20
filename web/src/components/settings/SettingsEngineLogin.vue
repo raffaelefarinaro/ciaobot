@@ -5,14 +5,14 @@
       <!-- Three separate things, kept separate: what this control changes (the
            next sign-in), what it never touches (the engine running now), and
            the optional app window that SettingsAppInstall owns. -->
-      <p v-if="appOwnsLogin" class="hint">{{ t('Use the Ciaobot menu bar:') }} <strong>{{ t('Settings → Start at Login') }}</strong>.</p>
+      <p v-if="appOwnsLogin" class="hint">Ciaobot for Mac: {{ t('Settings') }} → {{ t('Advanced') }} → {{ t('This Mac') }} → {{ t('Start at sign-in') }}</p>
       <p v-else-if="loaded" class="hint">
         {{ t('Whether the Ciaobot engine service on this host is registered to start by itself when you sign in to this computer. That is the next sign-in: changing it here never starts or stops the engine you are talking to now.') }}
         <template v-if="!desktop">
           {{ t('Installing Ciaobot as an app is a separate, optional thing — a window onto this same address, explained in Use Ciaobot as an app below.') }}
         </template>
         <template v-else>
-          {{ t('Ciaobot for Mac’s own Start at Login, in the menu bar under Settings, is separate: it starts Ciaobot for Mac when you sign in.') }}
+          {{ t('To start the Mac app separately, use This Mac → Start at sign-in.') }}
         </template>
       </p>
     </div>
@@ -117,7 +117,6 @@ import { COPY_FEEDBACK_MS, writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
-const props = defineProps<{ appManaged?: boolean }>()
 const desktop = isDesktopClient()
 const LOGIN_ROUTE = '/api/service/login'
 
@@ -231,7 +230,7 @@ const actionLabel = computed(() => (
 
 // A Mac client can also be connected to a Linux host with its own service.
 const appOwnsLogin = computed(() => (
-  props.appManaged || (desktop && status.value?.platform === 'macos' && status.value.installed === false)
+  desktop && status.value?.platform === 'macos' && status.value.installed === false
 ))
 const setupCommand = computed(() => status.value?.setup_command || '')
 
@@ -313,7 +312,7 @@ async function copyCommand(): Promise<void> {
 }
 
 onMounted(() => {
-  if (!props.appManaged) void load()
+  void load()
 })
 onUnmounted(() => {
   if (revertTimer) clearTimeout(revertTimer)

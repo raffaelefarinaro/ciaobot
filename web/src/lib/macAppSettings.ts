@@ -1,6 +1,6 @@
 /**
- * Bridge to Ciaobot for Mac's native settings (the menu bar's Settings
- * submenu). The Mac app registers the `ciaobotAppSettings` script message
+ * Bridge to Ciaobot for Mac's native settings.
+ * The Mac app registers the `ciaobotAppSettings` script message
  * handler only in its connected main window, so the handler is absent in a
  * browser, an installed PWA and an older Mac app. This module is the only
  * reader of that handler name; nothing else may touch `webkit.messageHandlers`.
@@ -53,6 +53,9 @@ export interface MacAppSettings {
   updates: MacUpdateSettings | null
   startAtSignIn: MacLoginSettings | null
   showInMenuBar: boolean | null
+  keepAwake: boolean | null
+  hideDockIcon: boolean | null
+  widgetWorkspace: { choices: string[]; selected: string | null } | null
   /** Null for an older Mac app, an unbound bridge or a test launch. */
   newChatShortcut: MacNewChatShortcut | null
 }
@@ -164,6 +167,18 @@ function parseNewChatShortcut(raw: unknown): MacNewChatShortcut | null {
   return { selected, choices, available }
 }
 
+function parseWidgetWorkspace(raw: unknown): MacAppSettings['widgetWorkspace'] {
+  if (typeof raw !== 'object' || raw === null) return null
+  const { choices, selected } = raw as Record<string, unknown>
+  // Workspace names round-trip as identifiers. Never truncate or rewrite one.
+  const validName = (name: unknown): name is string =>
+    typeof name === 'string' && name.trim() !== '' && cap(name) === name
+  if (!Array.isArray(choices) || !choices.length || !choices.every(validName)) return null
+  if (new Set(choices).size !== choices.length || (selected !== null && !validName(selected))) return null
+  // A saved preference may outlive a workspace. Keep the choices usable.
+  return { choices, selected }
+}
+
 function parse(raw: unknown): MacAppSettings | null {
   if (typeof raw !== 'object' || raw === null) return null
   const r = raw as Record<string, unknown>
@@ -176,11 +191,14 @@ function parse(raw: unknown): MacAppSettings | null {
     updates: parseUpdates(r.updates),
     startAtSignIn: parseLogin(r.startAtSignIn),
     showInMenuBar: typeof r.showInMenuBar === 'boolean' ? r.showInMenuBar : null,
+    keepAwake: typeof r.keepAwake === 'boolean' ? r.keepAwake : null,
+    hideDockIcon: typeof r.hideDockIcon === 'boolean' ? r.hideDockIcon : null,
+    widgetWorkspace: parseWidgetWorkspace(r.widgetWorkspace),
     newChatShortcut: parseNewChatShortcut(r.newChatShortcut),
   }
 }
 
-export type MacDevicePreference = 'setStartAtSignIn' | 'setShowInMenuBar'
+export type MacDevicePreference = 'setStartAtSignIn' | 'setShowInMenuBar' | 'setKeepAwake' | 'setHideDockIcon'
 
 type Request =
   | { op: 'get' }
@@ -188,15 +206,31 @@ type Request =
   | { op: 'checkForUpdates' }
   | { op: 'setAutomaticUpdates' | MacDevicePreference; on: boolean }
   | { op: 'setNewChatShortcut'; id: string }
+  | { op: 'setWidgetWorkspace'; name: string | null }
 
-async function send(request: Request): Promise<MacAppSettings | null> {
+// Navigation readiness needs no snapshot; older clients can refuse the message.
+async function post(request: Request | { op: 'settingsNavigation'; on: boolean }): Promise<unknown> {
   const h = handler()
   if (!h) return null
   try {
-    return parse(await h.postMessage(request))
+    return await h.postMessage(request)
   } catch {
     return null
   }
+}
+
+async function send(request: Request): Promise<MacAppSettings | null> {
+  return parse(await post(request))
+}
+
+/** Only advertise router navigation for the lifetime of the signed-in layout. */
+export function bindMacSettingsNavigation(router: import('vue-router').Router, signal: AbortSignal): void {
+  if (signal.aborted || !hasMacAppSettings()) return
+  window.addEventListener('ciaobot-open-mac-settings', () => {
+    void router.push('/settings/advanced#settings-this-mac')
+  }, { signal })
+  void post({ op: 'settingsNavigation', on: true })
+  signal.addEventListener('abort', () => void post({ op: 'settingsNavigation', on: false }), { once: true })
 }
 
 /** The current snapshot, or null: no handler, a refused request, or a reply
@@ -205,19 +239,19 @@ export function readMacAppSettings(): Promise<MacAppSettings | null> {
   return send({ op: 'get' })
 }
 
-/** Flip the tray's notification row (or open its System Settings pane). Must
+/** Toggle notifications (or open its System Settings pane). Must
  *  run inside a user gesture; the app refuses it otherwise. */
 export function requestMacNotificationAction(): Promise<MacAppSettings | null> {
   return send({ op: 'notifications' })
 }
 
-/** Start Sparkle's update check, the tray's Check for Updates… row. Must run
+/** Start Sparkle's update check. Must run
  *  inside a user gesture. */
 export function requestMacCheckForUpdates(): Promise<MacAppSettings | null> {
   return send({ op: 'checkForUpdates' })
 }
 
-/** Set the tray's Install Updates Automatically row. Must run inside a user
+/** Set automatic updates. Must run inside a user
  *  gesture. */
 export function requestMacAutomaticUpdates(on: boolean): Promise<MacAppSettings | null> {
   return send({ op: 'setAutomaticUpdates', on })
@@ -232,4 +266,8 @@ export function requestMacDevicePreference(op: MacDevicePreference, on: boolean)
  *  user gesture. */
 export function requestMacNewChatShortcut(id: string): Promise<MacAppSettings | null> {
   return send({ op: 'setNewChatShortcut', id })
+}
+
+export function requestMacWidgetWorkspace(name: string | null): Promise<MacAppSettings | null> {
+  return send({ op: 'setWidgetWorkspace', name })
 }

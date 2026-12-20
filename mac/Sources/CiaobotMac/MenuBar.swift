@@ -83,8 +83,7 @@ typealias MenuTextSanitizer = NativeDisplayText
 
 /// A deliberately small status item: the connection fact, an attention badge,
 /// a truthful chat list from the selected server, Open, a restart row when the
-/// local engine is stopped, one compact Settings
-/// submenu (which owns the notification state and every recovery action), and
+/// local engine is stopped, a Settings link or native recovery submenu, and
 /// Quit. The quit item sends this app through its own confirmation and stops
 /// the app-owned engine with it; it never invents chats, counts, or lifecycle
 /// state beyond what the supervisor reports.
@@ -160,6 +159,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let statusItemFactory: StatusItemFactory
     private let sourceImage: NSImage?
     private let openWindow: () -> Void
+    private let openSettings: (() -> Void)?
+    private let settingsReady: () -> Bool
+    private let keepAwake: KeepAwake?
     private let quit: () -> Void
     /// Opens the New Chat panel; always a show, never a toggle.
     private let newChatHandler: (() -> Void)?
@@ -283,6 +285,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         ownPorts: @escaping () -> Set<Int> = { [] },
         serverSwitch: ((ServerSwitchRequest) -> Void)? = nil,
         widgetFeed: WidgetFeed? = nil,
+        keepAwake: KeepAwake? = nil,
+        settingsReady: @escaping () -> Bool = { true },
+        openSettings: (() -> Void)? = nil,
         now: @escaping () -> Date = Date.init,
         reduceMotion: @escaping () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -298,6 +303,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.statusItemFactory = statusItemFactory
         self.sourceImage = image
         self.openWindow = openWindow
+        self.openSettings = openSettings
+        self.settingsReady = settingsReady
+        self.keepAwake = keepAwake
         self.quit = quit
         self.newChatHandler = newChat
         self.newChatShortcutControl = newChatShortcut
@@ -422,6 +430,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     func stop() {
+        keepAwake?.stop()
         stopMenuTickers()
         markAnimator?.stop()
         markAnimator = nil
@@ -821,7 +830,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             menu.addItem(restart)
         }
 
-        if hasSettingsControls {
+        if status.isConnected, openSettings != nil, settingsReady() {
+            menu.addItem(.separator())
+            let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: "")
+            settings.target = self
+            menu.addItem(settings)
+            if changeHost != nil { menu.addItem(changeHostItem()) }
+        } else if hasSettingsControls {
+            // The native recovery controls must still work without a server.
             menu.addItem(.separator())
             menu.addItem(settingsItem())
         }
@@ -842,9 +858,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         updateBadge()
     }
 
+    @objc func showSettings(_ sender: Any?) {
+        guard status.isConnected, settingsReady() else { return }
+        openSettings?()
+    }
+
     private var hasSettingsControls: Bool {
         notifications != nil || loginItem != nil || dockIcon != nil || menuBarDefaults != nil || changeHost != nil || updates != nil
-            || newChatShortcutControl != nil
+            || newChatShortcutControl != nil || keepAwake != nil
             || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
@@ -891,9 +912,36 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
         }
+        if let keepAwakeEnabled {
+            let power = NSMenuItem(title: "Keep This Mac Awake", action: #selector(toggleKeepAwake(_:)), keyEquivalent: "")
+            power.target = self
+            power.state = keepAwakeEnabled ? .on : .off
+            power.toolTip = "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off."
+            otherItems.append(power)
+        }
         if let newChatShortcutControl {
             otherItems.append(newChatShortcutItem(newChatShortcutControl))
         }
+        if let workspace = widgetWorkspaceItem() { otherItems.append(workspace) }
+        if changeHost != nil {
+            otherItems.append(changeHostItem())
+        }
+        otherItems.append(contentsOf: updatesItems())
+
+        for notification in notificationItems {
+            submenu.addItem(notification)
+        }
+        if !notificationItems.isEmpty, !otherItems.isEmpty {
+            submenu.addItem(.separator())
+        }
+        for other in otherItems {
+            submenu.addItem(other)
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    private func widgetWorkspaceItem() -> NSMenuItem? {
         if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
             let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
             let choices = NSMenu(title: workspaceItem.title)
@@ -911,27 +959,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                 choices.addItem(choice)
             }
             workspaceItem.submenu = choices
-            otherItems.append(workspaceItem)
+            return workspaceItem
         }
-        if changeHost != nil {
-            otherItems.append(changeHostItem())
-        }
-        otherItems.append(contentsOf: updatesItems())
-
-        for notification in notificationItems {
-            submenu.addItem(notification)
-        }
-        // One separator only where two real groups meet. This keeps a
-        // notifications-only Settings submenu free of a leading, trailing, or
-        // doubled separator.
-        if !notificationItems.isEmpty, !otherItems.isEmpty {
-            submenu.addItem(.separator())
-        }
-        for other in otherItems {
-            submenu.addItem(other)
-        }
-        item.submenu = submenu
-        return item
+        return nil
     }
 
     /// Never shows a loaded snapshot from a different origin, even for the
@@ -1641,10 +1671,33 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         alert.runModal()
     }
 
-    @objc func toggleDockIcon(_ sender: Any?) {
-        guard let dockIcon else { return }
-        dockIcon.setHidesDockIcon(!dockIcon.hidesDockIcon)
+    var keepAwakeEnabled: Bool? { keepAwake?.active }
+
+    func setKeepAwake(_ on: Bool) -> Bool {
+        guard keepAwake?.setEnabled(on) == true else { return false }
         rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func toggleKeepAwake(_ sender: Any?) {
+        guard let keepAwakeEnabled else { return }
+        if !setKeepAwake(!keepAwakeEnabled) { NSSound.beep() }
+    }
+
+    var hideDockIcon: Bool? { dockIcon?.hidesDockIcon }
+
+    func setHideDockIcon(_ on: Bool) -> Bool {
+        guard let dockIcon else { return false }
+        dockIcon.setHidesDockIcon(on)
+        rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func toggleDockIcon(_ sender: Any?) {
+        guard let hideDockIcon else { return }
+        _ = setHideDockIcon(!hideDockIcon)
     }
 
     @objc func changeConnectedHost(_ sender: Any?) {

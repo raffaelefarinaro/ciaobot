@@ -82,12 +82,27 @@ describe('ProjectSidebar settings nav', () => {
         await search.setValue(term)
         expect(wrapper.get('.settings-nav-list a[href="/settings/workspace"]').text()).toContain(term)
       }
-      for (const term of ['Install Updates Automatically', 'Show in menu bar', 'New chat shortcut']) {
+      for (const term of ['Install Updates Automatically', 'Show in menu bar', 'New chat shortcut', 'Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
         await search.setValue(term)
         expect(wrapper.findAll('.settings-nav-list a')).toHaveLength(0)
       }
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('finds This Mac controls under Advanced in the Mac app', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    try {
+      const wrapper = await mountSettingsSidebar('/settings')
+      const search = wrapper.get('input[type="search"]')
+      for (const term of ['Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
+        await search.setValue(term)
+        expect(wrapper.get('.settings-nav-list a[href="/settings/advanced"]').text()).toContain(term)
+      }
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 

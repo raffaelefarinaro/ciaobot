@@ -951,6 +951,11 @@ struct WebWindow: NSViewRepresentable {
         private(set) var isReleased = false
         /// The Settings bridge, nil for every window but the connected main one.
         private(set) var appSettings: AppSettingsBridge?
+        private var settingsNavigationReady = false
+        var canOpenMacSettings: Bool {
+            settingsNavigationReady && !isReleased && committedDocumentGeneration == documentGeneration
+                && documentIsOnOrigin(currentDocumentURL())
+        }
         /// The "Use in place" bridge, nil for every window but the local
         /// engine's main one.
         private(set) var nativeDrop: NativeDropBridge?
@@ -1452,12 +1457,24 @@ struct WebWindow: NSViewRepresentable {
                 guard clickGesture.isPending(generation: committedDocumentGeneration, now: now),
                       action() else { return .failure(RefusedError()) }
                 clickGesture.clear()
-                return .success(appSettings.snapshot())
+                return .success(appSettings.snapshot(for: origin))
             }
             switch op {
             case "get":
                 guard payload.count == 1 else { return .failure(RefusedError()) }
-                return .success(appSettings.snapshot())
+                return .success(appSettings.snapshot(for: origin))
+            case "setWidgetWorkspace":
+                guard payload.count == 2, payload["name"] is NSNull || payload["name"] is String else {
+                    return .failure(RefusedError())
+                }
+                return spendingClick { appSettings.setWidgetWorkspace(payload["name"] as? String, for: origin) }
+            case "settingsNavigation":
+                // Readiness only. No preference changes or native actions.
+                guard payload.count == 2, let on = Self.strictBool(payload["on"]) else {
+                    return .failure(RefusedError())
+                }
+                settingsNavigationReady = on
+                return .success([:])
             case "notifications":
                 guard payload.count == 1 else { return .failure(RefusedError()) }
                 return spendingClick { appSettings.perform(op) }
@@ -1469,7 +1486,7 @@ struct WebWindow: NSViewRepresentable {
                     return .failure(RefusedError())
                 }
                 return spendingClick { appSettings.setAutomaticUpdates(on) }
-            case "setStartAtSignIn", "setShowInMenuBar":
+            case "setStartAtSignIn", "setShowInMenuBar", "setKeepAwake", "setHideDockIcon":
                 guard payload.count == 2, let on = Self.strictBool(payload["on"]) else {
                     return .failure(RefusedError())
                 }
@@ -1788,6 +1805,7 @@ struct WebWindow: NSViewRepresentable {
 
         func handleCommit(from view: WKWebView, navigation: AnyObject?) {
             guard isCurrentProvisionalNavigation(from: view, navigation: navigation) else { return }
+            settingsNavigationReady = false
             committedDocumentGeneration = provisionalNavigationGeneration
             lastCommittedNavigation = navigation
             clearProvisionalNavigation()

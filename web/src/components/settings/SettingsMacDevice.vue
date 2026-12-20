@@ -29,6 +29,28 @@
       @toggle="write('setShowInMenuBar', !showInMenuBar)"
     />
   </div>
+  <div v-if="hideDockIcon !== null" class="device-row">
+    <div>
+      <h3 class="section-title">{{ t('Hide Dock icon') }}</h3>
+      <p id="mac-dock-detail" class="hint">{{ t('Hides the icon only when the window is closed and Ciaobot is in the menu bar.') }}</p>
+    </div>
+    <SettingsSwitch
+      :aria-label="t('Hide Dock icon')" aria-describedby="mac-dock-detail"
+      :checked="hideDockIcon" :disabled="!!pending" :busy="pending === 'setHideDockIcon'"
+      @toggle="write('setHideDockIcon', !hideDockIcon)"
+    />
+  </div>
+  <div v-if="keepAwake !== null" class="device-row">
+    <div>
+      <h3 class="section-title">{{ t('Keep this Mac awake') }}</h3>
+      <p id="mac-awake-detail" class="hint">{{ t('Prevents idle sleep while Ciaobot runs, even on battery. The display can still turn off. Closing the lid or choosing Sleep still works as usual.') }}</p>
+    </div>
+    <SettingsSwitch
+      :aria-label="t('Keep this Mac awake')" aria-describedby="mac-awake-detail"
+      :checked="keepAwake" :disabled="!!pending" :busy="pending === 'setKeepAwake'"
+      @toggle="write('setKeepAwake', !keepAwake)"
+    />
+  </div>
   <div v-if="shortcut" class="device-row">
     <div>
       <h3 class="section-title">{{ t('New chat shortcut') }}</h3>
@@ -45,6 +67,20 @@
       >{{ choice.title }}</button>
     </div>
   </div>
+  <div v-if="widget" class="device-row widget-row">
+    <div>
+      <h3 id="mac-widget-title" class="section-title">{{ t('Widget workspace') }}</h3>
+      <p v-if="widget.selected !== null && !widget.choices.includes(widget.selected)" class="hint">
+        {{ widget.selected }} · {{ t('Unavailable') }}
+      </p>
+    </div>
+    <div class="device-choices" role="group" aria-labelledby="mac-widget-title">
+      <button type="button" class="btn-small" :aria-pressed="widget.selected === null" :disabled="!!pending"
+        @click="writeWidget(null)">{{ t('Follow Ciaobot') }}</button>
+      <button v-for="name in widget.choices" :key="name" type="button" class="btn-small"
+        :aria-pressed="widget.selected === name" :disabled="!!pending" @click="writeWidget(name)">{{ name }}</button>
+    </div>
+  </div>
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
 
@@ -52,19 +88,23 @@
 import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  MAC_APP_SETTINGS_CHANGED, readMacAppSettings, requestMacDevicePreference, requestMacNewChatShortcut,
+  MAC_APP_SETTINGS_CHANGED, readMacAppSettings, requestMacDevicePreference, requestMacNewChatShortcut, requestMacWidgetWorkspace,
   type MacAppSettings, type MacDevicePreference,
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
 
 const emit = defineEmits<{ summary: [value: { login: string; menuBar: string }] }>()
 const snapshot = ref<MacAppSettings | null>(null)
-const pending = ref<MacDevicePreference | 'setNewChatShortcut' | null>(null)
+type DeviceAction = MacDevicePreference | 'setNewChatShortcut' | 'setWidgetWorkspace'
+const pending = ref<DeviceAction | null>(null)
 const loaded = ref(false)
 const error = ref('')
 const login = computed(() => snapshot.value?.startAtSignIn)
 const loginEnabled = computed(() => login.value?.enabled ?? null)
 const showInMenuBar = computed(() => snapshot.value?.showInMenuBar ?? null)
+const keepAwake = computed(() => snapshot.value?.keepAwake ?? null)
+const hideDockIcon = computed(() => snapshot.value?.hideDockIcon ?? null)
+const widget = computed(() => snapshot.value?.widgetWorkspace ?? null)
 const shortcut = computed(() => snapshot.value?.newChatShortcut ?? null)
 const shortcutDetail = computed(() => {
   if (!shortcut.value?.available) return 'macOS refused this shortcut; another app has registered it.'
@@ -76,7 +116,7 @@ const loginDetail = computed(() => {
   if (login.value?.detail) return login.value.detail
   return login.value
     ? t('Open Ciaobot when you log in to macOS.')
-    : 'Check Start at Login in the Ciaobot menu bar settings if available.'
+    : t('This setting is unavailable in this version of the Mac app.')
 })
 const menuBarDetail = computed(() => {
   if (!loaded.value) return t('Checking the Mac app…')
@@ -113,8 +153,12 @@ async function writeShortcut(id: string): Promise<void> {
   await apply('setNewChatShortcut', () => requestMacNewChatShortcut(id))
 }
 
+async function writeWidget(name: string | null): Promise<void> {
+  await apply('setWidgetWorkspace', () => requestMacWidgetWorkspace(name))
+}
+
 async function apply(
-  op: MacDevicePreference | 'setNewChatShortcut',
+  op: DeviceAction,
   request: () => Promise<MacAppSettings | null>,
 ): Promise<void> {
   if (pending.value) return
@@ -124,7 +168,7 @@ async function apply(
   const next = await request()
   if (current === sequence && next) snapshot.value = next
   if (!next) {
-    error.value = 'The Mac app did not change this setting. Try again or check the Ciaobot menu.'
+    error.value = t('The Mac app did not change this setting. Try again.')
     await refresh()
   }
   pending.value = null
@@ -156,6 +200,8 @@ onBeforeUnmount(() => {
 .device-row :deep(.settings-switch) { margin-inline-start: auto; }
 .device-row .section-title { margin-bottom: var(--space-1); }
 .device-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.widget-row { flex-wrap: wrap; }
+.widget-row .btn-small { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .device-choices .btn-small { min-height: var(--touch); }
 .device-choices .btn-small[aria-pressed='true'] {
   border-color: var(--accent);

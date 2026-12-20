@@ -70,6 +70,7 @@ describe('Settings pages', () => {
       expect(general.wrapper.find('#install-app').exists()).toBe(false)
       await general.router.push('/settings/advanced')
       expect(titles(general.wrapper)).toContain('This Mac')
+      expect(general.wrapper.text()).not.toContain('menu-bar Settings')
     } finally {
       general.wrapper.unmount()
     }
@@ -109,6 +110,7 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const t = titles(advanced.wrapper)
+      expect(advanced.wrapper.find('#settings-this-mac').exists()).toBe(false)
       for (const title of ['This host', 'Developer']) expect(t).toContain(title)
       expect(t).not.toContain('Ciaobot folder')
     } finally {
@@ -368,6 +370,17 @@ describe('Settings pages', () => {
         expect(wrapper.find(`#${id}`).exists()).toBe(true)
         expect(wrapper.findAll('.settings-main > .card')).toHaveLength(1)
         expect(wrapper.get('.pane-body').element.scrollTop).toBe(0)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('scrolls the tray Settings link to This Mac on Advanced', async () => {
+      ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+      const { wrapper } = await mountSettings('/settings/advanced#settings-this-mac')
+      try {
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        expect(spy.mock.contexts).toContain(wrapper.get('#settings-this-mac').element)
       } finally {
         wrapper.unmount()
       }

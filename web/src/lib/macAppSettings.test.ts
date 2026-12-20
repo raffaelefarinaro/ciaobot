@@ -40,7 +40,8 @@ describe('macAppSettings', () => {
     const post = install(async () => ({ v: 1, notifications: note }))
     expect(hasMacAppSettings()).toBe(true)
     expect(await readMacAppSettings()).toEqual({
-      v: 1, notifications: note, updates: null, startAtSignIn: null, showInMenuBar: null, newChatShortcut: null,
+      v: 1, notifications: note, updates: null, startAtSignIn: null, showInMenuBar: null,
+      keepAwake: null, hideDockIcon: null, widgetWorkspace: null, newChatShortcut: null,
     })
     expect(post).toHaveBeenCalledWith({ op: 'get' })
   })
@@ -142,11 +143,26 @@ describe('macAppSettings', () => {
       v: 1, notifications: null,
       startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
       showInMenuBar: 'false',
+      keepAwake: 1, hideDockIcon: 'true',
     }))
     expect(await readMacAppSettings()).toMatchObject({
       startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
       showInMenuBar: null,
+      keepAwake: null, hideDockIcon: null,
     })
+  })
+})
+
+describe('macAppSettings widget workspace', () => {
+  it.each([
+    { choices: [], selected: null },
+    { choices: ['a', 'a'], selected: 'a' },
+    { choices: ['a\n'], selected: null },
+    { choices: ['a'], selected: false },
+    { choices: ['a', 1], selected: null },
+  ])('isolates invalid widget preferences: %j', async widgetWorkspace => {
+    install(async () => ({ v: 1, notifications: note, widgetWorkspace }))
+    expect(await readMacAppSettings()).toMatchObject({ notifications: note, widgetWorkspace: null })
   })
 })
 

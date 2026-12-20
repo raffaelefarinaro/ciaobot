@@ -291,6 +291,14 @@ private final class RecordingMarkImages: TrayMarkImageProviding {
 
 @MainActor
 final class MenuBarTests: XCTestCase {
+    /// The controller schedules its Combine updates on the next main queue turn.
+    /// Wait behind those updates even when a busy run loop exceeds 50 ms.
+    private func drainMenuUpdates() {
+        let drained = expectation(description: "Queued menu updates applied")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 3)
+    }
+
     @MainActor
     func testWindowAndTrayShareReversibleDeviceSettings() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
@@ -323,6 +331,35 @@ final class MenuBarTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     // MARK: - Connection state
+
+    func testConnectedSettingsOpensWindowAndDisconnectedSettingsKeepsRecovery() throws {
+        let status = AppSessionStatus()
+        status.reportConnected(origin)
+        var opens = 0
+        var ready = false
+        let controller = MenuBarController(
+            status: status, statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, loginItem: FakeLoginItem(),
+            settingsReady: { ready }, openSettings: { opens += 1 }
+        )
+        controller.start()
+        defer { controller.stop() }
+        let menu = try XCTUnwrap(controller.menu)
+        XCTAssertNotNil(menu.item(withTitle: MenuBarController.settingsTitle)?.submenu)
+        ready = true
+        controller.menuWillOpen(menu)
+        controller.menuDidClose(menu)
+        let item = try XCTUnwrap(menu.item(withTitle: "Settings…"))
+        XCTAssertNil(item.submenu)
+        XCTAssertEqual(item.action, #selector(MenuBarController.showSettings(_:)))
+        controller.showSettings(nil)
+        XCTAssertEqual(opens, 1)
+        status.reportDisconnected()
+        controller.menuWillOpen(menu)
+        XCTAssertNotNil(controller.menu?.item(withTitle: MenuBarController.settingsTitle)?.submenu)
+        controller.showSettings(nil)
+        XCTAssertEqual(opens, 1)
+    }
 
     func testConnectionStateStartsDisconnectedAndReportsTheCanonicalOrigin() {
         let status = AppSessionStatus()
@@ -1253,7 +1290,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(dockBadge.currentLabel, "3")
 
         chatList.set(.loaded(dockSnapshot(count: 0)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
 
         XCTAssertEqual(controller.statusItem?.title, "")
         XCTAssertNil(dockBadge.currentLabel, "Zero attention must clear the Dock badge.")
@@ -1282,11 +1319,11 @@ final class MenuBarTests: XCTestCase {
         status.reportDisconnected()
 
         XCTAssertNil(dockBadge.currentLabel, "A disconnect clears the Dock badge before the deferred rebuild.")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertNil(dockBadge.currentLabel, "The old origin's count never returns after a disconnect.")
 
         chatList.set(.loaded(dockSnapshot(count: 6)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertNil(dockBadge.currentLabel, "A late snapshot cannot paint a badge while disconnected.")
     }
 
@@ -1310,11 +1347,11 @@ final class MenuBarTests: XCTestCase {
 
         for state in [ChatListState.unavailable(.notSignedIn), .loading, .disconnected] {
             chatList.set(.loaded(dockSnapshot(count: 8)))
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            drainMenuUpdates()
             XCTAssertEqual(dockBadge.currentLabel, "8")
 
             chatList.set(state)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            drainMenuUpdates()
             XCTAssertNil(dockBadge.currentLabel, "No Dock number for \(state).")
         }
     }
@@ -1339,7 +1376,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(dockBadge.appliedNumbers.isEmpty, "No Dock number before a snapshot decides one.")
 
         chatList.set(.loaded(dockSnapshot(count: 1)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertEqual(dockBadge.currentLabel, "1")
     }
 
@@ -1748,14 +1785,14 @@ final class MenuBarTests: XCTestCase {
         // After a switch the previous server's snapshot is never shown or
         // counted while the feed reloads for the new server.
         status.reportConnected(other)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         let switched = try XCTUnwrap(controller.menu)
         XCTAssertNil(row(switched, id: "home-1"))
         XCTAssertNotNil(switched.items.first { $0.title == MenuBarController.loadingChatsTitle })
         XCTAssertEqual(controller.statusItem?.title, "")
 
         chatList.set(.loaded(chatSnapshot(origin: other, id: "office-1", count: 1)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         let loaded = try XCTUnwrap(controller.menu)
         XCTAssertNotNil(row(loaded, id: "office-1"))
         XCTAssertNil(row(loaded, id: "home-1"))
@@ -1805,7 +1842,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(item.title, "2")
 
         activity.subject.send(.live(origin: origin.canonicalKey, activeChatIDs: []))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertFalse(controller.anyChatWorking)
         XCTAssertTrue(markTicker.isRunning, "A gap shorter than the debounce does not stop the loop.")
 
@@ -1817,7 +1854,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(item.image?.isTemplate ?? false)
 
         activity.subject.send(.live(origin: origin.canonicalKey, activeChatIDs: ["working"]))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertTrue(markTicker.isRunning)
         controller.stop()
         XCTAssertFalse(markTicker.isRunning, "Removing the item stops its loop.")
