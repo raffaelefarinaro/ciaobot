@@ -733,28 +733,28 @@ describe('liveToolStep (#1618)', () => {
   const ids = ['c1', undefined]
 
   it('shows an open permission request as the step', () => {
-    expect(liveToolStep(lines, ids, new Set([perm]), new Set())).toBe('Permission: shell - Approve use of shell?')
+    expect(liveToolStep(lines, ids, new Set([perm]), new Set()).label).toBe('Permission: shell - Approve use of shell?')
   })
 
   it('after an answer, names the call that asked', () => {
-    expect(liveToolStep(lines, ids, new Set(), new Set())).toBe('shell ls')
+    expect(liveToolStep(lines, ids, new Set(), new Set()).label).toBe('shell ls')
   })
 
   it('after a denial, names nothing', () => {
-    expect(liveToolStep(lines, ids, new Set(), new Set(['c1']))).toBe('')
+    expect(liveToolStep(lines, ids, new Set(), new Set(['c1'])).label).toBe('')
   })
 
   it('an answered permission line with nothing before it names nothing', () => {
-    expect(liveToolStep([perm], [undefined], new Set(), new Set())).toBe('')
+    expect(liveToolStep([perm], [undefined], new Set(), new Set()).label).toBe('')
   })
 
   it('a shared line stays open while another request with the same text is pending', () => {
     // Two requests with identical text fold into one line; one answered, one still pending.
-    expect(liveToolStep([perm], [undefined], new Set([perm]), new Set())).toBe('Permission: shell - Approve use of shell?')
+    expect(liveToolStep([perm], [undefined], new Set([perm]), new Set()).label).toBe('Permission: shell - Approve use of shell?')
   })
 
   it('a denial of an earlier call does not hide a running later call', () => {
-    expect(liveToolStep(['\u{1F527} shell ls'], ['c1'], new Set(), new Set(['c1']))).toBe('shell ls')
+    expect(liveToolStep(['\u{1F527} shell ls'], ['c1'], new Set(), new Set(['c1'])).label).toBe('shell ls')
   })
 
   it('recognises permission lines', () => {

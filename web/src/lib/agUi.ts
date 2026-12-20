@@ -82,10 +82,10 @@ export type StreamEntry =
   // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
   // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
   // id sets its slot's `failed` (#1416).
-  | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string }
+  | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string; completedIds?: Set<string> }
   | { kind: 'thinking'; content: string }
   | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
-  | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string }
+  | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string; latestCallDone?: boolean }
   | { kind: 'status'; content: string }
   // One subagent call; its children are in `card.steps`, not in the trace lines.
   // `started_at` is when the live card was created (epoch ms): the running-work elapsed time.
@@ -624,6 +624,8 @@ export function conversationReducer({
       return
     }
     activity(chatId, event, false)
+    const latest = streamingTimeline.value[chatId]?.at(-1)
+    if (event.toolCallId && latest?.kind === 'filecard' && latest.tool_use_id === event.toolCallId) latest.latestCallDone = true
     // A saved schedule gets its own card after the call's trace line.
     const schedule = scheduleCardFromResult(event)
     if (schedule) {
@@ -639,21 +641,23 @@ export function conversationReducer({
         return
       }
     }
-    // A call's completion arrives as its own frame. Mark the line the call
-    // already painted; never push a second one (#1416). A success needs no
-    // mark, so only `is_error` does anything. Claude sends no such frame.
-    if (!event.is_error || !event.toolCallId) return
+    // Track results by ID: parallel calls can finish out of order and a
+    // provider can replace a completed call's summary with more lines.
+    if (!event.toolCallId) return
     const entries = streamingTimeline.value[chatId]
     if (!entries) return
     const wanted = event.toolCallId
-    for (const entry of entries) {
-      if (entry.kind !== 'tool' || !entry.tool_use_ids || !entry.failed) continue
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]
+      if (entry.kind !== 'tool' || !entry.tool_use_ids?.includes(wanted)) continue
+      ;(entry.completedIds ??= new Set()).add(wanted)
+      if (!event.is_error || !entry.failed) return
       const ids = entry.tool_use_ids
       const flags = entry.failed
       for (let at = 0; at < ids.length; at++) {
         if (ids[at] === wanted) flags[at] = true
       }
-      if (ids.includes(wanted)) return
+      return
     }
   }
 

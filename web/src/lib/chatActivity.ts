@@ -611,21 +611,23 @@ export function permissionActivityLine(toolName: string, message: string): strin
 export function isPermissionActivityLine(line: string): boolean {
   return line.trim().startsWith(PERMISSION_LINE_PREFIX)
 }
-/** The live step for a tool entry's last line. A permission line whose request is no longer open is history (#1618): report the call before it, or nothing if that call was denied or there is none. */
+/** Select the newest unfinished call or open permission (#1618) for both the label and its transition key. */
 export function liveToolStep(
   lines: string[],
   ids: ReadonlyArray<string | undefined> | undefined,
   openPermissionLines: ReadonlySet<string>,
   deniedToolUseIds: ReadonlySet<string>,
-): string {
-  let at = lines.length - 1
-  while (at >= 0 && isPermissionActivityLine(lines[at]) && !openPermissionLines.has(lines[at].trim())) at--
-  if (at < 0) return ''
-  if (at < lines.length - 1) {
+  completedIds?: ReadonlySet<string>,
+) {
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const line = lines[at]
     const id = ids?.[at]
-    if (id && deniedToolUseIds.has(id)) return ''
+    if (isPermissionActivityLine(line)) {
+      if (!openPermissionLines.has(line.trim())) continue
+    } else if (id && (completedIds?.has(id) || (at < lines.length - 1 && deniedToolUseIds.has(id)))) continue
+    return { label: describeToolStep(line), key: `${at}:${id || 'line'}` }
   }
-  return describeToolStep(lines[at])
+  return { label: '', key: '' }
 }
 
 /** True when the turn's chosen reply is narration cut off by reasoning, i.e.
