@@ -61,6 +61,21 @@
     </section>
 
     <section>
+      <h2>2.3 candidate results</h2>
+      <p>We ran 22 tasks three times each. Terra passed all 66 trials. Haiku missed the same preference in all three memory drafts. Its fourth miss may come from how the check reads a reminder schedule. The previous Claude run used Sonnet, so a change in the Claude score alone cannot tell us whether the engine improved. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · GPT-6.1 Terra</th></tr></thead>
+          <tbody>
+            <tr><td>Trials passed</td><td><strong>62 / 66</strong></td><td><strong>66 / 66</strong></td></tr>
+            <tr><td>Median context per trial</td><td>169k tokens</td><td>91k tokens</td></tr>
+            <tr><td>Median time per trial</td><td>28.6 s</td><td>25.6 s</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
       <h2>2.2 candidate results</h2>
       <p>For this release we moved to stronger models: Claude Sonnet through Claude Code and GPT-6.1 Terra through opencode, in place of Haiku and DeepSeek. On the 19-task suite, Sonnet passed 55 of 57 trials and Terra passed 56 of 57. Two of the three misses were correct answers that our checks did not recognise: a decline phrased as “your vault has no phone number”, and a reply that asked which of two people named Tomas was meant. The real miss was Sonnet answering an older rent shown in a search snippet without opening the note that holds the current one. Because the models changed, these numbers are not directly comparable with the 2.1 results. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/develop/docs/evals/v2.2.0.md">Read the candidate results by task</a>.</p>
       <div class="table-wrap">
