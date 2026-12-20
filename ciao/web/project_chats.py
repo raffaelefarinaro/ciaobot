@@ -10638,11 +10638,19 @@ class ProjectChatManager:
             return
         self._publish_result_ready(chat_id, project_id, title, snippet)
 
+    @staticmethod
+    def _notice_event_id() -> str:
+        """Flag alerts for the foreground client before delivery paths fan out."""
+        return f"notice:{uuid.uuid4().hex}"
+
     def _publish_result_ready(
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None:
         chat = self._chats.get(chat_id)
-        event_id = uuid.uuid4().hex
+        failed = chat is not None and (
+            bool(chat.last_error) or chat.last_response_status in ("error", "failed")
+        )
+        event_id = self._notice_event_id() if failed else uuid.uuid4().hex
         self._events.publish({
             "type": "chat_result_ready",
             "event_id": event_id,
@@ -10743,7 +10751,7 @@ class ProjectChatManager:
         if str(chat.user_turn_origin.get(str(chat.user_turn_count - 1)) or "") != "loop":
             return
         snippet = self._result_snippet(chat.last_error or "The loop run needs your attention.")
-        self._schedule_push(chat_id, chat.title, snippet)
+        self._schedule_push(chat_id, chat.title, snippet, self._notice_event_id())
 
     def note_loop_stopped(self, entry: ScheduleEntry, denied_tool: str) -> None:
         """Tell a loop's owner chat the engine stopped the loop after failed runs.
@@ -10771,7 +10779,7 @@ class ProjectChatManager:
     def _publish_notice(self, chat_id: str, chat: ChatInfo | None, text: str) -> None:
         """An engine-written notification: the banner event and the push, now."""
         title = chat.title if chat is not None else "Ciaobot"
-        event_id = uuid.uuid4().hex
+        event_id = self._notice_event_id()
         self._events.publish({
             "type": "chat_result_ready",
             "event_id": event_id,

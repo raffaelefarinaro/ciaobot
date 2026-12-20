@@ -6954,10 +6954,11 @@ describe('memoryInsightRows', () => {
 
     store.connectEventsWs()
     const sock = fakeSockets[fakeSockets.length - 1]
-    const resultReady = (chatId: string, title: string, projectId = 'p-mem') =>
+    const resultReady = (chatId: string, title: string, projectId = 'p-mem', event_id = 'reply-1') =>
       sock.onmessage?.({
         data: JSON.stringify({
           type: 'chat_result_ready',
+          event_id,
           chat_id: chatId,
           project_id: projectId,
           title,
@@ -6973,13 +6974,16 @@ describe('memoryInsightRows', () => {
     expect(store.chatUnread('blocked')).toBe(0)
     expect(store.chatUnread('fallback')).toBe(0)
 
-    // An ordinary chat in the same state still notifies, or the guard is
-    // swallowing real results too.
+    // Ordinary replies still set unread without interrupting the user.
     store.chats = [
       { chat_id: 'plain', project_id: 'p1', title: 'Pricing rework', archived: false, local: true, created_at: '', last_activity_at: '' },
     ] as unknown as typeof store.chats
     resultReady('plain', 'Pricing rework', 'p1')
-    expect(store.toasts.map(t => t.title)).toEqual(['Pricing rework'])
+    expect(store.toasts).toHaveLength(0)
+    expect(store.chatUnread('plain')).toBe(1)
+    resultReady('plain', 'Loop stopped', 'p1', 'notice:stop')
+    resultReady('plain', 'Loop stopped', 'p1', 'notice:stop')
+    expect(store.toasts.map(t => t.title)).toEqual(['Loop stopped'])
   })
 
   test('a pass never toasts its question or permission', () => {
@@ -7045,7 +7049,7 @@ describe('memoryInsightRows', () => {
       }),
     })
 
-    expect(store.toasts.map(t => t.title)).toEqual(['Memory pass · my own notes'])
+    expect(store.chatUnread('c-mem')).toBe(1)
   })
 })
 

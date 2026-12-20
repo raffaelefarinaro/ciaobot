@@ -435,8 +435,7 @@ export const useProjectStore = defineStore('projects', () => {
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
   const unread = ref<Record<string, number>>({})  // per-chat unread assistant message count
-  // Per-chat truncated text of the last assistant response, from the same
-  // `chat_result_ready` snippet already used for the toast body. Session-only
+  // Per-chat truncated text from `chat_result_ready`. Session-only
   // (not persisted, not backfilled from `/api/chats`): a chat that finished
   // before this tab loaded shows no preview until its next turn completes.
   // Each entry is stamped with the chat's activity time as of the event, so
@@ -1515,8 +1514,12 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  /** Stage this occurrence for display. The caller must verify the actual
-   *  rendered toast before acknowledging it to the worker or native client. */
+  // Native and browser handoffs carry the same engine occurrence ID.
+  function isNotice(id: unknown): boolean {
+    return typeof id === 'string' && id.startsWith('notice:')
+  }
+
+  /** Only routine replies can be acknowledged without a rendered toast. */
   function presentForegroundPush(push: ForegroundNotice): boolean {
     if (typeof document === 'undefined') return false
     const eventId = push.event_id
@@ -1524,16 +1527,17 @@ export const useProjectStore = defineStore('projects', () => {
     const kind = push.kind
     if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
-    const viewed = isViewedChat(chatId)
-    // The toast stack only renders chats in this workspace. An unknown chat
-    // or another workspace's chat still needs its system notification.
+    // Unknown chats and other workspaces still need system delivery.
     if (!chatId || projectFor(chatId)?.workspace !== activeWorkspace.value) return false
+    // Ordinary replies use the transcript or unread state, even when the
+    // handoff arrives before the events socket.
+    if (kind === 'result' && !isNotice(eventId)) return document.visibilityState === 'visible' && document.hasFocus()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      viewed: viewed && kind !== 'result',
+      viewed: kind !== 'result' && isViewedChat(chatId),
       matchingToast: toasts.value.some(t => t.notificationEventId === eventId && t.notificationKind === kind && t.chat_id === chatId),
     })
     if (decision === 'toast') {
@@ -5060,7 +5064,8 @@ export const useProjectStore = defineStore('projects', () => {
         // Vue commits before this frame paints. A paused frame must not
         // produce a late toast after the system already chose its fallback.
         await nextTick()
-        const shown = current() && notificationOnScreen(data)
+        const quietReply = data.kind === 'result' && !isNotice(data.event_id)
+        const shown = current() && (quietReply || notificationOnScreen(data))
         if (!shown && stagedId !== null) dismissToast(stagedId)
         if (shown && !isViewedChat(data.chat_id)) {
           unread.value[data.chat_id] = 1
@@ -5473,19 +5478,12 @@ export const useProjectStore = defineStore('projects', () => {
               lastResultSnippetNeedsRebase.add(msg.chat_id)
             }
           }
-          // In-app toast for the document-visible-but-different-chat case.
-          // A memory pass is app housekeeping, not a conversation the owner
-          // started: it never sets unread or toasts. Its lifecycle is reported
-          // by the memory-insight row on Home, including a blocked pass.
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible' &&
-              !(msg.event_id && toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result'))) {
+          if (isNotice(msg.event_id) && typeof document !== 'undefined' && document.visibilityState === 'visible' &&
+              !toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result')) {
             pushToast({
-              chat_id: msg.chat_id,
-              notificationEventId: msg.event_id,
-              project_id: msg.project_id,
-              notificationKind: 'result',
-              title: msg.title || 'ciaobot',
-              body: msg.snippet || 'New message',
+              chat_id: msg.chat_id, project_id: msg.project_id,
+              notificationEventId: msg.event_id, notificationKind: 'result',
+              title: msg.title || 'ciaobot', body: msg.snippet || 'New message',
             })
           }
         }
