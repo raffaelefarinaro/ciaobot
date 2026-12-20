@@ -1449,7 +1449,7 @@
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
-          <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <TaskOriginNote v-if="taskOriginShown" :chat="chat" @marked-done="archiveAfterTaskDone" />
           <ChatUnsureOrigin v-if="chat.unsure_discussion" :chat-id="chat.chat_id"
             :workspace="project?.workspace ?? ''" :archived="chat.archived" />
           <button v-if="memoryPassOrigin" type="button" class="cd-row cd-row--link chat-rail-memory" @click="openMemoryPassSource">
@@ -1637,7 +1637,6 @@ import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
 import AppIcon from './AppIcon.vue'
 import ProviderSignInHint from './ProviderSignInHint.vue'
 import ChatRetryState from './ChatRetryState.vue'
-import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
 import type { TaskAttemptActionResponse } from '../lib/types'
@@ -1715,8 +1714,9 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
-// Only discussion chats need the memory finding lookup in their details rail.
+const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
+// Only discussion chats need the memory finding lookup in their details rail.
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
 // Comment composers mount only when a comment is being written or edited.
 const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))
@@ -5981,14 +5981,15 @@ async function doArchive() {
 
 const taskSignals = useTaskSignalsStore()
 
-/** Chat details shows its Origin section only when one of its rows would
- *  render: an automation, a task (as TaskOriginNote decides), or a memory pass. */
-const originShown = computed(() => {
+// Other origins can open this section without needing the task completion form.
+const taskOriginShown = computed(() => {
   const current = chat.value
-  if (chatSchedules.value.length || memoryPassOrigin.value || current.unsure_discussion) return true
   const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
   return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
 })
+const originShown = computed(() =>
+  chatSchedules.value.length > 0 || !!memoryPassOrigin.value || !!chat.value.unsure_discussion || taskOriginShown.value,
+)
 
 /**
  * The task this archived chat's attempt still holds, settled because the chat

@@ -174,6 +174,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
   expect([...assets].some(path => path.includes('TaskHandoverCard'))).toBe(false)
+  expect([...assets].some(path => path.includes('TaskOriginNote'))).toBe(false)
   expect(chatBytes).toBeLessThan(446_000)
 })
 
