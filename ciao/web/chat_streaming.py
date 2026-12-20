@@ -73,6 +73,7 @@ from ciao.web.chat_broker import (
     ExecutionIdentity,
     apply_file_touches_to_payload,
     entry_hops,
+    queued_prompt_text,
     CONTINUATION_ORIGINS,
     event_to_json,
     excludes_queue_evidence,
@@ -657,7 +658,7 @@ class ChatStreaming:
         entry = stream.drain_one()
         skipped = False
         while entry is not None and (
-            not (str(entry.get("text", "")).strip() or entry.get("images"))
+            not (queued_prompt_text(entry) or entry.get("images"))
             or self._host.park_over_mode_ceiling(chat_id, entry)
         ):
             stream.finish_drain_one(entry)
@@ -1061,7 +1062,7 @@ class ChatStreaming:
                                     if not run_origin:
                                         failed_request["human_input"] = True
                                     elif run_origin == "excluded" and (parts := verified_prompt_parts(
-                                        stream.archive_prompt_parts, run_prompt.strip(),
+                                        stream.archive_prompt_parts, run_prompt,
                                     )):
                                         failed_request["prompt_parts"] = [list(part) for part in parts]
                                 if event.network_unavailable and event.prompt_not_sent:
@@ -1434,7 +1435,7 @@ class ChatStreaming:
                         stream.finish_drain_one(next_pending)
                     break
 
-                combined_text = next_pending.get("text", "").strip()
+                combined_text = queued_prompt_text(next_pending)
                 turn_origin = str(next_pending.get("origin") or "")
                 merged_image_refs: list[str] = list(next_pending.get("images") or [])
                 merged_images: list[ImageAttachment] = []
@@ -2050,7 +2051,7 @@ class ChatStreaming:
         if not compact and not unattended and "/" in prompt:
             authored: tuple[str, ...] = (prompt,) if not origin else ()
             if origin == "excluded" and active is not None:
-                parts = verified_prompt_parts(active.archive_prompt_parts, prompt.strip())
+                parts = verified_prompt_parts(active.archive_prompt_parts, prompt)
                 authored = tuple(text for author, text in parts if not author)
             if any("/" in text for text in authored) and (scope := self._host.repo_skill_scope(chat)):
                 instructions = await asyncio.to_thread(

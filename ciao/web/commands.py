@@ -18,13 +18,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
+import yaml
 from markdown_it import MarkdownIt
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ciao import provider_registry
 from ciao.care_report import list_vault_folder, read_vault_file
-from ciao.frontmatter import unquote_scalar
+from ciao.frontmatter import split_frontmatter, unquote_scalar
 from ciao.skills_inventory import build_skill_inventory
 from ciao.web.memory_pass import is_memory_pass_chat, is_memory_pass_project
 from ciao.workspaces import agent_root_for
@@ -227,6 +228,30 @@ def _authored_tokens(prompt: str) -> Iterable[str]:
                         yield match[1].casefold()
 
 
+def _repo_skill_metadata(raw: str) -> dict[str, str] | None:
+    """Read scalar fields without constructing YAML objects or applying merges."""
+    try:
+        root = yaml.compose(raw, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return None
+    if root is None:
+        return {}
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    fields: dict[str, str] = {}
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode) or key.value == "<<":
+            return None
+        if key.value not in {"name", "description", "argument-hint", "user-invocable"}:
+            continue
+        if key.value in fields or not isinstance(value, yaml.ScalarNode):
+            return None
+        fields[key.value] = value.value
+    if fields.get("user-invocable", "true").lower() != "true":
+        return None
+    return fields
+
+
 def _repo_skills(repo: str, wanted: set[str] | None = None) -> Iterable[tuple[Command, str]]:
     """Read only immediate skills in the confirmed checkout, including on a relink.
 
@@ -253,10 +278,14 @@ def _repo_skills(repo: str, wanted: set[str] | None = None) -> Iterable[tuple[Co
             text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         except (ValueError, OSError):
             continue
-        fm = _parse_frontmatter(text)
-        if fm.get("name", name) != name or fm.get("user-invocable", "").lower() == "false":
+        frontmatter = split_frontmatter(text)
+        if frontmatter is None and text.partition("\n")[0].rstrip() == "---":
             continue
-        body = _FRONTMATTER_RE.sub("", text, count=1).strip()
+        header, body = frontmatter or ("", text)
+        fm = _repo_skill_metadata(header)
+        if fm is None or fm.get("name", name) != name:
+            continue
+        body = body.strip()
         if body:
             yield Command(name, fm.get("description", ""), fm.get("argument-hint", ""),
                           "skill", str(anchor.joinpath(*parts))), body

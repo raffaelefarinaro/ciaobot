@@ -137,7 +137,7 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["origin"] = str(entry["origin"])
     if isinstance(entry.get("evidence_excluded"), bool):
         flushed["evidence_excluded"] = entry["evidence_excluded"]
-    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"]).strip()):
+    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"])):
         flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
@@ -184,11 +184,17 @@ def transcript_input_origin(origin: str, *, excluded: bool) -> str:
     return origin or ("excluded" if excluded else "")
 
 
+def queued_prompt_text(entry: dict) -> str:
+    """Skip blank parts but preserve Markdown indentation and hard breaks."""
+    text = str(entry.get("text") or "")
+    return text if text.strip() else ""
+
+
 def queued_prompt_parts(entries: list[dict]) -> PromptParts:
     """Preserve the exact parked send boundaries, including unknown legacy entries."""
     parts: list[tuple[str, str]] = []
     for entry in entries:
-        text = str(entry.get("text", "")).strip()
+        text = queued_prompt_text(entry)
         if not text:
             continue
         stored = verified_prompt_parts(entry.get("prompt_parts"), text)
@@ -882,6 +888,7 @@ class ChatStream:
         "loop_dispatch",
         "loop_not_started",
         "admitted_turn",
+        "admitted_chat_identity",
         "activity_only",
         "execution",
         "completed_execution",
@@ -963,6 +970,7 @@ class ChatStream:
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
+        self.admitted_chat_identity: int | None = None
         self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None

@@ -387,6 +387,7 @@ from ciao.web.chat_broker import (
     excludes_queue_evidence,
     public_queue,
     queued_prompt_parts,
+    queued_prompt_text,
     transcript_input_origin,
     remove_pending_list,
     take_pending_list,
@@ -619,7 +620,7 @@ def _stored_failure_resend(value: object) -> dict:
     saved: dict = {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
     if value.get("human_input") is True:
         saved["human_input"] = True
-    elif parts := verified_prompt_parts(value.get("prompt_parts"), prompt.strip()):
+    elif parts := verified_prompt_parts(value.get("prompt_parts"), prompt):
         saved["prompt_parts"] = [list(part) for part in parts]
     return saved
 
@@ -8124,7 +8125,7 @@ class ProjectChatManager:
         if entry is None:
             self._drop_followup_owner(chat_id)
             return
-        text = str(entry.get("text") or "").strip()
+        text = queued_prompt_text(entry)
         images: list[ImageAttachment] = []
         for ref in entry.get("images", []):
             attachment = self.resolve_image_ref(ref)
@@ -8349,9 +8350,7 @@ class ProjectChatManager:
             chat.archive_activity_generation += 1
             live.publish_pending()
             return True
-        text = "\n\n".join(
-            t for t in (str(e.get("text", "")).strip() for e in selected) if t
-        )
+        text = "\n\n".join(t for entry in selected if (t := queued_prompt_text(entry)))
         origin = shared_origin(selected)
         # The merged turn is only a person's when every part is: an agent's
         # or the engine's entry sent along with typed words keeps its hops.
@@ -8395,11 +8394,16 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return
-        if not_started is not None and (
-            self._broker.get(chat_id) is not stream or stream.followup_scope is None
-            or stream.followup_scope.chat_identity != id(chat)
-        ):
-            return
+        if not_started is not None:
+            if self._broker.get(chat_id) is not stream:
+                return
+            if stream.followup_scope is not None:
+                if stream.followup_scope.chat_identity != id(chat):
+                    return
+            # Repository checks can refuse a first turn or retry before there
+            # is a native follow-up scope. Only roll back the admitting chat.
+            elif not_started.reason != "scope_changed" or stream.admitted_chat_identity != id(chat):
+                return
         cancelled_origin = stream.foreground_origin if stream.foreground_origin in TURN_ORIGINS else ""
         cancelled_send_ids: list[str] = []
         cancelled_unattended, cancelled_hops = False, 0
@@ -8825,10 +8829,9 @@ class ProjectChatManager:
             image_refs = self._image_refs(current_images)
         prompt_parts: PromptParts = ()
         if not (resume_continue or unattended):
-            clean_prompt = prompt.strip()
-            prompt_parts = verified_prompt_parts(stream.archive_prompt_parts, clean_prompt)
-            if not prompt_parts and clean_prompt:
-                prompt_parts = ((stream.foreground_origin, clean_prompt),)
+            prompt_parts = verified_prompt_parts(stream.archive_prompt_parts, prompt)
+            if not prompt_parts and prompt.strip():
+                prompt_parts = ((stream.foreground_origin, prompt),)
         if kind in {"connection", "auth"}:
             interval = _RETRY_CONNECTION_INTERVAL_SECONDS
         else:
@@ -9210,9 +9213,10 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived or self._retired_memory_session(chat):
             return None
-        clean_prompt = (prompt or "").strip()
-        if not clean_prompt:
+        if not prompt or not prompt.strip():
             return None
+        # Leading indentation can make a slash command a Markdown code block.
+        clean_prompt = prompt if _prompt_parts else prompt.strip()
         names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error", "retry_interval_seconds",
                  "retry_unattended", "retry_provenance", "retry_recovery", "retry_next_at", "retry_kind",
                  "retry_attempts", "retry_schedule_id")
@@ -9370,10 +9374,10 @@ class ProjectChatManager:
         unattended = resend.get("unattended") is True
         provenance = self._failed_turn_provenance(chat)
         origin = str(provenance.get("origin") or "")
-        parts = verified_prompt_parts(resend.get("prompt_parts"), prompt.strip())
+        parts = verified_prompt_parts(resend.get("prompt_parts"), prompt)
         if not parts:
             author = origin or ("" if resend.get("human_input") is True else "excluded")
-            parts = ((author, prompt.strip()),)
+            parts = ((author, prompt),)
         images = []
         for ref in resend["images"]:
             attachment = self.resolve_image_ref(ref)
@@ -10299,6 +10303,7 @@ class ProjectChatManager:
             chat_meta.archive_activity_generation += 1
         if chat_meta is not None and turn_index is not None:
             stream.admitted_turn = chat_meta.turn_reference(turn_index)
+            stream.admitted_chat_identity = id(chat_meta)
         if self._retry_generations.get(chat_id, 0) != generation:
             stream.retry_generation = self._retry_generations[chat_id]
         if existing is not None and existing.background:

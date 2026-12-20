@@ -56,12 +56,13 @@ def _skill(repo: Path, name: str, body: str) -> Path:
     return path
 
 
-def _capture(manager, chat, *, fail=False):
+def _capture(manager, chat, *, fail=False, offline=False):
     seen = []
 
     async def script(request):
         seen.append(request)
-        yield ResultEvent(type="result", result="test", session_id="session", is_error=fail, prompt_not_sent=fail)
+        yield ResultEvent(type="result", result="test", session_id="session", is_error=fail,
+                          prompt_not_sent=fail, network_unavailable=offline)
 
     manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
     return seen
@@ -151,6 +152,149 @@ async def test_resend_preserves_authorship(tmp_path, kind):
     stream = manager.resend_failed_turn(chat.chat_id, chat.failure_id)
     _ = [event async for event in stream.subscribe()]
     assert ("selected body" in seen[0].prompt) == (kind == "typed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offline", [False, True])
+async def test_resend_keeps_indented_code_out_of_skill_dispatch(tmp_path, offline):
+    repo = tmp_path / "repo"
+    _skill(repo, "release", "forbidden body")
+    _skill(repo, "review", "requested body")
+    manager, chat = _linked_repo_manager(tmp_path, repo=repo)
+    prompt = "    /release\n\nplease /review\n"
+    first = _capture(manager, chat, fail=True, offline=offline)
+    stream = manager.start_stream(chat.chat_id, prompt)
+    _ = [event async for event in stream.subscribe()]
+    manager = _make_manager(tmp_path)
+    chat = manager.get_chat(chat.chat_id)
+    retry = _capture(manager, chat)
+    stream = (manager.try_chat_retry_now(chat.chat_id) if offline
+              else manager.resend_failed_turn(chat.chat_id, chat.failure_id))
+    _ = [event async for event in stream.subscribe()]
+    for request in (first[0], retry[0]):
+        assert "forbidden body" not in request.prompt
+        assert "requested body" in request.prompt
+    assert retry[0].archive_prompt_parts == (("", prompt),)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["first", "queued", "retry"])
+async def test_relink_parks_admitted_prompt_without_native_session_scope(tmp_path, monkeypatch, kind):
+    repo = tmp_path / "repo"
+    _skill(repo, "pr", "stale instructions")
+    manager, chat = _linked_repo_manager(tmp_path, repo=repo)
+    if kind == "retry":
+        _capture(manager, chat, fail=True)
+        stream = manager.start_stream(chat.chat_id, "/pr")
+        _ = [event async for event in stream.subscribe()]
+    count = chat.user_turn_count
+    seen = _capture(manager, chat)
+    loop = asyncio.get_running_loop()
+    real = commands.read_vault_file
+
+    def relink(*args, **kwargs):
+        loop.call_soon_threadsafe(setattr, manager.get_project(chat.project_id), "repo_path", "")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "read_vault_file", relink)
+    if kind == "retry":
+        stream = manager.resend_failed_turn(chat.chat_id, chat.failure_id)
+    elif kind == "queued":
+        chat.pending_queue = [{"id": "a", "text": "/pr", "send_id": "s", "evidence_excluded": False}]
+        assert await manager.send_queued_now(chat.chat_id, ["a"])
+        stream = manager.get_active_stream(chat.chat_id)
+    else:
+        stream = manager.start_stream(chat.chat_id, "/pr", send_id="s")
+    assert stream.followup_scope is None
+    assert chat.user_turn_count == count + 1
+    _ = [event async for event in stream.subscribe()]
+    assert not seen
+    saved = _make_manager(tmp_path).get_chat(chat.chat_id)
+    assert saved.user_turn_count == count
+    assert str(count) not in saved.user_turn_ids
+    entry, = saved.pending_queue
+    assert entry["text"] == "/pr" and "background_batch" not in entry
+    if kind == "retry":
+        assert entry["origin"] == "retry"
+        assert entry["prompt_parts"] == [["", "/pr"]]
+    else:
+        assert entry["send_ids"] == ["s"]
+
+
+@pytest.mark.asyncio
+async def test_relink_then_send_now_keeps_indented_skill_as_code(tmp_path, monkeypatch):
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    _skill(repo, "review", "old instructions")
+    _skill(other, "release", "forbidden body")
+    _skill(other, "review", "requested body")
+    manager, chat = _linked_repo_manager(tmp_path, repo=repo)
+    seen = _capture(manager, chat)
+    loop = asyncio.get_running_loop()
+    real = commands.read_vault_file
+
+    def relink(*args, **kwargs):
+        loop.call_soon_threadsafe(setattr, manager.get_project(chat.project_id), "repo_path", str(other))
+        return real(*args, **kwargs)
+
+    prompt = "    /release\n\nplease /review  \n"
+    with monkeypatch.context() as patch:
+        patch.setattr(commands, "read_vault_file", relink)
+        stream = manager.start_stream(chat.chat_id, prompt)
+        _ = [event async for event in stream.subscribe()]
+    assert not seen and chat.user_turn_count == 0
+    entry, = chat.pending_queue
+    assert entry["text"] == prompt
+    assert await manager.send_queued_now(chat.chat_id, [entry["id"]])
+    stream = manager.get_active_stream(chat.chat_id)
+    _ = [event async for event in stream.subscribe()]
+    request, = seen
+    assert request.visible_prompt.endswith(prompt)
+    assert "forbidden body" not in request.prompt
+    assert "requested body" in request.prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["live", "api", "adopted_retry", "mixed", "background"])
+async def test_queued_skill_dispatch_preserves_authored_markdown(tmp_path, kind):
+    repo = tmp_path / "repo"
+    _skill(repo, "release", "forbidden body")
+    _skill(repo, "review", "requested body")
+    manager, chat = _linked_repo_manager(tmp_path, repo=repo)
+    seen = _capture(manager, chat)
+    prompt = "    /release\n\nplease /review  \n"
+    entry = {"id": "a", "text": prompt, "evidence_excluded": False}
+    if kind == "background":
+        chat.session_id = "session"
+        manager._defer_background_followups(chat, [entry])
+        manager._resume_background_followups(chat.chat_id)
+    elif kind == "mixed":
+        chat.pending_queue = [entry, {"id": "b", "text": "/release", "origin": "agent_send"}]
+        assert await manager.send_queued_now(chat.chat_id, ["a", "b"])
+        prompt += "\n\n/release"
+    else:
+        manager.start_stream(chat.chat_id, "first")
+        if kind == "live":
+            assert manager.queue_message(chat.chat_id, prompt)
+        elif kind == "api":
+            from starlette.requests import Request
+            from ciao.web.routes_api import chat_prompt
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps({"prompt": prompt}).encode()}
+
+            response = await chat_prompt(Request({
+                "type": "http", "app": SimpleNamespace(state=SimpleNamespace(project_chat_manager=manager)),
+                "path_params": {"chat_id": chat.chat_id},
+            }, receive=receive))
+            assert response.status_code == 200
+        else:
+            chat.pending_queue = [{**entry, "origin": "retry", "prompt_parts": [["", prompt]]}]
+            assert await manager.send_queued_now(chat.chat_id, ["a"])
+    stream = manager.get_active_stream(chat.chat_id)
+    _ = [event async for event in stream.subscribe()]
+    assert seen[-1].visible_prompt.endswith(prompt)
+    assert "forbidden body" not in seen[-1].prompt
+    assert "requested body" in seen[-1].prompt
 
 
 @pytest.mark.asyncio
@@ -290,6 +434,28 @@ async def test_linked_skill_rejects_symlinks(tmp_path, part):
     manager, chat = _linked_repo_manager(tmp_path, repo=repo)
     assert not list(commands._repo_skills(str(repo)))
     assert "escaped instructions" not in (await _request(manager, chat, "/test")).prompt
+
+
+@pytest.mark.asyncio
+async def test_repo_skill_invocation_flag_controls_picker_and_dispatch(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    for name, flag in {
+        "internal": "false # internal only",
+        "quoted": "'false' # internal only",
+        "invalid": "maybe",
+        "duplicate": "false\nuser-invocable: true",
+        "broken": "[",
+        "allowed": "true # public",
+    }.items():
+        _skill(repo, name, "").write_text(f"---\nuser-invocable: {flag}\n---\n{name} instructions")
+    monkeypatch.setattr(commands, "_discover_provider_skill_names", lambda _: [])
+    manager, chat = _linked_repo_manager(tmp_path, repo=repo)
+    _, skills = commands.list_picker_entries(tmp_path, chat.provider, str(repo))
+    assert [row.name for row in skills] == ["allowed"]
+    request = await _request(manager, chat, "/internal /quoted /invalid /duplicate /broken /allowed")
+    assert "allowed instructions" in request.prompt
+    for name in ("internal", "quoted", "invalid", "duplicate", "broken"):
+        assert f"{name} instructions" not in request.prompt
 
 
 @pytest.mark.asyncio
