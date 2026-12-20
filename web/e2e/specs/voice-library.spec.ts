@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
@@ -10,10 +11,10 @@ test('a chat link brings Voice models into view in the same window', async ({ pa
       postMessage: async () => ({ cli: 'ready', selectedModel: 'apple', models: [] }),
     } } } })
   })
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Where are voices?', turn_index: 0 },
     { role: 'assistant', content: '[Voice models](/settings/advanced#voice-models)', turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await page.getByRole('link', { name: 'Voice models' }).click()
   await expect(page).toHaveURL(/\/settings\/advanced#voice-models$/)

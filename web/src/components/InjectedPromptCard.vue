@@ -212,7 +212,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
       <!-- The pack is the exact text the new provider received, kept one
            disclosure away so the reader can check what it was given. -->
       <template v-else-if="prompt.kind === 'handover'">
-        <p class="injected-card-note">{{ prompt.sent ? t('The new agent starts a fresh session with the recent messages above as context.') : t('This handover recorded no copy of what was sent.') }}</p>
+        <p class="injected-card-note">{{ prompt.sent ? t('The new agent starts a fresh session with the recent messages above as context.') : t('For privacy, chat history omits the context sent to the new agent.') }}</p>
         <details v-if="prompt.sent" class="injected-card-original">
           <summary>{{ t('Show what the agent received') }}</summary>
           <pre class="injected-card-raw" tabindex="0" role="region" :aria-label="t('What the agent received')">{{ prompt.sent }}</pre>

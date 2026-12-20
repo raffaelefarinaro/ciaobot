@@ -24,6 +24,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -98,7 +99,7 @@ async def test_messages_stitches_history_across_session_rotation(
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
     payload = response.body.decode()
-    rows = json.loads(payload)
+    rows = snapshot_rows(json.loads(payload))
 
     old_pos = payload.index("what should we build first")
     new_pos = payload.index("continuing: backend is done")
@@ -143,7 +144,7 @@ async def test_flagged_compaction_precedes_user_filters_and_keeps_turn_indices(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(response.body)
+    rows = snapshot_rows(json.loads(response.body))
 
     assert {
         "role": "system",
@@ -371,7 +372,7 @@ async def test_flagged_compact_recap_is_hidden_on_the_fallback_path(
     pcm._save()
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(response.body)
+    rows = snapshot_rows(json.loads(response.body))
     user_rows = [row for row in rows if row.get("role") == "user"]
     assert [(row["content"], row["turn_index"]) for row in user_rows] == [
         ("before compact", 0),
@@ -429,11 +430,15 @@ async def test_messages_number_post_handover_turns_after_earlier_ones(
     chat.user_turn_count = 3
     pcm._save()
 
-    pcm.handover_chat(
-        chat.chat_id,
-        provider="claude",
-        model="haiku",
-    )
+    # Set up a pre-event-log handover: the next provider turn below exists
+    # only in the historical session, before the first migration.
+    with monkeypatch.context() as before_migration:
+        before_migration.setattr("ciao.web.conversation_log.append_events", lambda *_: None)
+        pcm.handover_chat(
+            chat.chat_id,
+            provider="claude",
+            model="haiku",
+        )
     assert chat.turn_index_base == 3
     # What the send path records for the next turn.
     chat.user_turn_count = 4
@@ -450,8 +455,7 @@ async def test_messages_number_post_handover_turns_after_earlier_ones(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(response.body)
-    rows = rows["items"] if isinstance(rows, dict) else rows
+    rows = snapshot_rows(json.loads(response.body))
     user = next(r for r in rows if r.get("content") == "check childcare costs")
     assert user["turn_index"] == 3
     assert user["sent_at"] == "2026-10-11T11:38:00Z"

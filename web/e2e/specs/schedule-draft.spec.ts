@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate, seedInbox } from '../support/app'
 
@@ -27,9 +28,9 @@ for (const width of [1280, 390]) {
             } } })
       }
     })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'assistant', content: `[Review draft](${href})`, turn_index: 0 },
-    ] }))
+    ]) }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.locator(COMPOSER).fill('Unsent message')
     await page.getByRole('link', { name: 'Review draft' }).click()
@@ -145,9 +146,9 @@ test('reviews a saved prompt change without copying text or running the automati
       revision: 'r2', prompt: 'Reviewed instructions',
     } })
   })
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'assistant', content: `[Review proposed prompt](${href})`, turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await page.locator(COMPOSER).fill('Unsent message')
   const open = page.getByRole('link', { name: 'Review proposed prompt' })

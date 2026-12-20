@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, openChatDetails } from '../support/app'
 
@@ -9,11 +10,11 @@ import { boot, COMPOSER, isolate, openChatDetails } from '../support/app'
  */
 async function openSkillChat(page: Page, session: string) {
   await isolate(page, session)
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Use the loop skill', turn_index: 0 },
     { role: 'system', content: '⚙️ skill {"id": "loop-engineering"}', tool_name: '_activity' },
     { role: 'assistant', content: 'Finished.', timestamp: '2026-08-01T00:00:10Z', turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   const rail = page.locator('#chat-work-rail')
   if (!(await rail.isVisible())) await openChatDetails(page)

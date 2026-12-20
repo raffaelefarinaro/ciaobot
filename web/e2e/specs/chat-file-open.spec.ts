@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
@@ -8,10 +9,10 @@ for (const mobile of [false, true]) {
     await isolate(page, `chat-file-${testInfo.workerIndex}-${mobile}`)
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
     const canonical = '/fixture/work/memory-vault/Workspace/draft.md'
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'user', content: 'Write a draft', turn_index: 0 },
       { role: 'assistant', content: 'Open `memory-vault/Workspace/draft.md`.', turn_index: 0 },
-    ] }))
+    ]) }))
     await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: { results: route.request().postDataJSON().paths.map((input: string) => ({ input, path: input === 'memory-vault/Workspace/draft.md' ? canonical : null })) } }))
     await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
     await page.route('**/api/workspace-file?*', route => route.fulfill({ body: '# Workspace draft\n\nCorrect source workspace.', contentType: 'text/plain' }))
@@ -64,10 +65,10 @@ test('downloads the original chat document when the preview is unavailable', asy
   const path = 'exports/brief.docx'
   const canonical = `/fixture/work/${path}`
   const original = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00])
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Write a brief', turn_index: 0 },
     { role: 'assistant', content: `Open \`${path}\`.`, turn_index: 0 },
-  ] }))
+  ]) }))
   await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: {
     results: [{ input: path, path: canonical }],
   } }))
@@ -96,10 +97,10 @@ test('Back closes the file viewer and leaves the chat where it was', async ({ br
   try {
     await isolate(page, `chat-file-back-${testInfo.workerIndex}`)
     const canonical = '/fixture/work/memory-vault/Workspace/draft.md'
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'user', content: 'Write a draft', turn_index: 0 },
       { role: 'assistant', content: 'Open `memory-vault/Workspace/draft.md`.', turn_index: 0 },
-    ] }))
+    ]) }))
     await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: { results: route.request().postDataJSON().paths.map((input: string) => ({ input, path: input === 'memory-vault/Workspace/draft.md' ? canonical : null })) } }))
     await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
     await page.route('**/api/workspace-file?*', route => route.fulfill({ body: '# Workspace draft\n\nCorrect source workspace.', contentType: 'text/plain' }))

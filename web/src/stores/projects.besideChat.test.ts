@@ -3,6 +3,7 @@
 // A second chat kept live beside the active one (ChatLayout's split). The
 // store opens its socket and history, marks it read, and widens the
 // "is it on screen" gates from the active chat to the viewed pair.
+import { snapshot } from '../test/agUiFixtures'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectStore } from './projects'
@@ -50,7 +51,7 @@ function chat(id: string, extra: Partial<ChatInfo> = {}): ChatInfo {
 
 const project = { project_id: 'p1', name: 'Project 1' } as ProjectInfo
 
-const emptyPage = { items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null }
+const emptyPage = { events: snapshot([]), total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null }
 
 beforeEach(() => {
   setActivePinia(createPinia())

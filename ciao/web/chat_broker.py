@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.execution_modes import MODE_RANK
+from ciao.web.conversation_events import Conversation, control
 from ciao.models import (
     ManagedMcpAttachment,
     AssistantTextDelta,
@@ -140,6 +141,8 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
+    if entry.get("run_id"):
+        flushed["run_id"] = str(entry["run_id"])
     if entry.get("send_ids"):
         flushed["send_ids"] = list(entry["send_ids"])
     if entry.get("unattended") is True:
@@ -605,7 +608,7 @@ def apply_file_touches_to_payload(
 
 
 def event_to_json(event: StreamEvent) -> dict | None:
-    """Convert a StreamEvent into the JSON payload sent to WS clients."""
+    """Extract provider facts for enrichment before conversation publication."""
     if isinstance(event, PromptCancelledEvent):
         # Host bookkeeping only: the drive loop parks the prompt in the
         # chat's waiting queue.
@@ -799,6 +802,37 @@ def frame_execution(payload: dict) -> ExecutionIdentity | None:
     return payload.execution if isinstance(payload, _ExecutionFrame) else None
 
 
+def _dispatch_fact(event: dict) -> dict | None:
+    """Project canonical replay into the facts used by schedule and control-plane observers."""
+    kind = event["type"]
+    extra = event.get("ciao", {})
+    fact: dict
+    if kind == "CUSTOM":
+        fact = {"type": event["name"].removeprefix("ciao."), **event["value"]}
+    elif kind == "RUN_FINISHED" and "result" in event:
+        fact = {"type": "result", **event["result"]}
+    elif kind == "RUN_ERROR":
+        # Failed provider terminals still settle a scheduled execution with
+        # a result. A stream error has no such evidence.
+        if extra.get("is_error"):
+            fact = {"type": "result", **extra}
+        else:
+            fact = {"type": "error", "message": event["message"], **extra}
+    elif kind in {"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT"}:
+        fact = {"type": "thinking" if kind == "REASONING_MESSAGE_CONTENT" else "text_delta",
+                "text": event["delta"], **extra}
+    elif kind == "TOOL_CALL_START":
+        fact = {"type": "tool_use", "tool_name": event["toolCallName"], "tool_use_id": event["toolCallId"], **extra}
+    elif kind == "TOOL_CALL_RESULT":
+        fact = {"type": "tool_result", "tool_use_id": event["toolCallId"], **extra}
+        if event["content"]:
+            fact["detail"] = event["content"]
+    else:
+        return None
+    execution = frame_execution(event)
+    return _ExecutionFrame(fact, execution) if execution is not None else fact
+
+
 FIRST_EXECUTION = 1
 
 
@@ -816,6 +850,7 @@ class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 
     __slots__ = (
+        "conversation",
         "_events",
         "_subs",
         "_done",
@@ -875,7 +910,9 @@ class ChatStream:
         "retry_generation",
     )
 
-    def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
+    def __init__(self, prompt_text: str = "", *, background: bool = False,
+                 chat_id: str = "", run_id: str = "", activity_only: bool = False) -> None:
+        self.conversation = Conversation(chat_id, run_id, activity_only=activity_only)
         self._managed_mcp: ManagedMcpAttachment | None = None
         self.loop_dispatch: tuple[str, str] | None = None
         self.retry_generation: int = 0
@@ -924,7 +961,7 @@ class ChatStream:
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
-        self.activity_only = False
+        self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
         self.turn_task: asyncio.Task | None = None
@@ -958,6 +995,7 @@ class ChatStream:
         origin: str = "",
         send_id: str = "",
         *,
+        run_id: str = "",
         evidence_excluded: bool = False,
         unattended: bool = False,
         hops: int = 0,
@@ -984,6 +1022,8 @@ class ChatStream:
         entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
+        if run_id:
+            entry["run_id"] = run_id
         if unattended:
             entry["unattended"] = True
         if hops > 0:
@@ -1088,8 +1128,8 @@ class ChatStream:
         return self._done
 
     def buffered_events(self) -> list[dict]:
-        """Return a shallow copy of currently buffered events."""
-        return list(self._events)
+        """Dispatch evidence for the retained executions."""
+        return [fact for event in self._events if (fact := _dispatch_fact(event)) is not None]
 
     def start_execution(self, turn: TurnReference | None = None) -> ExecutionIdentity:
         """Identify one foreground or background execution on this stream."""
@@ -1098,10 +1138,28 @@ class ChatStream:
         return self.execution
 
     def publish(self, payload: dict, *, execution: ExecutionIdentity | None = None) -> None:
-        """Record an event and fan-out to subscribers."""
-        if execution is not None:
-            payload = _ExecutionFrame(payload, execution)
-        self._events.append(payload)
+        """Create and persist the canonical events once, before replay or live delivery."""
+        self._record(self.conversation.publish(payload), execution)
+
+    def _record(self, events: list[dict], execution: ExecutionIdentity | None) -> None:
+        if not events:
+            return
+        if self.conversation.chat_id:
+            from ciao.web.conversation_log import append_events
+
+            try:
+                append_events(self.conversation.chat_id, events)
+            except (OSError, ValueError) as exc:
+                # An already admitted prompt must run even when the replay store
+                # fails. Never log the event, provider text or filesystem path.
+                logger.error("Could not persist conversation events (%s)", type(exc).__name__)
+        for event in events:
+            if execution is not None:
+                event = _ExecutionFrame(event, execution)
+            self._events.append(event)
+            self._fanout(event)
+
+    def _fanout(self, payload: dict) -> None:
         for queue in list(self._subs):
             try:
                 queue.put_nowait(payload)
@@ -1121,11 +1179,7 @@ class ChatStream:
 
     def publish_live(self, payload: dict) -> None:
         """Fan out an ephemeral control event without adding it to replay."""
-        for queue in list(self._subs):
-            try:
-                queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                logger.warning("Chat stream subscriber queue full, dropping event")
+        self._fanout(control(payload))
 
     def deny_tool_use(self, tool_use_id: str) -> None:
         """Retract the file card for a tool call that was refused.
@@ -1140,9 +1194,9 @@ class ChatStream:
         if not tool_use_id:
             return
         for ev in self._events:
-            if ev.get("type") == "tool_use" and ev.get("tool_use_id") == tool_use_id:
-                ev.pop("file_touch", None)
-                ev.pop("file_touches", None)
+            if ev["type"] == "TOOL_CALL_START" and ev["toolCallId"] == tool_use_id:
+                ev["ciao"].pop("file_touch", None)
+                ev["ciao"].pop("file_touches", None)
         self.publish({"type": "tool_denied", "tool_use_id": tool_use_id})
 
     def resolve_permission(self, request_id: str, session_id: str = "") -> bool:
@@ -1164,9 +1218,9 @@ class ChatStream:
             ev
             for ev in self._events
             if not (
-                ev.get("type") == "permission_request"
-                and ev.get("request_id") == request_id
-                and (not session_id or ev.get("session_id") == session_id)
+                ev.get("name") == "ciao.permission_request"
+                and ev["value"].get("request_id") == request_id
+                and (not session_id or ev["value"].get("session_id") == session_id)
             )
         ]
         removed = len(self._events) < before
@@ -1182,16 +1236,13 @@ class ChatStream:
         if not request_id:
             return False
         before = len(self._events)
-        self._events = [
-            ev
-            for ev in self._events
-            if not (
-                ev.get("type") == "tool_use"
-                and ev.get("tool_name") == "AskUserQuestion"
-                and ev.get("request_id") == request_id
-                and (not session_id or ev.get("session_id") == session_id)
-            )
-        ]
+        calls = {
+            ev["toolCallId"] for ev in self._events
+            if ev.get("toolCallName") == "AskUserQuestion"
+            and ev["ciao"].get("request_id") == request_id
+            and (not session_id or ev["ciao"].get("session_id") == session_id)
+        }
+        self._events = [ev for ev in self._events if ev.get("toolCallId") not in calls]
         removed = len(self._events) < before
         self.publish_live({
             "type": "question_resolved",
@@ -1236,8 +1287,8 @@ class ChatStream:
             ev
             for ev in self._events
             if not (
-                ev.get("type") == "model_capability_question"
-                and ev.get("request_id") == request_id
+                ev.get("name") == "ciao.model_capability_question"
+                and ev["value"].get("request_id") == request_id
             )
         ]
         if entry is None:
@@ -1272,6 +1323,7 @@ class ChatStream:
             self.publish_active = False
             self.publish_turn_index = None
             self.running_turn_index = None
+        self._record(self.conversation.finish(), self.execution)
         for queue in list(self._subs):
             try:
                 queue.put_nowait(None)  # sentinel
@@ -1324,7 +1376,13 @@ class ChatStream:
             self.running_turn_index = None
 
     async def subscribe(self) -> AsyncIterator[dict]:
-        """Iterate buffered + future events until the stream finishes."""
+        """Internal dispatch subscription; execution attribution stays off the wire."""
+        async for event in self.conversation_events():
+            if (fact := _dispatch_fact(event)) is not None:
+                yield fact
+
+    async def conversation_events(self) -> AsyncIterator[dict]:
+        """Replay and follow the same canonical AG-UI events."""
         queue: asyncio.Queue[dict | None] = asyncio.Queue()
         # Replay the buffer before accepting live events.
         for ev in self._events:
@@ -1342,7 +1400,7 @@ class ChatStream:
                     # Idle gap (e.g. a background tool with no parent-side
                     # events). Emit a keepalive so the socket has traffic and
                     # a dead one is detected on the next send.
-                    yield {"type": "keepalive"}
+                    yield control({"type": "keepalive"})
                     continue
                 if item is None:
                     return
@@ -1461,6 +1519,7 @@ class ChatStreamBroker:
         call, so cleanup normally lands a tick later — a race window, not a
         guarantee.
         """
+        stream.conversation.chat_id = chat_id
         previous = self._streams.get(chat_id)
         if previous is not None and previous is not stream:
             previous.invalidate_note_effects()
@@ -1468,6 +1527,12 @@ class ChatStreamBroker:
         if watch is not None and self._streams.get(chat_id) is not stream:
             watch.add(stream)
         self._streams[chat_id] = stream
+        # A short run may finish and leave the broker before the next socket poll.
+        if previous is not stream:
+            for queue in self._activity.get(chat_id, ()):
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait(stream)
 
     def clear(self, chat_id: str, stream: ChatStream | None = None) -> None:
         """Drop the stream for this chat (only if it matches, to avoid racing).

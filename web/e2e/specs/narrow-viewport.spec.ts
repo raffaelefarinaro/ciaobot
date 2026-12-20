@@ -1,3 +1,4 @@
+import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, openChatDetails, seedInbox, settled, TOUCH_FLOOR } from '../support/app'
 
@@ -29,7 +30,7 @@ async function seedQuestion(page: import('@playwright/test').Page, question = QU
 async function injectQuestion(page: import('@playwright/test').Page, question = QUESTION) {
   const response = await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: 'alpha-chat-1',
-    frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'question-2601', session_id: 'session-2601', tool_input: JSON.stringify(question) }],
+    frames: [...toolCall('AskUserQuestion', JSON.stringify(question), undefined, { request_id: 'question-2601', session_id: 'session-2601' })],
   } })
   expect(response.ok()).toBe(true)
 }
@@ -401,7 +402,7 @@ test.describe('narrow viewport', () => {
     const composer = page.locator('textarea')
     await composer.focus()
     await composer.fill('Draft remains')
-    await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'question-2601', session_id: 'session-2601', tool_input: JSON.stringify(QUESTION) }] } })
+    await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [...toolCall('AskUserQuestion', JSON.stringify(QUESTION), undefined, { request_id: 'question-2601', session_id: 'session-2601' })] } })
     await expect(page.locator('.question-form-card')).toBeVisible()
     await expect(composer).toBeFocused()
     await expect(composer).toHaveValue('Draft remains')
@@ -709,7 +710,7 @@ const TALL_OPTION_QUESTION = { questions: [{
 async function injectQuestion(page: import('@playwright/test').Page, question = QUESTION): Promise<void> {
   const response = await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: CHAT_ID,
-    frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'prototype-question', session_id: 'prototype-session', tool_input: JSON.stringify(question) }],
+    frames: [...toolCall('AskUserQuestion', JSON.stringify(question), undefined, { request_id: 'prototype-question', session_id: 'prototype-session' })],
   } })
   expect(response.ok()).toBe(true)
 }
@@ -1191,7 +1192,7 @@ test('focused fixed-size composer stays visible when a dock arrives', async ({ p
       const before = await page.evaluate(() => ({ panel: document.querySelector('.chat-panel')!.getBoundingClientRect().height, input: document.querySelector('textarea.chat-input')!.getBoundingClientRect().height }))
     if (kind === 'question') await injectQuestion(page)
     else {
-      const response = await page.request.post('/__fixture__/chat-frame', { data: { chat_id: CHAT_ID, frames: [{ type: 'permission_request', tool_name: 'Bash', request_id: 'arrival-permission', message: 'Run the build?', tool_input: 'npm run build' }] } })
+      const response = await page.request.post('/__fixture__/chat-frame', { data: { chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.permission_request', value: { tool_name: 'Bash', request_id: 'arrival-permission', message: 'Run the build?', tool_input: 'npm run build' } }] } })
       expect(response.ok()).toBe(true)
     }
     await expect(page.locator(kind === 'question' ? '.question-form-card' : '.permission-card').first()).toBeVisible()

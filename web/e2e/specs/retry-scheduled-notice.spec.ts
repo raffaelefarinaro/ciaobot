@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, TOUCH_FLOOR } from '../support/app'
 
@@ -25,10 +26,10 @@ async function setupRetry(page: Page, id: string, mode: RetryMode, retryReason =
   })
   if (mode === 'continue_recovery' && verified) {
     await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: {
-      items: [
+      events: snapshot([
         { role: 'user', content: 'Synthetic task', images: ['synthetic.png'], turn_index: 0, i: 0 },
         { role: 'assistant', content: reason, is_error: true, i: 1 },
-      ], total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+      ]), total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     } }))
   }
 }
@@ -51,7 +52,7 @@ test('an empty automation run shows its failure and links to the routine', async
       ...(await response.json()), schedule_id: scheduleId, last_error: error,
     } })
   })
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [] }))
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([]) }))
 
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await expect(page.getByRole('heading', { name: 'Automation run failed' })).toBeVisible()
@@ -94,10 +95,10 @@ for (const size of ['desktop', 'phone'] as const) {
 
     test('provider retry reason stays separate from an unrelated transcript error', async ({ page }, testInfo) => {
       await setupRetry(page, `retry-provider-${testInfo.workerIndex}`, 'literal', reason)
-      await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+      await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
         { role: 'user', content: 'Check the connection', timestamp: '2026-10-11T18:01:00Z' },
         { role: 'assistant', content: 'Error: connection refused', timestamp: '2026-10-11T18:01:01Z', is_error: true },
-      ] }))
+      ]) }))
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
       const cards = page.locator('.injected-card--error')
       await expect(cards).toHaveCount(2)
@@ -109,10 +110,10 @@ for (const size of ['desktop', 'phone'] as const) {
       await page.screenshot({ path: testInfo.outputPath(`${size}-separate-provider-retry.png`) })
     })
 
-    const failedTurn = (content: string) => ({ items: [
+    const failedTurn = (content: string) => ({ events: snapshot([
       { role: 'user', content: 'Tidy my memory', timestamp: '2026-10-11T18:01:00Z', turn_index: 0, i: 0 },
       { role: 'assistant', content, timestamp: '2026-10-11T18:01:01Z', is_error: true, i: 1 },
-    ], total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+    ]), total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null })
 
     test('a retry carrying the transcript error replaces the plain error card', async ({ page }, testInfo) => {
       await setupRetry(page, `retry-same-${testInfo.workerIndex}`, 'literal', 'Provider quota limit reached.')

@@ -181,7 +181,7 @@ describe('ChatPanel queued messages', () => {
     expect(wrapper.find('.queued-chip').exists()).toBe(true)
     const request = JSON.parse(send.mock.calls[0][0])
     expect(request).toMatchObject({ type: 'queue_take', entry_id: 'a' })
-    socket.onmessage?.({ data: JSON.stringify({ type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: true, text: 'edit me', images: ['shot.png'] }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text: 'edit me', images: ['shot.png'] } }) })
     await flushPromises()
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('edit me')
     expect(store.pendingImagesFor('chat-1')).toEqual(['shot.png'])
@@ -196,7 +196,7 @@ describe('ChatPanel queued messages', () => {
     wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
     await nextTick()
     const request = JSON.parse(send.mock.calls[0][0])
-    socket.onmessage?.({ data: JSON.stringify({ type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: false, text: '', images: [] }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: false, text: '', images: [] } }) })
     await flushPromises()
     expect(wrapper.get('.queued-chip').text()).toContain('queued')
     expect(wrapper.get('.queue-edit-notice').text()).toContain('Could not')
@@ -210,7 +210,7 @@ describe('ChatPanel queued messages', () => {
     await nextTick()
     const request = JSON.parse(send.mock.calls[0][0])
     await wrapper.get('.chat-input').setValue('new draft')
-    socket.onmessage?.({ data: JSON.stringify({ type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: true, text: 'queued', images: [] }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text: 'queued', images: [] } }) })
     await flushPromises()
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('new draft')
     expect(wrapper.get('.queue-edit-notice').text()).toContain('was taken out of the queue')
@@ -374,7 +374,7 @@ describe('ChatPanel queued messages', () => {
     const held = { id: 'b', text: 'follow-up', waiting: true }
     const { wrapper, store } = await mountPanel(s => queue(s, [manual, { ...held, waiting: false }]))
     openSocket(store)
-    socket.onmessage!({ data: JSON.stringify({ type: 'queued', ...held, settling: true }) })
+    socket.onmessage!({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queued', value: { ...held, settling: true } }) })
     await nextTick()
     const rows = wrapper.findAll('.queued-chip')
     expect(rows[1].get('.queued-state').text()).toBe('Waiting for the agent to finish replying')
@@ -385,7 +385,7 @@ describe('ChatPanel queued messages', () => {
     store.sendQueuedNow('chat-1', ['a', 'b'])
     expect(send).not.toHaveBeenCalled()
 
-    socket.onmessage!({ data: JSON.stringify({ type: 'queue_state', queue: [manual, held] }) })
+    socket.onmessage!({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [manual, held] } }) })
     await nextTick()
     await wrapper.get('.queued-send-all').trigger('click')
     expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['a', 'b'] })
@@ -397,9 +397,7 @@ describe('ChatPanel queued messages', () => {
     openSocket(store)
     vi.useFakeTimers()
     try {
-      socket.onmessage!({ data: JSON.stringify({
-        type: 'queue_state', queue: [{ id: 'b', text: 'follow-up', waiting: true, settling: true }],
-      }) })
+      socket.onmessage!({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'b', text: 'follow-up', waiting: true, settling: true }] } }) })
       await nextTick()
       expect(wrapper.find('.queued-send-now').exists()).toBe(false)
       await vi.advanceTimersByTimeAsync(30_000)

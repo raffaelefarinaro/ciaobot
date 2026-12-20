@@ -197,10 +197,13 @@ import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import {
-  careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
-  needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,
-  stepWord, type CareNeed, type CareStep,
+  careGlyph, careReportIsStale, careState, needAction, openNeeds, stepName, type CareNeed, type CareStep,
 } from '../lib/careReport'
+import {
+  careFixSeed, careLastRunWords, careNeedChatTitle, careNeedSeed, careSummaryMeta, careSummaryTitle,
+  needActionLabel, needChat, needChatLabel, needHasDetails, stepCanFix, stepGlyph, stepLine,
+  stepsCountWords, stepsOpenByDefault, stepWord,
+} from '../lib/careReportDetail'
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { startMemoryOptimizeChat } from '../lib/memoryOptimize'
 import { careRunWords } from '../lib/changesFeed'

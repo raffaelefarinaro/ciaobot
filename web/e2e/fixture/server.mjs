@@ -1031,11 +1031,16 @@ function projectChats(req, url) {
 
 /** Path patterns, for the routes that carry an id. */
 const GET_PATTERNS = [
-  // An empty array is the "nothing to merge" short-circuit in the store; the
-  // fallback `{}` would be read as a pagination envelope and crash on
-  // `env.items`. The transcript is per-session, so a spec opts in through
-  // POST /__fixture__/transcript rather than giving every spec one.
-  [/^\/api\/chats\/[^/]+\/messages$/, (req) => sessionOf(req).transcript || []],
+  [/^\/api\/chats\/[^/]+\/messages$/, (req) => {
+    const rows = sessionOf(req).transcript || []
+    return [{
+      type: 'MESSAGES_SNAPSHOT',
+      messages: rows.map(({ role, content, ...ciao }, i) => ({
+        id: `row-${i}`, role: role === 'user' ? role : 'assistant', content,
+        ciao: role === 'system' ? { ...ciao, role } : ciao,
+      })),
+    }]
+  }],
   // One chat's row, with this session's needs-you actions on it.
   [/^\/api\/chats\/[^/]+$/, (req, url) => chatDetail(sessionOf(req), decodeURIComponent(url.pathname.split('/')[3] || ''))],
   [/^\/api\/tasks\/[0-9a-f]{32}$/, (req, url) => {

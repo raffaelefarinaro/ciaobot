@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
@@ -44,10 +45,10 @@ ${BRIDGE}
 async function openArtifact(page: Page, session: string, doc = TABLE_DOC) {
   await isolate(page, session)
   const canonical = '/fixture/work/memory-vault/Workspace/table.html'
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Build a table', turn_index: 0 },
     { role: 'assistant', content: 'Open [table](memory-vault/Workspace/table.html).', turn_index: 0 },
-  ] }))
+  ]) }))
   await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
   await page.route('**/api/workspace-file?*', route => route.fulfill({ body: doc, contentType: 'text/html' }))
   await page.route('**/api/workspace-html?*', route => route.fulfill({ body: doc, contentType: 'text/html' }))

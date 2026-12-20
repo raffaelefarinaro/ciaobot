@@ -373,7 +373,7 @@ from ciao.transcripts import (
     parse_archive_turns,
 )
 from ciao import loop_wake, shell_wake
-from ciao.web import chat_service
+from ciao.web import chat_service, conversation_log
 from ciao.web import restart_resume
 from ciao.web.chat_broker import (
     BackgroundFollowupScope,
@@ -1242,6 +1242,8 @@ class ChatInfo:
     agent_creates: int = 0
     # Reserved for explicitly opted-in recovery; legacy retries have no marker.
     retry_recovery: object = ""
+    # Empty retains the original replay path until an explicit session reset.
+    conversation_generation: str = ""
     # Visible messages preserved when the chat is handed to a fresh provider
     # session. They are prepended by /messages so the same chat does not lose
     # pre-handover history after reload.
@@ -1762,7 +1764,9 @@ class ProjectChatManager:
         # Callers currently holding or waiting on each archive lock, so
         # the lock is only dropped once the last one is done with it.
         self._archive_lock_users: dict[str, int] = {}
-        self._streaming: ChatStreaming = ChatStreaming(self)
+        self._streaming: ChatStreaming = ChatStreaming(
+            self, prepare_conversation=lambda chat: conversation_log.prepare(self, chat),
+        )
         # Scheduled dispatch is a separate lifecycle with its own typed host
         # seam; this manager remains the coordinator for the target chat and
         # archive policies it calls back into.
@@ -1823,6 +1827,7 @@ class ProjectChatManager:
             self._loop = None
         self._push_delay_seconds = 30
         self._load()
+        conversation_log.bind(self)
         self._mark_persisted_native_forms_stale()
         self._migrate_remove_claude_code_cli_project()
         self._adopt_registered_workspace_spelling()
@@ -1941,6 +1946,7 @@ class ProjectChatManager:
                 retry_provenance=_load_retry_provenance(cd.get("retry_provenance")),
                 retry_schedule_id=_literal_schedule_id(cid, cd),
                 retry_recovery=cd.get("retry_recovery", ""),
+                conversation_generation=str(cd.get("conversation_generation") or ""),
                 handover_messages=chat_service._clean_handover_messages(
                     list(cd.get("handover_messages", []))
                 ),
@@ -2171,6 +2177,7 @@ class ProjectChatManager:
                     "retry_provenance": c.retry_provenance,
                     "retry_schedule_id": c.retry_schedule_id,
                     "retry_recovery": c.retry_recovery,
+                    "conversation_generation": c.conversation_generation,
                     "handover_messages": c.handover_messages,
                     "handover_context_pending": c.handover_context_pending,
                     "context_digest": c.context_digest,
@@ -5589,6 +5596,8 @@ class ProjectChatManager:
             new_provider=provider,
             new_model=resolved_model,
         )
+        # Capture just the visible row, before adding provider-only context.
+        display_marker = marker.copy()
         # Only the pack the next turn carries is bounded; the rows stay whole
         # because they are also the chat's visible pre-handover history.
         pack_rows = chat_service._normalize_handover_messages(
@@ -5623,7 +5632,14 @@ class ProjectChatManager:
         provider_service = self._pop_provider(chat_id)
         if provider_service:
             asyncio.ensure_future(provider_service.disconnect())
-        self._save()
+        try:
+            self._save()
+        except _RegistryCommittedError:
+            logger.warning("Handover for chat %s committed despite registry cleanup failure",
+                           chat_id, exc_info=True)
+        conversation_log.append_events(chat_id, [{
+            "type": "CUSTOM", "name": "ciao.handover", "value": display_marker,
+        }])
         # The actions belonged to the conversation that just ended.
         self._clear_chat_actions(chat)
         return chat
@@ -5879,6 +5895,7 @@ class ProjectChatManager:
         # Explicit deletion is a tombstone, not merely a sidebar mutation.
         # Remove every recovery signal so startup repair cannot revive it.
         self._state.delete_context(ctx)
+        conversation_log.forget(self, chat)
         self._transcripts.delete_current(ctx, chat.provider)
         self._unlink_chat_images(chat)
         self._delete_archived_transcript(chat_id)
@@ -6212,6 +6229,8 @@ class ProjectChatManager:
         # Reclaim provider sessions for the archived transcript, plus any
         # earlier ones this chat rotated through (autocompact/resume-fallback)
         # before this reset — they're all being abandoned together.
+        conversation_log.forget(self, chat)
+        chat.conversation_generation = uuid.uuid4().hex
         session_ids = [*chat.previous_session_ids, chat.session_id]
         # Drop attached images: they belong to the archived transcript.
         self._unlink_chat_images(chat)
@@ -7803,6 +7822,7 @@ class ProjectChatManager:
         origin: str = "",
         send_id: str = "",
         *,
+        run_id: str = "",
         unattended: bool = False,
         hops: int = 0,
         mode_ceiling: str = "",
@@ -7835,7 +7855,7 @@ class ProjectChatManager:
             return False
         image_refs = self._image_refs(images)
         resolved_id = stream.enqueue(
-            text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
+            text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id, run_id=run_id,
             evidence_excluded=_evidence_excluded, unattended=unattended, hops=hops,
             mode_ceiling=mode_ceiling,
         )
@@ -7982,7 +8002,7 @@ class ProjectChatManager:
 
     def queue_background_followup(
         self, chat_id: str, text: str, images: list[ImageAttachment] | None = None,
-        *, entry_id: str | None = None, origin: str = "", send_id: str = "",
+        *, entry_id: str | None = None, origin: str = "", send_id: str = "", run_id: str = "",
     ) -> dict | None:
         """Accept an ordinary user input while its managed chat is settling."""
         stream = self._broker.get(chat_id)
@@ -8004,7 +8024,9 @@ class ProjectChatManager:
             entry["origin"] = origin
         if send_id:
             entry["send_id"] = send_id
-        live = self.queue_message(chat_id, text, images, resolved_id, origin, send_id)
+        if run_id:
+            entry["run_id"] = run_id
+        live = self.queue_message(chat_id, text, images, resolved_id, origin, send_id, run_id=run_id)
         if not live:
             self._defer_background_followups(chat, [entry])
             logger.info(
@@ -10012,6 +10034,7 @@ class ProjectChatManager:
         compact: bool = False,
         origin: str = "",
         send_id: str = "",
+        run_id: str = "",
         hops: int = 0,
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
@@ -10089,7 +10112,7 @@ class ProjectChatManager:
             and chat_meta.retry_kind == _NETWORK_RETRY_KIND
         )
         # A hidden continuation has no prompt of the person's to retry.
-        stream = ChatStream(prompt_text="" if _reload_continuation else prompt)
+        stream = ChatStream(prompt_text="" if _reload_continuation else prompt, run_id=run_id)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if _reload_continuation:
             stream.foreground_origin = "reload"
@@ -10161,6 +10184,9 @@ class ProjectChatManager:
                 snapshots.append(_AdmissionSnapshot(source, source_only=True))
         committed_error = None
         queue_entries = [_queued_followup] if _queued_followup is not None else _send_now_entries
+        if queue_entries and len(queue_entries) == 1:
+            entry = queue_entries[0]
+            stream.conversation.next_run_id = entry.get("run_id") or entry.get("send_id") or run_id
         waiting_before = chat_meta.pending_queue if chat_meta is not None and queue_entries else None
         generation = self._retry_generations.get(chat_id, 0)
         try:
@@ -13089,6 +13115,8 @@ class ProjectChatManager:
         # transcript fails to archive above keeps its loops with it.
         self._drop_owned_loops(chat_id, "project removed")
         self._chats.pop(chat_id, None)
+        if chat is not None:
+            conversation_log.forget(self, chat)
         self._cancel_between_turns_drain(chat_id)
         provider = self._pop_provider(chat_id)
         if provider:

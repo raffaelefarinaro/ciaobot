@@ -10,7 +10,7 @@ from ciao import voice_vocabulary as voice
 from ciao.web.schedule_dispatch import _review_managed_queue
 from tests.session import signed_in
 from tests.test_workspace_archive import _app
-from tests.test_ws_chat_send import _finish_socket_probe, _frames_until, _socket_probe, _storage_app
+from tests.test_ws_chat_send import _finish_socket_probe, _frames_until, _send_run, _socket_probe, _storage_app
 
 
 def _human(text: str) -> dict:
@@ -284,17 +284,17 @@ def test_voice_edits_require_distinct_admitted_human_turns(tmp_path, monkeypatch
     project = manager.create_project("Moonbeam", "work")
     chat = manager.create_chat(project.project_id, title="Spelling")
     probe = _socket_probe(manager, chat, monkeypatch)
-    frame = {"type": "message", "text": "Moonbeam and Quasar", "send_id": "first",
+    frame = {"text": "Moonbeam and Quasar", "send_id": "first",
              "voice_corrections": [{"heard": "Moonbin", "intended": "Moonbeam"},
                                    {"heard": "Forest", "intended": "Moonbeam"},
                                    {"heard": "Quazer", "intended": "Quasar"}] * 2}
     client = signed_in(TestClient(_storage_app(manager)))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        ws.send_json(frame)
+        _send_run(ws, **frame)
         frames = _frames_until(ws, lambda f: f[-1]["type"] == "status")
-        ws.send_json({**frame, "send_id": "second"})
+        _send_run(ws, **{**frame, "send_id": "second"})
         frames += _frames_until(ws, lambda f: f[-1]["type"] == "queued")
-        ws.send_json({**frame, "send_id": "second", "voice_corrections": []})
+        _send_run(ws, **{**frame, "send_id": "second", "voice_corrections": []})
         frames += _frames_until(ws, lambda f: f[-1].get("duplicate"))
         _finish_socket_probe(ws, manager, probe)
     assert probe.calls == [frame["text"]] * 2

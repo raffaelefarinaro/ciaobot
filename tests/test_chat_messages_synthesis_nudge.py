@@ -21,6 +21,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 from ciao.web.transcript_service import _SYNTHESIS_NUDGE as SUBAGENT_SYNTHESIS_NUDGE
 
 
@@ -88,7 +89,7 @@ async def test_synthesis_nudge_renders_as_system_line_and_keeps_turn_indexes(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    messages = json.loads(response.body)
+    messages = snapshot_rows(json.loads(response.body))
 
     # The prompt text itself never reaches the transcript...
     assert "post your consolidated final report" not in response.body.decode()

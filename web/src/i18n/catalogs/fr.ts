@@ -2583,7 +2583,7 @@ export default {
   "This exact earlier proposal could not be found safely. It may be settled, removed, migrated without its original record, or in a different workspace. No approval or rejection was made.": "Impossible de retrouver cette ancienne proposition avec certitude. Elle a peut-être été traitée, supprimée ou migrée sans son entrée d’origine, ou se trouve dans un autre espace de travail. Aucune décision n’a été prise.",
   "This folder is missing or is no longer a git repository. Change or unlink it.": "Ce dossier est introuvable ou n’est plus un dépôt Git. Changez-le ou dissociez-le.",
   "This folder is outside the folders Ciaobot can browse.": "Ce dossier est hors des dossiers accessibles à Ciaobot.",
-  "This handover recorded no copy of what was sent.": "Aucune copie du contenu envoyé n’a été conservée lors du transfert.",
+  "For privacy, chat history omits the context sent to the new agent.": "Par souci de confidentialité, l’historique de la discussion n’affiche pas le contexte envoyé au nouvel agent.",
   "This host": "Cet ordinateur",
   "This install": "Cette installation",
   "This installation": "Cette installation",

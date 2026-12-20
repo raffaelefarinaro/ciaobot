@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { sentRun } from '../../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
@@ -283,8 +284,7 @@ describe('ChatPanel voice composer', () => {
     await flushPromises()
     await nextTick()
     expect(send).toHaveBeenCalledOnce()
-    const frame = JSON.parse(send.mock.calls[0][0]) as { type: string; text: string; images?: string[] }
-    expect(frame.type).toBe('message')
+    const frame = sentRun(JSON.parse(send.mock.calls[0][0]))
     expect(frame.text).toContain('Summarize the attached brief')
     expect(frame.text).toContain('brief.pdf')
     expect(frame.images).toEqual(['shot.png'])
@@ -332,8 +332,8 @@ describe('ChatPanel voice composer', () => {
     await speech('final', 'Look at this screenshot')
     await speech('final', 'Look at this screenshot')
     expect(send).toHaveBeenCalledOnce()
-    expect(JSON.parse(send.mock.calls[0][0])).toMatchObject({
-      type: 'message', text: 'Look at this screenshot', images: ['uploaded.png'],
+    expect(sentRun(JSON.parse(send.mock.calls[0][0]))).toMatchObject({
+      text: 'Look at this screenshot', images: ['uploaded.png'],
     })
     expect(store.pendingImagesFor(CHAT_ID)).toEqual([])
     await wrapper.get('[aria-label="End voice mode"]').trigger('click')

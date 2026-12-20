@@ -415,8 +415,12 @@ _STOP_HANDOFF_DRAIN_TIMEOUT_S = 10.0
 class ChatStreaming:
     """Own chat drive-loop, provider-stream, and drain lifecycles."""
 
-    def __init__(self, host: ChatStreamingHost) -> None:
+    def __init__(
+        self, host: ChatStreamingHost, *,
+        prepare_conversation: Callable[[ChatInfo], Awaitable[None]] | None = None,
+    ) -> None:
         self._host = host
+        self._prepare_conversation = prepare_conversation
         self._turn_perf_started: dict[tuple[str, int], float] = {}
         self._between_turn_drains: dict[str, asyncio.Task[None]] = {}
         self._drive_tasks: dict[str, tuple[ChatStream, asyncio.Task[None]]] = {}
@@ -686,6 +690,7 @@ class ChatStreaming:
         current_images = images
         current_turn_index = turn_index
         current_origin = stream.foreground_origin
+        conversation_ready = False
         # ``prompt`` is the bare command when the drive began as a compaction,
         # so the late title below must not read it as the user's words.
         began_compact = compact
@@ -811,6 +816,24 @@ class ChatStreaming:
                 turn_segment = FinalAnswerTracker()
                 turn_result_published = False
                 question_paused = False
+                provider_entered = False
+
+                def _withdraw_prompt() -> None:
+                    nonlocal current_turn_index
+                    # A stopped result must not recreate the rolled-back timing.
+                    self._host.on_prompt_cancelled(
+                        chat_id, stream, current_prompt, current_images, current_turn_index,
+                    )
+                    current_turn_index = None
+
+                def _publish_stopped() -> None:
+                    # Until stream_chat takes over, only the drive can report
+                    # that the admitted prompt never reached the provider.
+                    if not provider_entered and not compact and not hidden_turn:
+                        _withdraw_prompt()
+                    publish_execution(self._host._stop_result_payload(
+                        chat_id, turn_index=current_turn_index, text=turn_steps.text,
+                    ))
 
                 async def _run_turn(
                     run_prompt: str = current_prompt,
@@ -825,12 +848,24 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text, permission_denied
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
-                    nonlocal not_started, failed_request
+                    nonlocal not_started, failed_request, conversation_ready
+                    nonlocal provider_entered
                     failed_request = None
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
                     prompt_cancelled = False
+                    # Admission may already have queued the echo. Seal its
+                    # migration before the provider can journal this turn.
+                    if (
+                        not conversation_ready and executing_chat is not None
+                        and self._prepare_conversation is not None
+                    ):
+                        await self._prepare_conversation(executing_chat)
+                    if stream.user_stopped:
+                        return
+                    conversation_ready = True
+                    provider_entered = True
                     async for event in self._host.stream_chat(
                         chat_id,
                         run_prompt,
@@ -847,9 +882,8 @@ class ChatStreaming:
                             )
                             continue
                         if isinstance(event, PromptCancelledEvent):
-                            self._host.on_prompt_cancelled(
-                                chat_id, stream, run_prompt, run_images, run_turn_index
-                            )
+                            if not prompt_cancelled:
+                                _withdraw_prompt()
                             prompt_cancelled = True
                             continue
                         if isinstance(event, PermissionResolvedEvent):
@@ -1089,27 +1123,10 @@ class ChatStreaming:
                         # predecessor: the prompt never reached the provider,
                         # so it returns to the waiting queue as a chip.
                         withdraw_pending = False
-                        self._host.on_prompt_cancelled(
-                            chat_id,
-                            stream,
-                            current_prompt,
-                            current_images,
-                            current_turn_index,
-                        )
-                        current_turn_index = None
-                        publish_execution(
-                            self._host._stop_result_payload(
-                                chat_id, turn_index=None, text=""
-                            )
-                        )
-                    else:
-                        publish_execution(
-                            self._host._stop_result_payload(
-                                chat_id,
-                                turn_index=current_turn_index,
-                                text=turn_steps.text,
-                            )
-                        )
+                        _withdraw_prompt()
+                    publish_execution(self._host._stop_result_payload(
+                        chat_id, turn_index=current_turn_index, text="",
+                    ))
                 elif zero_pass:
                     zero_pass = False
                 else:
@@ -1136,13 +1153,7 @@ class ChatStreaming:
                             turn_steps.text, None, turn_segment
                         )
                         turn_answer_ready = True
-                        publish_execution(
-                            self._host._stop_result_payload(
-                                chat_id,
-                                turn_index=current_turn_index,
-                                text=turn_steps.text,
-                            )
-                        )
+                        _publish_stopped()
                 except Exception as exc:
                     if stream.user_stopped:
                         logger.info("Stream stopped by user for chat %s", chat_id)
@@ -1152,13 +1163,7 @@ class ChatStreaming:
                         last_assistant_text = ""
                         last_answer_text = ""
                         if not turn_result_published:
-                            publish_execution(
-                                self._host._stop_result_payload(
-                                    chat_id,
-                                    turn_index=current_turn_index,
-                                    text=turn_steps.text,
-                                )
-                            )
+                            _publish_stopped()
                     elif isinstance(exc, ValueError) and "archived chat" in str(exc):
                         logger.info(
                             "Send to archived chat %s rejected mid-stream", chat_id
@@ -1204,7 +1209,7 @@ class ChatStreaming:
                         )
                         had_error = True
                         last_error_text = display_error
-                        if error_chat is not None and not compact:
+                        if conversation_ready and error_chat is not None and not compact:
                             try:
                                 error_request = self._host.build_agent_request(
                                     error_chat,
@@ -1277,6 +1282,9 @@ class ChatStreaming:
                                 self._host._save()
                                 stream.publish_queue_state(cm_park.pending_queue)
                         break
+                else:
+                    if turn_task is not None and not provider_entered and stream.user_stopped:
+                        _publish_stopped()
                 finally:
                     stream.end_publish_turn(turn_publish_generation)
                     stream.turn_task = None
@@ -1498,6 +1506,7 @@ class ChatStreaming:
                     followup_echo["origin"] = turn_origin
                 if queued_send_id:
                     followup_echo["send_id"] = queued_send_id
+                stream.conversation.next_run_id = next_pending.get("run_id") or queued_send_id
                 stream.publish(followup_echo)
 
                 current_prompt = combined_text
@@ -2621,7 +2630,7 @@ class ChatStreaming:
                     # Child progress updates the prior turn's cards. Keep the
                     # notice and the stream start for the parent's actual wake.
                     if activity is None:
-                        activity = ChatStream(background=True)
+                        activity = ChatStream(background=True, chat_id=chat_id, activity_only=True)
                         activity.admitted_turn = drain_turn
                         activity.start_execution(drain_turn)
                     activity.publish(payload, execution=owned_execution(activity))

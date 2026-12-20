@@ -571,9 +571,10 @@ async def test_refused_replacement_clears_registry_replay_and_live_card(
 
     assert host.chat.pending_permission == ""
     assert not any(event.get("type") == "permission_request" for event in stream.buffered_events())
-    assert live.get_nowait()["type"] == "permission_request"
-    assert live.get_nowait() == {
-        "type": "permission_resolved",
+    assert live.get_nowait()["name"] == "ciao.permission_request"
+    resolved = live.get_nowait()
+    assert resolved["type"] == "CUSTOM" and resolved["name"] == "ciao.permission_resolved"
+    assert resolved["value"] == {
         "request_id": old_id,
         "session_id": "session-1",
     }
@@ -2076,13 +2077,17 @@ async def test_late_child_activity_reaches_socket_without_starting_a_wake(admiss
     task = asyncio.create_task(manager._streaming.drain_between_turns(chat.chat_id, chat.project_id))
     try:
         async with asyncio.timeout(2):
-            while (await delivered.get())["type"] != "tool_use":
-                pass
+            while (event := await delivered.get())["type"] != "TOOL_CALL_START":
+                assert event["type"] != "RUN_STARTED"
+            assert event["toolCallName"] == "Read" and event["subagentRunId"] == "a"
         assert not seen.registered and chat.last_response == "original"
         assert not any(e["type"].startswith("chat_streaming_") for e in seen.published)
         release.set()
         await asyncio.wait_for(task, 2)
-        assert (await asyncio.wait_for(delivered.get(), 2))["subagent_status"] == "completed"
+        async with asyncio.timeout(2):
+            while (event := await delivered.get())["type"] != "TOOL_CALL_RESULT":
+                assert event["type"] not in {"RUN_STARTED", "RUN_FINISHED"}
+            assert event["ciao"]["subagent_status"] == "completed"
         assert not watch.ambiguous
         batches = []
         while (batch := watch.take()) is not None and batch.activity_only:

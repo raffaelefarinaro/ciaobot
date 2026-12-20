@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { COMPOSER, boot, isolate } from '../support/app'
@@ -46,10 +47,10 @@ test('an embedded workspace image loads through the chat-scoped image route', as
   await isolate(page, `chat-embedded-image-${testInfo.workerIndex}`)
   const shot = 'memory-vault/projects/active/ciao-improvements/code-mode-auto-chat-details-v2.png'
   const png = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Show the screenshot', turn_index: 0 },
     { role: 'assistant', content: `Here it is:\n\n![Chat details after the change](${shot})`, turn_index: 0 },
-  ] }))
+  ]) }))
   const imageRequests: string[] = []
   await page.route('**/api/workspace-image?*', route => {
     imageRequests.push(route.request().url())

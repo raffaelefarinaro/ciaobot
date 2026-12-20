@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
@@ -27,7 +28,7 @@ async function checkReopen(page: import('@playwright/test').Page, browserName: s
   }))
   // The engine's paginated envelope, rows carrying their absolute index.
   const page50 = (rows: object[]) => ({
-    items: rows.map((row, i) => ({ ...row, i })), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+    events: snapshot(rows.map((row, i) => ({ ...row, i }))), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null,
   })
   await page.route('**/api/chats/alpha-chat-1/messages*', async route => {
     const rows = [...earlier, { role: 'user', content: PROMPT, timestamp: '2026-11-01T12:10:00Z', turn_index: 3 }]

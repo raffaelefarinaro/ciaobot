@@ -516,82 +516,22 @@ export interface ChatMessage {
   // absolute index in the server's full assembled history; `lazy` marks a
   // pruned row whose full content must be fetched from the part endpoint.
   i?: number
+  // Run pages count the whole run as one index. Distinguish its rendered rows.
+  run_row?: number
   lazy?: boolean
   full_length?: number
 }
 
-// ── WebSocket events ────────────────────────────────────────────────────
-
-export type WsEvent =
-  // parent_tool_use_id is set when the event came from inside a Task
-  // subagent. Its value is the parent's tool_use_id for the Task dispatch,
-  // so the client can look up the subagent's description and label the
-  // line in the trace ("[Explore] $ Bash …").
-  | {
-      type: 'text_delta';
-      text: string;
-      parent_tool_use_id?: string;
-      phase?: 'commentary' | 'final_answer';
-    }
-  | {
-      type: 'tool_use';
-      tool_name: string;
-      workflow_tool_use_id?: string;
-      tool_input?: string;
-      tool_use_id?: string;
-      parent_tool_use_id?: string;
-      request_id?: string;
-      session_id?: string;
-      // Set by the backend when the tool mutates a file on disk. The PWA
-      // renders this as a standalone inline preview card instead of folding
-      // it into the generic _activity row. Path may be workspace-relative
-      // or absolute; the viewer enforces file-type and size allowlists.
-      file_touch?: { file_path: string; action: string };
-      // Populated when one shell command creates/overwrites multiple files.
-      file_touches?: Array<{ file_path: string; action: string }>;
-      // A shell call (ACP execute kind): its card is keyed by tool_use_id, `tool_input` is the command.
-      shell?: boolean;
-      shell_background?: boolean;
-    }
-  // A call's completion, as its own frame. OpenCode emits one after every
-  // call; Claude emits none. It marks the call's existing trace line
-  // instead of painting a second one (#1416).
-  | {
-      type: 'tool_result';
-      tool_name?: string;
-      workflow_tool_use_id?: string;
-      tool_use_id?: string;
-      is_error?: boolean;
-      detail?: string;
-      parent_tool_use_id?: string;
-      session_id?: string;
-      // A subagent's launch acknowledgement: the subagent keeps running.
-      background?: boolean;
-      // A subagent's terminal child status (completed, failed, interrupted).
-      subagent_status?: string;
-      // A shell call's facts; each is sent only when set.
-      exit_code?: number;
-      output_tail?: string;
-      shell_id?: string;
-      shell_pid?: number;
-      output_path?: string;
-      // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
-      schedule?: ScheduleCardRef;
-    }
-  | { type: 'thinking'; text: string; parent_tool_use_id?: string }
-  | { type: 'status'; message: string }
-  | { type: 'model_changed'; model: string }
+// Application-specific AG-UI CUSTOM payloads on the chat socket.
+export type ChatControl =
+  | { name: 'ciao.status'; value: { message: string } }
+  | { name: 'ciao.model_changed'; value: { model: string } }
   // Running token totals for the in-flight turn (cumulative, monotonic).
   // Emitted from partial stream events so the live trace can show a token
   // count as the model works; the authoritative totals still land on `result`.
-  | { type: 'token_usage'; input_tokens: number; output_tokens: number }
-  // `stopped` marks the synthetic result a user Stop publishes: a real turn
-  // never carries it. The partial text still renders, but the turn is not an
-  // answer, so it must not raise an unread badge on a backgrounded tab.
-  | { type: 'result'; text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number }
-  | { type: 'permission_request'; tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string }
-  | {
-      type: 'permission_response_result';
+  | { name: 'ciao.token_usage'; value: { input_tokens: number; output_tokens: number } }
+  | { name: 'ciao.permission_request'; value: { tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string } }
+  | { name: 'ciao.permission_response_result'; value: {
       request_id: string;
       session_id?: string;
       ok: boolean;
@@ -599,13 +539,12 @@ export type WsEvent =
       retryable?: boolean;
       expired?: boolean;
       already_resolved?: boolean;
-    }
-  | { type: 'permission_resolved'; request_id: string; session_id?: string }
+    } }
+  | { name: 'ciao.permission_resolved'; value: { request_id: string; session_id?: string } }
   // The selected model cannot see the attached images; the engine asks the
   // user to pick a vision-capable model before dispatching. Answered via a
   // `capability_response` client message (action switch | picker | cancel).
-  | {
-      type: 'model_capability_question';
+  | { name: 'ciao.model_capability_question'; value: {
       request_id: string;
       missing: string;
       current_model: string;
@@ -616,10 +555,9 @@ export type WsEvent =
         disabled?: boolean;
       }>;
       timeout_s: number;
-    }
-  | { type: 'chat_title'; chat_id: string; title: string }
-  | {
-      type: 'user_echo';
+    } }
+  | { name: 'ciao.chat_title'; value: { chat_id: string; title: string } }
+  | { name: 'ciao.user_echo'; value: {
       text: string;
       images?: string[];
       turn_index?: number;
@@ -633,17 +571,16 @@ export type WsEvent =
       // True when the engine already owns this send id: the frame was a
       // repeat of a turn that ran, and no second turn was started.
       duplicate?: boolean;
-    }
+    } }
   // The notice a provider's own continuation answers (background work that
   // finished). History serves it as a system row with the same origin and no
   // turn index, so the live view draws exactly that row.
-  | { type: 'wake_notice'; text: string; origin: TurnOrigin }
+  | { name: 'ciao.wake_notice'; value: { text: string; origin: TurnOrigin } }
   // A tool call was refused (user Deny, or the auto-deny on an unattended
   // run). The call never executed, so any file card already painted for this
   // tool_use_id has to be retracted.
-  | { type: 'tool_denied'; tool_use_id: string }
-  | {
-      type: 'question_response_result';
+  | { name: 'ciao.tool_denied'; value: { tool_use_id: string } }
+  | { name: 'ciao.question_response_result'; value: {
       request_id: string;
       session_id?: string;
       ok: boolean;
@@ -652,24 +589,24 @@ export type WsEvent =
       retryable?: boolean;
       delivered_as_message?: boolean;
       already_resolved?: boolean;
-    }
-  | { type: 'question_resolved'; request_id: string; session_id?: string }
-  | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; send_id?: string }
-  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }> }
-  | { type: 'queue_take_result'; request_id: string; entry_id: string; ok: boolean; text: string; images: string[] }
-  | { type: 'queue_send_error'; message: string; entry_ids?: string[] }
+    } }
+  | { name: 'ciao.question_resolved'; value: { request_id: string; session_id?: string } }
+  | { name: 'ciao.queued'; value: { id?: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; send_id?: string } }
+  | { name: 'ciao.queue_state'; value: { queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }> } }
+  | { name: 'ciao.queue_take_result'; value: { request_id: string; entry_id: string; ok: boolean; text: string; images: string[] } }
+  | { name: 'ciao.queue_send_error'; value: { message: string; entry_ids?: string[] } }
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
-  | { type: 'prompt_cancelled'; turn_index: number }
-  | { type: 'error'; message: string; retryable?: boolean; send_id?: string }
-  | { type: 'auth_required'; message?: string }
+  | { name: 'ciao.prompt_cancelled'; value: { turn_index: number } }
+  | { name: 'ciao.handover'; value: ChatMessage }
+  | { name: 'ciao.auth_required'; value: { message?: string } }
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
-  | { type: 'server_restarting'; message: string; send_id?: string }
-  | { type: 'chat_retry'; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
+  | { name: 'ciao.server_restarting'; value: { message: string; send_id?: string } }
+  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
-  | { type: 'keepalive' }
+  | { name: 'ciao.keepalive'; value: Record<string, never> }
 
 // Global awareness events from /ws/events
 export type EventsWsMessage =

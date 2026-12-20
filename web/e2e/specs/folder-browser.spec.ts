@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate, quiesce } from '../support/app'
 
@@ -26,10 +27,10 @@ const listings: Record<string, unknown> = {
 
 async function setup(page: import('@playwright/test').Page, name: string) {
   await isolate(page, name)
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Where is the draft?', turn_index: 0 },
     { role: 'assistant', content: 'Open `memory-vault/Workspace/draft.md`.', turn_index: 0 },
-  ] }))
+  ]) }))
   await page.route('**/api/chats/alpha-chat-1/file-path?*', route => {
     const p = new URL(route.request().url()).searchParams.get('path') || ''
     return route.fulfill({ json: { path: p.startsWith('/') ? p : `${WS}/${p}` } })

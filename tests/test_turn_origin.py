@@ -17,6 +17,7 @@ import pytest
 from ciao.models import ResultEvent
 from ciao.web.chat_broker import ChatStream, shared_origin
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 from ciao.web import transcript_service
 from tests.test_chat_messages_interrupted import _make_manager, _Msg, _request
 from tests.test_project_chats_queue import _wait_for
@@ -209,7 +210,7 @@ async def test_origin_on_claude_history_rows(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    users = [r for r in json.loads(response.body) if r["role"] == "user"]
+    users = [r for r in snapshot_rows(json.loads(response.body)) if r["role"] == "user"]
     assert "origin" not in users[0]
     assert users[1]["origin"] == "webhook"
 
@@ -356,7 +357,7 @@ async def test_the_retry_origin_reaches_the_history_rows(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    users = [r for r in json.loads(response.body) if r["role"] == "user"]
+    users = [r for r in snapshot_rows(json.loads(response.body)) if r["role"] == "user"]
     assert "origin" not in users[0]
     assert users[1]["origin"] == "retry"
 
