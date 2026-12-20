@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  careFixSeed, careGlyph, careNeedsYouRow, stampWords, careLastRunWords, careReportIsFromThisRun, careReportIsStale, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState, careSummaryMeta, careSummaryTitle,
-  careNeedChatTitle, careNeedSeed, dayWords, fenceData, needAction, needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine,
-  stepName, stepsCountWords, stepsOpenByDefault, stepWord, whenWords, type CareReport,
+  careGlyph, careNeedsYouRow, stampWords, careReportIsFromThisRun, careReportIsStale, careRailDetail,
+  careRailLabel, careRailTitle, careRailTone, careState, dayWords, fenceData, needAction, openNeeds,
+  stepName, whenWords, type CareReport,
 } from './careReport'
+import {
+  careFixSeed, careLastRunWords, careNeedChatTitle, careNeedSeed, careSummaryMeta, careSummaryTitle,
+  needActionLabel, needChat, needChatLabel, needHasDetails, stepCanFix, stepGlyph, stepLine,
+  stepsCountWords, stepsOpenByDefault, stepWord,
+} from './careReportDetail'
 import { CARE_PROPOSAL_PATH, CARE_WRITTEN_AT, careReports, need } from './careReportFixture'
 
 // The fixtures carry a UTC instant like the API; every expectation reads it in
@@ -94,7 +99,7 @@ describe('careNeedChatTitle', () => {
   })
 
   it('never leaks a marker into the title', () => {
-    for (const raw of ['[!] foo', 'x [x]: **bold** `code`', '[ ]  ']) expect(titled(raw)).not.toMatch(/[\[\]`*]/)
+    for (const raw of ['[!] foo', 'x [x]: **bold** `code`', '[ ]  ']) expect(titled(raw)).not.toMatch(/[[\]`*]/)
   })
 })
 
