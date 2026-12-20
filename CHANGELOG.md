@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.3.0 - 2026-12-20
+
+**Heads up:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history.
+
+### New features
+- **Artifacts:** Keep interactive pages in a library, save favorites to Home, schedule updates and restore earlier versions.
+- **Gemini:** Install Antigravity CLI 1.6.0 or later on the host, sign in and choose Antigravity in Settings → Providers for chats and automations.
+- **New Chat shortcut (macOS):** Press Option–Command–K in any app to open New Chat. Press it again to hide the panel and keep your draft. [Watch the shortcut](https://www.raffaelefarinaro.com/ciaobot/releases.html#shortcut)
+- **Dictation (macOS):** Click the microphone, speak and stop to edit your words before sending. Your Mac transcribes the recording locally. [Watch dictation](https://www.raffaelefarinaro.com/ciaobot/releases.html#dictation)
+- **Voice mode (macOS):** Choose Start voice mode in an empty composer to talk with Ciaobot, or use Listen on an individual reply. [Watch voice mode](https://www.raffaelefarinaro.com/ciaobot/releases.html#voice)
+- **Interface language:** Choose English, French, German, Italian, Spanish or Turkish in Settings.
+- **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
+
+### Improvements
+- Search Settings and jump directly to the matching section.
+- Open recently used chats from the keyboard and move through them with the arrow keys.
+- Follow Claude workflow agents in live activity and chat history.
+- Confirm individual facts in Memory and return to the discussion behind an unsure answer.
+
+### Bug fixes
+- A late provider error no longer replaces an answer you already saw stream into the chat ([#4108](https://github.com/raffaelefarinaro/ciaobot/issues/4108)).
+- Failed first messages keep their retry context, and Automations links back to the relevant run chat ([#4109](https://github.com/raffaelefarinaro/ciaobot/issues/4109)).
+- Reading older messages no longer causes periodic jumps in the conversation ([#4003](https://github.com/raffaelefarinaro/ciaobot/issues/4003)).
+- Connecting to another server on Mac keeps previously saved servers ([#4043](https://github.com/raffaelefarinaro/ciaobot/issues/4043)).
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.2.0...v2.3.0)
+
 ## v2.2.0 - 2026-12-10
 
 ### New features

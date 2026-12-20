@@ -1,7 +1,7 @@
 {
   "name": "ciaobot-pwa",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "type": "module",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -37,10 +37,18 @@
     "vuefinder": "4.8.0"
   },
   "overrides": {
-    "@vue/language-core": { "minimatch": "^11.0.8" },
-    "editorconfig": { "minimatch": "^11.0.8" },
-    "flat-cache": { "rimraf": "^6.1.5" },
-    "js-beautify": { "glob": "^15.0.3" }
+    "@vue/language-core": {
+      "minimatch": "^11.0.8"
+    },
+    "editorconfig": {
+      "minimatch": "^11.0.8"
+    },
+    "flat-cache": {
+      "rimraf": "^6.1.5"
+    },
+    "js-beautify": {
+      "glob": "^15.0.3"
+    }
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
