@@ -59,7 +59,8 @@ carried by the session.
   fixed credential for its lifetime; the registry resolves it to the grant of the
   turn that process runs now (`AgentSessionRegistry.link`), and to nothing once
   that grant is revoked at turn end or the process is gone. A still-linked process
-  between normal turns receives 409, and other linked grants refused by the
+  between turns receives 409 even after a deferred or interrupted prompt
+  on a discovered session. Other linked grants refused by the
   registry receive 403, both without an OAuth challenge; an unknown or
   unlinked bearer receives 401. Either is refused before reading the body.
   Duplicate authority, authorization or length headers
