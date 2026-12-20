@@ -5036,13 +5036,14 @@ watch(
 
 // WebKit clamps scrollTop when the old tail unmounts, even if its replacement
 // fits the old offset in the same patch. Both the live-to-final swap and the
-// subsequent history refresh can do this, including a same-length refresh.
+// subsequent history refresh can do this. Preserve the pre-patch offset even
+// when following: a same-height replacement won't trigger ResizeObserver.
 watch(renderItems, () => {
   const el = messagesEl.value
-  if (!el || isNearBottom.value) return
+  if (!el) return
   const top = el.scrollTop
   nextTick(() => {
-    if (messagesEl.value === el && !isNearBottom.value && el.scrollTop < top) el.scrollTop = top
+    if (messagesEl.value === el && el.scrollTop < top) el.scrollTop = top
   })
 })
 

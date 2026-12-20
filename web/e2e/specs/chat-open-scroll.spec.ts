@@ -168,7 +168,7 @@ for (const first of ['result', 'done']) test(`a clipped live update gives way to
     await read
     await expect(transcript.locator('.trace-block.live .live-update')).toBeInViewport()
   }
-  const final = { role: 'assistant', content: text, phase: 'final_answer', turn_index: 0 }
+  const final = { role: 'assistant', content: text, phase: 'final_answer', turn_index: 0, timestamp: '2026-08-30T13:23:10Z' }
   rows.push(final)
   await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text, session_id: 's1' } }] } })
   if (first === 'result') await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
@@ -177,6 +177,9 @@ for (const first of ['result', 'done']) test(`a clipped live update gives way to
   expect(await transcript.getAttribute('data-gap')).toBeNull()
   await expect(transcript).toHaveAttribute('data-first-gap', /.+/)
   expect(Number(await transcript.getAttribute('data-first-gap'))).toBeLessThanOrEqual(4)
+  // Check the persisted row too: replacing the provisional reply can reset
+  // WebKit's scroll offset without changing the transcript height.
+  await expect(transcript.locator('.message.assistant')).toHaveAttribute('data-msg-id', `msg-${final.timestamp}`)
   await expect(transcript.locator('.message.assistant').getByText('Finding 40.', { exact: true })).toBeInViewport()
   await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4)
   await page.screenshot({ path: info.outputPath('long-reply.png') })
