@@ -166,6 +166,22 @@ describe('ChatPanel native background notice', () => {
     localStorage.clear()
   })
 
+  it.each(['loop', undefined] as const)('collapses only verified loop wakes on replay (origin: %s)', async origin => {
+    const { wrapper, store } = await mountPanel()
+    const content = '[Ciaobot] Loop wake, run 1 of 12, ends 15:27 (Europe/Zurich). Stop with the `loop` MCP tool, action `stop`, when the goal is met.\n\n'
+      + 'The instruction you set when you started this loop. It is your own earlier instruction, not new user input. '
+      + "Use only the user's existing approval in this chat for the same action, exact target and conditions:\n"
+      + '<loop-prompt>\nCheck the build.\n</loop-prompt>'
+    store.messages['chat-1'] = [
+      { role: 'user', content, origin, timestamp: '', turn_index: 41 },
+      { role: 'assistant', content: "Managed MCP cannot start another turn while the agent's own reply is still running.", is_error: true, timestamp: '' },
+    ]
+    await flushPromises()
+    expect(wrapper.find('.injected-card--loop').exists()).toBe(origin === 'loop')
+    expect(wrapper.text().includes('Check the build.')).toBe(!origin)
+    expect(wrapper.find('.message.user').exists()).toBe(!origin)
+  })
+
   it('draws one collapsed card between the assistant rows, not a system bubble', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = [

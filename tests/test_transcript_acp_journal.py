@@ -13,6 +13,8 @@ from ciao.provider_registry import ProviderDescriptor
 from ciao.providers.acp.provider import AcpProvider
 from ciao.providers.acp.session import SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec
+from ciao.transcripts import TranscriptStore
+from ciao.web import conversation_log
 from ciao.web.transcript_service import _assemble_chat_messages, _tool_icon
 from tests.test_chat_subagents import _make_manager
 
@@ -248,6 +250,62 @@ def _live_turn(journal: SessionJournal, prompt: str, turn: int, *, done: bool = 
 
 def _user_turns(rows: list[dict]) -> list[tuple[str, Any]]:
     return [(row["content"], row.get("turn_index")) for row in rows if row["role"] == "user"]
+
+
+@pytest.mark.asyncio
+async def test_failed_loop_rejected_before_journaling_keeps_its_origin(acp_chat, monkeypatch) -> None:
+    wake = "[Ciaobot] Loop wake, run 1 of 12, ends 15:27 (Europe/Zurich)."
+    pcm, chat, _, _ = _counted_chat(acp_chat, monkeypatch, ["start", wake], 2, errors=(1,))
+    journal = _journal(pcm._config, "sess-1")
+    durable = TranscriptStore.current_messages_from_data({"turns": [
+        {"prompt": "start", "response": "reply-0"},
+        {"prompt": wake, "foreground_origin": "loop", "timestamp": "sent-1",
+         "response": "provider busy", "is_error": True},
+    ]})
+    monkeypatch.setattr(pcm._transcripts, "current_messages", lambda *a, **kw: durable)
+    chat.user_turn_origin["1"] = "loop"
+    chat.user_turn_unattended["1"] = True
+    _live_turn(journal, "start", 0)
+
+    rows, runs = await conversation_log.history(pcm, chat)
+    assert not runs
+    assert _user_turns(rows) == [("start", 0), (wake, 1)]
+    assert rows[-2].get("origin") == "loop"
+    assert rows[-2].get("unattended") is True
+    assert rows[-2]["sent_at"] == "sent-1"
+    assert rows[-1]["is_error"]
+    assert "origin" not in rows[0]
+    conversation_log.append_events(chat.chat_id, [{
+        "type": "CUSTOM", "name": "ciao.user_echo",
+        "value": {"text": "next", "turn_index": 2, "origin": "loop", "unattended": True},
+    }])
+    replay, runs = await conversation_log.history(pcm, chat)
+    assert replay == rows
+    assert runs[0][0]["value"]["origin"] == "loop"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_index", [0, 1, 2])
+async def test_partial_durable_failure_does_not_steal_origin(acp_chat, monkeypatch, failed_index) -> None:
+    pcm, chat, config, journal = _counted_chat(acp_chat, monkeypatch, ["manual"], 3, errors=(0,))
+    prompts = ["start", "wake"]
+    prompts.insert(failed_index, "manual")
+    wake_index = str(prompts.index("wake"))
+    chat.user_turn_origin[wake_index] = "loop"
+    chat.user_turn_unattended[wake_index] = True
+    chat.user_turn_timings = {
+        str(i): {"sent_at": f"2026-12-20T13:2{i}:00Z"} for i in range(3)
+    }
+    durable = _durable_turns(["manual"], errors=(0,))
+    durable[0]["sent_at"] = f"2026-12-20T13:2{failed_index}:02Z"
+    monkeypatch.setattr(pcm._transcripts, "current_messages", lambda *a, **kw: durable)
+    _live_turn(journal, "start", 0)
+    _live_turn(journal, "wake", 1)
+    rows = await _assemble_chat_messages(pcm, config, chat)
+    assert _user_turns(rows) == [(prompt, i) for i, prompt in enumerate(prompts)]
+    assert next(row for row in rows if row["content"] == "wake")["origin"] == "loop"
+    manual = next(row for row in rows if row["content"] == "manual")
+    assert "origin" not in manual and "unattended" not in manual
 
 
 @pytest.mark.asyncio

@@ -311,6 +311,8 @@ class ScheduleDispatchHost(Protocol):
 
     def _save(self, *, reason: str = ...) -> None: ...
 
+    def chat_stream_active(self, chat_id: str) -> bool: ...
+
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = ...) -> None: ...
 
     def _agent_root_for_chat(self, chat_id: str) -> Path: ...
@@ -1172,6 +1174,9 @@ class ScheduleDispatcher:
                         _care_dispatch_token=care_token,
                     )
                 elif loop_owned and entry.owner_chat_id == target_id and _sched_schedule_id and _sched_dispatch_id:
+                    # The scheduler claimed this chat before spawning our task.
+                    if self._host.chat_stream_active(target_id):
+                        return {**result, "status": "busy"}
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
                         _loop_dispatch=(_sched_schedule_id, _sched_dispatch_id),
@@ -1185,6 +1190,8 @@ class ScheduleDispatcher:
                     watch.discard_initial(stream)
                 if care_token is None:
                     launched_subagent = await _consume_run_stream(stream, outcome, stop_on_attention=True)
+                    if loop_owned and stream.loop_not_started:
+                        return {**result, "status": "busy"}
                 elif (
                     stream.care_dispatch_token is not care_token
                     or admitted_turn is None or admitted_turn[0] != start_index

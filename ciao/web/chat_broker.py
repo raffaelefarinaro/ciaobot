@@ -880,6 +880,7 @@ class ChatStream:
         "exclude_queue_starter",
         "care_dispatch_token",
         "loop_dispatch",
+        "loop_not_started",
         "admitted_turn",
         "activity_only",
         "execution",
@@ -915,6 +916,7 @@ class ChatStream:
         self.conversation = Conversation(chat_id, run_id, activity_only=activity_only)
         self._managed_mcp: ManagedMcpAttachment | None = None
         self.loop_dispatch: tuple[str, str] | None = None
+        self.loop_not_started = False
         self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()

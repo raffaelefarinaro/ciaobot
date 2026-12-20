@@ -8430,6 +8430,11 @@ class ProjectChatManager:
             )
         # The capsule rode on the prompt that never ran; the resend carries it.
         chat.context_digest = ""
+        if cancelled_origin == "loop" and stream.loop_dispatch is not None:
+            # The scheduler owns the retry. Never park a wake as a person's send.
+            stream.loop_not_started = not_started is not None
+            self._save()
+            return
         if cli_envelopes.is_hidden_continuation(prompt):
             # Our hidden continuation is not something the user typed: never
             # show it as a waiting message.
@@ -10165,6 +10170,8 @@ class ProjectChatManager:
         stream.care_dispatch_token = _care_dispatch_token
         if unattended and origin == "loop" and not compact:
             stream.loop_dispatch = _loop_dispatch
+            if _loop_dispatch is not None and chat_meta is not None:
+                stream.followup_scope = self._background_followup_scope(chat_meta)
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
@@ -12540,13 +12547,15 @@ class ProjectChatManager:
         return True
 
     def chat_stream_active(self, chat_id: str) -> bool:
-        """True when the chat has a live user-visible turn in flight.
-
-        Between-turns drain streams don't count: they are background
-        housekeeping that a new prompt is allowed to replace.
-        """
+        """An idle drain is replaceable; an open or unread native reply isn't."""
         existing = self._broker.get(chat_id)
-        return existing is not None and not existing.background
+        if existing is not None and not existing.background:
+            return True
+        if not self._native_followups_unsettled(chat_id):
+            return False
+        if (chat := self._chats.get(chat_id)) is not None:
+            self._ensure_followup_reader(chat)
+        return True
 
     def chat_awaiting_answer(self, chat_id: str) -> bool:
         """True while the chat holds an open question or approval for the person."""

@@ -50,6 +50,7 @@ from tests.test_workspace_archive import _manager as workspace_manager
 
 class _Stream:
     user_stopped = False
+    loop_not_started = False
     care_dispatch_token: object | None = None
 
     def __init__(self, events: list[dict[str, object]]) -> None:
@@ -82,6 +83,9 @@ class _MutatingStream(_Stream):
 
 class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
+
+    def chat_stream_active(self, chat_id: str) -> bool:
+        return False
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
         self.loop_dispatches: list[tuple[str, str]] = []

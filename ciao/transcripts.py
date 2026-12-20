@@ -1034,6 +1034,8 @@ class TranscriptStore:
                     "turn_index": index,
                     "sent_at": timestamp,
                 }
+                if turn.get("foreground_origin") == "loop":
+                    user_row.update(origin="loop", unattended=True)
                 rows.append(user_row)
             if response:
                 row: dict[str, Any] = {
