@@ -138,12 +138,12 @@ describe('SettingsMacUpdates', () => {
     expect(switchEl().getAttribute('aria-checked')).toBe('false')
   })
 
-  it('names the tray row in the refused check copy', async () => {
+  it('offers a retry after a refused check', async () => {
     install(UP, { refuseActions: true })
     const view = await mountRow()
     checkButton().click()
     await flushPromises()
-    expect(view.find('[role="alert"]').text()).toContain('Ciaobot > Settings > Check for Updates…')
+    expect(view.find('[role="alert"]').text()).toContain('did not start a check. Try again.')
   })
 
   it('still reports a refused action when a read superseded it in flight', async () => {

@@ -58,7 +58,7 @@
           <router-link
             to="/"
             class="nav-item"
-            :class="{ 'nav-item--active': mode === 'chat' || mode === 'project' }"
+            :class="{ 'nav-item--active': mode === 'chat' }"
             :title="t('Home')"
             :data-count="todayCount || undefined"
             :aria-label="homeNavLabel"
@@ -77,6 +77,7 @@
             <span class="nav-item-label" aria-hidden="true">{{ t('Home') }}</span>
             <ActivityGlyph v-if="isAnyChatWorking" kind="working" />
           </router-link>
+          <template v-if="mode !== 'settings' || width < 768">
           <router-link
             to="/schedules"
             class="nav-item"
@@ -150,6 +151,11 @@
             </span>
             <span class="nav-item-label" aria-hidden="true">{{ t('Tasks') }}</span>
           </router-link>
+          <router-link to="/artifacts" class="nav-item" :class="{ 'nav-item--active': mode === 'artifacts' }"
+                       :title="t('Artifacts')" :aria-label="t('Artifacts')">
+            <span class="nav-item-icon"><AppIcon name="grid" :size="18" /></span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Artifacts') }}</span>
+          </router-link>
           <!-- Usage: the read-only look back at runs, tokens and time. Also
                reached from Home's At a glance. -->
           <router-link
@@ -199,6 +205,7 @@
             <span class="nav-item-label" aria-hidden="true">{{ t('Settings') }}</span>
             <span v-if="hasBlockingHousekeeping" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
           </router-link>
+          </template>
         </nav>
       </template>
     </div>
@@ -354,7 +361,7 @@
     </template>
 
     <SettingsSidebarNav
-      v-if="!collapsed && mode === 'settings'"
+      v-if="!collapsed && mode === 'settings' && width >= 768"
       :label="workspaceLabel(store.activeWorkspace)"
       :mark="workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace)"
       :color="activeWorkspaceAccent(store.workspaces, store.activeWorkspace)"
@@ -574,6 +581,7 @@
                 <button
                   type="button"
                   class="project-name"
+                  :aria-current="mode === 'project' && route.params.projectId === project.project_id ? 'page' : undefined"
                   :data-workspace-color="colorForProject(project.workspace)"
                   :data-drag-primary="isReorderable(project) ? '' : undefined"
                   v-if="editingProject !== project.project_id"
@@ -602,7 +610,7 @@
                       :aria-label="projectAttentionLabel(project.project_id)"
                     />
                     <span
-                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0)"
+                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatReplyPending(chat.chat_id))"
                       class="project-working"
                       :title="t('A chat in this project is working')"
                       :aria-label="t('A chat in this project is working')"
@@ -995,6 +1003,7 @@ import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
 import ActivityGlyph from './ActivityGlyph.vue'
+import AppIcon from './AppIcon.vue'
 import TaskGlyph from './TaskGlyph.vue'
 import { chatCodeFacts } from '../lib/repoLocation'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
@@ -1012,6 +1021,7 @@ import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
+import { useWindowSize } from '@vueuse/core'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
@@ -1026,7 +1036,7 @@ import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean
-  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'
+  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'
   /** The layout can show a second chat beside the open one (a desktop pane wide enough). */
   canOpenBeside?: boolean
   /** The second chat of a split, when its pane has the focus: a row click then replaces it,
@@ -1389,7 +1399,8 @@ function selectWorkspaceScope(workspace: string): void {
   // From a chat or project, switching lands on the new workspace's Home, the
   // same as its number key. Views with no chat to leave stay where they are.
   void store.switchWorkspace(workspace, {
-    transition: !props.mode || props.mode === 'chat' || props.mode === 'project',
+    transition: !props.mode || props.mode === 'chat' || props.mode === 'project'
+      || (props.mode === 'artifacts' && !!(route.params.artifactId || route.query.project_id)),
   })
 }
 
@@ -1529,6 +1540,8 @@ function missedCountFor(workspace: string): number {
 }
 
 import type { ChatInfo, ProjectInfo, Schedule } from '../lib/types'
+
+const { width } = useWindowSize({ listenOrientation: false })
 function openProject(projectId: string) {
   router.push(`/project/${projectId}`)
   emit('chat-selected') // collapse sidebar on mobile
@@ -1554,7 +1567,7 @@ const dictatingRename = ref(false)
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
   chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
-    && (store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0),
+    && store.chatReplyPending(chat.chat_id),
 ))
 
 const hasAutomationWarning = computed(() => {
@@ -2126,6 +2139,20 @@ async function confirmDeleteChat(chatId: string) {
 
 .sidebar.collapsed .sidebar-header {
   justify-content: center;
+  padding-inline: 0;
+}
+
+/* Reserve the entire target. The default negative touch-hit margins would
+   overlap adjacent controls and give the next button part of the hit area. */
+.sidebar.collapsed :deep(.touch-hit) {
+  --touch-hit-visual: var(--touch);
+  width: var(--touch);
+  height: var(--touch);
+  flex: none;
+  border-radius: var(--radius-sm);
+}
+.sidebar.collapsed :deep(.touch-hit:enabled:active::before) {
+  background: var(--bg3);
 }
 
 /* The header only scrolls when the pane is too short to fit it. */
@@ -2161,7 +2188,11 @@ async function confirmDeleteChat(chatId: string) {
 /* Touch targets grow the row's controls to 44px boxes; the tighter gap keeps
    the collapse control inside the 320px phone drawer. */
 @media (pointer: coarse) {
-  .sidebar-header--expanded .sidebar-brand-row { gap: 6px; }
+  .sidebar-header--expanded .sidebar-brand-row { gap: 2px; flex-wrap: wrap; }
+  .sidebar-header--expanded .sidebar-brand-row :deep(.touch-hit) {
+    flex: none;
+    margin: 0;
+  }
 }
 
 .sidebar-brand-row :deep(.sidebar-brand) {
@@ -2192,8 +2223,9 @@ async function confirmDeleteChat(chatId: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding: 8px 0;
+  overflow-y: auto;
 }
 .sidebar-history--rail {
   flex-direction: column;
@@ -2376,8 +2408,8 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
-.sidebar-search-rail:hover { background: var(--bg2); color: var(--fg); }
-.sidebar-search-rail { display: flex; align-items: center; justify-content: center; width: 44px; color: var(--fg2); background: transparent; border: 0; border-radius: var(--radius); }
+.sidebar-search-rail:hover { color: var(--fg); }
+.sidebar-search-rail { display: flex; align-items: center; justify-content: center; color: var(--fg2); background: transparent; border: 0; cursor: pointer; }
 
 .nav-item {
   position: relative;
@@ -2711,6 +2743,8 @@ async function confirmDeleteChat(chatId: string) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.project-name[aria-current="page"] { color: var(--accent); }
+.project-header:has(.project-name[aria-current="page"]) { background: var(--bg3); }
 .project-name > :not(.project-name-text) { flex-shrink: 0; }
 
 /* The state marks sit flush after the name (the row has no gap), spaced the
@@ -3024,7 +3058,10 @@ async function confirmDeleteChat(chatId: string) {
     position: relative;
     --chat-row-fill: var(--bg2);
   }
-  .chat-item:hover { --chat-row-fill: var(--bg-elev); }
+  .chat-item:hover:not(.active) {
+    --chat-row-fill: color-mix(in srgb, var(--bg3) 75%, var(--bg2));
+    background: var(--chat-row-fill);
+  }
   .chat-item.active { --chat-row-fill: var(--bg3); }
   .chat-actions-btn {
     position: absolute;
@@ -3360,14 +3397,14 @@ async function confirmDeleteChat(chatId: string) {
   flex-shrink: 0;
 }
 
-/* Settings sub-page navigation */
-.settings-nav-list {
+/* Memory sub-page navigation */
+.memory-nav-list {
   display: flex;
   flex-direction: column;
   padding: 4px 12px 12px;
   gap: 2px;
 }
-.settings-nav-list .sidebar-list-label {
+.memory-nav-list .sidebar-list-label {
   margin: 0;
 }
 /* Memory's sections: Settings' rows (SidebarRow) with a count at the row's end.

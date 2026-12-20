@@ -4122,6 +4122,20 @@ def _artifact_error_page(status_code: int, message: str) -> Response:
     )
 
 
+def _managed_html_store(config, path: Path):
+    """Only the entry point of a registered artifact can load its data."""
+    if (path.name != "index.html" or path.parent.parent.name not in ("active", "archived")
+            or path.parent.parent.parent.name != "Artifacts"):
+        return None
+    from ciao.artifacts import ArtifactStore
+
+    vault = path.parents[3]
+    if any(config.workspace_vault_root(name).resolve() == vault for name in config.workspace_names()):
+        if (path.parent / ".artifact.json").is_file():
+            return ArtifactStore(vault)
+    return None
+
+
 async def workspace_html(request: Request) -> Response:
     """Serve a workspace ``.html`` file as a renderable page, not as source.
 
@@ -4151,7 +4165,9 @@ async def workspace_html(request: Request) -> Response:
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=True)
+    # An archived pin must never fall through to another dashboard's index.html.
+    managed_pin = raw.endswith("/index.html") and "/Artifacts/" in f"/{raw}"
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not managed_pin)
     if isinstance(result, Response):
         return _artifact_error_page(
             result.status_code,
@@ -4163,8 +4179,9 @@ async def workspace_html(request: Request) -> Response:
 
     if resolved.suffix.lower() not in _WORKSPACE_HTML_EXTS:
         return _artifact_error_page(415, _ARTIFACT_ERROR_MESSAGES[415])
+    store = _managed_html_store(config, resolved)
     size = resolved.stat().st_size
-    if size > _WORKSPACE_FILE_MAX_BYTES:
+    if store is None and size > _WORKSPACE_FILE_MAX_BYTES:
         return _artifact_error_page(
             413,
             f"This page is {size / (1024 * 1024):.1f} MB, over the 2 MB preview limit. "
@@ -4184,7 +4201,14 @@ async def workspace_html(request: Request) -> Response:
     # can hold a cp1252/latin-1 HTML export, and a strict decode raises inside
     # the handler for a file that used to stream fine as a FileResponse. A
     # replacement char in one artifact beats a 500 for the whole page.
-    source = resolved.read_bytes().decode("utf-8", errors="replace")
+    if store is None:
+        source = resolved.read_bytes().decode("utf-8", errors="replace")
+    else:
+        from ciao.file_kernel import QueueLockError
+        try:
+            source = await asyncio.to_thread(store.render, resolved.parent.name)
+        except (OSError, ValueError, QueueLockError):
+            return _artifact_error_page(409, "Could not load this artifact. Check its files and try again.")
 
     return Response(
         content=inject_bridge(source),
@@ -5955,7 +5979,15 @@ def _enrich_schedule(
     # truthy label suppressed the "unavailable" indicator and a stale target
     # rendered as an ordinary one (previously as a bare `proj-...` id).
     entry_dict["context_available"] = True
-    if web_project_id and pcm:
+    if entry.artifact_id and pcm:
+        try:
+            artifact, _ = pcm.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+        except ValueError:
+            entry_dict["context_available"] = False
+            entry_dict["context_label"] = "Artifact unavailable"
+        else:
+            entry_dict["context_label"] = artifact["title"]
+    elif web_project_id and pcm:
         project = pcm.get_project(web_project_id)
         if project:
             entry_dict["context_label"] = f"{project.name} (new chat per run)"
@@ -6084,6 +6116,11 @@ def _schedule_create_values(body, pcm):
         return JSONResponse(_SCHEDULE_MODE_REMOVED, status_code=400)
     web_chat_id = body.get("web_chat_id")
     web_project_id = body.get("web_project_id")
+    artifact_id = body.get("artifact_id", "")
+    if not isinstance(artifact_id, str):
+        return JSONResponse({"error": "artifact_id must be a string"}, status_code=400)
+    if artifact_id and (web_chat_id or web_project_id or body.get("chat_id") or body.get("thread_id")):
+        return JSONResponse({"error": "choose one schedule target"}, status_code=400)
 
     refusal = _schedule_target_refusal(pcm, web_project_id, web_chat_id)
     if refusal:
@@ -6110,9 +6147,9 @@ def _schedule_create_values(body, pcm):
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        if not web_chat_id and not web_project_id:
+        if not web_chat_id and not web_project_id and not artifact_id:
             return JSONResponse(
-                {"error": "interval schedules require web_chat_id or web_project_id"},
+                {"error": "interval schedules require web_chat_id or web_project_id or artifact_id"},
                 status_code=400,
             )
         if web_chat_id and pcm.get_chat(web_chat_id) is None:
@@ -6151,6 +6188,11 @@ def _schedule_create_values(body, pcm):
     # stale; workspace survives). Explicit body override wins.
     known_workspaces = _known_workspace_names(pcm)
     workspace = registered_workspace_name(body.get("workspace"), known_workspaces)
+    if artifact_id:
+        try:
+            pcm.resolve_schedule_artifact(workspace, artifact_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     target_project = pcm.get_project(web_project_id) if web_project_id else None
     if workspace not in known_workspaces and web_project_id:
         workspace = target_project.workspace if target_project else ""
@@ -6183,6 +6225,7 @@ def _schedule_create_values(body, pcm):
             run_at_date=run_at_date,
             web_chat_id=web_chat_id,
             web_project_id=web_project_id,
+            artifact_id=artifact_id,
             web_project_name=target_project.name if target_project else "",
             archive_policy=archive_policy,
             workspace=workspace if workspace in known_workspaces else "",
@@ -6576,7 +6619,15 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # half-applied update would leave the entry pointing somewhere else. An
     # update that does not touch the target is always allowed, so an existing
     # invalid routine can still be paused, renamed or disabled.
-    retargeting = "web_project_id" in body or "web_chat_id" in body
+    if "artifact_id" in body:
+        if not isinstance(body["artifact_id"], str):
+            return JSONResponse({"error": "artifact_id must be a string"}, status_code=400)
+        if body["artifact_id"] and (body.get("web_project_id") or body.get("web_chat_id")
+                                    or body.get("chat_id") or body.get("thread_id")):
+            return JSONResponse({"error": "choose one schedule target"}, status_code=400)
+        if entry.owner_chat_id or entry.command_approval:
+            return JSONResponse({"error": "this schedule has a fixed chat"}, status_code=400)
+    retargeting = "web_project_id" in body or "web_chat_id" in body or "artifact_id" in body
     if retargeting:
         refusal = _schedule_target_refusal(
             request.app.state.project_chat_manager,
@@ -6649,6 +6700,28 @@ async def schedule_detail(request: Request) -> JSONResponse:
     if "workspace" in body:
         pcm = request.app.state.project_chat_manager
         entry.workspace = registered_workspace_name(body["workspace"], _known_workspace_names(pcm))
+    if "artifact_id" in body:
+        entry.artifact_id = body["artifact_id"]
+        if entry.artifact_id:
+            entry.web_chat_id = entry.web_project_id = entry.thread_id = None
+            entry.chat_id = 0
+            entry.web_project_name = ""
+            if "workspace" not in body:
+                entry.workspace = base.workspace
+        elif base.artifact_id and not (entry.web_project_id or entry.web_chat_id):
+            return JSONResponse({"error": "choose a replacement target"}, status_code=400)
+    elif body.get("web_chat_id") or body.get("web_project_id"):
+        entry.artifact_id = ""
+    target_changed = (entry.workspace, entry.artifact_id) != (base.workspace, base.artifact_id)
+    if target_changed or "enabled" in body:
+        entry.artifact_paused = False
+    if entry.artifact_id and (target_changed or body.get("enabled") or entry.chat_id or entry.thread_id):
+        if entry.chat_id or entry.thread_id:
+            return JSONResponse({"error": "choose one schedule target"}, status_code=400)
+        try:
+            request.app.state.project_chat_manager.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     if "model" in body:
         # Empty means "inherit workspace default" and must stay empty so the
         # next dispatch observes any workspace configuration change.
@@ -6671,7 +6744,7 @@ async def schedule_detail(request: Request) -> JSONResponse:
         entry.enabled = bool(body["enabled"])
     if entry.agent_hops and (
         (entry.enabled and not base.enabled)
-        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider"))
+        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider", "artifact_id"))
     ):
         # The person resumed it or changed what it runs: it is theirs now, at
         # depth 0, with no agent run cap.
@@ -7209,7 +7282,10 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
             continue
         activity = chat.last_activity_at or ""
         read = chat.last_read_at or ""
-        unread = bool(activity) and activity > read
+        # Progress can advance last_activity_at before the final reply.
+        # Keep it out of both the tray badge and widget attention count.
+        working = pcm.result_pending(chat.chat_id)
+        unread = not working and bool(activity) and activity > read
         needs_input = _menubar_chat_needs_input(
             chat.pending_question, getattr(chat, "pending_permission", "")
         )
@@ -7225,6 +7301,7 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
                 "last_activity_at": activity,
                 "unread": unread,
                 "needs_input": needs_input,
+                **({"working": True} if working else {}),
             }
         )
     rows.sort(key=lambda row: str(row.get("last_activity_at") or ""), reverse=True)

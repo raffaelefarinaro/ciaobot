@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from ciao import job_runs
 from ciao import loop_wake
@@ -340,6 +340,12 @@ class ScheduleDispatchHost(Protocol):
     def schedule_default_provider(self, project_id: str | None) -> str: ...
 
     def schedule_target_refusal(self, entry: ScheduleEntry) -> str: ...
+
+    def resolve_schedule_artifact(
+        self, workspace: str, artifact_id: str,
+    ) -> tuple[dict[str, Any], ProjectInfo]: ...
+
+    def artifact_run_active(self, workspace: str, artifact_id: str) -> bool: ...
 
     def prepare_schedule_chat(
         self,
@@ -725,12 +731,17 @@ class ScheduleDispatcher:
         web_chat_id: str | None = getattr(entry, "web_chat_id", None)
         sched_id = getattr(entry, "schedule_id", "") or ""
         sched_title = (getattr(entry, "title", "") or "").strip()
+        if entry.artifact_id:
+            _, target = self._host.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+            web_project_id = target.project_id
 
         def _stamp(chat: ChatInfo, *, fresh: bool = False) -> None:
             # Record the schedule backlink so the PWA can show a
             # "triggered by schedule X" banner that survives later runs.
             chat.schedule_id = sched_id
             chat.schedule_title = sched_title
+            if fresh and entry.artifact_id:
+                chat.schedule_artifact_id = entry.artifact_id
             if fresh and entry.scope == "system" and schedule_support.is_care_schedule_id(sched_id):
                 chat.queue_care = True
 
@@ -939,6 +950,9 @@ class ScheduleDispatcher:
             command_workspace = command_env.get("CIAO_ACTIVE_WORKSPACE", "")
             command_run = await run_schedule_command(entry.command, command_cwd, command_env)
             command_extra = command_run.extra()
+            if entry.artifact_id and self._target_refusal(entry):
+                self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "error")
+                return {"status": "error"}
             if command_run.quiet:
                 return self._finish_quiet_run(
                     entry, model, provider, command_run,
@@ -1166,6 +1180,22 @@ class ScheduleDispatcher:
                 ):
                     self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
                     return {**result, "status": "skipped"}
+                if entry.artifact_id:
+                    # A command or scoped report may have yielded to archive,
+                    # relinking, or a person starting work in the prepared chat.
+                    artifact, project = self._host.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+                    if (start_revision is None or start_revision.archived or start_index
+                            or start_revision.project_id != project.project_id
+                            or start_revision.schedule_id != _sched_schedule_id
+                            or start_revision.schedule_artifact_id != entry.artifact_id
+                            or _sched_exec_workspace != entry.workspace):
+                        raise ValueError("Artifact run target changed before dispatch.")
+                    # A network retry may still have a stream after its original
+                    # dispatch task released the scheduler's claim.
+                    if self._host.artifact_run_active(entry.workspace, entry.artifact_id):
+                        self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
+                        return {**result, "status": "busy"}
+                    prompt = chat_service.artifact_schedule_prompt(prompt, artifact)
                 if start_revision is not None and not start_index and not entry.web_chat_id and _sched_dispatch_id:
                     start_revision.schedule_prompt_digest = schedule_support.resend_digest(_sched_dispatch_id, prompt)
                 if care_token is not None:

@@ -29,6 +29,7 @@ _DOMAINS = {
         **dict.fromkeys(("create", "update"), "project"),
         **dict.fromkeys(("complete", "delete"), "project_action"),
     },
+    "artifact": _verbs("artifact", "list get create publish"),
     "schedule": {
         "list": "schedules_list", "draft": "schedule_draft",
         **dict.fromkeys(("preview", "create", "update"), "schedule"),

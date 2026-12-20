@@ -68,6 +68,7 @@ const fields = {
       if (mobile) await page.getByRole('button', { name: 'Open sidebar' }).click()
       await page.getByRole('button', { name: 'New automation' }).first().click()
       if (mobile) await page.mouse.click(360, 600) // dismiss the sidebar via its scrim
+      await page.locator('.nsf-details summary').click()
       await page.locator('#nsf-title').fill('Weekly task review')
       await page.locator('#nsf-description').fill('A Monday morning briefing')
       return { panel: page.locator('.nsf-sec').first(), input: page.locator('#nsf-prompt') }
@@ -218,7 +219,7 @@ for (const mobile of [false, true]) {
           // The flipped SVG extends above its stroke. Measure the painted path
           // including half its non-scaling stroke, not the SVG viewport.
           const above = name === 'delegate' ? panel.locator('label[for="task-delegate-instructions"]')
-            : name === 'schedule' ? panel.locator('#nsf-description') : null
+            : name === 'schedule' ? panel.locator('#nsf-prompt-hint') : null
           const boundary = await box(above ?? panel)
           const stroke = await trace.evaluate(path => {
             const rect = path.getBoundingClientRect()

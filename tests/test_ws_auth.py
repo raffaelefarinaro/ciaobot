@@ -35,6 +35,7 @@ def _events_app() -> Starlette:
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        pending_result_chat_ids=lambda: [],
         events=SimpleNamespace(attach=_IdleSubscription),
     )
     return app
@@ -143,6 +144,7 @@ def test_event_published_while_the_snapshot_is_built_reaches_the_client() -> Non
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        pending_result_chat_ids=lambda: [],
         events=hub,
     )
     with _signed_client(app).websocket_connect(
@@ -168,6 +170,7 @@ def test_snapshot_failure_detaches_the_events_subscription() -> None:
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        pending_result_chat_ids=lambda: [],
         events=hub,
     )
     with pytest.raises(KeyError):
@@ -318,13 +321,16 @@ def test_live_subagents_snapshot_and_events_follow_owner_and_completion(tmp_path
     manager._events.publish = lambda payload: published.append(payload)  # type: ignore[method-assign]
     manager._publish_running_shells(chat.chat_id)
     with _signed_client(app).websocket_connect("/ws/events", headers={"Origin": "http://testserver"}) as ws:
-        assert ws.receive_json()["running_agents"] == {chat.chat_id: 2}
+        snapshot = ws.receive_json()
+        assert snapshot["running_agents"] == {chat.chat_id: 2}
+        assert snapshot["result_pending"] == [chat.chat_id]
     service.running_agents = 1
     manager._publish_running_shells(chat.chat_id)
     manager._pop_provider(chat.chat_id)
     assert [event["running_agents"] for event in published if event["type"] == "chat_agents"] == [2, 1, 0]
     assert all(event["project_id"] == project.project_id for event in published if event["type"] == "chat_agents")
     assert manager.running_agents_by_chat() == {}
+    assert [event["pending"] for event in published if event["type"] == "chat_result_pending"] == [True, False]
 
 
 def test_events_snapshot_carries_running_shells_read_from_live_providers(tmp_path: Path) -> None:
@@ -348,6 +354,7 @@ def test_events_snapshot_carries_running_shells_read_from_live_providers(tmp_pat
         snapshot = ws.receive_json()
 
     assert snapshot["running_shells"] == {running.chat_id: 3}
+    assert snapshot["result_pending"] == []
 
 
 def test_running_shells_publish_on_change_only_and_drop_to_zero_with_the_provider(tmp_path: Path) -> None:

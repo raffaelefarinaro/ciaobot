@@ -316,7 +316,7 @@ class AcpSession:
         self._seed_values()
         self._lock = asyncio.Lock()
         self._queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
-        self._late_queue: asyncio.Queue[StreamEvent | _IdleCheckpoint] = asyncio.Queue()
+        self._late_queue: asyncio.Queue[StreamEvent | _IdleCheckpoint | None] = asyncio.Queue()
         self._idle_checkpoint_hook: Callable[[], None] | None = None
         self._idle_generation = 0
         self._idle_checkpoint_pending: int | None = None
@@ -1070,7 +1070,7 @@ class AcpSession:
         if hook is not None:
             self._queue_idle_checkpoint()
 
-    def _end_late(self, *, stopped: bool = False) -> ResultEvent | None:
+    def _end_late(self, *, stopped: bool = False, interrupted: bool = False) -> ResultEvent | None:
         """Close the open late turn and journal its result. Returns that result when it had text.
 
         The caller decides where the result goes: a drain queue for a turn that ended on its own,
@@ -1093,23 +1093,31 @@ class AcpSession:
                 logger.exception("Late-turn managed grant could not be closed")
         event: ResultEvent | None = None
         if self._late_substantive:
-            event = result_event(
-                "end_turn",
-                text=self._late_text,
-                session_id=self.session_id,
-                model=self._current_model(),
-                usage=dict(self._normalizer.usage),
-                origin="task-notification",
-            )
+            if interrupted:
+                # The journal already contains the partial chunks. Do not promote
+                # them to a final answer when the adapter dies mid-reply.
+                event = ResultEvent(
+                    type="result", is_error=True, origin="task-notification",
+                    result="The agent disconnected before it finished replying.",
+                    session_id=self.session_id, effective_model=self._current_model(),
+                    usage=dict(self._normalizer.usage), final_text="",
+                )
+            else:
+                event = result_event(
+                    "end_turn",
+                    text=self._late_text,
+                    session_id=self.session_id,
+                    model=self._current_model(),
+                    usage=dict(self._normalizer.usage),
+                    origin="task-notification",
+                )
             event.wake_notice = LATE_WAKE_NOTICE
             event.stopped = stopped
-            # Background work this agent started still runs (a shell a Monitor watches, another
-            # subagent): this reply is a progress report, not the result, unless it asks the
-            # person something. The same test that parks the reply's announcement until the work
-            # is done (`settled` in the drain), so the reply that is announced is the one shown.
+            # Only a live child or an actual Monitor can turn the reply into
+            # progress. Independent Bash sessions may outlive the final answer.
             event.background_progress = (
-                not stopped
-                and self._background_progress_pending
+                not stopped and not interrupted
+                and (self.running_agents > 0 or self._normalizer.monitor_open)
                 and not asks_the_person(event.result)
             )
             self._journal_event(event)
@@ -1524,6 +1532,7 @@ class AcpSession:
         background = self._late_open or not self._prompt_active
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
+        self._normalizer.cancel_monitors()
         partial: ResultEvent | None = None
         children: list[str] = []
         if background:
@@ -1567,6 +1576,8 @@ class AcpSession:
     async def _late_events(self) -> AsyncGenerator[StreamEvent, None]:
         while True:
             event = await self._late_queue.get()
+            if event is None:
+                return
             if isinstance(event, _IdleCheckpoint):
                 if event.generation != self._idle_generation or not self._idle_checkpoint_enabled:
                     continue
@@ -1598,6 +1609,10 @@ class AcpSession:
         return self._late_open
 
     @property
+    def monitor_open(self) -> bool:
+        return self._normalizer.monitor_open
+
+    @property
     def own_late_turn_open(self) -> bool:
         """A late turn with the agent's own work in it (not only background progress)."""
         return self._late_open and self._late_own
@@ -1620,6 +1635,14 @@ class AcpSession:
         self._invalidate_idle_checkpoints(closed=True)
         self._stop_children()
         self._agents_reported = 0
+
+    def finish_late_reader(self) -> None:
+        # End the reader *after* answers already on its queue. Its finally
+        # releases the park if no newer result superseded it.
+        event = self._end_late(interrupted=self.own_late_turn_open)
+        if event is not None:
+            self._late_queue.put_nowait(event)
+        self._late_queue.put_nowait(None)
 
     def _stop_children(self, *, stopped: bool = False) -> None:
         """Stop tracking running children; journal the results that settle their cards."""
@@ -1651,19 +1674,29 @@ class AcpSession:
             logger.exception("Running-shell count notification failed")
 
     @property
-    def _background_progress_pending(self) -> bool:
-        """A wrapper's reconciliation window alone cannot turn a final answer into progress."""
-        return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
-
-    @property
     def workflow_open(self) -> bool:
         """Own the provider through discovery and between waves, without holding the next prompt."""
         return bool(self._workflows)
 
     @property
+    def result_work_pending(self) -> bool:
+        """Count children through delivery of their completion, including between workflow waves."""
+        if self._idle_checkpoint_closed:
+            return False
+        return bool(
+            self.running_agents or self.workflow_open or self.own_late_turn_open or self._normalizer.monitor_open
+            or any(event.subagent for event in self._ended_shells.values())
+            # Managed chats release queued native replies at their ordered idle checkpoint.
+            or (self._idle_checkpoint_hook is not None and self._late_followups_pending)
+        )
+
+    @property
     def background_shells_running(self) -> bool:
         """True while background work runs, or its end notice is still on its way."""
-        return self.workflow_open or self._background_progress_pending
+        return bool(
+            self.workflow_open or self.running_agents or self._normalizer.monitor_open or self._shells.tracking
+            or self._deferred_ends or self._end_tasks
+        )
 
     @property
     def late_followups_pending(self) -> bool:

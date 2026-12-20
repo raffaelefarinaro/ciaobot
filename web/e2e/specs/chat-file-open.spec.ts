@@ -174,7 +174,12 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
   expect([...assets].some(path => path.includes('TaskHandoverCard'))).toBe(false)
-  expect(chatBytes).toBeLessThan(446_000)
+  expect([...assets].some(path => path.includes('TaskOriginNote'))).toBe(false)
+  // Node 22.23.4: 445,983 on 23219ec3a, 449,835 with searchable Settings
+  // navigation. The index must survive a failed Settings page download;
+  // the forms themselves stay lazy (also covered by the Home journey).
+  expect([...assets].some(path => path.includes('SettingsView-'))).toBe(false)
+  expect(chatBytes).toBeLessThan(451_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -184,7 +189,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|NotificationInboxList|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ArtifactView|ChatPanel|FileViewerModal|NotificationInboxList|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -234,7 +239,12 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // sidebar's inline project rename above the keyboard measured 298,036 on CI
   // on 2026-12-19, so the budget moves to 299,000.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(299_000)
+  // Node 22.23.4: 298,484 on 23219ec3a, 303,088 with the searchable
+  // sidebar, section links and keyboard focus targets shared by both pages.
+  // Saved artifacts render directly on Home (square previews, list switch,
+  // project badges and refresh status). CI measured 308,278 bytes with them
+  // on 00f7def78. Management and the HTML viewer remain lazy.
+  expect(compressedHomeBytes).toBeLessThan(309_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

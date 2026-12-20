@@ -1149,11 +1149,16 @@
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
                chat-comment chip opens an edit popover anchored to it. -->
-          <ComposerUploadProgress :uploads="uploads" />
           <div
-            v-if="view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
+            v-if="uploads.length || view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
+            <ComposerAttachmentChip
+              v-for="upload in uploads"
+              :key="`upload-${upload.id}`"
+              :name="upload.label"
+              :upload="upload"
+            />
             <ComposerImageChip
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
@@ -1444,7 +1449,7 @@
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
-          <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <TaskOriginNote v-if="taskOriginShown" :chat="chat" @marked-done="archiveAfterTaskDone" />
           <ChatUnsureOrigin v-if="chat.unsure_discussion" :chat-id="chat.chat_id"
             :workspace="project?.workspace ?? ''" :archived="chat.archived" />
           <button v-if="memoryPassOrigin" type="button" class="cd-row cd-row--link chat-rail-memory" @click="openMemoryPassSource">
@@ -1632,7 +1637,6 @@ import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
 import AppIcon from './AppIcon.vue'
 import ProviderSignInHint from './ProviderSignInHint.vue'
 import ChatRetryState from './ChatRetryState.vue'
-import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
 import type { TaskAttemptActionResponse } from '../lib/types'
@@ -1648,7 +1652,6 @@ import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
 import { formatTime, formatDuration } from '../lib/time'
-import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
@@ -1711,8 +1714,9 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
-// Only discussion chats need the memory finding lookup in their details rail.
+const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
+// Only discussion chats need the memory finding lookup in their details rail.
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
 // Comment composers mount only when a comment is being written or edited.
 const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))
@@ -5977,14 +5981,15 @@ async function doArchive() {
 
 const taskSignals = useTaskSignalsStore()
 
-/** Chat details shows its Origin section only when one of its rows would
- *  render: an automation, a task (as TaskOriginNote decides), or a memory pass. */
-const originShown = computed(() => {
+// Other origins can open this section without needing the task completion form.
+const taskOriginShown = computed(() => {
   const current = chat.value
-  if (chatSchedules.value.length || memoryPassOrigin.value || current.unsure_discussion) return true
   const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
   return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
 })
+const originShown = computed(() =>
+  chatSchedules.value.length > 0 || !!memoryPassOrigin.value || !!chat.value.unsure_discussion || taskOriginShown.value,
+)
 
 /**
  * The task this archived chat's attempt still holds, settled because the chat
@@ -7743,8 +7748,7 @@ onMounted(() => {
     align-items: flex-end;
     gap: 4px;
   }
-  .composer-surface--question > .pending-attachments,
-  .composer-surface--question > .composer-uploads { flex: 1 0 100%; }
+  .composer-surface--question > .pending-attachments { flex: 1 0 100%; }
   .composer-surface--question > .chat-input { flex: 1 1 0; width: auto; min-width: 0; }
   .composer-surface--question > .composer-bar {
     /* The folded bar takes its width from the action button. */

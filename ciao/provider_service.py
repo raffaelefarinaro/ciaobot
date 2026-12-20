@@ -216,6 +216,10 @@ class ProviderService:
         return self._provider is not None and self._provider.background_work_outstanding
 
     @property
+    def result_work_pending(self) -> bool:
+        return self._provider is not None and self._provider.result_work_pending
+
+    @property
     def background_activity_age(self) -> float:
         """Seconds since the provider last saw server activity (inf if unknown)."""
         if self._provider is None:

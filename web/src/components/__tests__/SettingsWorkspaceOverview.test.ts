@@ -19,6 +19,8 @@ vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
+    if (path.endsWith('/shared-brains')) return Promise.resolve({ revision: '1', shared_brains: [] })
+    if (path.startsWith('/api/shared-brain-folders?')) return Promise.resolve({ path: '/home', parent: '/', dirs: [] })
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -72,7 +74,7 @@ async function mountOverview(active = 'work', path = '/settings/workspace') {
   })
   await flushPromises()
   await nextTick()
-  return { wrapper, store }
+  return { wrapper, store, router }
 }
 
 function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']): string {
@@ -80,6 +82,22 @@ function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']
 }
 
 describe('Settings > Workspace Overview', () => {
+  it('keeps the shared brain picker for a section visit and clears it on a workspace switch', async () => {
+    const { wrapper, router, store } = await mountOverview()
+    try {
+      await wrapper.get('#settings-shared-brains button').trigger('click')
+      await wrapper.get('.shared-brain-direct input').setValue('/pending')
+      await router.push('/settings/workspace#settings-memory-backup')
+      await router.push('/settings/workspace')
+      expect((wrapper.get('.shared-brain-direct input').element as HTMLInputElement).value).toBe('/pending')
+      store.activeWorkspace = 'personal'
+      await flushPromises()
+      expect(wrapper.find('.shared-brain-direct').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   beforeEach(async () => {
     localStorage.clear()
     document.body.innerHTML = ''
@@ -90,7 +108,7 @@ describe('Settings > Workspace Overview', () => {
     vi.mocked(api.patch).mockClear()
   })
 
-  it('shows the active workspace and its cards in order, then every workspace', async () => {
+  it('shows the active workspace and its cards in order', async () => {
     const { wrapper } = await mountOverview('work')
     try {
       const titles = wrapper.findAll('.section-title').map(el => el.text())
@@ -99,9 +117,6 @@ describe('Settings > Workspace Overview', () => {
         'Chats and models',
         'Shared brains',
         'Archive this workspace',
-        'Workspace health',
-        'Memory backup',
-        'All workspaces',
       ])
       expect(nameValue(wrapper)).toBe('work')
       expect(wrapper.find('.workspace-tile').exists()).toBe(true)
@@ -202,10 +217,10 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
-  it('pane header reads "<Workspace> · Workspace"', async () => {
+  it('names the active workspace below General', async () => {
     const { wrapper } = await mountOverview('work')
     try {
-      expect(wrapper.get('.page-tag').text()).toBe(`${workspaceLabel('work')} · Workspace`)
+      expect(wrapper.get('.settings-heading .hint').text()).toBe(`Workspace · ${workspaceLabel('work')}`)
     } finally {
       wrapper.unmount()
     }

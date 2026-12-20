@@ -513,6 +513,7 @@ function workingPhrase(chat: ChatInfo): string {
   if (!store.chatIsWorking(chat.chat_id)) {
     const agents = store.chatRunningAgents(chat.chat_id)
     if (agents > 0) return agents === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(agents))
+    if (store.chatReplyPending(chat.chat_id)) return tierPhrase('working')
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }
@@ -846,6 +847,17 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
+@media (hover: hover) {
+  .home-chat-item:hover:not(:disabled):not(:active) {
+    background: var(--bg3);
+    opacity: 1;
+  }
+}
+.home-chat-item:focus-visible {
+  background: var(--bg3);
+  opacity: 1;
+}
+
 /* Needs-you rows keep one quiet accent: a short rail on the left edge, so
    the tier stays findable when it is scrolled past its label. */
 .home-chat-item.home-chat-item--needsYou {

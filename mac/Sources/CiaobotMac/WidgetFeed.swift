@@ -45,6 +45,11 @@ final class WidgetFeed {
     private static let workspacePreference = "CiaobotWidgetWorkspaces"
     private var subscriptions = Set<AnyCancellable>()
     private var currentOrigin: String?
+    let workspaceChanges = PassthroughSubject<Void, Never>()
+
+    func providesWorkspaces(for origin: Origin) -> Bool {
+        currentOrigin == origin.canonicalKey && session?.currentOrigin == origin && !workspaceChoices.isEmpty
+    }
     private var currentList: ChatListState?
     private var currentActivity: ChatActivityState?
     private var appWorkspace: String?
@@ -145,9 +150,12 @@ final class WidgetFeed {
         selections[currentOrigin] = name
         defaults.set(selections, forKey: Self.workspacePreference)
         publishCurrent()
+        workspaceChanges.send()
     }
 
     private func update(list: ChatListState, activity: ChatActivityState, origin: String?) {
+        let previousChoices = workspaceChoices
+        let changedServer = origin != currentOrigin
         if origin != currentOrigin {
             taskReads.removeAll()
             currentOrigin = origin
@@ -157,6 +165,7 @@ final class WidgetFeed {
         currentList = list
         currentActivity = activity
         publishCurrent()
+        if changedServer || previousChoices != workspaceChoices { workspaceChanges.send() }
     }
 
     private func publishCurrent() {

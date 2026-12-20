@@ -13,7 +13,7 @@
         </dd>
       </div>
     </dl>
-    <p class="rail-note">{{ t('Averages over the last 30 days.') }}</p>
+    <p class="sr-only">{{ t('Averages over the last 30 days.') }}</p>
   </section>
 </template>
 

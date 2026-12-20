@@ -78,8 +78,9 @@ def _settings_tab_labels() -> set[str]:
     nav = (REPO / "web" / "src" / "lib" / "settingsNav.ts").read_text(encoding="utf-8")
     # Read the English source strings of route entries, excluding group names,
     # extension anchors and external resources that also have labels.
-    labels = set(re.findall(r"to: '/settings[^']*', get label\(\) \{ return t\('([^']+)'\)", nav))
-    assert len(labels) == len(re.findall(r"to: '/settings", nav)) > 0, (
+    groups = nav.split("export const SETTINGS_NAV_GROUPS =")[1].split("export const SETTINGS_NAV =")[0]
+    labels = set(re.findall(r"\bitem\('[^']+',\s*[^,]+,\s*'([^']+)'", groups))
+    assert len(labels) == len(re.findall(r"\bitem\(", groups)) > 0, (
         "each settings route must expose its English label"
     )
     return labels
@@ -101,7 +102,7 @@ def _inventory_command_names(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     Taken from the backend constants the buttons use, so a command the
     buttons start typing has to be documented.
     """
-    # Settings -> Extensions -> MCP servers and Chat details render one button per agent that
+    # Settings -> MCP servers and Chat details render one button per agent that
     # types the agent's launch command (`mcp_command` in /api/settings/providers)
     # and then the follow-up input `mcp_slash`.
     from ciao import setup_status
@@ -142,14 +143,16 @@ def test_every_settings_path_names_a_real_tab() -> None:
     Both arrow forms are checked, because the guidance is written by hand
     and the ASCII arrow has crept in before.
     """
-    first_words = {label.split()[0] for label in _settings_tab_labels()}
+    labels = _settings_tab_labels()
     guidance = "\n".join(
         path.read_text(encoding="utf-8")
         for path in sorted((CAPABILITIES / "references").glob("*.md"))
     )
-    heads = re.findall(r"(?<!System )Settings (?:→|->) ([A-Za-z][A-Za-z]*)", guidance)
+    heads = re.findall(r"(?<!System )Settings (?:→|->) (?=([A-Za-z][^\n]*))", guidance)
     assert heads, "no settings path to check"
-    unknown = sorted({head for head in heads if head not in first_words})
+    unknown = sorted({head[:40] for head in heads if not any(
+        re.match(re.escape(label) + r"\b", head) for label in labels
+    )})
     assert not unknown, f"these settings paths name no real tab: {unknown}"
 
 
@@ -202,7 +205,7 @@ def _assert_mcp_recovery_location(index: str, settings: str) -> None:
         ))
     )
     for text in (index, settings_mcp):
-        assert "Settings → Extensions → MCP servers" in text
+        assert "Settings → MCP servers" in text
     for text in (index, settings_mcp):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"

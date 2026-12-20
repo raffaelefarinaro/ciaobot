@@ -376,8 +376,11 @@ class _DriveHost:
         return len(text) >= 4
 
     @staticmethod
-    def _is_interim_subagent_text(text: str) -> bool:
-        return "waiting" in text
+    def _result_work_pending(chat_id: str) -> bool:
+        return False
+
+    def _publish_result_pending(self, chat_id: str) -> None:
+        pass
 
     def _park_result_announce(
         self, chat_id: str, project_id: str, title: str, snippet: str

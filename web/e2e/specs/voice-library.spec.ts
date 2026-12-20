@@ -20,7 +20,7 @@ test('a chat link brings Voice models into view in the same window', async ({ pa
   await expect(page).toHaveURL(/\/settings\/advanced#voice-models$/)
   await expect(page.locator('#voice-models-title')).toBeInViewport()
   await expect(page.getByRole('navigation', { name: 'Settings sections' })
-    .getByRole('link', { name: 'Advanced' })).toBeVisible()
+    .getByRole('link', { name: 'Voice', exact: true })).toBeVisible()
   expect(page.context().pages()).toHaveLength(1)
 })
 

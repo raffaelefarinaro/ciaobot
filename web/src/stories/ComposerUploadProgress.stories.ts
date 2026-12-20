@@ -1,15 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
-import ComposerUploadProgress from '../components/ComposerUploadProgress.vue'
+import ComposerAttachmentChip from '../components/ComposerAttachmentChip.vue'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 
 /**
  * ComposerUploadProgress (the `components-composer-upload-progress`
- * inventory row, #3312): the composer's in-flight upload rows. Props only —
- * the one `uploads` prop the composer owns — so these stories render the
- * production component standalone with synthetic uploads. `total <= 0`
- * (unknown size) and `loaded >= total` (finished bytes, still listed) both
- * take the component's Processing branch (`isProcessing`).
+ * inventory row, #3312) is mounted inside the real attachment chip.
  */
 const upload = (overrides: Partial<ComposerUpload> = {}, id = 1): ComposerUpload => ({
   id,
@@ -26,7 +22,6 @@ const NARROW_LABEL =
 const meta = {
   id: 'composer-upload-progress',
   title: 'Chat leaves that survive/ComposerUploadProgress',
-  component: ComposerUploadProgress,
   tags: ['!autodocs'],
   args: { uploads: [upload({ loaded: 42, total: 105 })] },
   parameters: {
@@ -34,13 +29,17 @@ const meta = {
     controls: { disable: true },
   },
   render: (args) => ({
-    components: { ComposerUploadProgress },
+    components: { ComposerAttachmentChip },
     setup() {
       return { args }
     },
-    template: '<ComposerUploadProgress v-bind="args" />',
+    template: `<div class="composer-surface">
+      <div v-if="args.uploads.length" class="pending-attachments">
+        <ComposerAttachmentChip v-for="upload in args.uploads" :key="upload.id" :name="upload.label" :upload="upload" />
+      </div>
+    </div>`,
   }),
-} satisfies Meta<typeof ComposerUploadProgress>
+} satisfies Meta<{ uploads: ComposerUpload[] }>
 export default meta
 type Story = StoryObj<typeof meta>
 
@@ -57,19 +56,18 @@ export const Default: Story = {
   },
 }
 
-// Unknown size (total <= 0) takes the Processing branch with percent() at 100.
+// Unknown size (total <= 0) takes the indeterminate Processing branch.
 export const Processing: Story = {
   args: { uploads: [upload({ label: 'storybook-beta.bin', loaded: 0, total: 0 }, 2)] },
   play: async ({ canvasElement }) => {
     const status = canvasElement.querySelector('[role="status"]')
     expect(status?.textContent).toBe('Processing storybook-beta.bin…')
     const bar = canvasElement.querySelector('progress') as HTMLProgressElement
-    expect(bar.value).toBe(100)
-    expect(canvasElement.querySelector('.composer-upload-pct')?.textContent).toBe('100%')
+    expect(bar.position).toBe(-1)
   },
 }
 
-// The v-for renders one row per in-flight upload across the phases: Loading,
+// The v-for renders one pill per in-flight upload across the phases: Loading,
 // unknown-size Processing, and a completed-but-still-listed upload (loaded >=
 // total) that shows Processing as well.
 export const Multiple: Story = {
@@ -88,7 +86,7 @@ export const Multiple: Story = {
       'Processing storybook-gamma.log…',
     ])
     const bars = [...canvasElement.querySelectorAll('progress')] as HTMLProgressElement[]
-    expect(bars.map((bar) => bar.value)).toEqual([40, 100, 100])
+    expect(bars.map((bar) => bar.position)).toEqual([0.4, -1, -1])
   },
 }
 
@@ -96,7 +94,7 @@ export const Multiple: Story = {
 export const Empty: Story = {
   args: { uploads: [] },
   play: async ({ canvasElement }) => {
-    expect(canvasElement.querySelector('.composer-uploads')).toBeNull()
+    expect(canvasElement.querySelector('.pending-attachments')).toBeNull()
     expect(canvasElement.querySelector('.composer-upload')).toBeNull()
   },
 }
@@ -107,12 +105,12 @@ export const Narrow: Story = {
   decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
   args: { uploads: [upload({ label: NARROW_LABEL, loaded: 0, total: 0 }, 9)] },
   play: async ({ canvasElement }) => {
-    const root = canvasElement.querySelector('.composer-uploads') as HTMLElement
+    const root = canvasElement.querySelector('.pending-attachments') as HTMLElement
     expect(root.getBoundingClientRect().width).toBeLessThanOrEqual(390)
-    const label = canvasElement.querySelector('.composer-upload-label') as HTMLElement
+    const label = canvasElement.querySelector('.file-chip-name') as HTMLElement
     expect(getComputedStyle(label).textOverflow).toBe('ellipsis')
     expect(label.scrollWidth).toBeGreaterThan(label.clientWidth)
-    const row = canvasElement.querySelector('.composer-upload-row') as HTMLElement
+    const row = canvasElement.querySelector('.file-chip') as HTMLElement
     expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth)
   },
 }

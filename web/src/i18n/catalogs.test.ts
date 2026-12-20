@@ -1,8 +1,13 @@
 import { expect, it } from 'vitest'
 import { languages } from './index'
+import { SETTINGS_NAV } from '../lib/settingsNav'
 
 const files = import.meta.glob<Record<string, string>>('./catalogs/*.ts', { eager: true, import: 'default' })
 const sources = Object.keys(files['./catalogs/it.ts']).sort()
+
+it('includes the dynamically translated Settings destinations', () => {
+  for (const entry of SETTINGS_NAV) expect(sources).toContain(entry.label)
+})
 
 it('supplies complete translations for each supported language and preserves placeholders', () => {
   expect(Object.keys(files).sort()).toEqual(Object.keys(languages)

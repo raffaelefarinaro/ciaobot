@@ -480,7 +480,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView shows the memory backup section on /settings/workspace', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-memory-backup')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -489,11 +489,10 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    // Memory backup is also discoverable in the workspace page rail.
     const backup = wrapper.findAll('.card').find(c => c.text().startsWith('Memory backup'))
     expect(backup).toBeTruthy()
     expect(backup!.text()).toContain('github.com/person/memory.git')
-    expect(wrapper.findAll('.settings-toc-item').map(i => i.text())).toContain('Memory backup')
+    expect(wrapper.get('h1').text()).toBe('Memory & backup')
     wrapper.unmount()
   })
 
@@ -536,7 +535,7 @@ describe('component mount smoke', () => {
       await flushPromises()
       await nextTick()
       expect(wrapper.text()).toContain('No custom skills yet.')
-      expect(wrapper.get('.extensions-jump-link[href="#skills"]').text()).toBe('Skills0')
+      expect(wrapper.get('.extension-count').text()).toBe('0')
     } finally {
       wrapper.unmount()
       testApi.setResponse('/api/admin/skills', original)
@@ -546,7 +545,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView keeps subagents and commands in separate sections of Extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/extensions')
+    await router.push('/settings/extensions#subagents')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -557,6 +556,9 @@ describe('component mount smoke', () => {
 
     expect(wrapper.get('#subagents').text()).toContain('researcher')
     expect(wrapper.get('#subagents').text()).not.toContain('/summarize-decision')
+    expect(wrapper.find('#commands').exists()).toBe(false)
+    await router.push('/settings/extensions#commands')
+    await nextTick()
     expect(wrapper.get('#commands').text()).toContain('/summarize-decision')
     expect(wrapper.get('#commands').text()).not.toContain('researcher')
     expect(wrapper.text()).not.toContain('+ New command')
@@ -565,7 +567,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView labels a workspace command as Custom on /settings/extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/extensions')
+    await router.push('/settings/extensions#commands')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -599,7 +601,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView renders configured workspace providers', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-all-workspaces')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -735,7 +737,7 @@ describe('component mount smoke', () => {
     }
   })
 
-  it('SettingsView providers tab shows the chat providers card, and its Status rail with one card', async () => {
+  it('SettingsView providers tab shows the chat providers card, without a duplicate status rail', async () => {
     const router = makeRouter()
     await router.push('/settings/providers')
     await router.isReady()
@@ -750,7 +752,7 @@ describe('component mount smoke', () => {
     expect(titles).toEqual(['Chat providers'])
     expect(wrapper.find('#chat-providers').exists()).toBe(true)
     expect(wrapper.findAll('.settings-toc-item')).toHaveLength(0)
-    expect(wrapper.find('.settings-rail-status').exists()).toBe(true)
+    expect(wrapper.find('.settings-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 

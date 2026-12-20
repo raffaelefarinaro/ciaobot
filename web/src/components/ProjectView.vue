@@ -13,6 +13,7 @@
             <div v-if="editingName" class="name-editor" @focusout="leaveName" @keydown.escape.stop.prevent="cancelEditName">
               <DictationField ref="nameField">
                 <input
+                  ref="nameInput"
                   class="title-input"
                   v-model="nameDraft"
                   :aria-label="t('Project name')"
@@ -46,7 +47,7 @@
       </template>
       <template #actions>
         <!-- A narrow project pane folds New chat and Complete into ⋯. -->
-        <button type="button" class="btn-small project-new-chat project-action-inline" aria-haspopup="dialog" @click="newChat">{{ t('New chat') }}</button>
+        <button type="button" class="btn-small btn-primary project-new-chat project-action-inline" aria-haspopup="dialog" @click="newChat">{{ t('New chat') }}</button>
         <button
           v-if="canComplete"
           class="btn-small project-action-inline"
@@ -88,288 +89,334 @@
          arrival animation plays on every step, even two the same way. -->
     <div
       :key="project.project_id"
-      class="page-grid project-grid"
+      class="page-grid page-grid--single project-grid"
       data-rail-lean
       :class="railMotionClass(railLean, railArrival)"
       :style="railLeanStyle(railLean)"
       @animationend="onArrivalEnd"
     >
       <div class="page-main" data-rail-column>
-        <section class="project-section project-context" aria-labelledby="project-context-title">
-          <div class="section-head">
-            <h3 id="project-context-title">{{ t('Context') }}</h3>
-            <div class="section-actions">
-              <span v-if="contextStatus" class="status" :class="contextStatus">{{ contextStatusLabel }}</span>
-              <button
-                v-if="!editingContext"
-                type="button"
-                class="text-action"
-                @click="startEditContext"
-              >{{ t('Edit') }}</button>
-              <template v-else>
-                <button type="button" class="btn-small" :disabled="contextSaving" @click="cancelContextEdit">{{ t('Cancel') }}</button>
-                <button
-                  type="button"
-                  class="btn-small btn-primary"
-                  :disabled="!contextDirty || contextSaving || recordingContext"
-                  @click="saveContext"
-                >{{ contextSaving ? t('Saving…') : t('Save') }}</button>
-              </template>
-            </div>
+        <div class="project-heading">
+          <div>
+            <h1>{{ project.name }}</h1>
+            <p v-if="project.context && tab !== 'details'">{{ project.context }}</p>
           </div>
-          <label v-if="editingContext" class="sr-only" :for="`${uid}-project-context`">{{ t('Project context') }}</label>
-          <DictationField v-if="editingContext" @recording="recordingContext = $event">
-            <textarea
-              :id="`${uid}-project-context`"
-              v-model="contextDraft"
-              class="context-textarea"
-              :placeholder="t('Describe the outcome, constraints, and useful sources for this project.')"
-              rows="6"
-            ></textarea>
-          </DictationField>
-          <p v-else class="context-display" :class="{ 'context-display--empty': !project.context }">
-            {{ project.context || t('No project context yet. Add the outcome, constraints, and sources Ciao should keep in mind.') }}
-          </p>
-          <!-- Saving writes this into the canonical doc's `description:`
-               frontmatter, and a doc edit flows back here. Say so, or the write
-               into a vault file is invisible from the button that causes it. -->
-          <p class="context-hint">
-            {{ t('Sent with every message in this project.') }}
-            <template v-if="project.vault_doc_path">
-              {{ t('Saved to') }} <button type="button" class="link-btn" @click="openContextDoc">{{ project.vault_doc_path }}</button>
-            </template>
-            <template v-else-if="project.vault_folder_only">
-              {{ t('Folder linked; add a note there to create a canonical project document.') }}
-            </template>
-          </p>
-        </section>
-
-        <section v-if="showRepoSection" class="project-section project-repo" aria-labelledby="project-repo-title">
-          <div class="section-head">
-            <h3 id="project-repo-title">{{ t('Repository') }}</h3>
-            <div class="section-actions">
-              <template v-if="project.repo">
-                <button type="button" class="text-action" aria-haspopup="dialog" :disabled="repoBusy" @click="openRepoPicker">{{ t('Change') }}</button>
-                <button type="button" class="text-action" aria-haspopup="dialog" :disabled="repoBusy" @click="unlinkRepo">{{ t('Unlink') }}</button>
-              </template>
-              <button v-else type="button" class="text-action" aria-haspopup="dialog" @click="openRepoPicker">{{ t('Link') }}</button>
-            </div>
-          </div>
-          <template v-if="project.repo">
-            <p class="repo-path"><code>{{ project.repo.path }}</code></p>
-            <p v-if="project.repo.missing" class="repo-missing" role="status">
-              {{ t('This folder is missing or is no longer a git repository. Change or unlink it.') }}
-            </p>
-            <p v-else class="repo-meta">
-              <span class="repo-branch"><span aria-hidden="true">⑂</span> {{ branchLabel(project.repo.branch) }}</span>
-              <span v-if="project.repo.dirty" class="repo-dirty"><span class="repo-dirty-dot" aria-hidden="true"></span>{{ t('uncommitted changes') }}</span>
-              <span v-else class="repo-clean">{{ t('clean') }}</span>
-              <button
-                type="button"
-                class="text-action"
-                :title="t('Opens AGENTS.md, or CLAUDE.md when the repository has no AGENTS.md')"
-                :disabled="repoBusy"
-                @click="openRepoInstructions"
-              >{{ t('Open AGENTS.md') }}</button>
-            </p>
-          </template>
-          <p v-else class="empty-row">{{ t('No repository linked. Link one to give this project\'s chats the repository\'s agent instructions and skills.') }}</p>
-          <p v-if="repoError" class="repo-error" role="alert">{{ repoError }}</p>
-          <RepoPickerDialog
-            :open="repoPickerOpen"
-            :project-id="project.project_id"
-            :project-name="project.name"
-            :current-path="project.repo?.path ?? null"
-            :suggested-path="repoSuggestion || undefined"
-            @close="closeRepoPicker"
-          />
-        </section>
-
-        <!-- The terminal is not a repository feature. A project without a
-             repository still needs a shell — a provider sign-in, an install,
-             an MCP server that stopped answering — so the terminal has a
-             section of its own, outside the repository's, and every project
-             has one. -->
-        <section class="project-section project-terminal" aria-labelledby="project-terminal-title">
-          <div class="section-head">
-            <h3 id="project-terminal-title">{{ t('Terminal') }}</h3>
-          </div>
-          <p class="section-hint">
-            {{ t('A shell on the engine\'s own machine, in the linked repository or the workspace folder. Nothing runs until you start a session.') }}
-          </p>
-          <BrowserTerminalButton :project-id="project.project_id" />
-        </section>
-
-        <section class="project-section" aria-labelledby="project-chats-title">
-          <div class="section-head">
-            <h3 id="project-chats-title">{{ t('Chats') }}</h3>
-          </div>
-          <div v-if="activeChats.length" class="chat-list">
-            <button
-              v-for="chat in activeChats"
-              :key="chat.chat_id"
-              type="button"
-              class="chat-row"
-              :class="{ remote: chat.local === false }"
-              :disabled="chat.local === false"
-              @click="openChat(chat.chat_id)"
-              :title="chat.local === false ? t('This chat lives on another instance') : ''"
-            >
-              <span class="chat-row-main">
-                <span class="chat-row-heading">
-                  <!-- Chat-level unread is title weight, not a digit: chatUnread() is
-                       binary, so a badge could only ever read "1". -->
-                  <span
-                    class="chat-name"
-                    :class="{ 'chat-name--unread': store.chatUnread(chat.chat_id) > 0 }"
-                  >{{ chat.title }}</span>
-                  <ChatSignals :chat-id="chat.chat_id" density="row" :hue="workspaceHue" />
-                  <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
-                </span>
-                <!-- Same status grammar as Home's rows, read from the same
-                     signals, so a chat never reads differently in two places. -->
-                <span class="chat-row-sub" :class="{ 'chat-row-sub--needs': store.chatNeedsInput(chat.chat_id) }">{{ chatStatusPhrase(chat) }}</span>
-              </span>
-              <span class="chat-row-time">{{ formatRelative(chatActivity(chat)) }}</span>
-            </button>
-          </div>
-          <p v-else class="empty-row">{{ t('No active chats in this project.') }} <button type="button" class="link-btn" @click="newChat">{{ t('Start one') }}</button></p>
-        </section>
-
-        <section class="project-section project-automations" aria-labelledby="project-automations-title">
-          <div class="section-head">
-            <div>
-              <h3 id="project-automations-title">{{ t('Automations') }}<span v-if="scheduleCount" class="section-count">{{ scheduleCount }}</span></h3>
-              <p class="section-hint">{{ t('Prompts dispatched into this project or one of its chats on a cadence.') }}</p>
-            </div>
-          </div>
-          <div v-if="projectSchedules.length" class="automation-list">
-            <button
-              v-for="schedule in projectSchedules"
-              :key="schedule.schedule_id"
-              type="button"
-              class="automation-row"
-              @click="openAutomation(schedule.schedule_id)"
-            >
-              <span class="automation-row-main">
-                <span class="automation-title" :class="{ 'automation-title--paused': !schedule.enabled }">{{ schedule.title || promptTitle(schedule.prompt) }}</span>
-                <span class="automation-row-meta">
-                  <span>{{ scheduleFrequencyLabel(schedule) }}</span>
-                  <span class="dot">·</span>
-                  <span>{{ scheduleTargetLabel(schedule) }}</span>
-                </span>
-              </span>
-              <span class="automation-next">{{ schedule.enabled ? t('next {time}').replace('{time}', automationTimestamp(schedule.next_run)) : t('Paused') }}</span>
-            </button>
-            <div v-if="taskStore.scheduleLoadError" class="automation-stale" role="status">
-              {{ t('Could not refresh automations. Showing the last successful load.') }}
-              <button type="button" class="btn-small" @click="loadAutomations">{{ t('Retry') }}</button>
-            </div>
-          </div>
-          <SkeletonLoader v-else-if="schedulesState === 'loading'" :label="t('Loading automations')" variant="custom">
-            <div class="automation-list" data-sk-automation-list>
-              <div
-                v-for="n in 2"
-                :key="n"
-                class="automation-row automation-row--skeleton"
-                data-sk-automation-row
-              >
-                <span class="automation-row-main">
-                  <span class="automation-title"><span class="sk-line" style="width: 46%"></span></span>
-                  <span class="automation-row-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></span>
-                </span>
-                <span class="automation-next"><span class="sk-line sk-line--sub" style="width: 64px"></span></span>
-              </div>
-            </div>
-          </SkeletonLoader>
-          <p v-else-if="schedulesState === 'error'" class="empty-row" role="alert">
-            {{ t('Could not load automations.') }}
-            <button type="button" class="btn-small" @click="loadAutomations">{{ t('Retry') }}</button>
-          </p>
-          <p v-else class="empty-row">{{ t('No automations deliver prompts to this project.') }}</p>
-        </section>
-
-        <section class="project-section" aria-labelledby="project-archived-title">
-          <div class="section-head">
-            <h3 id="project-archived-title">{{ t('Archived') }}<span v-if="archiveData" class="section-count">{{ archiveData.total }}</span></h3>
-            <button
-              type="button"
-              class="btn-small archive-toggle"
-              :aria-expanded="archiveOpen"
-              :aria-controls="`${uid}-archives`"
-              @click="archiveOpen = !archiveOpen"
-            >{{ archiveOpen ? t('Hide archived chats') : t('Show archived chats') }}</button>
-          </div>
-          <div v-if="archiveOpen" :id="`${uid}-archives`" :aria-busy="archiveLoading">
-            <SkeletonLoader v-if="archiveLoading" :label="t('Loading archived chats')" variant="custom">
-              <div class="chat-list" data-sk-archive-list>
-                <div v-for="n in 3" :key="n" class="chat-row archived" data-sk-archive-row>
-                  <span class="chat-row-main"><span class="sk-line" style="width: 44%"></span></span>
-                  <span class="chat-row-time"><span class="sk-line sk-line--sub" style="width: 62px"></span></span>
+          <button type="button" class="btn-primary project-action-compact" aria-haspopup="dialog" @click="newChat">{{ t('New chat') }}</button>
+        </div>
+        <div ref="tabList" class="project-tabs" role="tablist" :aria-label="t('Project')" @keydown="navigateTabs">
+          <button
+            v-for="item in tabs" :key="item.id"
+            :id="`${uid}-${item.id}`" :data-tab="item.id"
+            type="button" role="tab" :aria-selected="tab === item.id"
+            :aria-controls="`${uid}-panel`" :tabindex="tab === item.id ? 0 : -1"
+            @click="tab = item.id"
+          >{{ item.label }}</button>
+        </div>
+        <div :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-${tab}`">
+          <!-- Keep the editor mounted so switching tabs preserves a context draft. -->
+          <div v-show="tab === 'details'" class="project-details">
+            <section class="project-section project-context" aria-labelledby="project-context-title">
+              <div class="section-head">
+                <h3 id="project-context-title">{{ t('Project context') }}</h3>
+                <div class="section-actions">
+                  <span v-if="contextStatus" class="status" :class="contextStatus">{{ contextStatusLabel }}</span>
+                  <button
+                    v-if="!editingContext"
+                    type="button"
+                    class="text-action"
+                    @click="startEditContext"
+                  >{{ t('Edit') }}</button>
+                  <template v-else>
+                    <button type="button" class="btn-small" :disabled="contextSaving" @click="cancelContextEdit">{{ t('Cancel') }}</button>
+                    <button
+                      type="button"
+                      class="btn-small btn-primary"
+                      :disabled="!contextDirty || contextSaving || recordingContext"
+                      @click="saveContext"
+                    >{{ contextSaving ? t('Saving…') : t('Save') }}</button>
+                  </template>
                 </div>
               </div>
-            </SkeletonLoader>
-            <p v-else-if="archiveError" class="empty-row" role="alert">
-              {{ archiveError }}
-              <button type="button" class="btn-small" @click="loadArchives">{{ t('Retry') }}</button>
-            </p>
-            <template v-else-if="archiveData">
-              <div v-if="archiveData.items.length" class="chat-list">
+              <label v-if="editingContext" class="sr-only" :for="`${uid}-project-context`">{{ t('Project context') }}</label>
+              <DictationField v-if="editingContext" @recording="recordingContext = $event">
+                <textarea
+                  :id="`${uid}-project-context`"
+                  v-model="contextDraft"
+                  class="context-textarea"
+                  :placeholder="t('Describe the outcome, constraints, and useful sources for this project.')"
+                  rows="6"
+                ></textarea>
+              </DictationField>
+              <p v-else class="context-display" :class="{ 'context-display--empty': !project.context }">
+                {{ project.context || t('No project context yet. Add the outcome, constraints, and sources Ciao should keep in mind.') }}
+              </p>
+              <!-- Saving writes this into the canonical doc's `description:`
+                   frontmatter, and a doc edit flows back here. Say so, or the write
+                   into a vault file is invisible from the button that causes it. -->
+              <p class="context-hint">
+                {{ t('Sent with every message in this project.') }}
+                <template v-if="project.vault_doc_path">
+                  {{ t('Saved to') }} <button type="button" class="link-btn" @click="openContextDoc">{{ project.vault_doc_path }}</button>
+                </template>
+                <template v-else-if="project.vault_folder_only">
+                  {{ t('Folder linked; add a note there to create a canonical project document.') }}
+                </template>
+              </p>
+            </section>
+
+            <section class="project-section project-resources">
+              <div class="section-head"><h3>{{ t('Resources') }}</h3></div>
+              <p v-if="project.vault_folder" class="rail-path"><code>{{ project.vault_folder }}</code></p>
+              <p v-else class="rail-note">{{ t('No vault folder: this project\'s chats and context live in Ciaobot.') }}</p>
+              <p v-if="project.vault_folder_only && !project.vault_doc_path" class="rail-note">
+                {{ t('Folder linked; no project note has been found yet.') }}
+              </p>
+              <div class="resources">
+                <button v-if="project.vault_doc_path" type="button" @click="openContextDoc"><AppIcon name="doc" :size="19" />{{ t('Project note') }}</button>
+                <button v-if="project.vault_folder" type="button" class="rail-browse" @click="browseProjectFolder">
+                  <AppIcon name="folder" :size="19" />{{ t('Browse files') }}
+                </button>
+                <RouterLink class="rail-artifacts" :to="{ path: '/artifacts', query: { project_id: project.project_id } }">
+                  <AppIcon name="grid" :size="19" />{{ t('Project artifacts') }}
+                </RouterLink>
+              </div>
+              <p v-if="browseError" class="rail-note rail-browse-error" role="alert">{{ browseError }}</p>
+            </section>
+
+            <section v-if="showRepoSection" class="project-section project-repo" aria-labelledby="project-repo-title">
+              <div class="section-head">
+                <h3 id="project-repo-title">{{ t('Repository') }}</h3>
+                <div class="section-actions">
+                  <template v-if="project.repo">
+                    <button type="button" class="text-action" aria-haspopup="dialog" :disabled="repoBusy" @click="openRepoPicker">{{ t('Change') }}</button>
+                    <button type="button" class="text-action" aria-haspopup="dialog" :disabled="repoBusy" @click="unlinkRepo">{{ t('Unlink') }}</button>
+                  </template>
+                  <button v-else type="button" class="text-action" aria-haspopup="dialog" @click="openRepoPicker">{{ t('Link') }}</button>
+                </div>
+              </div>
+              <template v-if="project.repo">
+                <p class="repo-path"><code>{{ project.repo.path }}</code></p>
+                <p v-if="project.repo.missing" class="repo-missing" role="status">
+                  {{ t('This folder is missing or is no longer a git repository. Change or unlink it.') }}
+                </p>
+                <p v-else class="repo-meta">
+                  <span class="repo-branch"><span aria-hidden="true">⑂</span> {{ branchLabel(project.repo.branch) }}</span>
+                  <span v-if="project.repo.dirty" class="repo-dirty"><span class="repo-dirty-dot" aria-hidden="true"></span>{{ t('uncommitted changes') }}</span>
+                  <span v-else class="repo-clean">{{ t('clean') }}</span>
+                  <button
+                    type="button"
+                    class="text-action"
+                    :title="t('Opens AGENTS.md, or CLAUDE.md when the repository has no AGENTS.md')"
+                    :disabled="repoBusy"
+                    @click="openRepoInstructions"
+                  >{{ t('Open AGENTS.md') }}</button>
+                </p>
+              </template>
+              <p v-else class="empty-row">{{ t('No repository linked. Link one to give this project\'s chats the repository\'s agent instructions and skills.') }}</p>
+              <p v-if="repoError" class="repo-error" role="alert">{{ repoError }}</p>
+              <RepoPickerDialog
+                :open="repoPickerOpen"
+                :project-id="project.project_id"
+                :project-name="project.name"
+                :current-path="project.repo?.path ?? null"
+                :suggested-path="repoSuggestion || undefined"
+                @close="closeRepoPicker"
+              />
+            </section>
+
+            <!-- The terminal is not a repository feature. A project without a
+                 repository still needs a shell — a provider sign-in, an install,
+                 an MCP server that stopped answering — so the terminal has a
+                 section of its own, outside the repository's, and every project
+                 has one. -->
+            <section class="project-section project-terminal" aria-labelledby="project-terminal-title">
+              <div class="section-head">
+                <h3 id="project-terminal-title">{{ t('Terminal') }}</h3>
+              </div>
+              <p class="section-hint">
+                {{ t('A shell on the engine\'s own machine, in the linked repository or the workspace folder. Nothing runs until you start a session.') }}
+              </p>
+              <BrowserTerminalButton :project-id="project.project_id" />
+            </section>
+
+            <section class="project-section">
+              <div class="section-head"><h3>{{ t('Manage') }}</h3></div>
+              <div class="resources">
+                <button type="button" @click="startEditName">{{ t('Rename project') }}</button>
+                <button v-if="canComplete" type="button" @click="doComplete">{{ t('Complete project') }}</button>
+              </div>
+            </section>
+          </div>
+
+          <template v-if="tab === 'overview' || tab === 'chats'">
+            <section v-for="group in chatGroups" :key="group.id" class="project-section" :aria-labelledby="`${uid}-${group.id}-title`">
+              <div class="section-head">
+                <h3 :id="`${uid}-${group.id}-title`">{{ group.title }}<span v-if="group.id === 'needs'" class="attention-count">{{ group.chats.length }}</span></h3>
+                <button v-if="group.id === 'recent'" type="button" class="text-action" @click="selectTab('chats')">{{ t('View all') }}</button>
+              </div>
+              <input v-if="tab === 'chats'" v-model="search" type="search" class="project-search"
+                :aria-label="t('Search chats and archive')" :placeholder="t('Search chats and archive')" />
+              <div v-if="group.chats.length" class="chat-list" :class="{ attention: group.id === 'needs' }">
                 <button
-                  v-for="chat in archiveData.items"
+                  v-for="chat in group.chats"
                   :key="chat.chat_id"
                   type="button"
-                  class="chat-row archived"
-                  :class="{ clickable: chat.archive_path }"
-                  :disabled="!chat.archive_path"
-                  @click="openArchive(chat)"
+                  class="chat-row"
+                  @click="openChat(chat.chat_id)"
+                  :title="chat.title"
                 >
-                  <span class="chat-row-main"><span class="chat-name">{{ chat.title }}</span></span>
-                  <span class="chat-row-time">{{ formatDate(chat.created_at) }}</span>
+                  <AppIcon name="comment" :size="19" />
+                  <span class="chat-row-main">
+                    <span class="chat-row-heading">
+                      <!-- Chat-level unread is title weight, not a digit: chatUnread() is
+                           binary, so a badge could only ever read "1". -->
+                      <span
+                        class="chat-name"
+                        :class="{ 'chat-name--unread': store.chatUnread(chat.chat_id) > 0 }"
+                      >{{ chat.title }}</span>
+                      <ChatSignals :chat-id="chat.chat_id" density="row" :hue="workspaceHue" />
+                    </span>
+                    <!-- Same status grammar as Home's rows, read from the same
+                         signals, so a chat never reads differently in two places. -->
+                    <span class="chat-row-sub" :class="{ 'sr-only': !store.chatNeedsYou(chat.chat_id) && !store.chatIsWorking(chat.chat_id) && !store.chatUnread(chat.chat_id) && !store.chatRunningShells(chat.chat_id) }">{{ chatStatusPhrase(chat) }}</span>
+                  </span>
+                  <span class="chat-row-time">{{ formatRelative(chatActivity(chat)) }}</span>
+                  <AppIcon name="chevron" class="row-chevron" />
                 </button>
               </div>
-              <p v-else class="empty-row">{{ t('No archived chats.') }}</p>
-            </template>
-            <div v-if="archiveData && archiveData.total > ARCHIVED_PER_PAGE" class="pagination">
-              <button type="button" class="btn-small" :aria-disabled="archiveLoading || archivedPage === 0" @click="!archiveLoading && archivedPage > 0 && archivedPage--">{{ t('Previous') }}</button>
-              <span class="page-info" aria-live="polite">{{ archivedPage + 1 }} / {{ totalArchivedPages }}</span>
-              <button type="button" class="btn-small" :aria-disabled="archiveLoading || archivedPage >= totalArchivedPages - 1" @click="!archiveLoading && archivedPage < totalArchivedPages - 1 && archivedPage++">{{ t('Next') }}</button>
-            </div>
-          </div>
-        </section>
-      </div>
+              <p v-else-if="tab === 'chats' && query" class="empty-row">{{ t('No matching active chats.') }}</p>
+              <p v-else class="empty-row">{{ t('No active chats in this project.') }} <button type="button" class="link-btn" @click="newChat">{{ t('Start one') }}</button></p>
+            </section>
+          </template>
 
-      <aside class="page-rail project-rail" :aria-label="t('Project summary')">
-        <section class="rail-section">
-          <h3 class="rail-title">{{ t('Now') }}</h3>
-          <div class="rail-kvs">
-            <div class="rail-kv"><span>{{ t('Need you') }}</span><strong :class="{ 'rail-attention': needsInputCount > 0 }">{{ needsInputCount }}</strong></div>
-            <div class="rail-kv"><span>{{ t('Working') }}</span><strong>{{ workingCount }}</strong></div>
-            <div class="rail-kv"><span>{{ t('Unread') }}</span><strong>{{ totalUnread }}</strong></div>
-            <div class="rail-kv"><span>{{ t('Active chats') }}</span><strong>{{ activeChats.length }}</strong></div>
-            <div v-if="archiveData" class="rail-kv"><span>{{ t('Archived') }}</span><strong>{{ archiveData.total }}</strong></div>
-            <div v-if="project.created_at" class="rail-kv"><span>{{ t('Created') }}</span><strong>{{ formatDate(project.created_at) }}</strong></div>
+          <section v-if="tab === 'overview' && (project.vault_doc_path || project.vault_folder || showRepoSection)" class="project-section project-shortcuts">
+            <div class="section-head"><h3>{{ t('Project resources') }}</h3></div>
+            <div class="resources">
+              <button v-if="project.vault_doc_path" type="button" @click="openContextDoc"><AppIcon name="doc" :size="19" />{{ t('Project note') }}</button>
+              <button v-if="project.vault_folder" type="button" class="browse-files" @click="browseProjectFolder"><AppIcon name="folder" :size="19" />{{ t('Files') }}</button>
+              <button v-if="showRepoSection" type="button" @click="selectTab('details')"><AppIcon name="code" :size="19" />{{ t('Repository') }}</button>
+            </div>
+            <p v-if="browseError" class="rail-browse-error" role="alert">{{ browseError }}</p>
+          </section>
+
+          <section v-if="tab === 'overview' || tab === 'automations'" class="project-section project-automations" aria-labelledby="project-automations-title">
+            <div class="section-head">
+              <h3 id="project-automations-title">{{ tab === 'overview' ? t('Upcoming automations') : t('Automations for {name}').split('{name}').join(project.name) }}</h3>
+              <button v-if="tab === 'overview'" type="button" class="text-action" @click="selectTab('automations')">{{ t('View all') }}</button>
+              <button v-else-if="!creatingAutomation && project.kind !== 'memory'" type="button" class="text-action" @click="creatingAutomation = true">{{ t('New automation') }}</button>
+            </div>
+            <template v-if="tab !== 'automations' || !creatingAutomation">
+              <div v-if="projectSchedules.length" class="automation-list">
+                <button
+                  v-for="schedule in visibleSchedules"
+                  :key="schedule.schedule_id"
+                  type="button"
+                  class="automation-row"
+                  @click="openAutomation(schedule.schedule_id)"
+                >
+                  <AppIcon name="clock" :size="19" />
+                  <span class="automation-row-main">
+                    <span class="automation-title" :class="{ 'automation-title--paused': !schedule.enabled }">{{ schedule.title || promptTitle(schedule.prompt) }}</span>
+                    <span class="automation-row-meta">
+                      <span>{{ scheduleFrequencyLabel(schedule) }}</span>
+                      <span class="dot">·</span>
+                      <span>{{ scheduleTargetLabel(schedule) }}</span>
+                    </span>
+                  </span>
+                  <span class="automation-next">{{ schedule.enabled ? t('next {time}').replace('{time}', automationTimestamp(schedule.next_run)) : t('Paused') }}</span>
+                  <AppIcon name="chevron" class="row-chevron" />
+                </button>
+                <p v-if="!visibleSchedules.length" class="empty-row">{{ t('No upcoming automations.') }}</p>
+                <div v-if="taskStore.scheduleLoadError" class="automation-stale" role="status">
+                  {{ t('Could not refresh automations. Showing the last successful load.') }}
+                  <button type="button" class="btn-small" @click="loadAutomations">{{ t('Retry') }}</button>
+                </div>
+              </div>
+              <SkeletonLoader v-else-if="schedulesState === 'loading'" :label="t('Loading automations')" variant="custom">
+                <div class="automation-list" data-sk-automation-list>
+                  <div
+                    v-for="n in 2"
+                    :key="n"
+                    class="automation-row automation-row--skeleton"
+                    data-sk-automation-row
+                  >
+                    <span class="automation-row-main">
+                      <span class="automation-title"><span class="sk-line" style="width: 46%"></span></span>
+                      <span class="automation-row-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></span>
+                    </span>
+                    <span class="automation-next"><span class="sk-line sk-line--sub" style="width: 64px"></span></span>
+                  </div>
+                </div>
+              </SkeletonLoader>
+              <p v-else-if="schedulesState === 'error'" class="empty-row" role="alert">
+                {{ t('Could not load automations.') }}
+                <button type="button" class="btn-small" @click="loadAutomations">{{ t('Retry') }}</button>
+              </p>
+              <p v-else class="empty-row">{{ t('No automations deliver prompts to this project.') }}</p>
+            </template>
+          </section>
+          <div v-if="creatingAutomation" v-show="tab === 'automations'" class="page-grid page-grid--single project-create">
+            <NewScheduleForm ref="automationForm" :initial-project-id="project.project_id" @created="creatingAutomation = false" @cancel="creatingAutomation = false" />
           </div>
-        </section>
-        <section class="rail-section">
-          <h3 class="rail-title">{{ t('Lives in') }}</h3>
-          <p v-if="project.vault_folder" class="rail-path"><code>{{ project.vault_folder }}</code></p>
-          <p v-else class="rail-note">{{ t('No vault folder: this project\'s chats and context live in Ciaobot.') }}</p>
-          <p v-if="project.vault_doc_path" class="rail-note">
-            {{ t('Project doc') }} <button type="button" class="link-btn" @click="openContextDoc">{{ project.vault_doc_path }}</button>
-          </p>
-          <p v-else-if="project.vault_folder_only" class="rail-note">
-            {{ t('Folder linked; no project note has been found yet.') }}
-          </p>
-          <!-- The project's files live in the folder browser, opened at this
-               project's folder, rather than in a list on this page. -->
-          <button v-if="project.vault_folder" type="button" class="btn-small rail-browse" @click="browseProjectFolder">
-            <AppIcon name="folder" :size="16" />
-            {{ t('Browse files') }}
-          </button>
-          <p v-if="browseError" class="rail-note rail-browse-error" role="alert">{{ browseError }}</p>
-        </section>
-      </aside>
+
+          <section v-if="tab === 'chats'" class="project-section" aria-labelledby="project-archived-title">
+            <div class="section-head">
+              <h3 id="project-archived-title">{{ t('Archived') }}<span v-if="archiveData && !archiveLoading && !archiveError" class="section-count">{{ archiveTotal }}</span></h3>
+            </div>
+            <div :aria-busy="archiveLoading">
+              <SkeletonLoader v-if="archiveLoading" :label="t('Loading archived chats')" variant="custom">
+                <div class="chat-list" data-sk-archive-list>
+                  <div v-for="n in 3" :key="n" class="chat-row archived" data-sk-archive-row>
+                    <span class="chat-row-main"><span class="sk-line" style="width: 44%"></span></span>
+                    <span class="chat-row-time"><span class="sk-line sk-line--sub" style="width: 62px"></span></span>
+                  </div>
+                </div>
+              </SkeletonLoader>
+              <p v-else-if="archiveError" class="empty-row" role="alert">
+                {{ archiveError }}
+                <button type="button" class="btn-small" @click="loadArchives">{{ t('Retry') }}</button>
+              </p>
+              <template v-else-if="archiveData">
+                <div v-if="archiveRows.length" class="chat-list">
+                  <button
+                    v-for="chat in archiveRows"
+                    :key="chat.chat_id"
+                    type="button"
+                    class="chat-row archived"
+                    :class="{ clickable: chat.archive_path }"
+                    :disabled="!chat.archive_path"
+                    @click="openArchive(chat)"
+                  >
+                    <AppIcon name="file" :size="19" />
+                    <span class="chat-row-main"><span class="chat-name">{{ chat.title }}</span></span>
+                    <span class="chat-row-time">{{ formatDate(chat.created_at) }}</span>
+                    <AppIcon name="chevron" class="row-chevron" />
+                  </button>
+                </div>
+                <p v-else class="empty-row">{{ query ? t('No matching archived chats.') : t('No archived chats.') }}</p>
+              </template>
+              <div v-if="!archiveError && archiveTotal > ARCHIVED_PER_PAGE" class="pagination">
+                <button type="button" class="btn-small" :aria-disabled="archiveLoading || archivedPage === 0" @click="!archiveLoading && archivedPage > 0 && archivedPage--">{{ t('Previous') }}</button>
+                <span class="page-info" aria-live="polite">{{ archivedPage + 1 }} / {{ totalArchivedPages }}</span>
+                <button type="button" class="btn-small" :aria-disabled="archiveLoading || archivedPage >= totalArchivedPages - 1" @click="!archiveLoading && archivedPage < totalArchivedPages - 1 && archivedPage++">{{ t('Next') }}</button>
+              </div>
+            </div>
+          </section>
+          <aside v-show="tab === 'details'" class="project-rail" :aria-label="t('Project summary')">
+            <section class="rail-section">
+              <h3 class="rail-title">{{ t('Now') }}</h3>
+              <div class="rail-kvs">
+                <div class="rail-kv"><span>{{ t('Need you') }}</span><strong :class="{ 'rail-attention': needsInputCount > 0 }">{{ needsInputCount }}</strong></div>
+                <div class="rail-kv"><span>{{ t('Working') }}</span><strong>{{ workingCount }}</strong></div>
+                <div class="rail-kv"><span>{{ t('Unread') }}</span><strong>{{ totalUnread }}</strong></div>
+                <div class="rail-kv"><span>{{ t('Active chats') }}</span><strong>{{ activeChats.length }}</strong></div>
+                <div v-if="archiveData" class="rail-kv"><span>{{ t('Archived') }}</span><strong>{{ archiveData.total }}</strong></div>
+                <div v-if="project.created_at" class="rail-kv"><span>{{ t('Created') }}</span><strong>{{ formatDate(project.created_at) }}</strong></div>
+              </div>
+            </section>
+          </aside>
+        </div>
+      </div>
     </div>
 
     <div v-if="closureOpen" class="modal-backdrop" @click.self="closeClosure">
@@ -439,6 +486,7 @@ import { chatActivityTimestamp } from '../lib/homeLanes'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { colorForWorkspace } from '../lib/workspaceColors'
 import PaneHeader from './PaneHeader.vue'
+import NewScheduleForm from './NewScheduleForm.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
@@ -470,6 +518,47 @@ const project = computed(() => store.projects.find(p => p.project_id === props.p
 // stays valid even if two project views are ever alive at once.
 const uid = useId()
 
+const tabs = computed(() => [
+  { id: 'overview', label: t('Overview') },
+  { id: 'chats', label: t('Chats') },
+  { id: 'automations', label: t('Project automations') },
+  { id: 'details', label: t('Details') },
+] as const)
+type ProjectTab = typeof tabs.value[number]['id']
+const tab = ref<ProjectTab>('overview')
+const tabList = ref<HTMLElement>()
+const creatingAutomation = ref(false)
+const automationForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
+const search = ref('')
+const query = computed(() => search.value.trim().toLocaleLowerCase())
+
+function selectTab(id: ProjectTab) {
+  tab.value = id
+  tabList.value?.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)?.focus()
+}
+
+function navigateTabs(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const items = tabs.value
+  const index = items.findIndex(item => item.id === tab.value)
+  let next: number
+  if (event.key === 'ArrowRight') next = (index + 1) % items.length
+  else if (event.key === 'ArrowLeft') next = (index + items.length - 1) % items.length
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = items.length - 1
+  else return
+  event.preventDefault()
+  selectTab(items[next].id)
+}
+
+watch(() => props.projectId, () => {
+  tab.value = 'overview'
+  search.value = ''
+  discardEditors()
+  contextStatus.value = ''
+  closeProjectActions(false)
+})
+
 watch(project, (p) => {
   if (p && p.workspace && p.workspace !== store.activeWorkspace) {
     store.activeWorkspace = p.workspace
@@ -493,13 +582,10 @@ function automationState(count: number): 'list' | 'loading' | 'error' | 'none' {
 }
 const schedulesState = computed(() => automationState(projectSchedules.value.length))
 
-// undefined means "unknown", which renders as no count at all rather than a 0
-// that would be indistinguishable from a real zero.
-const scheduleCount = computed(() =>
-  schedulesState.value === 'loading' || schedulesState.value === 'error'
-    ? undefined
-    : projectSchedules.value.length,
-)
+const visibleSchedules = computed(() => tab.value === 'automations'
+  ? projectSchedules.value
+  : projectSchedules.value.filter(s => s.enabled && s.next_run && s.frequency !== 'manual')
+    .sort((a, b) => Date.parse(a.next_run!) - Date.parse(b.next_run!)).slice(0, 3))
 
 async function loadAutomations(): Promise<void> {
   try {
@@ -508,15 +594,25 @@ async function loadAutomations(): Promise<void> {
     // The shared task store retains the error and the last successful snapshot.
   }
 }
-const activeChats = computed(() =>
-  allChats.value
-    // Hide remote chats (session lives on another device, not openable here).
-    .filter(c => !c.archived && c.local !== false)
-    // Sorted by the same timestamp the row displays. Sorting by created_at
-    // while showing last activity made the visible times non-monotonic, so the
-    // list read as unsorted.
-    .sort((a, b) => chatActivityTimestamp(b).localeCompare(chatActivityTimestamp(a)))
-)
+const activeChats = computed(() => store.projectChats(props.projectId))
+
+const chatGroups = computed(() => {
+  if (tab.value === 'chats') {
+    const chats = activeChats.value.filter(chat => !query.value ||
+      chat.title.toLocaleLowerCase().includes(query.value) || chatStatusPhrase(chat).toLocaleLowerCase().includes(query.value))
+    return [{ id: 'all', title: t('Chats'), chats }]
+  }
+  const needs: ChatInfo[] = []
+  const recent: ChatInfo[] = []
+  for (const chat of activeChats.value) {
+    if (store.chatNeedsYou(chat.chat_id)) needs.push(chat)
+    else if (recent.length < 4) recent.push(chat)
+  }
+  return [
+    { id: 'needs', title: t('Needs you'), chats: needs },
+    { id: 'recent', title: t('Recent chats'), chats: recent },
+  ].filter(group => group.chats.length || !activeChats.value.length && group.id === 'recent')
+})
 
 const totalUnread = computed(() => store.projectUnread(props.projectId))
 const needsInputCount = computed(() => store.projectNeedsInput(props.projectId))
@@ -537,13 +633,13 @@ function chatActivity(chat: ChatInfo): string {
 // Home's tier order: a question or permission beats work in flight, which
 // beats an unread reply.
 function chatStatusPhrase(chat: ChatInfo): string {
-  if (store.chatNeedsInput(chat.chat_id)) return 'waiting for you'
-  if (store.chatIsWorking(chat.chat_id)) return 'agent is working'
+  if (store.chatNeedsYou(chat.chat_id)) return store.chatPendingQuestion(chat.chat_id) || t('waiting for you')
+  if (store.chatIsWorking(chat.chat_id)) return t('agent is working')
   // After unread, as on Home: a fresh reply files a chat under Unread there too.
-  if (store.chatUnread(chat.chat_id) > 0) return 'new reply'
+  if (store.chatUnread(chat.chat_id) > 0) return t('new reply')
   const shells = store.chatRunningShells(chat.chat_id)
   if (shells > 0) return runningShellsLabel(shells)
-  return 'no new activity'
+  return t('no new activity')
 }
 
 function promptTitle(prompt: string): string {
@@ -594,13 +690,20 @@ function openAutomation(id: string): void {
 }
 
 const ARCHIVED_PER_PAGE = 10
-const archiveOpen = ref(false)
+const archiveOpen = computed(() => tab.value === 'chats')
+const searchingArchive = computed(() => Boolean(query.value))
 const archivedPage = ref(0)
 const archiveData = ref<ChatArchivePage | null>(null)
 const archiveLoading = ref(false)
 const archiveError = ref('')
 let archiveRequest = 0
-const totalArchivedPages = computed(() => Math.ceil((archiveData.value?.total || 0) / ARCHIVED_PER_PAGE) || 1)
+const archiveMatches = computed(() => (archiveData.value?.items ?? []).filter(chat =>
+  chat.title.toLocaleLowerCase().includes(query.value)))
+const archiveTotal = computed(() => query.value ? archiveMatches.value.length : archiveData.value?.total ?? 0)
+const archiveRows = computed(() => query.value
+  ? archiveMatches.value.slice(archivedPage.value * ARCHIVED_PER_PAGE, (archivedPage.value + 1) * ARCHIVED_PER_PAGE)
+  : archiveData.value?.items ?? [])
+const totalArchivedPages = computed(() => Math.ceil(archiveTotal.value / ARCHIVED_PER_PAGE) || 1)
 
 async function loadArchives(): Promise<void> {
   const request = ++archiveRequest
@@ -608,32 +711,41 @@ async function loadArchives(): Promise<void> {
   archiveLoading.value = true
   archiveError.value = ''
   try {
-    const data = await api.get<ChatArchivePage>(
-      `/api/projects/${encodeURIComponent(projectId)}/chats?archived=1&limit=${ARCHIVED_PER_PAGE}&offset=${archivedPage.value * ARCHIVED_PER_PAGE}`,
-    )
-    if (request !== archiveRequest || projectId !== props.projectId) return
-    // The engine answers a page envelope. A payload without `items` — a stub,
-    // or an engine that does not know the `archived=1` branch and answers the
-    // bare array instead — would leave the template reading
-    // `archiveData.items.length`, and the throw that follows takes the whole
-    // project pane down with it. The section's own error row is the readable
-    // outcome (#1710).
-    if (!data || !Array.isArray(data.items)) throw new Error('malformed archive page')
-    archiveData.value = { ...data, total: Number(data.total) || 0 }
-    const lastPage = Math.max(0, Math.ceil(data.total / ARCHIVED_PER_PAGE) - 1)
-    if (archivedPage.value > lastPage) archivedPage.value = lastPage
+    // The archive API has no title filter. Only an actual search reads past
+    // the requested page, in batches up to the endpoint's 100-item limit.
+    const full = searchingArchive.value
+    const limit = full ? 100 : ARCHIVED_PER_PAGE
+    const offset = full ? 0 : archivedPage.value * limit
+    const items: ChatArchivePage['items'] = []
+    let total: number
+    do {
+      const data = await api.get<ChatArchivePage>(
+        `/api/projects/${encodeURIComponent(projectId)}/chats?archived=1&limit=${limit}&offset=${offset + items.length}`,
+      )
+      if (request !== archiveRequest || projectId !== props.projectId) return
+      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error('malformed archive page')
+      total = data.total
+      if (full && !data.items.length && items.length < total) throw new Error('incomplete archive page')
+      items.push(...data.items)
+    } while (full && items.length < total)
+    archiveData.value = { items, total, offset, limit }
+    archivedPage.value = Math.min(archivedPage.value, totalArchivedPages.value - 1)
   } catch {
     if (request === archiveRequest) archiveError.value = t('Could not load archived chats.')
   } finally {
     if (request === archiveRequest) archiveLoading.value = false
   }
 }
-watch([archiveOpen, archivedPage], ([open]) => {
+watch(query, () => { archivedPage.value = 0 })
+watch([archiveOpen, searchingArchive, () => searchingArchive.value ? 0 : archivedPage.value], ([open]) => {
   if (open) void loadArchives()
+  else {
+    archiveRequest++
+    archiveLoading.value = false
+  }
 })
 watch(() => props.projectId, () => {
   archiveRequest++
-  archiveOpen.value = false
   archivedPage.value = 0
   archiveData.value = null
   archiveError.value = ''
@@ -671,33 +783,44 @@ watch(() => props.projectId, () => {
 /** An edit that moving to another project would throw away. */
 function holdsDraft(): boolean {
   const nameDirty = editingName.value && !!project.value && nameDraft.value.trim() !== project.value.name
-  return nameDirty || (editingContext.value && contextDirty.value)
+  return nameDirty || (editingContext.value && contextDirty.value) || (creatingAutomation.value && !!automationForm.value?.dirty)
 }
 
 /**
- * Every way off this project goes through the router: the rail (swipe, keys,
- * chord), pull to close, ×, Escape, a sidebar row, Back. One guard asks before
- * any of them drops an unsaved name or context, and a refusal keeps the
- * project, its draft and its address.
+ * Workspace switches change the form's available targets before routing Home.
+ * Ask before that mutation, and share one decision across all open editors.
  */
-async function confirmLeave(to: RouteLocationNormalized): Promise<boolean> {
-  if (to.params.projectId === props.projectId || !holdsDraft()) return true
-  const leave = await askConfirm(t('Discard your unsaved changes to this project?'), {
-    title: t('Unsaved changes'),
-    confirmLabel: t('Discard changes'),
-    destructive: true,
-  })
-  if (!leave) {
-    railLean.value = 0
-    railRemount.value++
-    return false
+async function confirmLeave(): Promise<boolean> {
+  if (!automationForm.value?.submitting) {
+    if (!holdsDraft()) return true
+    if (await askConfirm(t('Discard your unsaved changes to this project?'), {
+      title: t('Unsaved changes'),
+      confirmLabel: t('Discard changes'),
+      destructive: true,
+    })) return true
   }
+  railLean.value = 0
+  railRemount.value++
+  return false
+}
+function discardEditors() {
   editingName.value = false
   editingContext.value = false
+  creatingAutomation.value = false
+}
+async function guardRoute(to: RouteLocationNormalized): Promise<boolean> {
+  if (to.params.projectId === props.projectId) return true
+  if (!await confirmLeave()) return false
+  discardEditors()
   return true
 }
-onBeforeRouteLeave(to => confirmLeave(to))
-onBeforeRouteUpdate(to => confirmLeave(to))
+onBeforeRouteLeave(guardRoute)
+onBeforeRouteUpdate(guardRoute)
+onBeforeUnmount(store.registerWorkspaceSwitchGuard(confirmLeave))
+// A later guard can still veto the switch. Only clear editors once it happens.
+watch(() => store.activeWorkspace, workspace => {
+  if (project.value && project.value.workspace !== workspace) discardEditors()
+}, { flush: 'sync' })
 
 // A swipe or a click on a neighbour: the route guard asks about a draft, and a
 // refused or failed switch remounts the rail centred on this project.
@@ -709,10 +832,9 @@ async function onRailSelect(id: string): Promise<void> {
 }
 
 // Previous / next project (the previous / next chat chord): the rail slides the
-// neighbour in before switching, like a swipe. Never over a draft: the chord
-// does nothing while the name or the context is being edited.
+// neighbour in before switching, like a swipe. Never step over an open editor.
 function selectAdjacent(direction: -1 | 1): boolean {
-  if (!titleRailOn.value || editingName.value || editingContext.value) return false
+  if (!titleRailOn.value || editingName.value || editingContext.value || creatingAutomation.value) return false
   // A sheet or menu of this page is open: its action belongs to this project.
   if (actionsOpen.value || closureOpen.value || repoPickerOpen.value) return false
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
@@ -722,6 +844,7 @@ defineExpose({ selectAdjacent })
 
 // ── Name edit ──────────────────────────────────────────────────────────
 const editingName = ref(false)
+const nameInput = ref<HTMLInputElement>()
 const nameField = ref<InstanceType<typeof DictationField>>()
 let savingName: typeof nameField.value
 const nameDraft = ref('')
@@ -729,6 +852,7 @@ function startEditName() {
   if (!project.value) return
   nameDraft.value = project.value.name
   editingName.value = true
+  void nextTick(() => nameInput.value?.focus())
 }
 function cancelEditName() {
   if (project.value) nameDraft.value = project.value.name
@@ -817,16 +941,10 @@ const contextDraft = ref('')
 const contextSaving = ref(false)
 const contextStatus = ref<'' | 'saved' | 'error'>('')
 
-watch(
-  () => [props.projectId, project.value?.context] as const,
-  ([, ctx]) => {
-    contextDraft.value = ctx || ''
-    editingContext.value = false
-    editingName.value = false
-    closeProjectActions(false)
-  },
-  { immediate: true }
-)
+// Follow remote changes only while the editor still holds the previous text.
+watch(() => project.value?.context, (current, previous) => {
+  if (editingContext.value && contextDraft.value === (previous || '')) contextDraft.value = current || ''
+})
 
 const contextDirty = computed(() => (project.value?.context || '') !== contextDraft.value)
 const contextStatusLabel = computed(() => {
@@ -892,6 +1010,7 @@ watch(
     if (!project.value || repoPickerOpen.value || route?.name !== 'project' || route.params.projectId !== project.value.project_id
       || typeof proposed !== 'string' || !proposed.startsWith('/') || proposed.length > 4096) return
     repoSuggestion.value = proposed
+    tab.value = 'details'
     openRepoPicker()
     const query = { ...route.query }
     delete query.linkRepo
@@ -1070,10 +1189,12 @@ function formatDate(iso: string): string {
 const fileViewer = useFileViewerStore()
 const browseError = ref('')
 
-/** Rail › Browse files: the folder browser at this project's own folder. */
+/** Open the folder browser at this project's own folder. */
 async function browseProjectFolder(): Promise<void> {
   if (!project.value) return
-  browseError.value = await fileViewer.openProjectFolder(project.value.project_id)
+  const id = project.value.project_id
+  const error = await fileViewer.openProjectFolder(id)
+  if (project.value?.project_id === id) browseError.value = error
 }
 
 function openContextDoc(): void {
@@ -1082,7 +1203,6 @@ function openContextDoc(): void {
 }
 
 async function reloadAll() {
-  archivedPage.value = 0
   browseError.value = ''
   await loadAutomations()
 }
@@ -1097,7 +1217,7 @@ onBeforeUnmount(() => {
 // the component (Vue keeps it alive across :projectId changes), and when the
 // project itself arrives after mount: a deep link renders before the project
 // list has loaded.
-watch(() => [props.projectId, project.value?.vault_folder], async () => {
+watch([() => props.projectId, () => project.value?.project_id, () => project.value?.vault_folder], async () => {
   await reloadAll()
 })
 </script>
@@ -1174,8 +1294,100 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .project-grid {
-  padding-top: var(--space-6);
-  padding-bottom: var(--space-6);
+  max-width: 920px;
+  padding: 36px 42px 64px;
+}
+.project-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.project-heading > div { min-width: 0; flex: 1; }
+.project-heading h1 {
+  margin: 0;
+  font-size: calc(28px * var(--font-scale));
+  line-height: 1.22;
+  letter-spacing: -0.035em;
+}
+.project-heading p {
+  margin: 6px 0 0;
+  color: var(--fg2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.project-heading button { min-height: var(--touch); }
+.project-tabs, .resources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--space-6);
+}
+.project-tabs {
+  margin-top: 22px;
+  border-bottom: 1px solid var(--border);
+}
+.rail-artifacts { text-decoration: none; }
+.project-tabs button, .resources button, .resources .rail-artifacts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: var(--touch);
+  min-height: var(--touch);
+  border: 0;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.project-tabs button { border-bottom: 2px solid transparent; }
+.project-tabs button[aria-selected=true] {
+  border-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+.project-tabs button:hover, .resources button:hover, .resources .rail-artifacts:hover { color: var(--fg); }
+.project-create { padding: 0; }
+.project-search {
+  width: 100%;
+  min-height: var(--touch);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: max(16px, var(--text-base));
+  padding: 9px 12px;
+  margin-bottom: var(--space-2);
+}
+.attention-count { color: var(--accent); margin-left: var(--space-2); }
+.attention {
+  background: var(--bg2);
+  border-radius: var(--radius);
+  padding-inline: 14px;
+}
+.attention .chat-row > svg:first-child { color: var(--accent); }
+.attention .chat-row { padding-block: 14px; }
+@container project-pane (max-width: 850px) {
+  .project-grid { padding: var(--space-6); }
+}
+@container project-pane (max-width: 560px) {
+  .project-grid { padding: 22px 16px 50px; }
+  .project-heading { flex-direction: column; align-items: stretch; }
+  .project-heading h1 { font-size: calc(23px * var(--font-scale)); }
+  .project-tabs { justify-content: space-between; gap: 4px; margin-top: var(--space-3); font-size: var(--text-sm); }
+  .project-tabs button { justify-content: center; }
+  .resources { gap: 6px 16px; font-size: var(--text-sm); }
+  .row-chevron { display: none; }
+  .attention { padding-inline: 10px; }
+}
+@container project-pane (max-width: 23em) {
+  .project-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-tabs button { height: 100%; }
 }
 
 /* The title row is ItemTitleRow (close, then the rail or the title); the left
@@ -1263,19 +1475,22 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 
 /* Sections, not cards: a 16px heading with its one action on the right, then
    hairline rows. Same vocabulary as Home and the other aligned pages. */
-.project-section + .project-section {
-  margin-top: 36px;
+.project-section, .project-rail {
+  margin-top: 28px;
 }
 
 .section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 30px;
   gap: var(--space-3);
   margin-bottom: var(--space-2);
 }
 
 .section-head h3 {
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--fg);
   font-size: var(--text-lg);
@@ -1355,6 +1570,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .status.error { color: var(--error-text); }
 
 .context-display {
+  overflow-wrap: anywhere;
   margin: 0;
   max-width: 75ch;
   color: var(--fg);
@@ -1402,20 +1618,20 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .automation-list {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--border);
 }
+.chat-row > svg, .automation-row > svg { flex: none; color: var(--fg2); }
+.chat-row + .chat-row, .automation-row + .automation-row { border-top: 1px solid var(--border); }
 
 /* Home's row: title over a status sub-line, time on the right. */
 .chat-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   width: 100%;
-  min-height: 60px;
-  padding: 9px 2px;
+  min-height: 49px;
+  padding: 10px 4px;
   border: 0;
-  border-bottom: 1px solid var(--border);
   background: transparent;
   color: var(--fg);
   font: inherit;
@@ -1435,8 +1651,6 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .chat-row.archived:hover .chat-name { color: var(--fg2); }
 .chat-row.archived.clickable { cursor: pointer; }
 .chat-row.archived.clickable:hover .chat-name { color: var(--accent); }
-.chat-row.remote { opacity: 0.5; cursor: default; }
-.chat-row.remote:hover .chat-name { color: var(--fg); }
 .chat-row:disabled { opacity: 0.55; }
 
 .chat-row-main {
@@ -1477,19 +1691,16 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .chat-row-sub {
-  color: var(--fg3);
+  color: var(--fg2);
   font-size: var(--text-sm);
-}
-
-.chat-row-sub--needs {
-  color: var(--accent);
+  overflow-wrap: anywhere;
 }
 
 .chat-row-time {
   flex: none;
-  color: var(--fg3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -1502,7 +1713,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 .pagination button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 640px) {
-  .archive-toggle, .pagination .btn-small { min-height: var(--touch); }
+  .pagination .btn-small { min-height: var(--touch); }
 }
 .page-info {
   font-size: var(--text-sm);
@@ -1510,18 +1721,6 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .dot { opacity: 0.5; }
-
-.remote-chip {
-  display: inline-flex;
-  align-items: center;
-  height: 16px;
-  padding: 0 6px;
-  border-radius: var(--radius-xs);
-  background: var(--bg3);
-  color: var(--fg2);
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
 
 .empty-row {
   margin: 0;
@@ -1552,12 +1751,11 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   width: 100%;
   min-height: 56px;
   padding: 9px 2px;
   border: 0;
-  border-bottom: 1px solid var(--border);
   background: transparent;
   color: var(--fg);
   cursor: pointer;
@@ -1582,6 +1780,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 .automation-title--paused { color: var(--fg3); }
 .automation-row-meta {
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1620,21 +1819,8 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   font-size: var(--text-sm);
 }
 
-.rail-browse {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: var(--space-2);
-  min-height: var(--touch);
-}
-
 .rail-browse-error {
   color: var(--error-text);
-}
-
-.project-rail .link-btn {
-  overflow-wrap: anywhere;
-  text-align: left;
 }
 
 @media (pointer: coarse) {
@@ -1642,9 +1828,12 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   .repo-meta :deep(.host-terminal-link) { min-height: var(--touch); min-width: var(--touch); }
 }
 
-@media (max-width: 768px) {
+@container project-pane (max-width: 560px) {
+  .chat-row, .automation-row { gap: 9px; min-height: 54px; }
   .automation-row { flex-wrap: wrap; row-gap: 2px; }
-  .automation-next { width: 100%; }
+  .automation-next { width: 100%; padding-inline-start: 28px; white-space: normal; }
+  .project-section { margin-top: 23px; }
+  .text-action { min-height: var(--touch); }
 }
 
 @media (prefers-reduced-motion: reduce) {

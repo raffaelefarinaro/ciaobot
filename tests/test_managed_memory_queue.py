@@ -4,6 +4,8 @@ import asyncio
 import dataclasses
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 import httpx
@@ -192,6 +194,84 @@ def test_queue_question_retry_recovers_answer_after_lost_write_confirmation(
             answered = store.answer_question(question.id, expected_revision=1, comment="No.")
         assert answered.status == "answered"
         assert answered.answer is not None and answered.answer.choice == ""
+
+
+def test_overlapping_captured_activity_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ciao import memory_queue_intake
+
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    with registered_queue(config, workspace) as store:
+        source = memory_queue_capture.SourceRef(
+            workspace_lifetime_id=workspace.lifetime_id, kind="task_completion", source_id="task", event_id="closed",
+        )
+        store.capture(source, memory_queue_capture.ModelRoute(provider="claude", model="test"), "Evidence.", private=False)
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app)
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    reading = Event()
+    contended = Event()
+    review_page = CaptureStore.review_page
+
+    def hold_page(self, after):
+        reading.set()
+        assert contended.wait(timeout=5)
+        return review_page(self, after)
+
+    def claim(config):
+        try:
+            return acquire_workspace_registry(config)
+        except WorkspaceRegistryBusy:
+            contended.set()
+            raise
+
+    monkeypatch.setattr(CaptureStore, "review_page", hold_page)
+    monkeypatch.setattr(memory_queue_intake, "acquire_workspace_registry", claim)
+    path = "/api/memory/managed-queue?workspace=work"
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(client.get, path)
+        assert reading.wait(timeout=5)
+        second = client.get(path)
+        assert contended.is_set()
+        for response in (first.result(), second):
+            assert response.status_code == 200, response.text
+            assert len(response.json()["captures"]) == 1
+
+
+def test_queue_only_retries_busy_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ciao.web import managed_memory_queue as queue
+    from ciao.workspaces import WorkspaceRegistryConflict
+
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app)
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = "/api/memory/managed-queue?workspace=work"
+    attempts = 0
+    conflict = WorkspaceRegistryBusy
+
+    def fail(*args):
+        nonlocal attempts
+        attempts += 1
+        raise conflict()
+
+    monkeypatch.setattr(queue, "_READ_RETRY_SECONDS", (0, 0))
+    monkeypatch.setattr(queue, "_queue_request", fail)
+    busy = client.get(path)
+    assert busy.status_code == 503 and attempts == 3
+    assert busy.headers["Cache-Control"] == "no-store"
+    attempts = 0
+    assert client.post(path, json={"action": "discard", "capture_id": "a" * 64}).status_code == 409
+    assert attempts == 1
+    attempts = 0
+    conflict = WorkspaceRegistryConflict
+    assert client.get(path).status_code == 409
+    assert attempts == 1
 
 
 def test_question_validation_and_pagination_keep_workspace_capture_review_intact(tmp_path: Path) -> None:

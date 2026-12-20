@@ -217,6 +217,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
         :aria-pressed="view === 'code'"
         @click="emit('update:view', 'code')"
       >{{ t('Code') }}</button>
+      <slot name="actions" />
     </div>
 
     <!-- `v-if` rather than `v-show`: leaving the frame mounted keeps the
@@ -254,6 +255,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 }
 .hav-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   flex: 0 0 auto;
 }

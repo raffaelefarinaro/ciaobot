@@ -1451,6 +1451,77 @@ class CiaoControlPlane:
         reported: dict[str, Any] = await run_read(f"note_related:{root}:{path}:{limit}", _run)
         return _ok(reported)
 
+    async def artifact(
+        self,
+        principal: AgentPrincipal,
+        action: Literal["list", "get", "create", "publish"],
+        *,
+        artifact_id: str = "",
+        title: str = "",
+        html: str | None = None,
+        data_json: str | None = None,
+        summary: str = "",
+        expected_revision: str = "",
+        effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve the caller's vault before queueing I/O. Only the host supplies provenance."""
+        from ciao.artifacts import ArtifactStore
+
+        workspace = self._workspace(principal)
+        root = Path(self.config.workspace_vault_root(workspace))
+        if action in {"create", "publish"}:
+            chat = self.pcm.get_chat(principal.chat_id)
+            target = getattr(chat, "schedule_artifact_id", "")
+            if target and (action != "publish" or artifact_id != target):
+                raise ControlPlaneError("artifact_target_mismatch", "This refresh can only update its target.")
+            if self.chat_mode(principal) == "plan":
+                raise ControlPlaneError("plan_mode_read_only", "Artifact edits require write access.")
+            if effect_guard is None:
+                raise ControlPlaneError("execution_unverified", "Artifact edits require an active turn.")
+        if action == "publish" and (not expected_revision.strip() or (html is None and data_json is None)):
+            raise ControlPlaneError("invalid_request", "Publish requires a revision and HTML or JSON.")
+
+        def run(before_write: Callable[[], None] | None) -> dict[str, Any]:
+            store = ArtifactStore(root)
+            if action == "list":
+                return _ok(store.list())
+            if action == "get":
+                return _ok(store.get(artifact_id))
+            data = None
+            if data_json is not None:
+                try:
+                    data = json.loads(data_json)
+                    if data is None:
+                        raise ValueError
+                    json.dumps(data, allow_nan=False)
+                except (ValueError, RecursionError) as exc:
+                    raise ControlPlaneError("invalid_artifact_data", "Invalid JSON data.") from exc
+            if before_write is not None:
+                before_write()
+            if action == "create":
+                return _ok(store.create(
+                    title, html or "", project_id=principal.project_id, origin_chat_id=principal.chat_id,
+                ))
+            return _ok(store.publish(
+                artifact_id, expected_revision=expected_revision, html=html, data=data, summary=summary,
+            ))
+
+        def effect() -> dict[str, Any]:
+            return effect_guard(run) if effect_guard is not None else run(None)
+
+        try:
+            return await run_read(f"artifact:{action}:{root}:{artifact_id}", effect, coalesce=False)
+        except ControlPlaneError:
+            raise
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("artifact_not_found", "Unknown artifact.") from exc
+        except ValueError as exc:
+            if str(exc) == "Restore the artifact before publishing":
+                raise ControlPlaneError("artifact_archived", "Artifact is archived.") from exc
+            if str(exc) == "Artifact revision conflict":
+                raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
+            raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
+
     async def note_create(
         self,
         principal: AgentPrincipal,
@@ -5796,10 +5867,28 @@ class CiaoControlPlane:
             raise ControlPlaneError("schedule_store_unavailable", "The schedule store is unavailable.") from exc
         return _ok({"draft_id": record["draft_id"], "href": f"/automations/drafts/{record['draft_id']}"})
 
+    async def check_schedule_artifact(
+        self, principal: AgentPrincipal, artifact_id: str = "", *, resume_id: str = "",
+    ) -> None:
+        """Use the same workspace, archive and project checks as dispatch and the app."""
+        if resume_id:
+            artifact_id = self._schedule(principal, resume_id).artifact_id
+            if not artifact_id:
+                return
+        workspace = self._workspace(principal)
+        try:
+            await run_read(
+                f"schedule-artifact:{workspace}:{artifact_id}",
+                lambda: self.pcm.resolve_schedule_artifact(workspace, artifact_id),
+                coalesce=False,
+            )
+        except ValueError as exc:
+            raise ControlPlaneError("artifact_not_found", "Artifact unavailable in this workspace.") from exc
+
     def schedule_preview(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         """Validate schedule fields and resolve workspace/project targets.
 
-        ``project_id`` defaults to the caller's active project (same as
+        Unless an artifact is targeted, ``project_id`` defaults to the caller's active project (same as
         ``chat_create``) so MCP-created schedules land in the chat's
         workspace+project instead of an unscoped Personal fallback.
 
@@ -5812,7 +5901,7 @@ class CiaoControlPlane:
         operator approval. Giving a second workspace an automation is operator
         business, done from a chat scoped to it.
 
-        A schedule binds to a project (+ workspace), never to a chat: a
+        A schedule binds to a project or artifact in this workspace, never to a chat: a
         ``chat_id`` is refused outright (issue #407). ``mode`` is refused too: a
         schedule stores no permission mode, so a named one would be dropped.
         """
@@ -5843,7 +5932,10 @@ class CiaoControlPlane:
 
         # Inherit the active project when omitted — preferred for vault-aware
         # automation and keeps the schedule in the same workspace as this chat.
-        project = self._resolve_project(principal, project_ref)
+        artifact_id = str(values.get("artifact_id") or "")
+        if artifact_id and project_ref:
+            raise ControlPlaneError("invalid_fields", "Choose an artifact or a project.")
+        project = None if artifact_id else self._resolve_project(principal, project_ref)
 
         web_project_id: str | None = None
         if project is not None:
@@ -5878,6 +5970,7 @@ class CiaoControlPlane:
         now = datetime.now(UTC).isoformat(timespec="seconds")
         entry = ScheduleEntry(
             schedule_id="preview",
+            artifact_id=artifact_id,
             daily_time_utc=str(values.get("daily_time") or values.get("daily_time_utc") or "09:00"),
             prompt=str(values.get("prompt") or "preview"),
             chat_id=0,
@@ -5912,7 +6005,7 @@ class CiaoControlPlane:
 
     #: What a routine runs and when, decided later with nobody watching. Only a
     #: chat that may act can set these; the rest of a routine is plain metadata.
-    _SCHEDULE_RUN_FIELDS = ("prompt", "command", "provider", "enabled")
+    _SCHEDULE_RUN_FIELDS = ("prompt", "command", "provider", "enabled", "artifact_id")
 
     def _require_schedule_operator(self, principal: AgentPrincipal) -> None:
         """Refuse a plan-mode caller's routine edit: the webhook gate, for schedules.
@@ -5951,6 +6044,7 @@ class CiaoControlPlane:
             day_of_month=preview["day_of_month"],
             run_at_date=preview["run_at_date"],
             web_chat_id=preview["web_chat_id"],
+            artifact_id=preview["artifact_id"],
             web_project_id=preview["web_project_id"],
             web_project_name=preview["web_project_name"],
             workspace=preview["workspace"],
@@ -6054,7 +6148,7 @@ class CiaoControlPlane:
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
             if changes.get("enabled") is not False or any(
-                changes.get(field) is not None for field in ("prompt", "command", "provider")
+                changes.get(field) is not None for field in ("prompt", "command", "provider", "artifact_id")
             ):
                 # Pausing is always allowed; anything that makes it run re-stamps its depth.
                 run_hops = self._automation_hops(principal)
@@ -6095,6 +6189,10 @@ class CiaoControlPlane:
                 "sidebar) — chat_id bindings fail silently once their target "
                 "chat is archived.",
             )
+        if changes.get("artifact_id") and changes.get("project_id"):
+            raise ControlPlaneError("invalid_fields", "Choose an artifact or a project.")
+        if entry.artifact_id and changes.get("artifact_id") == "" and not changes.get("project_id"):
+            changes["project_id"] = principal.project_id
         if changes.get("project_id"):
             # Resolve the reference inside the *destination* workspace, exactly
             # as ``schedule_preview`` does. Going through
@@ -6115,6 +6213,17 @@ class CiaoControlPlane:
             # (unlike `changes`, filtered above).
         aliases = {"daily_time": "daily_time_utc", "timezone": "timezone_name", "chat_id": "web_chat_id", "project_id": "web_project_id"}
         normalized = {aliases.get(key, key): value for key, value in changes.items() if value is not None}
+        if normalized.get("artifact_id"):
+            normalized.update(
+                web_chat_id=None, web_project_id=None, web_project_name="", chat_id=0, thread_id=None,
+                workspace=self._workspace(principal, target),
+            )
+            if normalized["artifact_id"] != entry.artifact_id:
+                normalized["artifact_paused"] = False
+        elif project is not None and entry.artifact_id:
+            normalized.update(artifact_id="", artifact_paused=False)
+        if entry.artifact_id and "enabled" in normalized:
+            normalized["artifact_paused"] = False
         if project is not None:
             # The recorded name is what survives per-instance project-id
             # regeneration (dispatch re-homes by it), so leaving the previous

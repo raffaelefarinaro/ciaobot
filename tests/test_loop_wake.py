@@ -475,8 +475,8 @@ def _quiet_setup(tmp_path: Path, *, max_runs: int = 12, run_count: int = 0):
     )
     if run_count:
         store.update_fields(loop.schedule_id, {"run_count": run_count})
-    pushes: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushes.append((cid, title, snippet))
+    pushes: list[tuple[str, str, str, str]] = []
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushes.append((cid, title, snippet, event_id))
     pcm._push_delay_seconds = 0
     chat.user_turn_count = 1
     chat.last_activity_at = _ACTIVITY
@@ -509,8 +509,30 @@ async def test_a_failed_loop_run_pushes(tmp_path: Path) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
     _finish(chat, "loop", status="error", error="usage limit reached")
     pcm.notify_loop_run_end(chat.chat_id)
-    await asyncio.sleep(0.05)
-    assert [cid for cid, _, _ in pushes] == [chat.chat_id]
+    await pcm._pending_push[chat.chat_id]
+    (push,) = pushes
+    assert push[0] == chat.chat_id
+    assert push[3].startswith("notice:")
+
+
+@pytest.mark.parametrize(
+    "status,error,notice",
+    [("error", "", True), ("failed", "", True), ("", "denied", True), ("success", "", False)],
+)
+async def test_result_id_is_shared_by_event_and_push(
+    tmp_path: Path, status: str, error: str, notice: bool
+) -> None:
+    pcm, chat, pushes = _quiet_setup(tmp_path)
+    events: list[dict[str, object]] = []
+    pcm._events = SimpleNamespace(publish=events.append)  # type: ignore[assignment]
+    _finish(chat, "", status=status, error=error)
+    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "reply")
+    await pcm._pending_push[chat.chat_id]
+    (event,) = events
+    (push,) = pushes
+    assert event["type"] == "chat_result_ready"
+    assert event["event_id"] == push[3]
+    assert push[3].startswith("notice:") is notice
 
 
 async def test_a_loop_run_waiting_on_the_owner_pushes(tmp_path: Path) -> None:

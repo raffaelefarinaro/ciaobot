@@ -559,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
+            appSettings.bindWidgetFeed(widgetFeed)
             let targets = AppShareTargets(
                 session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             QuickActionIntent.open = { [weak self] action, server, deadline in
@@ -574,7 +575,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
             )
             serverOverviewFeed = chatList
-            let activity = ChatActivityModel(context: session)
+            let activity = ChatActivityModel(context: session, refreshChats: { [weak chatList] in
+                chatList?.refresh()
+            })
             widgetFeed?.start(list: chatList, activity: activity, session: session)
             let quickPanel = QuickPanelController(session: session, presentMain: present, sessionViews: sessionViews)
             self.quickPanel = quickPanel
@@ -613,7 +616,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 localEngineAvailable: localEngineAvailable,
                 ownPorts: ownPorts,
                 serverSwitch: ConnectionMenuActions.switchServer(present: present),
-                widgetFeed: widgetFeed
+                widgetFeed: widgetFeed,
+                keepAwake: addressedTestLaunch ? nil : KeepAwake(defaults: .standard),
+                settingsReady: { session.canOpenMacSettings },
+                openSettings: {
+                    if present() { session.openMacSettings() }
+                }
             )
             appSettings.bindDeviceSettings(nativeMenu)
             shortcut?.start()

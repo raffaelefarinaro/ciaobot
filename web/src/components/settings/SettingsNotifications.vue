@@ -4,9 +4,7 @@
       <p class="section-title">{{ t('Notifications') }}</p>
       <p class="hint">
         {{ desktop
-          ? (mac !== null
-            ? t('Ciaobot for Mac shows a macOS notification when a chat replies. This is the same switch as the menu bar\'s Settings → Chat Notifications.')
-            : t('Ciaobot for Mac shows a macOS notification when a chat replies.'))
+          ? t('Ciaobot for Mac shows a macOS notification when a chat replies.')
           : iosApp
             ? t('The Ciaobot app notifies you when a chat replies or needs your answer.')
             : t('Ciaobot notifies you when a chat replies and the browser tab is in the background.') }}
@@ -137,14 +135,14 @@ const pushError = ref('')
 const permissionDenied = ref(false)
 const needsIosInstall = ref(false)
 
-/** The Mac app's own notification state, mirrored from its menu bar Settings
- *  row. Null when the app has no bridge (an older Mac app): the static text
+/** The Mac app's own notification state.
+ *  Null when the app has no bridge (an older Mac app): the static text
  *  below stays. */
 const mac = ref<MacNotificationSettings | null>(null)
 const macBlocked = computed(() => mac.value?.action === 'openSystemSettings')
 const macBusy = ref(false)
 const macError = ref('')
-const MAC_REFUSED = 'Ciaobot for Mac did not change notifications. Use the menu bar: Ciaobot \u2192 Settings.'
+const MAC_REFUSED = 'Ciaobot for Mac did not change notifications. Try again.'
 
 // Each read or action takes a ticket; only the latest ticket may write, so an
 // older reply that lands late cannot overwrite a newer snapshot.

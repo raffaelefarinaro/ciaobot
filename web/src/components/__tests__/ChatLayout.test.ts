@@ -2993,6 +2993,31 @@ describe('ChatLayout home arrow navigation', () => {
     return wrapper
   }
 
+  it('advertises Mac settings navigation only while mounted and uses the router for tray requests', async () => {
+    setDesktopClientForStory(true)
+    const postMessage = vi.fn().mockRejectedValue(new Error('Unsupported on older Macs'))
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage } } })
+    try {
+      const wrapper = await mountHome()
+      const push = vi.spyOn(router, 'push')
+      try {
+        expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: true })
+        window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#settings-this-mac')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: false })
+      push.mockClear()
+      window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+      expect(push).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      setDesktopClientForStory(false)
+    }
+  })
+
   it('renders the recent-chat lane of the selected workspace on home', async () => {
     const wrapper = await mountHome()
     expect(wrapper.findAll('.home-lane')).toHaveLength(1)
@@ -3056,6 +3081,31 @@ describe('ChatLayout home arrow navigation', () => {
     await flushPromises()
     expect(store.activeWorkspace).toBe('work')
     wrapper.unmount()
+  })
+
+  it('leaves the artifact filter and creation form only after a workspace shortcut succeeds', async () => {
+    const wrapper = await mountHome('/schedules?artifact_id=report')
+    const store = useProjectStore()
+    const panel = () => wrapper.findAllComponents(EmptyStub).find(c => 'showNew' in c.vm.$attrs || 'show-new' in c.vm.$attrs)!
+    const creating = () => panel().vm.$attrs.showNew ?? panel().vm.$attrs['show-new']
+    const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValueOnce(false)
+    const shortcut = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true }))
+    try {
+      panel().vm.$emit('new')
+      await nextTick()
+      shortcut()
+      await flushPromises()
+      expect(switchWorkspace).toHaveBeenCalledWith('work', { transition: false })
+      expect(router.currentRoute.value.fullPath).toBe('/schedules?artifact_id=report')
+      expect(creating()).toBe(true)
+      shortcut()
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(router.currentRoute.value.fullPath).toBe('/schedules')
+      expect(creating()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['/', '/memory', '/tasks', '/schedules'])('does not switch sections or roam the home grid with Option+Arrow from %s', async (path) => {

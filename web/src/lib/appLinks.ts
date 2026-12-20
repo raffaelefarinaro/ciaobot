@@ -22,6 +22,7 @@ import { EXTENSION_SECTIONS, SETTINGS_NAV, TAB_ANCHORS } from './settingsNav'
 const PAGE_HREFS = [
   '/',
   '/tasks',
+  '/artifacts',
   '/schedules',
   '/automations',
   '/automations/loops',
@@ -40,6 +41,8 @@ const PAGE_HREFS = [
 // leave this list behind. `/settings/home` is the General tab by name; the shipped app links to `/settings#install-app`
 // and both spellings land there.
 const SETTINGS_HREFS = [
+  '/settings',
+  '/settings/extensions',
   ...SETTINGS_NAV.map(item => item.to),
   '/settings/home',
   '/settings/keyboard',
@@ -94,6 +97,7 @@ export function parseChatHref(href: string): string | null {
 export function isAppRouteHref(href: string): boolean {
   const raw = (href || '').trim()
   return APP_ROUTE_HREFS.has(raw)
+    || /^\/artifacts\/[A-Za-z0-9_-]+$/.test(raw)
     || parseTaskHref(raw) !== null
     || TASK_DELETE_REVIEW_HREF.test(raw)
     || (raw.length <= 16384 && REPO_LINK_REVIEW_HREF.test(raw))

@@ -199,7 +199,11 @@
               @selection="artifactSelection.onSelection"
               @selection-cleared="artifactSelection.clear"
               @type-comment="onArtifactTypeComment"
-            />
+            >
+              <template #actions>
+                <CreateArtifact :path="store.path" :chat-id="store.chatId" modal @published="refreshManagedArtifact" />
+              </template>
+            </HtmlArtifactViewer>
             <template v-else>
             <!-- Document properties from YAML frontmatter: a quiet header in
                  the document's own measure, not a card of uppercase pills. -->
@@ -398,6 +402,8 @@ import CommentComposePopover from './CommentComposePopover.vue'
 import FileVideoPreview from './FileVideoPreview.vue'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
+import CreateArtifact from './CreateArtifact.vue'
+import { managedArtifactId } from '../lib/artifacts'
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 
 const store = useFileViewerStore()
@@ -1400,6 +1406,25 @@ async function shareFile(): Promise<void> {
   }
 }
 
+// Refresh the frame in place. Reopening the file would forget the shared pin
+// and the current Preview/Code choice, or interrupt a comment in progress.
+const deferredArtifact = ref('')
+function refreshManagedArtifact() {
+  if (!store.isOpen || store.kind !== 'html') return
+  if (store.editing || commentDraft.value || editingCommentId.value) {
+    deferredArtifact.value = store.path
+    return
+  }
+  deferredArtifact.value = ''
+  store.loadToken++
+  store.sourceLoaded = false
+  if (store.htmlView === 'code') void store.loadSource(true)
+}
+watch([() => store.path, () => store.editing, commentDraft, editingCommentId], () => {
+  if (deferredArtifact.value && deferredArtifact.value === store.path) refreshManagedArtifact()
+  else deferredArtifact.value = ''
+})
+
 watch(
   () => [store.isOpen, store.path, store.chatId, projectsStore.streaming[store.chatId]] as const,
   ([isOpen, path, chatId, isStreaming], oldValues) => {
@@ -1409,7 +1434,8 @@ watch(
     // A folder is not a file to reload either: it would replace the listing with a file-not-found error.
     // Do not interrupt playback of a video when a chat turn ends.
     if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && store.kind !== 'video' && wasStreaming && !isStreaming) {
-      store.open(path, store.line, chatId)
+      if (store.kind === 'html' && managedArtifactId(path)) refreshManagedArtifact()
+      else store.open(path, store.line, chatId)
     }
   }
 )

@@ -906,12 +906,19 @@ class AcpProvider(BaseProvider):
                 return
             for event in applied:
                 yield self._seen(event)
+
+            def defer_prompt() -> None:
+                # Keep the session for the native drain. Close the grant before
+                # yielding: background calls can arrive during the refusal.
+                if attachment is not None:
+                    assert registry is not None
+                    registry.complete_linked_turn(credential, attachment.bearer, completed=False)
+                self._managed_attachment = None
+
             phase = "prepare_prompt"
             if attachment is not None:
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    # The grant is revoked in finally. Keep the native session
-                    # alive so its already-started work can finish and drain.
-                    self._managed_attachment = None
+                    defer_prompt()
                     yield refusal
                     return
             try:
@@ -919,7 +926,7 @@ class AcpProvider(BaseProvider):
             except FileNotFoundError:
                 if request.prompt_entry_check is None or not request.images:
                     raise
-                self._managed_attachment = None
+                defer_prompt()
                 yield PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
                 return
 
@@ -928,7 +935,7 @@ class AcpProvider(BaseProvider):
                 phase = "begin_execution"
                 assert attachment is not None and registry is not None
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    self._managed_attachment = None  # Keep the native session alive for the late drain.
+                    defer_prompt()
                     raise PromptDispatchRefused(refusal)
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended
@@ -965,9 +972,10 @@ class AcpProvider(BaseProvider):
                             if attachment.on_turn_end is not None:
                                 attachment.on_turn_end(completed)
                                 notified = True
-                            if completed:
-                                registry.complete_linked_turn(credential, attachment.bearer)
+                            if connection.alive:
+                                registry.complete_linked_turn(credential, attachment.bearer, completed=completed)
                             else:
+                                # A crashed process has no session to reuse.
                                 registry.revoke(attachment.bearer)
                             managed_started = False
                             managed_completed = True
@@ -1186,6 +1194,7 @@ class AcpProvider(BaseProvider):
         if self._connection is connection:
             if self._session is not None:
                 self._session.on_agent_exit()
+                self._session.finish_late_reader()
             self._shells_changed()
 
     async def _session_for(
@@ -1367,7 +1376,9 @@ class AcpProvider(BaseProvider):
     @property
     def late_turn_open(self) -> bool:
         session = self._session
-        return session is not None and session.late_turn_open
+        # Between Monitor updates the foreground handle is gone. Stop must
+        # still reach the session through the background cancellation path.
+        return session is not None and (session.late_turn_open or session.monitor_open)
 
     @property
     def running_shells(self) -> int:
@@ -1395,6 +1406,11 @@ class AcpProvider(BaseProvider):
     def background_work_outstanding(self) -> bool:
         session = self._session
         return session is not None and (session.late_turn_open or session.background_shells_running)
+
+    @property
+    def result_work_pending(self) -> bool:
+        session = self._session
+        return session is not None and session.result_work_pending
 
     @property
     def native_followups_unsettled(self) -> bool:

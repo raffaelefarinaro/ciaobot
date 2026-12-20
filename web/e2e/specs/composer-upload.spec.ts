@@ -33,7 +33,9 @@ test('an image upload shows a loading bar and holds Send until it lands', async 
     name: 'shot.png', mimeType: 'image/png', buffer: PNG_1X1,
   })
 
-  const upload = page.locator('.composer-upload')
+  const upload = page.locator('.pending-attachments .comment-chip')
+  await expect(upload).toHaveCount(1)
+  await expect(upload.getByRole('progressbar')).toBeVisible()
   await expect(upload).toBeVisible()
   await expect(upload).toContainText('shot.png')
   // The route holds the response, so the bar may already read "Processing".

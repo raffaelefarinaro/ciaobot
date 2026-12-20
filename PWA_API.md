@@ -63,7 +63,7 @@ tools are not sandboxed and the check is not an enforcement boundary on them.
 | POST | `/api/desktop-drop` | Consume a native app's single-use Finder-drop grant; returns bounded opaque file references. `mode: "in_place"` (the Mac app's *Use in place*, loopback TCP peer only, else 403) copies nothing: each file or folder includes `kind`, the validated real `path` and `sensitive` (a credentials folder); with a chat it also includes an opaque `ref` and `outside` (outside the chat's folders). Without a chat, Home receives paths without opaque references; the engine's runtime folder is refused |
 | GET | `/api/chats` | List all chats; `?active_only=1` returns only active chats plus compact memory-pass source metadata for Home |
 | POST | `/api/chats/search` | Browser-only workspace search of saved chat titles and visible transcript text. Body `{workspace, q, cursor?}` (2–200 trimmed query characters); response has up to 30 plain-text matches and a continuation cursor. Reads are bounded; response is `no-store` |
-| GET | `/api/menubar-chats` | Compact native tray feed; `widget=1` also returns workspace colors and a separate page of chat/project names per workspace. The existing session and loopback rules apply. |
+| GET | `/api/menubar-chats` | Compact native tray feed. Rows with a reply still in progress carry `working: true` and suppress unread; independent background shells do not delay replies. `widget=1` also returns workspace colors and a separate page of chat/project names per workspace. The existing session and loopback rules apply. |
 | POST | `/api/chats/read-all` | Mark all chats read |
 | GET, PATCH, DELETE | `/api/chats/{chat_id}` | Read compact chat metadata (including archived chats), update, or delete chat. DELETE answers 409 `{"error"}` while the chat is still stopping. A PATCH body must be a JSON object: a body that is not JSON, or JSON that is not an object (a list, a string, a number, a boolean, `null`), is **400** with a static message (`{"error": "invalid JSON body"}` / `{"error": "body must be a JSON object"}`) before the chat is looked up, and the raw body is never echoed back. A PATCH body of `{"pin": {"path": "...", "expected_revision": N}}` sets the chat's pinned file instead (`path: ""` closes it; a path ending in `/` pins a folder); see **Chat pins** below. There is no code-mode field: chats in a project with a linked repository work in code mode automatically; put a chat in a project without a repository (`project_id`) to keep it out. A project move clears the chat's `repo_location` and publishes `chat_repo_location` with `{}` |
 | POST | `/api/chats/{chat_id}/new` | Start a new provider session. 409 `{"error"}` while the chat is still stopping |
@@ -117,6 +117,12 @@ edited text or sends mail.
 | GET | `/api/workspace-dir?path=...&chat_id=...` | Read-only folder listing for the folder browser, confined to the workspace, vault and (with `chat_id` or `project_id`) that workspace's agent root, vault and the project's linked repo. With a chat or project and no `path`, it lists the project's own vault folder (the project page's Browse files passes `project_id`); an unknown `project_id` is 404. A file path answers 400 `{error:"not_a_directory", kind:"file", path}` so one request classifies a link |
 | POST | `/api/workspace-file` | Write user-edited text file (extension allowlist). Optional `expected_content`: the save happens only when the file exists and holds exactly that text, else 409 `{error, code: "file_changed"}` and nothing is written (the proposal Reject and Undo send the text they read); without it the save is unconditional |
 | GET | `/api/workspace-html` | Render an `.html` artifact as `text/html` in a sandboxing CSP (panel Preview) |
+| GET, POST | `/api/artifacts` | List a workspace’s artifacts or create one from a title and optional HTML file |
+| GET, PATCH, DELETE | `/api/artifacts/{artifact_id}` | Inspect, rename, link, save to Home, archive, restore or permanently remove |
+| GET | `/api/artifacts/{artifact_id}/preview` | Sandboxed published page; `thumbnail=1` disables scripts |
+| GET | `/api/artifacts/{artifact_id}/history` | Publication revisions and summaries |
+| POST | `/api/artifacts/{artifact_id}/restore` | Restore using `{"revision":"…","expected_revision":"current head"}`; a stale head returns 409 |
+| POST | `/api/artifacts/{artifact_id}/chat` | Return the dedicated discussion’s `chat_id` and canonical `path` to its HTML. New discussions start with that pin; existing pin state is preserved. |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
 | GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking. `download=1` serves the original bytes as an attachment for the existing binary, text and image allowlists, with exact path matching and the same 50 MB cap. |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
@@ -1422,6 +1428,10 @@ Managed Queue question rows are `{id,revision,question,choices:[{id,label}],sour
 Sources use vault-relative paths; `item_id` is an Unsure exact-line ID or null.
 Bound rows also have `binding_current`, true only while the exact unticked line
 exists. There is one question per bound line ID in a workspace lifetime.
+Managed Queue GETs wait briefly for a busy workspace registry, then return
+503 if it remains busy. A changed registration returns 409. The server
+does not retry POSTs.
+
 `GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
 question regardless of its page or either cursor. It returns the same page
 shape with just that question, empty `captures` and `proposals`, and both
@@ -1578,6 +1588,7 @@ Global `/ws/events` payloads the PWA reacts to:
 - `chat_actions_changed`: a chat's needs-you cards changed. Fields: `{chat_id, actions}`, the complete list (`[]` clears it). The connect `snapshot` carries the same lists under `chat_actions`, a sparse and complete map that replaces the client's cache.
 - `chat_shells`: the number of background shells the chat's live agent session runs changed. Fields: `{chat_id, project_id, running_shells}`; `0` means none. The count is read from the live session, never stored: it drops to 0 when a shell ends, Stop or a closed session drops the shells, the chat's provider is released, or the agent process exits (checked once a second). Ordering: `/ws/events` attaches the subscription before it reads the snapshot and publishes every change in order, so an event queued before the snapshot is always followed by the later value; the one gap is an agent process that died just before the snapshot, whose earlier count can be re-applied for up to about a second until its exit is published. The connect `snapshot` carries `running_shells`, a sparse and complete map of chat id to count that replaces the client's cache, so after an engine restart (no live sessions) it is empty.
 - `chat_agents`: the number of tracked native child rounds in a chat's live provider session changed. Fields: `{chat_id, project_id, running_agents}`; `0` means none. Nested children count individually and transcript tool calls do not increase the count. `snapshot.running_agents` is sparse and complete and replaces the client's cache on reconnect. A Claude subagent counts from its launch until its child session ends, and again for each resumed run. Background Stop, session close, and adapter exit clear the tracked count.
+- `chat_result_pending`: `{chat_id, pending}` keeps a chat in Working while the engine awaits a final answer, including the gap between a child finishing and its parent resuming. The connect `snapshot.result_pending` array replaces the client's set of pending chat IDs. Independent background shells alone do not hold a result.
 - `chat_read`: another client/device marked the chat read.
 - `chat_unread`: another client/device marked the chat unread on purpose ("come back to this"). Fields: `{chat_id, last_read_at}` (empty string). The PWA clears the local read stamp so the dot and OS badge rise again.
 - `chat_title`: auto-title finished.
@@ -1721,7 +1732,34 @@ Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive searc
 
 `path` and `chat_id` are both optional. An empty `path` lists the first root. A relative `path` is tried against each root in order, and the first root where it exists wins (otherwise 404). An absolute `path` is used as given. A trailing `:<digits>` is stripped and trailing slashes are normalised, so a folder literally named `foo:12` is not reachable, and on a case-insensitive filesystem an absolute path must use the on-disk case of the root. Without `chat_id` the roots are the workspace root and the vault root; with `chat_id` they are the chat's agent root, its workspace vault and the project's linked repository when set. A root that is missing or not a directory, or that sits inside an earlier root, is dropped. The 200 body is `{path, root:{name,path}, roots:[{name,path}], parent, entries, truncated}`, with absolute POSIX paths and `parent` null at the root. Each entry is `{name, path, type:"dir"|"file", size, mtime, ext}`: `mtime` is integer epoch seconds, `ext` is lowercase without a dot (`""` for directories), `size` is null for directories, and `type` follows symlinks. Names starting with `.` are hidden, and broken symlinks or entries that cannot be stat'ed are omitted. Order is directories first, then `name.casefold()`, then `name`. At most 2000 entries are returned, applied after the hidden filter and sort, and `truncated` is true when entries were cut. Errors: 400 `{"error":"bad path"}` for control or NUL characters; 400 `{"error":"not_a_directory","kind":"file","path":<abs>}` when the path is a file, inside or outside the roots; 403 `{"error":"outside_roots"}` for an existing directory outside every root; 403 `{"error":"unreadable"}` when the directory cannot be listed; 404 `{"error":"not found"}` for a missing path or no usable root; 404 `{"error":"chat not found"}` for an unknown `chat_id`. Unlike the file viewers, the listing is confined to its roots, and symlinks are resolved before the containment check.
 
+**Saved artifacts**
+
+Use `?workspace=` on every library route. Creation also accepts `workspace`
+in the JSON body. POST a `title`, optional source `path` (HTML inside the
+workspace or vault), optional `origin_chat_id`, `project_id` and `saved`.
+An import copies the source; the original chat and file retain their identity.
+The list envelope is `{"artifacts":[…]}`. Each item includes its folder,
+relative files, current revision, change summary, discussion ID and linked
+schedules. PATCH `title`, `saved` or `project_id` (empty unlinks); pause
+active schedules before relinking. PATCH `{"archived":true}` separately
+to archive the artifact and its discussions. PATCH `{"archived":false}`
+to restore, adding `resume_schedules:true` to opt into resumption. Permanent
+DELETE requires an archived artifact with no linked schedules and
+`confirm=<artifact_id>` in the query. Archive is the normal removal flow.
+
+An automation can target `artifact_id` in its workspace in place of a chat
+or project. A refresh should read the latest revision, gather data and use
+the managed `artifact` tool to publish against that revision. The rendered
+page can read the JSON in `document.getElementById('artifact-data').textContent`.
+No network permission is added to the frame.
+
 **HTML artifacts (`GET /api/workspace-html`)**
+
+Registered `Artifacts/{active,archived}/<id>/index.html` pins use exact paths.
+Preview loads the managed revision with embedded JSON and local images under
+the same sandbox and comment bridge. Code shows the original HTML. A managed
+read conflict returns a frameable 409. Missing pins never search for another
+artifact with the same filename.
 
 `.html` is in the `/api/workspace-file` text allowlist, so it already served as `text/plain` for the panel's Code view. `workspace-html` is the Preview side: the same file as `text/html`, under its own policy so the PWA can embed model-authored markup in a frame.
 

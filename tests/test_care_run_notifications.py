@@ -155,7 +155,7 @@ async def test_the_run_end_notice_is_one_event_and_one_push(tmp_path: Path) -> N
     assert event["chat_id"] == chat.chat_id
     assert event["snippet"] == "Workspace care finished: 7 of 7 steps done."
     assert event["memory_pass"] is False and event["quiet_loop_run"] is False
-    assert event["event_id"]
+    assert str(event["event_id"]).startswith("notice:")
     assert pushes == [(chat.chat_id, "Workspace care", "Workspace care finished: 7 of 7 steps done.", event["event_id"])]
 
 
@@ -178,7 +178,8 @@ async def test_a_care_turn_after_the_run_is_over_is_announced(
     assert [e["snippet"] for e in _results(events)] == ["Workspace care was cut off.", "a step finished"]
     assert len(pushes) == 2
     assert [push[3] for push in pushes] == [event["event_id"] for event in _results(events)]
-    assert pushes[0][3] != pushes[1][3]
+    assert pushes[0][3].startswith("notice:")
+    assert not pushes[1][3].startswith("notice:")
 
 
 async def test_a_care_run_approval_or_question_still_notifies_once(tmp_path: Path) -> None:

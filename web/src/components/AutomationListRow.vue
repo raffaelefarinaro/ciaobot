@@ -6,7 +6,7 @@
        paused one says so with a tag and shows a state only when it wants a look
        (the engine turns an automation off when its chat is deleted). -->
   <ListRow
-    :to="`/schedules/${schedule.schedule_id}`"
+    :to="{ path: `/schedules/${schedule.schedule_id}`, query: artifactId ? { artifact_id: artifactId } : {} }"
     class="ov-item automation-row"
     :class="{ 'automation-row--paused': !schedule.enabled }"
   >
@@ -47,7 +47,7 @@ import { isOwnedLoop, loopCadenceLabel, loopEndsLabel } from '../lib/loops'
 import { lastRunLabel, lastRunState, lastRunWord, relativeWhen, untilNext } from '../lib/scheduleList'
 import { useProjectStore } from '../stores/projects'
 
-const props = defineProps<{ schedule: Schedule }>()
+const props = defineProps<{ schedule: Schedule; artifactId?: string }>()
 const projects = useProjectStore()
 
 const isLoop = computed(() => isOwnedLoop(props.schedule))
@@ -66,6 +66,7 @@ function chatTitle(chatId: string | null | undefined, fallback: string): string 
 
 // Where each run lands, in the sub-line's words.
 function delivery(s: Schedule): string {
+  if (s.artifact_id) return `${t('Artifacts')}: ${s.context_label || s.artifact_id}`
   if (s.web_chat_id) {
     const chat = projects.chats.find(c => c.chat_id === s.web_chat_id)
     return chat ? t('continues “{chat}”').replace('{chat}', () => chat.title || t('Untitled chat')) : t('continues one chat')

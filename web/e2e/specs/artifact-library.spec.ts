@@ -1,0 +1,215 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { snapshot } from '../../src/test/agUiFixtures'
+import { boot, COMPOSER, horizontalOverflow, isolate, seedInbox, settled, TOUCH_FLOOR } from '../support/app'
+
+const samples = [
+  { id: 'orders', title: 'Weekly orders', color: '#166c59', values: [42, 59, 47, 64, 78, 82, 96] },
+  { id: 'returns', title: 'Returns by day and fulfilment centre', color: '#654aa5', values: [9, 7, 3, 6, 5, 4, 2] },
+]
+const [orders] = samples
+const project = { project_id: 'alpha-notes', name: 'Storefront' }
+const chatId = 'alpha-chat-2'
+const root = '/synthetic/alpha/Artifacts/active'
+const pin = `${root}/${orders.id}/index.html`
+const reply = 'Sunday led the week with 96 orders.'
+
+function chart({ title, color, values }: typeof orders, thumbnail: boolean) {
+  const max = Math.max(...values)
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      body{margin:6%;font:clamp(16px,4vw,22px)/1.4 system-ui;color:#182636}
+      strong{display:block;font-size:clamp(36px,11vw,68px);letter-spacing:-.04em}
+      svg{display:block;width:100%;margin-top:4%;font-size:14px}
+      button{font:inherit;color:${color};background:white;border:2px solid;border-radius:8px;padding:10px}
+    </style>
+    ${title}<strong>${values.reduce((sum, n) => sum + n, 0)}</strong>8–14 June
+    <svg viewBox="0 0 350 200" role="img" aria-label="Daily totals">
+      ${values.map((value, i) => {
+        const y = 170 - value / max * 145
+        return `<g transform="translate(${25 + i * 50} 0)" text-anchor="middle">
+          <rect x="-17" y="${y}" width="34" height="${170 - y}" rx="4" fill="${color}"/>
+          <text y="${y - 7}">${value}</text><text y="192">${'MTWTFSS'[i]}</text></g>`
+      }).join('')}
+    </svg>
+    ${thumbnail ? '' : `<button onclick="this.textContent='Peak: ${max}'">Show peak</button>`}`
+}
+
+async function home(page: Page, session: string) {
+  await isolate(page, session)
+  const projects: { project_id: string }[] = await (await page.request.get('/api/projects')).json()
+  const seeded = await page.request.post('/__fixture__/projects', { data: {
+    projects: projects.map(p => p.project_id === project.project_id ? { ...p, ...project } : p),
+  } })
+  expect(seeded.ok()).toBe(true)
+  await seedInbox(page, { chats: {
+    [chatId]: { title: orders.title, artifact_id: orders.id, pinned_file_path: pin, pin_revision: 1 },
+  } })
+  // The fixture's events snapshot has its own authoritative pin map.
+  await page.routeWebSocket(/\/ws\/events/, ws => {
+    const server = ws.connectToServer()
+    server.onMessage(message => {
+      const frame = typeof message === 'string' ? JSON.parse(message) : null
+      if (frame?.type !== 'snapshot') return ws.send(message)
+      frame.chat_pins[chatId] = { path: pin, dismissed_paths: [], revision: 1 }
+      ws.send(JSON.stringify(frame))
+    })
+    ws.onMessage(message => server.send(message))
+  })
+  const artifacts = samples.map(({ id, title }) => ({
+    id, title, saved: true, archived: false, revision: 'v1', updated_at: new Date().toISOString(),
+    folder: `${root}/${id}`, files: ['index.html'], schedules: [],
+    project_id: id === orders.id ? project.project_id : '',
+    chat_id: id === orders.id ? chatId : '', origin_chat_id: '', summary: '',
+  }))
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: { artifacts } }))
+  await page.route('**/api/artifacts/orders?workspace=alpha', route => route.fulfill({ json: artifacts[0] }))
+  await page.route('**/api/artifacts/orders/chat?workspace=alpha', route => route.fulfill({
+    json: { chat_id: chatId, path: pin },
+  }))
+  for (const sample of samples) {
+    await page.route(`**/api/artifacts/${sample.id}/preview?*`, route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: chart(sample, new URL(route.request().url()).searchParams.get('thumbnail') === '1'),
+    }))
+  }
+  await page.route(`**/api/chats/${chatId}/file-path?*`, route => route.fulfill({ json: { path: pin } }))
+  for (const kind of ['file', 'html']) {
+    await page.route(`**/api/workspace-${kind}?*`, route => {
+      if (new URL(route.request().url()).searchParams.get('path') !== pin) return route.fallback()
+      return route.fulfill({ body: chart(orders, false), contentType: kind === 'html' ? 'text/html' : 'text/plain' })
+    })
+  }
+  await page.route(`**/api/chats/${chatId}/messages*`, route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Which day had the most orders?', turn_index: 0 },
+    { role: 'assistant', content: reply, turn_index: 0 },
+  ]) }))
+  await boot(page, '/', '.art-gallery iframe')
+  const gallery = page.getByRole('region', { name: 'Saved to Home' })
+  await expect(gallery.locator('iframe')).toHaveCount(samples.length)
+  const entries = gallery.locator('.entry')
+  for (const sample of samples) {
+    const entry = entries.filter({ hasText: sample.title })
+    await expect(entry.locator('time')).toHaveText(/^Last updated \d{2}:\d{2}$/)
+    await expect(entry.locator('time')).toBeVisible()
+    const badge = entry.locator('.project-link')
+    if (sample.id === orders.id) {
+      await expect(badge).toContainText(project.name)
+      await expect(badge).toHaveAttribute('href', `/project/${project.project_id}`)
+      await badge.click({ trial: true })
+    } else {
+      await expect(badge).toHaveCount(0)
+    }
+  }
+  for (const frame of await gallery.locator('iframe').all()) {
+    await frame.scrollIntoViewIfNeeded()
+    await expect(frame).toHaveAttribute('sandbox', '')
+    await expect(frame.contentFrame().getByRole('img', { name: 'Daily totals' })).toBeVisible()
+    const box = (await frame.boundingBox())!
+    expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1)
+  }
+  await fits(page, gallery)
+  return gallery
+}
+
+async function fits(page: Page, pane: Locator) {
+  await expect(pane).toBeVisible()
+  await settled(pane)
+  const { overflow, culprits } = await horizontalOverflow(page)
+  expect(overflow, JSON.stringify(culprits)).toBeLessThanOrEqual(0)
+  expect(await pane.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+}
+
+async function touchTargets(controls: Locator) {
+  const sizes = await controls.evaluateAll(nodes => nodes.map(el => {
+    const { width, height, left, right } = el.getBoundingClientRect()
+    return { name: el.getAttribute('aria-label') || el.textContent, width, height, inside: left >= 0 && right <= innerWidth }
+  }))
+  expect(sizes.length).toBeGreaterThan(0)
+  expect(sizes.filter(s => !s.inside || Math.min(s.width, s.height) < TOUCH_FLOOR)).toEqual([])
+}
+
+test.describe('desktop', () => {
+  test.use({ viewport: { width: 1440, height: 960 } })
+
+  test('keyboard opens the dedicated chat and interactive pin; 200% zoom keeps the pin accessible', async ({ page }, info) => {
+    const gallery = await home(page, `art-desktop-${info.workerIndex}`)
+    await gallery.getByRole('button', { name: 'List view' }).press('Enter')
+    await expect(gallery.locator('iframe')).toHaveCount(0)
+    await gallery.getByRole('button', { name: 'Grid view' }).press('Enter')
+    await gallery.getByRole('link', { name: 'Add' }).focus()
+    await page.keyboard.press('Tab')
+    const tile = gallery.getByRole('link', { name: /Weekly orders/ })
+    await expect(tile).toBeFocused()
+    await page.keyboard.press('Enter')
+
+    await expect(page).toHaveURL(new RegExp(`/chat/${chatId}(?:\\?|$)`))
+    const chat = page.locator('.chat-panel')
+    const panel = page.locator('.pinned-file-panel')
+    const frame = panel.locator('.hav-frame')
+    await frame.contentFrame().getByRole('button', { name: 'Show peak' }).press('Enter')
+    await expect(frame.contentFrame().getByRole('button', { name: 'Peak: 96' })).toBeVisible()
+    await expect(chat.getByText(reply)).toBeVisible()
+    await expect(page.locator(COMPOSER)).toBeInViewport()
+    await fits(page, chat)
+    await fits(page, panel)
+    await expect(frame).toBeInViewport()
+    const chartBox = (await frame.boundingBox())!
+    const chatBox = (await chat.boundingBox())!
+    expect(chatBox.x + chatBox.width).toBeLessThanOrEqual(chartBox.x + 1)
+
+    // Halve the CSS viewport after opening the split, as in browser-zoom.spec.ts.
+    await page.setViewportSize({ width: 720, height: 480 })
+    await expect(frame).toBeHidden()
+    await expect(page.locator(COMPOSER)).toBeInViewport()
+    await fits(page, chat)
+    await page.locator('.narrow-pin-btn').press('Enter')
+    const viewer = page.locator('.fv-modal')
+    await expect(viewer.locator('.hav-frame').contentFrame().getByRole('button', { name: 'Show peak' })).toBeVisible()
+    await fits(page, viewer)
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await boot(page, '/artifacts/orders?manage=1', '.artifact-main .controls')
+    const main = page.locator('.artifact-main')
+    await fits(page, main.locator('.controls'))
+    await main.getByRole('link', { name: 'Keep updated' }).press('Enter')
+    await page.getByRole('button', { name: 'New routine' }).click()
+    const target = page.getByLabel('Deliver to', { exact: true })
+    await expect(target).toHaveValue('artifact:orders')
+    await expect(target).toBeDisabled()
+    const form = page.getByRole('form', { name: 'New automation' })
+    await expect(form.getByRole('textbox', { name: /Command/ })).toHaveCount(0)
+    await form.locator('#nsf-prompt').fill(
+      'Refresh Weekly orders with paid Storefront orders from last Monday through Sunday. Compare daily sales and returns with the prior week. Review customer feedback for the two most common reasons for returns, include counts, and suggest one change for the sales team. Flag missing data before updating the chart.',
+    )
+    await form.getByLabel('Repeats').selectOption('weekly')
+    await form.getByRole('button', { name: 'Monday', exact: true }).click()
+    await form.locator('#nsf-time').fill('08:00')
+    await form.locator('#nsf-time').blur()
+    await fits(page, form)
+  })
+})
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true })
+
+  test('phone opens the native viewer and returns to the dedicated chat with its pin', async ({ page }, info) => {
+    const gallery = await home(page, `art-phone-${info.workerIndex}`)
+    await touchTargets(gallery.locator('a, button'))
+    await gallery.getByRole('link', { name: /Weekly orders/ }).tap()
+    await expect(page).toHaveURL(new RegExp(`/chat/${chatId}(?:\\?|$)`))
+    const viewer = page.locator('.fv-modal')
+    await expect(viewer.locator('.hav-frame').contentFrame().getByRole('button', { name: 'Show peak' })).toBeVisible()
+    await fits(page, viewer)
+    const close = viewer.getByRole('button', { name: 'Close', exact: true })
+    await touchTargets(close)
+    await close.tap()
+    await expect(viewer).toBeHidden()
+    const chat = page.locator('.chat-panel')
+    await expect(chat.getByText(reply)).toBeVisible()
+    await expect(page.locator(COMPOSER)).toBeInViewport()
+    await fits(page, chat)
+    const chip = page.locator('.narrow-pin-btn')
+    await touchTargets(chip)
+    await chip.tap()
+    await expect(viewer.locator('.hav-frame')).toBeInViewport()
+  })
+})
