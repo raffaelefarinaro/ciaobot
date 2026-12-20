@@ -1,6 +1,6 @@
 # PWA frontend
 
-**Settings → General → Interface language** follows the browser’s ordered
+**Interface language** in Settings follows the browser’s ordered
 language preferences by default. English, Italian, German, French, Spanish
 and Turkish are supported. Selecting a language stores the override in this
 browser across workspaces; Auto clears it. The interface choice leaves chat
@@ -323,22 +323,19 @@ After changes that touch running static assets (anything that lands in `ciao/web
 
 ## Layout
 
-Settings has six pages in two rail groups: Ciaobot (General, Devices, Providers,
-Advanced) and the active workspace (Workspace, Extensions). The Workspace page
-(`/settings/workspace`) is the selected workspace's Overview followed by the
-registry of all workspaces, which owns creation, ordering, archiving and
-restoration; `/settings/workspace#new-workspace` opens the registry form.
-Extensions holds Skills, Subagents, Commands and MCP servers as sections
-(`#skills`, `#subagents`, `#commands`, `#mcp`) under a jump bar of pills with
-counts. The router redirects the retired paths (`/settings/appearance`,
-`/settings/access`, `/settings/workspaces`, `/settings/skills` and its siblings)
-so links in older chats keep working.
-The Settings sidebar navigation loads on first entry to Settings rather than
-adding its code and styles to Home's initial shell. A slow load shows a status;
-if the chunk fails, the rail offers a browser reload after warning that unsaved
-changes will be lost.
+Project opens on Overview. The project’s chats, automations and details stay
+inside the project pane. The sidebar’s Automations destination covers the
+workspace and stays inactive when browsing a project’s schedules.
 
-The expanded sidebar places the six destinations above one contextual scroller (including Settings and Memory filters), with workspace selection in a fixed footer. Its upward menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
+Settings uses a searchable, grouped list and a single detail pane. Keep the
+destination labels and search terms in `lib/settingsNav.ts`. Deep links from
+older chats still reach the corresponding control, including
+`/settings/workspace#new-workspace` and `/settings/extensions#mcp`.
+Settings navigation ships with the sidebar so it remains usable if the
+separate Settings view fails to download. That view offers a browser reload
+after warning that unsaved changes will be lost.
+
+The expanded sidebar places primary navigation above one contextual scroller, with workspace selection in a fixed footer. Desktop Settings keeps Home and history controls above its index. The workspace menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
 
 Onboarding's Access stage chooses the runtime approval mode and states, with the agent CLI's permission-docs link, that bypass is full user access (`lib/permissionDocs.ts`). It writes only explicit changes through workspace settings; an unset permission mode remains unknown/engine default and is never presented as a known guarantee.
 
@@ -457,9 +454,9 @@ browser supports sharing that file type, alongside the existing Download.
 Safari/iOS may not expose the installed app as a share target; ordinary file
 attachment remains available there. PWA features need HTTPS or localhost.
 
-Inside the iPhone and iPad app, Settings → General → **Notifications** reads the native authorization state and device preference through `ciaobotNative.notifications`. Only enabling can prompt. The card refreshes when the app returns from iOS Settings. Older apps keep their manual Settings instructions; neither version subscribes to Web Push.
+Inside the iPhone and iPad app, Settings → **Notifications** reads the native authorization state and device preference through `ciaobotNative.notifications`. Only enabling can prompt. The card refreshes when the app returns from iOS Settings. Older apps keep their manual Settings instructions; neither version subscribes to Web Push.
 
-Permanent install guidance lives in Settings → General → **Use Ciaobot as an app**
+Permanent install guidance lives in Settings → Devices & access → **Use Ciaobot as an app**
 (`components/settings/SettingsAppInstall.vue`), not in the Home setup reminder:
 that reminder can be closed for good, and its X is the only dismissal control
 it has. The card keeps the general facts — installing is optional, the browser
@@ -546,7 +543,7 @@ Browser pinch zoom remains enabled for accessibility in both Safari tabs and
 standalone PWA mode. Do not add `user-scalable=no`, `maximum-scale=1`, or
 WebKit gesture-event blockers. Individual controls may use
 `touch-action: manipulation` to avoid delayed/double activation without
-disabling page zoom. The in-app font scale under Settings > General > Appearance is an
+disabling page zoom. The in-app font scale under Settings > Appearance is an
 additional convenience, not a replacement for browser zoom.
 
 iOS Safari auto-zooms the viewport when an input/textarea/select gets focus
@@ -624,7 +621,7 @@ capture. The native bridge owns microphone authorization; a URL cannot request i
 
 Staged comments already contain a written reply, so the chat toolbar shows Send and Dictate. Files alone keep Start voice mode available as a secondary action. Child tool calls update their subagent card without splitting the foreground reply or reopening a finished turn.
 
-On Macs with the `ciaobotVoiceModels` bridge, **Settings → Advanced → Voice models** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the native app accesses Hugging Face credentials and model files. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+On Macs with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the native app accesses Hugging Face credentials and model files. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 
 The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
 
@@ -1126,11 +1123,8 @@ heading bars and project indentation as the loaded sidebar.
   `JSON.stringify(form)` stays a stable dirty check;
   `effectiveWorkspaceDefaultModel` feeds the schedule forms' "Inherit" label.
 - **`SettingsView.vue` ownership boundary.** Settings is being split the same
-  way, one tab at a time, into `components/settings/`. General begins with the Updates section (compact to a title
-  and an "Up to date" status when nothing is in progress), then the
-  capability-help section linking to the public feature guide, then Use Ciaobot
-  as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
-  by default), Start at sign-in, Appearance (`#appearance`) and Open source.
+  way, one section at a time, into `components/settings/`. Keep device-specific
+  entries consistent between the navigation and the rendered controls.
   On Ciaobot for Mac, This Mac offers Start at sign-in, Show in Menu Bar and the New chat shortcut (`newChatShortcut` in the `ciaobotAppSettings` snapshot).
   On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
   not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
@@ -1144,17 +1138,13 @@ heading bars and project indentation as the loaded sidebar.
   bind-address card, because the engine always listens on every interface.
   Advanced holds This host, the Ciaobot folder, and Developer (source checkout).
   Workspace holds the shared health report and memory backup.
-  The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
-  Ciaobot (General, Devices, Providers, Advanced) and the active workspace
-  (Workspace, Extensions), headed by its name and tinted initial tile. Help & resources follows both groups. The
-  workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: Settings → Workspace reorders it with
+  The workspace switcher menu ends with Workspace settings and New workspace. The workspace
+  order is the server registry's list order: Settings → Workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
   provider connections and the active workspace's context trimming in Claude Code’s collapsed Advanced menu.
-  The "On this page" navigation is built from the rendered sections in DOM order,
-  so it follows that order. The MCP tab is one button per installed agent
+  MCP servers shows one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"
   and starts that agent's CLI (`mcp_command`) in the in-app terminal via
   `composables/useRunInTerminal.ts`, then types `mcp_slash` (`/mcp`, or `/mcps` for OpenCode) once the CLI
@@ -1215,7 +1205,7 @@ establish:
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
-| `settings-rail.spec.ts` | Every Settings tab and Schedule detail use the shared grid at desktop and reflow at 200% zoom. Settings' section index underlines the current section, moves focus from the keyboard and hides when the pane narrows. The provider link hands focus to its card after the read settles. Workspace-tool and schedule-result links still work from stacked touch layouts. |
+| `settings-rail.spec.ts` | Settings navigation, reflow and deep links, plus the separate Schedule detail layout. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
 | `managed-memory-queue.spec.ts` | At 390px, approval and cancel do not publish a note; a separate confirmation submits the displayed revision and body, and an uncertain publication can be checked with the same request. |
@@ -1227,7 +1217,7 @@ establish:
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |
 | `task-card-alignment.spec.ts` | That every text block under a task card's title (meta line, agent note, archived caption, the band's state word) starts at the title's text column, and the band's dot centres under the Done ring, at 1280px and under iPhone touch emulation where the checkbox box is 44px instead of 28px. The hanging indent leans on both netting 20px, which only layout can confirm. |
 | `webhook-actions.spec.ts` | Every trigger control and its delete menu stays within the viewport and passes corner hit-tests at desktop, 390px touch width and 200% page-zoom reflow, with History closed and open. Ancestor clipping can hide controls without causing document overflow. |
-| `appearance-settings.spec.ts` | Settings › General › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
+| `appearance-settings.spec.ts` | Settings › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
 | `touch-targets.spec.ts` | Home, chat, tasks, automations, every Memory section, the project, schedule and task detail pages and every Settings tab under iPhone touch emulation: every control at least 44×44px. It also clicks each menu, popover and dialog trigger and measures what opens (model pickers, the workspace form, chat details), and checks `.field-info` panels stay inside the viewport and beside their glyph. Measures buttons, links, ARIA widgets, inputs (checkboxes and radios through their label), `summary` and opened `<details>`; inline prose links and visually hidden keyboard controls are exempt. jsdom applies no CSS, so only a real engine under `(pointer: coarse)` can measure it. |
 | `events-reconnect.spec.ts` | That the *browser* notices a severed `/ws/events` socket, re-dials, and applies the snapshot the new socket carries. A vitest fake can only close itself. |
 | `chat-shells-mark.spec.ts` | That a chat that is not open shows its running background shells on its sidebar row and its Home row (run glyph, *N shells running*, Home's Working tier) from `chat_shells` frames, and that a reconnect snapshot without the chat (an engine restart) clears both. |

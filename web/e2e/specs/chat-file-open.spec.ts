@@ -174,7 +174,11 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
   expect([...assets].some(path => path.includes('TaskHandoverCard'))).toBe(false)
-  expect(chatBytes).toBeLessThan(446_000)
+  // Node 22.23.4: 445,983 on 23219ec3a, 449,835 with searchable Settings
+  // navigation. The index must survive a failed Settings page download;
+  // the forms themselves stay lazy (also covered by the Home journey).
+  expect([...assets].some(path => path.includes('SettingsView-'))).toBe(false)
+  expect(chatBytes).toBeLessThan(451_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -234,7 +238,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // sidebar's inline project rename above the keyboard measured 298,036 on CI
   // on 2026-12-19, so the budget moves to 299,000.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(299_000)
+  // Node 22.23.4: 298,484 on 23219ec3a, 303,088 with the searchable
+  // sidebar, section links and keyboard focus targets shared by both pages.
+  expect(compressedHomeBytes).toBeLessThan(304_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

@@ -20,7 +20,7 @@ test('iOS notifications reflect the native reply and refresh after system settin
       },
     } })
   })
-  await boot(page, '/settings', '#settings-notifications')
+  await boot(page, '/settings#settings-notifications', '#settings-notifications')
   const card = page.locator('#settings-notifications')
   const toggle = card.getByRole('switch', { name: 'Chat notifications' })
   await expect(toggle).not.toBeChecked()
