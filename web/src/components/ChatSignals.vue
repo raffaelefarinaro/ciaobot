@@ -101,10 +101,10 @@ const store = useProjectStore()
 const taskStore = useTaskStore()
 
 const needsInput = computed(() => store.chatNeedsInput(props.chatId))
-const working = computed(() => store.isChatStreaming(props.chatId) || store.chatRunningAgents(props.chatId) > 0)
+const working = computed(() => store.chatReplyPending(props.chatId))
 const workingTitle = computed(() => {
-  if (store.isChatStreaming(props.chatId)) return t('Working')
   const n = store.chatRunningAgents(props.chatId)
+  if (store.isChatStreaming(props.chatId) || !n) return t('Working')
   return `${n} subagent${n === 1 ? '' : 's'} running`
 })
 const chat = computed(() => store.chats.find(c => c.chat_id === props.chatId))

@@ -202,8 +202,12 @@ describe('HomeRecentChats lanes and tiers', () => {
   it('keeps native subagents in their owning workspace Working tier until completion', async () => {
     const wrapper = await mountHome()
     const store = useProjectStore()
+    store.chats.find(c => c.chat_id === 'quiet')!.last_activity_at = timestamp(5)
+    store.runningShells = { quiet: 1 }
     store.runningAgents = { quiet: 2 }
     await nextTick()
+    expect(wrapper.find('.home-tier--unread').exists()).toBe(false)
+    expect(wrapper.find('.chat-signal--unread').exists()).toBe(false)
     expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('2 subagents running')
     store.activeWorkspace = 'work'
     await nextTick()
@@ -213,8 +217,14 @@ describe('HomeRecentChats lanes and tiers', () => {
     await nextTick()
     expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('1 subagent running')
     store.runningAgents = {}
+    store.projectStreaming = { quiet: true }
+    await nextTick()
+    expect(wrapper.get('.home-tier--working .home-chat-title').text()).toBe('A quiet chat')
+    store.projectStreaming = {}
     await nextTick()
     expect(wrapper.find('.home-tier--working').exists()).toBe(false)
+    expect(wrapper.get('.home-tier--unread .home-chat-title').text()).toBe('A quiet chat')
+    expect(wrapper.get('.home-tier--unread .chat-signal--shells').attributes('aria-label')).toBe('1 shell running')
     wrapper.unmount()
   })
 

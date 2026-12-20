@@ -602,7 +602,7 @@
                       :aria-label="projectAttentionLabel(project.project_id)"
                     />
                     <span
-                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0)"
+                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatReplyPending(chat.chat_id))"
                       class="project-working"
                       :title="t('A chat in this project is working')"
                       :aria-label="t('A chat in this project is working')"
@@ -1554,7 +1554,7 @@ const dictatingRename = ref(false)
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
   chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
-    && (store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0),
+    && store.chatReplyPending(chat.chat_id),
 ))
 
 const hasAutomationWarning = computed(() => {
