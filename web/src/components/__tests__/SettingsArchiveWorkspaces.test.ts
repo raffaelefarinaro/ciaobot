@@ -80,7 +80,7 @@ function archived(overrides: Partial<ArchivedWorkspace> = {}): ArchivedWorkspace
   }
 }
 
-async function mountWorkspacesTab(path = '/settings/workspace') {
+async function mountWorkspacesTab(path = '/settings/workspace#settings-all-workspaces') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -149,7 +149,7 @@ describe('Settings > Workspaces archive', () => {
     const wrapper = await mountWorkspacesTab('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await wrapper.vm.$router.push('/settings/workspace')
+      await wrapper.vm.$router.push('/settings/workspace#settings-all-workspaces')
       await flushPromises()
       await wrapper.get('.archived-item button').trigger('click')
       await nextTick()
