@@ -133,8 +133,14 @@ mkdir -p "$frameworks"
 [ -d "$frameworks" ] && [ ! -L "$frameworks" ] \
     || { echo "Frameworks is not a real directory: $frameworks" >&2; exit 1; }
 scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" >/dev/null
+# Every SwiftPM app build has a manifest. The standalone staging fixture
+# supplies stub executables with no Swift package or dependency checkouts.
+if [ -f Package.swift ]; then
+    sh scripts/embed-swift-licenses.sh "$resources/ThirdPartyLicenses"
+fi
 if [ -n "$phonon" ]; then
     sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
+    "$engine_python" -I -S scripts/install-fluid-speech.py --embed "$resources/FluidSpeechPro"
 fi
 
 command -v otool >/dev/null || { echo "otool is required to verify Sparkle linkage" >&2; exit 1; }

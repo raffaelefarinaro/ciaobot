@@ -217,6 +217,10 @@ export class LiveDictation {
     this.draft = initial
   }
 
+  get awaitingSpeech(): boolean {
+    return this.pending && !!this.draft
+  }
+
   get selectionEnd(): number {
     return this.draft?.end ?? this.caret
   }

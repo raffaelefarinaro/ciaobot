@@ -1,14 +1,18 @@
 <template>
-  <span ref="host" class="field-mic" :class="{ recording: voice.inline }">
-    <ChatVoiceButtons dictation-only :available="!voice.micBusy" :dictating="voice.inline" @dictate="toggle" />
+  <span ref="host" class="field-mic" :class="{ recording: voice.inline && !voice.preparing }">
+    <ChatVoiceButtons dictation-only :available="!voice.micBusy" :dictating="voice.inline"
+      :cancel-only="voice.preparing || (voice.inline && !!finishing && isDesktopClient())" @dictate="toggle" @cancel="voice.saveDictation" />
   </span>
-  <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
+  <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+  <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
 </template>
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useComposerDictation, type WritingField } from '../composables/useComposerDictation'
 import { removeLiveInk, renderLiveInk } from '../lib/liveInk'
+import { isDesktopClient } from '../lib/pwaPlatform'
+import { t } from '../i18n'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import DictationWave from './DictationWave.vue'
 
@@ -29,7 +33,7 @@ const voice = dictation.connect({
 })
 let writing = false
 let composing = false
-let finishing: Promise<boolean> | undefined
+const finishing = shallowRef<Promise<boolean>>()
 let resolveFinish: ((ok: boolean) => void) | undefined
 let lastValue = ''
 let original = ''
@@ -88,25 +92,37 @@ watch(() => voice.inline, (active, _, cleanup) => {
     return
   }
   clearTimeout(deadline)
-  const complete = !failed && !voice.error && input.value?.value === draft.value
+  // Closing on visibility loss or cancellation can leave the field and draft
+  // identical. Only a native final can authorize a waiting form submission.
+  const complete = voice.inlineFinal && !failed && !voice.error && input.value?.value === draft.value
   failed = !complete
   if (!complete && original !== lastValue) emit('incomplete')
   resolveFinish?.(complete)
-  resolveFinish = finishing = undefined
+  resolveFinish = finishing.value = undefined
 }, { flush: 'post' })
 function finish(): Promise<boolean> {
-  if (finishing) return finishing
+  if (finishing.value) return finishing.value
   if (!voice.inline) return Promise.resolve(!failed)
-  const pending = finishing = new Promise<boolean>(resolve => { resolveFinish = resolve })
-  deadline = setTimeout(() => {
+  if (voice.preparing) {
     failed = true
     voice.saveDictation()
-    voice.error = 'Dictation timed out. Check the text before continuing.'
-  }, FINAL_WAIT_MS)
+    return Promise.resolve(false)
+  }
+  const pending = finishing.value = new Promise<boolean>(resolve => { resolveFinish = resolve })
+  // Mac starts transcription on finish. Long takes can take longer than
+  // the streaming recognizer's grace period; wait for final/error or teardown.
+  if (!isDesktopClient()) {
+    deadline = setTimeout(() => {
+      failed = true
+      voice.saveDictation()
+      voice.error = 'Dictation timed out. Check the text before continuing.'
+    }, FINAL_WAIT_MS)
+  }
   voice.submit()
   return pending
 }
 function toggle() {
+  if (voice.inline && finishing.value && isDesktopClient()) return voice.saveDictation()
   if (voice.inline) return void finish()
   const el = input.value
   if (!el || el.matches(':disabled') || el.readOnly || voice.micBusy || composing) return
@@ -151,6 +167,11 @@ defineExpose({
   padding: 0;
 }
 .dictation-field:has(> input) > .field-mic { top: 50%; transform: translateY(-50%); }
+.dictation-field:has(> input):has(> .dictation-preparing) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dictation-field:has(> input):has(> .dictation-preparing) > .field-mic { grid-area: 1 / 1; }
 .dictation-field > .field-mic:hover { color: var(--fg); background: var(--bg3); }
 .dictation-field > .field-mic.recording { color: var(--error-text); }
 .dictation-field:has(> :is(input, textarea):is(:disabled, [readonly])) > .field-mic { display: none; }

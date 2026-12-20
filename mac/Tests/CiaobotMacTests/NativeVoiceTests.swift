@@ -66,7 +66,7 @@ final class NativeVoiceTests: XCTestCase {
             XCTAssertTrue(engine.inputNode.isVoiceProcessingInputMuted)
             let audio = RecognitionInput()
             audio.replace(with: AppleRecording.makeRequest())
-            AppleRecording.installTap(engine.inputNode, audio: audio, result: { _ in })
+            AppleRecording.installTap(engine.inputNode, append: { audio.append($0) }, result: { _ in })
             if !alreadyPlaying { connectPlayer() }
             engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
             defer {
@@ -525,9 +525,10 @@ final class NativeVoiceTests: XCTestCase {
         let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
             callback = handler
             return recording
-        })
+        }, fluid: { _, _ in nil })
         voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": true], activated: true)
         let receive = try XCTUnwrap(callback)
+        receive(.recording)
         receive(.final(""))
         receive(.partial("Book"))
         receive(.level(0.4, 0.1))
@@ -538,18 +539,75 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(recording.rearms, 3)
         XCTAssertEqual(recording.finishes, 0)
         XCTAssertFalse(recording.cancelled)
-        XCTAssertEqual(events.compactMap { $0["type"] }, ["partial", "level", "partial", "partial"])
-        XCTAssertEqual(events.last?["text"], "Book a train to Zurich")
+        XCTAssertEqual(events.compactMap { $0["type"] }, ["preparing", "recording", "level"])
 
         voice.receive(["op": "finish", "id": "a"], activated: false)
         XCTAssertEqual(recording.finishes, 1)
+        receive(.partial("tom"))
         receive(.final("tomorrow"))
+        receive(.final("duplicate"))
+        XCTAssertEqual(events.count, 4)
         XCTAssertEqual(events.last, ["id": "a", "type": "final", "text": "Book a train to Zurich tomorrow"])
 
         voice.receive(["op": "listen", "id": "b", "language": "auto"], activated: true)
         callback?(.partial("next turn"))
         XCTAssertEqual(events.last, ["id": "b", "type": "silence", "text": "3350"])
         voice.reset()
+    }
+
+    func testOnlyStandaloneDictationSelectsFluidAndCancellationDropsPendingFinal() throws {
+        var events = [[String: String]]()
+        var fluidResults = [NativeVoice.RecognitionCallback]()
+        var apple = [String]()
+        let recorder = Recording()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { language, _ in
+            apple.append(language)
+            return Recording()
+        }, fluid: { language, callback in
+            guard FluidSpeech.supports(language) else { return nil }
+            fluidResults.append(callback)
+            return recorder
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto"], activated: true)
+        voice.receive(["op": "listen", "id": "a", "language": "tr-TR", "continuous": true], activated: true)
+        let listen: [String: Any] = ["op": "listen", "id": "a", "language": "it-IT", "continuous": true]
+        voice.receive(listen, activated: true, mayStart: { false })
+        XCTAssertEqual(recorder.mayStart?(), false)
+        let callback = try XCTUnwrap(fluidResults.first)
+        callback(.recording)
+        callback(.level(0.5, 0.1))
+        for _ in 0..<2 { voice.receive(["op": "finish", "id": "a"], activated: false) }
+        XCTAssertEqual(recorder.finishes, 1)
+        voice.receive(["op": "cancel", "id": "a"], activated: false)
+        XCTAssertTrue(recorder.cancelled)
+        voice.receive(listen, activated: true)
+        callback(.final("stale"))
+        fluidResults.last?(.recording)
+        voice.receive(["op": "finish", "id": "a"], activated: false)
+        fluidResults.last?(.final("Ciao"))
+        fluidResults.last?(.final("duplicate"))
+        XCTAssertEqual(apple, ["auto", "tr-TR"])
+        XCTAssertEqual(fluidResults.count, 2)
+        XCTAssertTrue(FluidSpeech.supports("auto"))
+        XCTAssertEqual(events.compactMap { $0["type"] },
+                       ["preparing", "preparing", "recording", "level", "preparing", "recording", "final"])
+        XCTAssertEqual(events.last?["text"], "Ciao")
+    }
+
+    func testEarlyFinishWhilePreparingCancelsAndReportsError() {
+        let recorder = Recording()
+        var callback: NativeVoice.RecognitionCallback?
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, fluid: { _, receive in
+            callback = receive
+            return recorder
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": true], activated: true)
+        voice.receive(["op": "finish", "id": "a"], activated: false)
+        callback?(.recording)
+        callback?(.final(""))
+        XCTAssertTrue(recorder.cancelled)
+        XCTAssertEqual(events.compactMap { $0["type"] }, ["preparing", "error"])
     }
 
     func testContinuousDictationRequiresBooleanAndActivation() {

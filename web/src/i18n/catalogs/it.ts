@@ -1841,6 +1841,7 @@ export default {
   "Position": "Posizione",
   "Post this to Ciaobot to record an event for": "Invia questa richiesta a Ciaobot per registrare un evento per",
   "Preparing": "Preparazione",
+  "Preparing dictation…": "Preparazione della dettatura…",
   "Preparing skills": "Preparazione delle competenze",
   "Preparing your notes": "Preparazione delle note",
   "Press a shortcut…": "Premi una combinazione…",

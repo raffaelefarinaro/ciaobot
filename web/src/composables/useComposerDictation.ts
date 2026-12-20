@@ -102,8 +102,18 @@ export function useComposerDictation(
   }
   const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
   const confirmDictationExit = () => voice.confirmDictationExit()
+  function compositionCommitted() {
+    voice.setComposing(false)
+  }
   function startComposition() {
-    if (voice.inline) composition.value = input.value?.value
+    const el = input.value
+    if (!voice.inline || !el) return
+    composition.value = el.value
+    voice.setComposing(true)
+    // Registered after v-model, so its synthetic input has committed the
+    // replacement before we deliver a final. A capture-phase microtask can
+    // run too early between native event listeners.
+    el.addEventListener('compositionend', compositionCommitted, { once: true })
   }
   // Merge only the IME replacement before Vue's compositionend listener
   // dispatches input, retaining any speech received during composition.
@@ -141,7 +151,7 @@ export function useComposerDictation(
       draft.value = text
       corrections = action === 'recover' ? [] : [...previous, ...(heard ?? [])]
       const el = input.value
-      dictation.value = el && !followsSpeech(el)
+      dictation.value = el && (el.value === text || !followsSpeech(el))
         ? rebaseSelection(el, text)
         : { text, start: voice.selectionEnd, end: voice.selectionEnd }
       if (action === 'recover') options.persist?.()
@@ -191,9 +201,10 @@ export function useComposerDictation(
       if (open || !dictation.value) return
       const range = dictation.value
       dictation.value = undefined
+      const composing = composition.value !== undefined
       composition.value = undefined
       const el = input.value
-      if (!el || !options.state.active || document.hidden) return
+      if (!el || composing || !options.state.active || document.hidden) return
       options.resize()
       if (options.refocus !== false && window.innerWidth >= REFOCUS_MIN_WIDTH) el.focus()
       if (inputText.value === range.text) el.setSelectionRange(range.start, range.end, range.direction)
@@ -210,7 +221,7 @@ export function useComposerDictation(
     /** Valid after connect(). */
     get voice() { return voice },
     inputText,
-    liveInk: computed(() => voice.inline && composition.value === undefined
+    liveInk: computed(() => voice.inline && !voice.preparing && composition.value === undefined
       ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret }
       : undefined),
     dictating,

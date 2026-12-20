@@ -1,3 +1,10 @@
+.dictation-preparing {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  padding-block: var(--space-1);
+}
+.composer-surface > .dictation-preparing { padding-inline: 12px; }
 .composer-surface:has(> .live-ink) { position: relative; }
 .field-ink, .composer-surface > .chat-input.live-ink { display: none; }
 @media (forced-colors: none) {
@@ -30,7 +37,7 @@
     margin: calc(1lh - 7px) 0 0 -1px;
     width: 2px;
     height: 7px;
-    background: var(--accent);
+    background: var(--speech-marker, var(--accent));
     border-radius: 1px;
   }
   .live-ink .speech-caret::before {
@@ -38,7 +45,7 @@
     position: absolute;
     inset: 2px 0;
     border-radius: inherit;
-    box-shadow: -3px 0 var(--accent), 3px 0 var(--accent);
+    box-shadow: -3px 0 var(--speech-marker, var(--accent)), 3px 0 var(--speech-marker, var(--accent));
   }
   .live-ink-active:placeholder-shown + .live-ink .speech-caret {
     margin: calc(.5lh - 4px) 0 0 -7px;

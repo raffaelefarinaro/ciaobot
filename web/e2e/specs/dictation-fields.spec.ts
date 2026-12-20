@@ -74,6 +74,84 @@ const fields = {
   },
 }
 
+test('Mac Delegate can cancel a missing final from the field', async ({ page }, info) => {
+  await isolate(page, `mac-delegate-${info.testId}`)
+  await page.addInitScript(() => {
+    Object.assign(window, { __CIAOBOT_DESKTOP__: true, webkit: { messageHandlers: {
+      ciaoVoice: { postMessage() {} },
+    } } })
+  })
+  const { input, panel } = await fields.delegate.open(page)
+  const field = panel.locator('.dictation-field').filter({ has: input })
+  await input.fill('Only review the draft.')
+  await field.getByRole('button', { name: 'Dictate', exact: true }).click()
+  await field.getByRole('button', { name: 'Stop dictation' }).click()
+  const cancel = field.getByTitle('Cancel dictation')
+  await expect(cancel).toBeInViewport()
+  await field.screenshot({ path: info.outputPath('mac-pending-field.png') })
+  await cancel.click()
+  await expect(input).toHaveValue('Only review the draft.')
+  await expect(field.getByRole('button', { name: 'Dictate', exact: true })).toBeVisible()
+  await expect(field.locator('.live-ink')).toHaveCount(0)
+})
+
+test('Mac Dictate marks the original insertion while typing elsewhere without partials', async ({ page }, info) => {
+  await isolate(page, `mac-dictate-${info.testId}`)
+  await page.addInitScript(() => {
+    Object.assign(window, { __CIAOBOT_DESKTOP__: true, webkit: { messageHandlers: { ciaoVoice: {
+      postMessage({ op, id }: { op: string; id: string }) {
+        const emit = (detail: object) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, ...detail } }))
+        if (op === 'listen') {
+          emit({ type: 'preparing' })
+          window.addEventListener('fixture-recording', () => {
+            emit({ type: 'recording' })
+            for (const mic of [0.2, 0.56, 0.7, 0.3, 0.86, 0.35, 0.65, 0.4]) emit({ type: 'level', mic })
+          }, { once: true })
+        }
+        if (op === 'finish') queueMicrotask(() => emit({ type: 'final', text: 'the new' }))
+      },
+    } } } })
+  })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const input = page.locator(COMPOSER)
+  await input.fill('Review launch notes')
+  await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(7, 7))
+  await page.getByRole('button', { name: 'Dictate', exact: true }).click()
+  const surface = page.locator('.chat-panel .composer-surface')
+  await expect(surface.getByRole('status').filter({ hasText: 'Preparing dictation…' })).toBeVisible()
+  await expect(surface.getByTitle('Cancel dictation')).toBeVisible()
+  await expect(surface.locator('.waves, .speech-caret')).toHaveCount(0)
+  await surface.screenshot({ path: info.outputPath('mac-preparing.png') })
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-recording')))
+  const marker = page.locator('.speech-caret')
+  await expect(marker).toBeInViewport()
+  const left = (await box(marker)).x
+  await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length))
+  await page.keyboard.type(' tomorrow')
+  await expect(input).toHaveValue('Review launch notes tomorrow')
+  await expect(page.locator('.live-ink')).toHaveText('Review launch notes tomorrow')
+  expect((await box(marker)).x).toBeCloseTo(left, 0)
+  expect(await marker.evaluate(el => {
+    const ref = document.createElement('span')
+    ref.style.color = 'var(--success)'
+    el.append(ref)
+    const green = getComputedStyle(ref).color
+    ref.remove()
+    return green === getComputedStyle(el).backgroundColor
+  })).toBe(true)
+  expect((await box(surface.locator('.waves .mic'))).height).toBeGreaterThan(0)
+  const frame = await box(surface)
+  await page.screenshot({
+    path: info.outputPath('mac-dictation.png'),
+    clip: { x: frame.x - 8, y: frame.y - 18, width: frame.width + 16, height: frame.height + 26 },
+  })
+  await page.getByRole('button', { name: 'Stop dictation' }).click()
+  await expect(input).toHaveValue('Review the new launch notes tomorrow')
+  await expect(marker).toHaveCount(0)
+  await page.keyboard.type('!')
+  await expect(input).toHaveValue('Review the new launch notes tomorrow!')
+})
+
 async function box(locator: Locator) {
   await settled(locator)
   return (await locator.boundingBox())!

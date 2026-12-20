@@ -30,7 +30,7 @@ final class QuickPanelVoiceTests: XCTestCase {
         let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
             callback = handler
             return recording
-        })
+        }, fluid: { _, _ in nil })
         voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": true], activated: true)
         try XCTUnwrap(callback)(.partial("half a sentence"))
         events.removeAll()
@@ -150,7 +150,7 @@ final class QuickPanelVoiceTests: XCTestCase {
                     weakSelf?.recordings.append(recording)
                     weakSelf?.callbacks.append(callback)
                     return recording
-                }, playback: { playback })
+                }, fluid: { _, _ in nil }, playback: { playback })
             })
             weakSelf = self
         }
@@ -240,6 +240,7 @@ final class QuickPanelVoiceTests: XCTestCase {
             let (ownership, main, _) = sides()
             main.bridge.activateQuickAction(dictating ? .dictate : .voice) { true }
             main.send(["op": "listen", "id": "first", "language": "auto", "continuous": dictating])
+            if dictating { main.callbacks.first?(.recording) }
             // An unadmitted listen must not change how the first capture ends.
             main.send(["op": "listen", "id": "spoof", "language": "auto", "continuous": !dictating])
             main.send(["op": "finish", "id": "first"])

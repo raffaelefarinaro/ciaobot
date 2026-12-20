@@ -1,6 +1,7 @@
 import type { ObjectDirective } from 'vue'
 import type { LiveDictation } from './liveDictation'
 import type { WritingField } from '../composables/useComposerDictation'
+import { isDesktopClient } from './pwaPlatform'
 import './liveInk.css'
 
 type LiveInk = Pick<LiveDictation, 'typedRanges' | 'speechCaret'>
@@ -10,6 +11,7 @@ type LiveInk = Pick<LiveDictation, 'typedRanges' | 'speechCaret'>
 function attach(el: WritingField) {
   const ink = document.createElement('div')
   ink.className = 'chat-input live-ink'
+  if (isDesktopClient()) ink.style.setProperty('--speech-marker', 'var(--success)')
   ink.setAttribute('aria-hidden', 'true')
   el.after(ink)
   const field = !el.parentElement?.classList.contains('composer-surface')

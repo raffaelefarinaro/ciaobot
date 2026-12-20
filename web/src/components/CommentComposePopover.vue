@@ -21,13 +21,14 @@
         @keydown="onKeydown"
       >
       <div class="compose-content">
+        <div v-if="mic?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
         <div class="compose-field">
           <textarea
             ref="inputEl"
             v-model="text"
             class="compose-input"
             :aria-label="t('Comment')"
-            :placeholder="mic?.inline ? t('Dictating…') : t('Add a note for Ciao')"
+            :placeholder="mic?.inline && !mic.preparing ? t('Dictating…') : t('Add a note for Ciao')"
             :rows="images.length && viewportH < 300 ? 1 : 3"
             @compositionstart="mic?.startComposition()"
             @compositionend.capture="mic?.finishComposition()"
@@ -65,7 +66,7 @@
           <button class="compose-btn" @click="cancel" type="button">{{ t('Cancel') }}</button>
           <button
             class="compose-btn primary"
-            :disabled="!mic?.inline && !text.trim()"
+            :disabled="mic?.preparing || (!mic?.inline && !text.trim())"
             @mousedown.prevent
             @click="save"
             type="button"

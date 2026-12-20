@@ -15,6 +15,10 @@ let package = Package(
         // scripts/sign-sparkle.sh. Resolving the dependency needs network
         // access; Package.resolved records the resolved revision.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        // Keep swift-collections at 1.2.1 in Package.resolved. Later OutputSpan
+        // builds link Xcode's unbundled libswiftCompatibilitySpan on macOS 14.
+        .package(url: "https://github.com/altic-dev/FluidAudio.git",
+                 revision: "74810d00fe2c92ad675a339d2a9ee61b5a2b03a7"),
     ],
     targets: [
         // The face and app-icon artwork ship with the client. It is
@@ -23,7 +27,10 @@ let package = Package(
         // checkout at runtime.
         .executableTarget(
             name: "CiaobotMac",
-            dependencies: ["CiaobotWidgetData", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: [
+                "CiaobotWidgetData", .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
             exclude: ["Artwork"],
             resources: [.process("Resources")],
             linkerSettings: [

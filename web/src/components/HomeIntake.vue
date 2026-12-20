@@ -57,7 +57,8 @@
           @remove="removeStaged(item.id)"
         />
       </div>
-      <DictationWave v-if="voiceControls?.inline" :levels="voiceControls.levels" />
+      <div v-if="voiceControls?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+      <DictationWave v-else-if="voiceControls?.inline" :levels="voiceControls.levels" />
       <label class="sr-only" for="home-intake-prompt">{{ t('Ask Ciao to do something') }}</label>
       <textarea
         id="home-intake-prompt"
@@ -66,7 +67,7 @@
         class="chat-input"
         rows="1"
         autocomplete="off"
-        :placeholder="voiceControls?.inline ? t('Dictating…') : t('Describe a task or ask a question')"
+        :placeholder="voiceControls?.inline && !voiceControls.preparing ? t('Dictating…') : t('Describe a task or ask a question')"
         :disabled="starting"
         @compositionstart="voiceControls?.startComposition()"
         @compositionend.capture="voiceControls?.finishComposition()"
@@ -144,11 +145,11 @@
           v-if="!nativeVoice || voiceControls?.inline || hasDraft || starting"
           type="submit"
           class="send-btn"
-          :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"
+          :disabled="starting || inPlacePending > 0 || !hasProjects || voiceControls?.preparing || (quick && !hasPrompt)"
           :aria-label="starting ? t('Opening…') : quick || hasDraft ? t('Send') : t('New chat')"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
-          :aria-describedby="quick && staged.length && !prompt.trim() ? 'home-intake-quick-hint' : undefined"
-          :title="quick && !prompt.trim() ? t('Type a message to send') : hasDraft ? `${t('Send')} (${sendChord})` : t('New chat')"
+          :aria-describedby="quick && staged.length && !hasPrompt ? 'home-intake-quick-hint' : undefined"
+          :title="quick && !hasPrompt ? t('Type a message to send') : hasDraft ? `${t('Send')} (${sendChord})` : t('New chat')"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -158,7 +159,7 @@
         </button>
       </div>
     </ComposerSurface>
-    <p v-if="quick && staged.length && !prompt.trim()" id="home-intake-quick-hint" class="hint">{{ t('Add a message to send the attachments.') }}</p>
+    <p v-if="quick && staged.length && !hasPrompt" id="home-intake-quick-hint" class="hint">{{ t('Add a message to send the attachments.') }}</p>
     <template v-if="modelRequested">
       <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">{{ t('Workspace list unavailable.') }}
         <button type="button" class="btn-small" :aria-label="t('Retry workspace list for new chat models')" @click="store.fetchWorkspaces()">{{ t('Retry') }}</button>
@@ -234,6 +235,7 @@ import { readSharedContent, removeSharedContent, sharedPrompt, type SharedConten
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
+import { isDesktopClient } from '../lib/pwaPlatform'
 
 // An empty composer needs neither the slash picker nor the attachment UI.
 const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPicker.vue'))
@@ -286,7 +288,9 @@ const promptEl = ref<HTMLTextAreaElement>()
 // Native dictation types into the textarea; only its final result becomes the draft.
 const voiceControls = ref<InstanceType<typeof HomeIntakeVoice> | null>(null)
 const inputText = computed<string>({
-  get: () => voiceControls.value ? voiceControls.value.text : prompt.value,
+  // Outside capture read the local draft immediately. The child receives
+  // its draft prop one render later, which can reset an IME caret on cancel.
+  get: () => voiceControls.value?.inline ? voiceControls.value.text : prompt.value,
   set(text) {
     if (voiceControls.value) voiceControls.value.text = text
     else prompt.value = text
@@ -429,7 +433,8 @@ function canRetarget(): boolean {
   else store.pushErrorToast(t('Attachments belong to this chat'), message, { noFix: true })
   return false
 }
-const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
+const hasPrompt = computed(() => !!prompt.value.trim() || (isDesktopClient() && !!voiceControls.value?.inline))
+const hasDraft = computed(() => hasPrompt.value || staged.value.length > 0)
 const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
 onBeforeUnmount(unregisterHomeDraftGuard)

@@ -160,6 +160,50 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('keeps pre-existing text editable during Mac preparation and ignores preparation in Voice', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const { wrapper } = await mountPanel()
+    const event = (type: string) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: listenId(), type } }))
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    event('preparing')
+    await nextTick()
+    expect(wrapper.find('.dictation-preparing').exists()).toBe(false)
+    await wrapper.get('[aria-label="End voice mode"]').trigger('click')
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('Draft')
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    event('preparing')
+    await input.setValue('My draft')
+    expect(wrapper.get('.dictation-preparing').attributes('role')).toBe('status')
+    expect(wrapper.find('.waves').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="Send message"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[title="Cancel dictation"]').trigger('click')
+    event('recording')
+    await nextTick()
+    expect(input.element.value).toBe('My draft')
+    expect(wrapper.find('.dictation-preparing, .waves').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('allows Send before the first Mac transcript and submits once (streaming %s)', async streaming => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const { wrapper, store } = await mountPanel()
+    store.streaming[CHAT_ID] = streaming
+    const submit = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    await wrapper.get(streaming ? '[aria-label="Queue message"]' : '[aria-label="Send message"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    expect(submit).not.toHaveBeenCalled()
+    for (const text of ['First', 'Duplicate']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text } }))
+      await flushPromises()
+    }
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1]).toBe('First')
+    wrapper.unmount()
+  })
+
   it('leaves Enter and Space to the textarea during Dictate, but accepts Cmd+Enter', async () => {
     applyKeyboardSettings({ keyboard_send_mode: 'enter' })
     const { wrapper } = await mountPanel()

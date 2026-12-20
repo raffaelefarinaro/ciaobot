@@ -1,11 +1,11 @@
 <template>
-  <button v-if="dictating && !dictationOnly" type="button" class="image-btn dictate" :aria-label="t('Cancel')" :title="t('Cancel dictation')"
+  <button v-if="dictating && (!dictationOnly || cancelOnly)" type="button" class="image-btn dictate" :aria-label="t('Cancel')" :title="t('Cancel dictation')"
     @mousedown.prevent @click="emit('cancel')">
     <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
       <path d="m6 6 12 12M6 18 18 6" />
     </svg>
   </button>
-  <button type="button" class="image-btn dictate" :class="{ recording: dictating }"
+  <button v-if="!cancelOnly" type="button" class="image-btn dictate" :class="{ recording: dictating }"
     :aria-label="dictating ? t('Stop dictation') : t('Dictate')" :title="dictating ? t('Stop dictation') : t('Dictate')"
     :disabled="!available" @mousedown.prevent @click="emit('dictate')">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -23,7 +23,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
-defineProps<{ available: boolean; hasDraft?: boolean; dictating?: boolean; dictationOnly?: boolean; secondary?: boolean }>()
+defineProps<{ available: boolean; hasDraft?: boolean; dictating?: boolean; dictationOnly?: boolean; cancelOnly?: boolean; secondary?: boolean }>()
 const emit = defineEmits<{ dictate: []; start: []; cancel: [] }>()
 </script>
 

@@ -6,19 +6,23 @@ final class NativeVoice {
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "overlap")
     enum Recognition {
         case partial(String, VoiceTranscript.Hypothesis? = nil), final(String, VoiceTranscript.Hypothesis? = nil)
-        case error(String), level(Float, Double), limit
+        case error(String), level(Float, Double), limit, recording
     }
     typealias RecognitionCallback = @MainActor (Recognition) -> Void
     typealias Listen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording
+    typealias FluidListen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording?
 
     static let busyText = "Ciaobot is using the microphone in another window."
+    static let notReadyText = "Dictation stopped before the microphone was ready. Please try again."
     private let emit: ([String: String]) -> Void
     /// Asked once a valid `listen` or `speak` is about to start, with its
     /// activation; false refuses it (another web view holds the voice).
     var admit: @MainActor (_ activated: Bool) -> Bool = { _ in true }
     private let listen: Listen
+    private let fluid: FluidListen
     private var recording: VoiceRecording?
     private var continuous = false
+    private var preparing = false
     private(set) var emittingConversationFinal = false
     private var finishing = false
     private var id: String?
@@ -44,9 +48,12 @@ final class NativeVoice {
 
     init(emit: @escaping ([String: String]) -> Void,
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
+         fluid: @escaping FluidListen = { PendingDictation.make(language: $0, result: $1) },
          playback: @escaping @MainActor () -> VoicePlayback = { ApplePlayback() }) {
+        FluidSpeech.prewarm()
         self.emit = emit
         self.listen = listen
+        self.fluid = fluid
         makePlayback = playback
     }
 
@@ -61,6 +68,7 @@ final class NativeVoice {
         recording?.cancel()
         recording = nil
         continuous = false
+        preparing = false
         finishing = false
         promoted = false
         promotedEcho = nil
@@ -138,11 +146,18 @@ final class NativeVoice {
                 reset()
                 self.id = id
                 self.continuous = continuous
-                recording = listen(language) { [weak self, generation] result in
+                let callback: RecognitionCallback = { [weak self, generation] result in
                     guard let self, self.generation == generation else { return }
                     self.receive(result)
                 }
+                // Select before opening input: only Apple asks for Speech Recognition.
+                if continuous { recording = fluid(language, callback) }
+                if recording == nil { recording = listen(language, callback) }
                 recording?.mayStart = mayStart
+                if continuous {
+                    preparing = true
+                    emit(["id": id, "type": "preparing"])
+                }
             } else {
                 let monitored = Self.boolean(payload["monitor"])
                 let output = payload["output"] as? String ?? "phonon"
@@ -172,6 +187,10 @@ final class NativeVoice {
 
     private func finish() {
         guard let recording, !finishing else { return }
+        guard !preparing else {
+            receive(.error(Self.notReadyText))
+            return
+        }
         finishing = true
         clearSilence()
         recording.finish()
@@ -202,6 +221,7 @@ final class NativeVoice {
         guard let id else { return }
         if playback != nil {
             switch result {
+            case .recording: return
             case .limit:
                 // A long reply can outlast the recognition request.
                 monitor(false)
@@ -227,6 +247,10 @@ final class NativeVoice {
             }
         }
         switch result {
+        case .recording:
+            guard preparing else { return }
+            preparing = false
+            emit(["id": id, "type": "recording"])
         case .limit:
             if !continuous { finish() }
         case .level(let level, _):
@@ -235,6 +259,7 @@ final class NativeVoice {
             emit(["id": id, "type": "level", "mic": String(level)])
         case .partial(let raw, let phrase):
             let text = accumulate(raw, phrase)
+            guard !continuous else { return }
             emit(["id": id, "type": "partial", "text": text])
             guard !finishing, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !currentText.isEmpty else { return }
@@ -251,7 +276,7 @@ final class NativeVoice {
                 transcript = VoiceTranscript()
                 promotedEcho = nil
                 recording.rearm(after: phrase?.end)
-                if changed {
+                if changed && !continuous {
                     emit(["id": id, "type": "partial", "text": text])
                     renewSilence(resetIdle: true)
                 }
