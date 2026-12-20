@@ -158,7 +158,10 @@ final class AppSettingsWebKitTests: XCTestCase {
             </script>
             """, baseURL: origin.url)
         let deadline = ContinuousClock.now + .seconds(10)
-        while page.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        // isLoading can still be false before WebKit starts the first navigation.
+        while h.coordinator.committedNavigation == nil || page.isLoading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         let initial = try XCTUnwrap(h.coordinator.committedNavigation)
         let initialURL = try XCTUnwrap(page.url)
         // A cancelled provisional load leaves the live PWA and its drafts
