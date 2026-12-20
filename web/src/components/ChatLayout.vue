@@ -203,7 +203,6 @@ import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
 import { isDesktopClient } from '../lib/pwaPlatform'
-import { hasMacAppSettings, notifyMacSettingsNavigation } from '../lib/macAppSettings'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
@@ -706,6 +705,9 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 async function handleNewChatShortcut() {
   await chooseNewChat()
 }
+
+let disposeMacSettings: (() => void) | undefined
+let layoutUnmounted = false
 
 function openMacSettings() {
   void router.push('/settings#settings-this-mac')
@@ -1772,9 +1774,16 @@ onMounted(() => {
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  if (isDesktopClient() && hasMacAppSettings()) {
-    window.addEventListener('ciaobot-open-mac-settings', openMacSettings)
-    notifyMacSettingsNavigation(true)
+  if (isDesktopClient()) {
+    void import('../lib/macAppSettings').then(({ hasMacAppSettings, notifyMacSettingsNavigation }) => {
+      if (layoutUnmounted || !hasMacAppSettings()) return
+      window.addEventListener('ciaobot-open-mac-settings', openMacSettings)
+      notifyMacSettingsNavigation(true)
+      disposeMacSettings = () => {
+        window.removeEventListener('ciaobot-open-mac-settings', openMacSettings)
+        notifyMacSettingsNavigation(false)
+      }
+    }).catch(() => { /* The native menu stays available if the chunk cannot load. */ })
   }
 })
 
@@ -1790,8 +1799,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  window.removeEventListener('ciaobot-open-mac-settings', openMacSettings)
-  if (isDesktopClient()) notifyMacSettingsNavigation(false)
+  layoutUnmounted = true
+  disposeMacSettings?.()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)

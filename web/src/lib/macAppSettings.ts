@@ -204,23 +204,28 @@ type Request =
   | { op: 'get' }
   | { op: 'notifications' }
   | { op: 'checkForUpdates' }
-  | { op: 'settingsNavigation' | 'setAutomaticUpdates' | MacDevicePreference; on: boolean }
+  | { op: 'setAutomaticUpdates' | MacDevicePreference; on: boolean }
   | { op: 'setNewChatShortcut'; id: string }
   | { op: 'setWidgetWorkspace'; name: string | null }
 
-async function send(request: Request): Promise<MacAppSettings | null> {
+// Navigation readiness needs no snapshot; older clients can refuse the message.
+async function post(request: Request | { op: 'settingsNavigation'; on: boolean }): Promise<unknown> {
   const h = handler()
   if (!h) return null
   try {
-    return parse(await h.postMessage(request))
+    return await h.postMessage(request)
   } catch {
     return null
   }
 }
 
+async function send(request: Request): Promise<MacAppSettings | null> {
+  return parse(await post(request))
+}
+
 /** Older apps reject this handshake. No settings snapshot is needed. */
 export function notifyMacSettingsNavigation(on: boolean): void {
-  void send({ op: 'settingsNavigation', on })
+  void post({ op: 'settingsNavigation', on })
 }
 
 /** The current snapshot, or null: no handler, a refused request, or a reply
