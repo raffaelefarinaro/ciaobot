@@ -2,7 +2,11 @@
 
 ## v2.3.0 - 2026-12-20
 
-**Heads up:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history.
+**Heads up:**
+- **Mac:** Update to Ciaobot for Mac 2.3.0 for the shortcut and voice controls. The Apple silicon download includes about 652 MB of Fluid Speech Pro data for local dictation. On iPhone and iPad, dictation uses Apple’s on-device speech recognition.
+- **Claude Code:** If you use `/claude-api` or `/plugin-authoring`, turn them back on in Settings → Providers → Claude Code → Advanced → Bundled skills.
+- **Email drafts:** Agents can no longer open a new email draft card. Ask for the draft in chat and copy it into your mail app.
+- **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
 
 ### New features
 - **Artifacts:** Keep interactive pages in a library, save favorites to Home, schedule updates and restore earlier versions.
