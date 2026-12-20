@@ -286,12 +286,17 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
             native.on_ext(_CHILD, _child_status("ses_child", "completed"), provider.provider.ext_update)
             if path != "host":
                 await _until(lambda: cid in pcm._shell_finished_pending)
+                if path == "late_call":
+                    # Keep this simulated reply open through its MCP call even
+                    # when the test runner takes longer than the quiet period.
+                    monkeypatch.setattr(native, "_arm_quiet", lambda: None)
                 native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
                 await _until(lambda: pcm._broker.get(cid) is not None)
                 assert pcm._broker.get(cid).background
             if path == "late_call":
                 updated = await call("update", title="Late reply")
                 assert updated["ok"], updated
+                native._close_late()
             await _until(lambda: check["completed_at"])
             assert check["status"] == "completed", check
             await _until(lambda: len(sessions) == 2 or pcm._broker.get(cid) is None)
