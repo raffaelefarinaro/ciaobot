@@ -1,6 +1,6 @@
 ---
 name: ciao-capabilities
-description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, terminal, skills, MCP, models, providers, settings, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
+description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, terminal, skills, MCP, models, providers, settings, interface language, Mac shortcuts, dictation, voice mode, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
 ---
 
 # Ciaobot Capabilities
@@ -56,7 +56,7 @@ Each area has a reference file next to this one. Open only the file the question
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
-| App and system | Settings page, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| App and system | Settings page, interface language, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
 ## Short demos
 

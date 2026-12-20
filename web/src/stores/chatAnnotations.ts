@@ -2,7 +2,7 @@ import { computed, ref, type Ref } from 'vue'
 import { getPendingBucket, normalizePendingBuckets, setPendingBucket } from '../lib/pendingBuckets'
 import { formatChatComments, formatFileComments, type ChatCommentAnchor } from '../lib/commentContext'
 import { setListIndex } from '../lib/safeList'
-import { composeAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { composeAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import type { ChatPinState } from '../lib/types'
 
 /**
@@ -655,14 +655,14 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     const imageRefs = allImages.size > 0 ? Array.from(allImages) : undefined
     const fileBlock = formatPendingComments(fileCommentList)
     const chatBlock = formatPendingChatComments(chatComments)
-    const hasTyped = text.trim().length > 0
+    const typed = trimPrompt(text)
     // Reference blocks (quoted text + note) go FIRST, then the typed prompt,
     // so the model reads the material being discussed before the instruction
     // (Anthropic: placing the query at the end of the input improves quality).
     let composed = ''
     if (fileBlock) composed += fileBlock
     if (chatBlock) composed += (composed ? '\n' : '') + chatBlock
-    if (hasTyped) composed += (composed ? '\n\n' : '') + text.trim()
+    if (typed) composed += (composed ? '\n\n' : '') + typed
     const attachedBlock = composeAttachmentBlock(getPendingBucket(pendingFilesByChat.value, chatId))
     if (attachedBlock) composed += (composed ? '\n\n' : '') + attachedBlock
     return { composed, imageRefs, fileComments: fileCommentList, chatComments }

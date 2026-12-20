@@ -374,6 +374,7 @@ from ciao.transcripts import (
 )
 from ciao import loop_wake, shell_wake
 from ciao.web import chat_service, conversation_log
+from ciao.web.commands import RepoSkillScope
 from ciao.web import restart_resume
 from ciao.web.chat_broker import (
     BackgroundFollowupScope,
@@ -386,6 +387,7 @@ from ciao.web.chat_broker import (
     excludes_queue_evidence,
     public_queue,
     queued_prompt_parts,
+    queued_prompt_text,
     transcript_input_origin,
     remove_pending_list,
     take_pending_list,
@@ -615,7 +617,12 @@ def _stored_failure_resend(value: object) -> dict:
         return {}
     if not isinstance(images, list) or not all(isinstance(ref, str) for ref in images):
         return {}
-    return {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
+    saved: dict = {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
+    if value.get("human_input") is True:
+        saved["human_input"] = True
+    elif parts := verified_prompt_parts(value.get("prompt_parts"), prompt):
+        saved["prompt_parts"] = [list(part) for part in parts]
+    return saved
 
 
 def _recovery_state(marker: object) -> str:
@@ -7535,6 +7542,19 @@ class ProjectChatManager:
         except OSError:
             logger.exception("Failed writing agent tool telemetry")
 
+    def repo_skill_scope(self, chat: ChatInfo) -> RepoSkillScope | None:
+        """Snapshot only engine-owned scope; filesystem work belongs on the worker."""
+        project = self._projects.get(chat.project_id)
+        if (self._chats.get(chat.chat_id) is not chat or chat.archived or not project
+                or not project.repo_path or is_memory_pass_chat(chat, project)
+                or not self._is_known_workspace(project.workspace)):
+            return None
+        workspace = self._config.workspace(project.workspace)
+        return RepoSkillScope(
+            self._agent_root_for_chat(chat.chat_id), chat.provider, project.repo_path,
+            chat.project_id, workspace.lifetime_id if workspace else "", id(project),
+        )
+
     def build_agent_request(
         self,
         chat: ChatInfo,
@@ -7546,6 +7566,7 @@ class ProjectChatManager:
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        skill_instructions: str = "",
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7555,6 +7576,8 @@ class ProjectChatManager:
         ``compact`` marks a context compaction: the prompt is the bare command,
         so no capsule, file expansion, images or stable-context marker apply.
         """
+        project = self._projects.get(chat.project_id)
+        linked = self.linked_repo_for_chat(chat)
         if compact:
             images = None
             prefix = ""
@@ -7574,6 +7597,9 @@ class ProjectChatManager:
                 chat
             )
             provider_prompt = self.expand_file_refs(prompt, chat.chat_id)
+            if skill_instructions and linked and project and linked == project.repo_path and not unattended:
+                provider_prompt = skill_instructions + provider_prompt
+                display_prompt = display_prompt or prompt
             full_prompt = prefix + provider_prompt if prefix else provider_prompt
             final_display_prompt = prefix + display_prompt if prefix else display_prompt
 
@@ -7583,7 +7609,6 @@ class ProjectChatManager:
         # an agent that silently cannot reach Ciaobot. stream_chat's caller
         # turns this into a durable error turn in the transcript.
         service = self._mcp_service
-        project = self._projects.get(chat.project_id)
         if service is None or project is None:
             if require_mcp:
                 logger.error(
@@ -7620,7 +7645,7 @@ class ProjectChatManager:
             managed_mcp=managed_mcp,
             disallowed_tools=self.disallowed_tools_for_chat(chat),
             claude_settings=self.claude_settings_for_chat(chat),
-            linked_repo=self.linked_repo_for_chat(chat),
+            linked_repo=linked,
             thinking_level=self._thinking_level_for_chat(chat),
             context_digest=context_digest,
             context_session_id=context_session_id,
@@ -8123,7 +8148,7 @@ class ProjectChatManager:
         if entry is None:
             self._drop_followup_owner(chat_id)
             return
-        text = str(entry.get("text") or "").strip()
+        text = queued_prompt_text(entry)
         images: list[ImageAttachment] = []
         for ref in entry.get("images", []):
             attachment = self.resolve_image_ref(ref)
@@ -8348,9 +8373,7 @@ class ProjectChatManager:
             chat.archive_activity_generation += 1
             live.publish_pending()
             return True
-        text = "\n\n".join(
-            t for t in (str(e.get("text", "")).strip() for e in selected) if t
-        )
+        text = "\n\n".join(t for entry in selected if (t := queued_prompt_text(entry)))
         origin = shared_origin(selected)
         # The merged turn is only a person's when every part is: an agent's
         # or the engine's entry sent along with typed words keeps its hops.
@@ -8394,11 +8417,16 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return
-        if not_started is not None and (
-            self._broker.get(chat_id) is not stream or stream.followup_scope is None
-            or stream.followup_scope.chat_identity != id(chat)
-        ):
-            return
+        if not_started is not None:
+            if self._broker.get(chat_id) is not stream:
+                return
+            if stream.followup_scope is not None:
+                if stream.followup_scope.chat_identity != id(chat):
+                    return
+            # Repository checks can refuse a first turn or retry before there
+            # is a native follow-up scope. Only roll back the admitting chat.
+            elif not_started.reason != "scope_changed" or stream.admitted_chat_identity != id(chat):
+                return
         cancelled_origin = stream.foreground_origin if stream.foreground_origin in TURN_ORIGINS else ""
         cancelled_send_ids: list[str] = []
         cancelled_unattended, cancelled_hops = False, 0
@@ -8429,6 +8457,11 @@ class ProjectChatManager:
             )
         # The capsule rode on the prompt that never ran; the resend carries it.
         chat.context_digest = ""
+        if cancelled_origin == "loop" and stream.loop_dispatch is not None:
+            # The scheduler owns the retry. Never park a wake as a person's send.
+            stream.loop_not_started = not_started is not None
+            self._save()
+            return
         if cli_envelopes.is_hidden_continuation(prompt):
             # Our hidden continuation is not something the user typed: never
             # show it as a waiting message.
@@ -8819,10 +8852,9 @@ class ProjectChatManager:
             image_refs = self._image_refs(current_images)
         prompt_parts: PromptParts = ()
         if not (resume_continue or unattended):
-            clean_prompt = prompt.strip()
-            prompt_parts = verified_prompt_parts(stream.archive_prompt_parts, clean_prompt)
-            if not prompt_parts and clean_prompt:
-                prompt_parts = ((stream.foreground_origin, clean_prompt),)
+            prompt_parts = verified_prompt_parts(stream.archive_prompt_parts, prompt)
+            if not prompt_parts and prompt.strip():
+                prompt_parts = ((stream.foreground_origin, prompt),)
         if kind in {"connection", "auth"}:
             interval = _RETRY_CONNECTION_INTERVAL_SECONDS
         else:
@@ -9204,9 +9236,10 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived or self._retired_memory_session(chat):
             return None
-        clean_prompt = (prompt or "").strip()
-        if not clean_prompt:
+        if not prompt or not prompt.strip():
             return None
+        # Leading indentation can make a slash command a Markdown code block.
+        clean_prompt = prompt if _prompt_parts else prompt.strip()
         names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error", "retry_interval_seconds",
                  "retry_unattended", "retry_provenance", "retry_recovery", "retry_next_at", "retry_kind",
                  "retry_attempts", "retry_schedule_id")
@@ -9366,6 +9399,10 @@ class ProjectChatManager:
         origin = str(provenance.get("origin") or "")
         if origin == "schedule" and chat.schedule_artifact_id and not self._artifact_retry_available(chat):
             return None
+        parts = verified_prompt_parts(resend.get("prompt_parts"), prompt)
+        if not parts:
+            author = origin or ("" if resend.get("human_input") is True else "excluded")
+            parts = ((author, prompt),)
         images = []
         for ref in resend["images"]:
             attachment = self.resolve_image_ref(ref)
@@ -9378,7 +9415,7 @@ class ProjectChatManager:
             stream = self.start_stream(
                 chat_id, prompt, images=images or None, is_retry=True, unattended=unattended,
                 origin=origin or "retry", hops=int(provenance.get("hops", 0) or 0),
-                _archive_prompt_parts=() if unattended else ((origin, prompt.strip()),),
+                _archive_prompt_parts=() if unattended else parts,
                 _failed_turn_expected={
                     "failure_id": failure_id, "failure_resend": resend, "archived": False,
                     "last_response_status": "error", "session_id": chat.session_id,
@@ -10170,6 +10207,8 @@ class ProjectChatManager:
         stream.care_dispatch_token = _care_dispatch_token
         if unattended and origin == "loop" and not compact:
             stream.loop_dispatch = _loop_dispatch
+            if _loop_dispatch is not None and chat_meta is not None:
+                stream.followup_scope = self._background_followup_scope(chat_meta)
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
@@ -10297,6 +10336,7 @@ class ProjectChatManager:
             chat_meta.archive_activity_generation += 1
         if chat_meta is not None and turn_index is not None:
             stream.admitted_turn = chat_meta.turn_reference(turn_index)
+            stream.admitted_chat_identity = id(chat_meta)
         if self._retry_generations.get(chat_id, 0) != generation:
             stream.retry_generation = self._retry_generations[chat_id]
         if existing is not None and existing.background:
@@ -12545,13 +12585,15 @@ class ProjectChatManager:
         return True
 
     def chat_stream_active(self, chat_id: str) -> bool:
-        """True when the chat has a live user-visible turn in flight.
-
-        Between-turns drain streams don't count: they are background
-        housekeeping that a new prompt is allowed to replace.
-        """
+        """An idle drain is replaceable; an open or unread native reply isn't."""
         existing = self._broker.get(chat_id)
-        return existing is not None and not existing.background
+        if existing is not None and not existing.background:
+            return True
+        if not self._native_followups_unsettled(chat_id):
+            return False
+        if (chat := self._chats.get(chat_id)) is not None:
+            self._ensure_followup_reader(chat)
+        return True
 
     def chat_awaiting_answer(self, chat_id: str) -> bool:
         """True while the chat holds an open question or approval for the person."""

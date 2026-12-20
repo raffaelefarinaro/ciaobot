@@ -437,7 +437,7 @@ async def test_unsent_failure_remains_retryable_after_native_result(
     for stored in (chat, reloaded):
         assert stored.to_dict()["resend_eligible"]
         assert stored.failure_id == failure_id
-        assert stored.failure_resend == {"prompt": prompt, "images": [], "unattended": False}
+        assert stored.failure_resend == {"prompt": prompt, "images": [], "unattended": False, "human_input": True}
         assert (stored.last_response_status, stored.last_response, stored.last_error) == (
             "error", failed_response, failed_error,
         )

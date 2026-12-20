@@ -33,6 +33,24 @@ describe('useSlashCommands', () => {
     document.body.innerHTML = ''
   })
 
+  it('clears previous matches and ignores a late response after switching projects', async () => {
+    const { slash } = setup()
+    let finish!: () => void
+    const get = vi.spyOn(api, 'get')
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ skills: [command('old')] } as never)
+      }))
+      .mockResolvedValueOnce({ skills: [command('new')] } as never)
+    slash.commands.value = [command('stale')]
+    const old = slash.load('opencode', 'personal', { project_id: 'a' })
+    expect(slash.commands.value).toEqual([])
+    await slash.load('opencode', 'personal', { project_id: 'b' })
+    expect(get).toHaveBeenLastCalledWith('/api/commands?provider=opencode&workspace=personal&project_id=b')
+    finish()
+    await old
+    expect(slash.commands.value).toEqual([command('new')])
+  })
+
   it('matches a slash token at the start or after whitespace', () => {
     const { input, draft, slash } = setup('/rev')
     moveCaret(input, '/rev', 4)
@@ -87,6 +105,14 @@ describe('useSlashCommands', () => {
     slash.insert(command('review'))
     await nextTick()
     expect(draft.value).toBe('/review')
+
+    draft.value = 'run /p, then stop'
+    moveCaret(input, draft.value, 6)
+    slash.refresh()
+    slash.insert(command('pr', 'target'))
+    await nextTick()
+    expect(draft.value).toBe('run /pr, then stop')
+    expect(input.selectionStart).toBe(7)
   })
 
   it('resets the highlight when the match list shrinks', async () => {

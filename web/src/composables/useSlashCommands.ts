@@ -13,6 +13,18 @@ export interface UseSlashCommandsOptions {
   input: Ref<HTMLTextAreaElement | undefined>
 }
 
+type CommandScope = { chat_id: string } | { project_id: string }
+
+/** Scroll only the picker, never the composer or its surrounding pane. */
+export function revealHighlightedPickerRow(picker?: HTMLElement | null) {
+  const row = picker?.querySelector<HTMLElement>('[aria-selected="true"]')
+  if (!picker || !row) return
+  const bounds = picker.getBoundingClientRect(), item = row.getBoundingClientRect()
+  const top = bounds.top + picker.clientTop, bottom = top + picker.clientHeight
+  const delta = item.bottom > bottom ? item.bottom - bottom : item.top < top ? item.top - top : 0
+  if (Math.abs(delta) > 1) picker.scrollTop += delta
+}
+
 /** Find a slash token immediately before the textarea caret. */
 export function findSlashCommandTrigger(text: string, cursor: number): SlashCommandTrigger | null {
   const end = Math.max(0, Math.min(cursor, text.length))
@@ -28,8 +40,8 @@ export function findSlashCommandTrigger(text: string, cursor: number): SlashComm
  * Cursor-aware slash-command menu state for a plain textarea composer.
  *
  * Both composers share it: the chat's draft is persisted by useChatComposer,
- * Home's is local. The selected value is plain text — the provider CLI parses
- * `/name` from the first message.
+ * Home's is local. Selection inserts plain text; the engine resolves linked
+ * skills against the destination project when the message is sent.
  */
 export function useSlashCommands(options: UseSlashCommandsOptions): {
   commands: Ref<SlashCommand[]>
@@ -37,7 +49,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): {
   highlight: Ref<number>
   matches: ComputedRef<SlashCommand[]>
   visible: ComputedRef<boolean>
-  load(provider: string, workspace: string): Promise<void>
+  load(provider: string, workspace: string, scope?: CommandScope): Promise<void>
   refresh(): void
   dismiss(): void
   move(delta: number): void
@@ -62,18 +74,21 @@ export function useSlashCommands(options: UseSlashCommandsOptions): {
     if (highlight.value >= list.length) highlight.value = 0
   })
 
-  async function load(provider: string, workspace: string): Promise<void> {
+  let generation = 0
+  async function load(provider: string, workspace: string, scope?: CommandScope): Promise<void> {
+    const current = ++generation
+    commands.value = []
+    const query = new URLSearchParams({ provider, workspace, ...scope })
     try {
-      const response = await api.get<CommandsResponse>(
-        `/api/commands?provider=${encodeURIComponent(provider)}&workspace=${encodeURIComponent(workspace)}`,
-      )
+      const response = await api.get<CommandsResponse>(`/api/commands?${query}`)
+      if (current !== generation) return
       commands.value = [
         ...(response.commands || []),
         ...(response.skills || []),
       ]
     } catch {
       // Asset discovery is offline: leave the picker empty rather than stale.
-      commands.value = []
+      if (current === generation) commands.value = []
     }
   }
 
@@ -111,7 +126,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): {
     const token = `/${cmd.name}`
     // Keep the existing separator when this replaces a token in the middle of
     // a draft; otherwise leave room for command arguments.
-    const suffix = cmd.argument_hint && !(rest && /^\s/.test(rest)) ? ' ' : ''
+    const suffix = cmd.argument_hint && !/^[\s,.;:!?)]/.test(rest) ? ' ' : ''
     options.draft.value = before + token + suffix + rest
     const cursor = before.length + token.length + suffix.length
     dismiss()

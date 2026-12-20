@@ -1,6 +1,6 @@
 import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator } from '@playwright/test'
-import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate, spillingComposerChips } from '../support/app'
 
 async function composerGeometry(bar: Locator) {
   return bar.evaluate(el => {
@@ -93,6 +93,59 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
   await expect(draft).toHaveValue('')
   await expect(page.locator('.message.user')).toContainText('Keep the draft in the chat composer')
 })
+
+for (const phone of [false, true]) {
+  test.describe(phone ? 'phone with dictation' : 'desktop with pinned file', () => {
+    test.use({ viewport: { width: phone ? 320 : 1246, height: 800 }, isMobile: phone, hasTouch: phone })
+
+    test('a loop and background work leave the model and Send usable', async ({ page }, info) => {
+      await isolate(page, `loop-${info.project.name}-${info.workerIndex}`)
+      if (phone) await page.addInitScript(() => {
+        Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      })
+      await page.route('**/api/schedules*', route => route.fulfill({ json: [{
+        schedule_id: 'review', title: 'Review', enabled: true, frequency: 'interval',
+        owner_chat_id: 'beta-chat-1', web_chat_id: 'beta-chat-1', interval_minutes: 15,
+        expires_at: new Date(new Date().setHours(18, 1)).toISOString(), max_runs: 10, run_count: 1,
+      }] }))
+      await page.routeWebSocket('**/ws/events', ws => {
+        ws.connectToServer().onMessage(message => {
+          const frame = JSON.parse(String(message))
+          if (frame.type === 'snapshot') frame.running_agents = { 'beta-chat-1': 2 }
+          ws.send(JSON.stringify(frame))
+        })
+      })
+      await boot(page, '/chat/beta-chat-1', COMPOSER)
+      if (!phone) await expect(page.locator('.pinned-file-panel')).toBeVisible()
+      await page.locator(COMPOSER).fill('Review the release notes')
+      const bar = page.locator('.chat-panel .composer-bar')
+      await expect(bar.locator('.composer-activity-count')).toHaveText('2')
+      await expect(bar.locator('.chat-loop-chip')).toBeVisible()
+      await expect(bar.getByRole('button', { name: /^Attach( files)?$/ })).toBeVisible()
+      if (phone) await expect(bar.locator('.dictate')).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      // The desktop viewport is wide, but the pin leaves a ~390px composer.
+      if (!phone) {
+        const width = await bar.evaluate(el => el.clientWidth)
+        expect(width).toBeGreaterThan(320)
+        expect(width).toBeLessThan(400)
+      }
+      expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      expect(await spillingComposerChips(page)).toEqual([])
+      await expect(bar.locator('.composer-kbd')).toBeHidden()
+      await expect(bar.locator('.chat-loop-chip__label--short')).toBeVisible()
+      for (const button of await bar.locator('button:visible').all()) {
+        await expect(button).toBeInViewport({ ratio: 1 })
+        await button.click({ trial: true })
+      }
+      await bar.locator('.composer-model button').first().click()
+      await expect(page.locator('.model-selector')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await bar.getByRole('button', { name: 'Send message' }).click()
+      await expect(page.locator(COMPOSER)).toHaveValue('')
+    })
+  })
+}
 
 test.describe('short touch viewport', () => {
   test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true })

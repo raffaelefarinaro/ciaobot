@@ -172,8 +172,10 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 @media (max-width: 767px) {
   .composer-surface .chat-input { padding: 12px; line-height: 1.25; min-height: var(--touch); }
 }
-@container chat-composer (max-width: 320px) {
+@container chat-composer (max-width: 440px) {
   .composer-surface .composer-kbd { display: none; }
+}
+@container chat-composer (max-width: 320px) {
   .composer-surface .composer-chip--named { gap: var(--space-1); padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {

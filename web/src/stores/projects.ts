@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
   composeAttachmentBlock,
+  trimPrompt,
   parseImageUploadResults,
   postFormWithProgress,
   type AttachedFile,
@@ -482,7 +483,7 @@ export const useProjectStore = defineStore('projects', () => {
   function queueChip(entry: Omit<QueuedMessage, 'id'> & { id?: string }): QueuedMessage {
     const chip: QueuedMessage = {
       id: entry.id || makeQueuedId(),
-      text: (entry.text || '').trim(),
+      text: trimPrompt(entry.text || ''),
       images: entry.images?.length ? [...entry.images] : undefined,
       waiting: Boolean(entry.waiting),
     }
@@ -5757,7 +5758,7 @@ export const useProjectStore = defineStore('projects', () => {
   const deferredSends: Record<string, DeferredSend[]> = {}
 
   function sameDeferredPayload(a: DeferredSend, b: DeferredSend): boolean {
-    if (a.composed.trim() !== b.composed.trim()) return false
+    if (a.composed !== b.composed) return false
     // A deliberate retry is a new intent, so it never collapses into a
     // pending ordinary send of the same words.
     if ((a.origin || '') !== (b.origin || '')) return false
@@ -6577,7 +6578,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /** Deliver a chat's first message over HTTP so the caller knows the engine
-   *  accepted it. Lays out `text.trim()` and `composeAttachmentBlock(files)` as
+   *  accepted it. Lays out `trimPrompt(text)` and `composeAttachmentBlock(files)` as
    *  prepareMessage does (prompt, blank line, attachment block). Never reads or
    *  writes annotation state or localStorage. Throws before posting when the
    *  text is blank; throws the ApiError on refusal. */
@@ -6586,7 +6587,7 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
   ): Promise<void> {
-    const typed = text.trim()
+    const typed = trimPrompt(text)
     if (!typed) throw new Error('Type a message to send.')
     const block = composeAttachmentBlock(attachments.files ?? [])
     const prompt = block ? `${typed}\n\n${block}` : typed
