@@ -1070,7 +1070,7 @@ class AcpSession:
         if hook is not None:
             self._queue_idle_checkpoint()
 
-    def _end_late(self, *, stopped: bool = False) -> ResultEvent | None:
+    def _end_late(self, *, stopped: bool = False, interrupted: bool = False) -> ResultEvent | None:
         """Close the open late turn and journal its result. Returns that result when it had text.
 
         The caller decides where the result goes: a drain queue for a turn that ended on its own,
@@ -1093,20 +1093,30 @@ class AcpSession:
                 logger.exception("Late-turn managed grant could not be closed")
         event: ResultEvent | None = None
         if self._late_substantive:
-            event = result_event(
-                "end_turn",
-                text=self._late_text,
-                session_id=self.session_id,
-                model=self._current_model(),
-                usage=dict(self._normalizer.usage),
-                origin="task-notification",
-            )
+            if interrupted:
+                # The journal already contains the partial chunks. Do not promote
+                # them to a final answer when the adapter dies mid-reply.
+                event = ResultEvent(
+                    type="result", is_error=True, origin="task-notification",
+                    result="The agent disconnected before it finished replying.",
+                    session_id=self.session_id, effective_model=self._current_model(),
+                    usage=dict(self._normalizer.usage), final_text="",
+                )
+            else:
+                event = result_event(
+                    "end_turn",
+                    text=self._late_text,
+                    session_id=self.session_id,
+                    model=self._current_model(),
+                    usage=dict(self._normalizer.usage),
+                    origin="task-notification",
+                )
             event.wake_notice = LATE_WAKE_NOTICE
             event.stopped = stopped
             # Only a live child or an actual Monitor can turn the reply into
             # progress. Independent Bash sessions may outlive the final answer.
             event.background_progress = (
-                not stopped
+                not stopped and not interrupted
                 and (self.running_agents > 0 or self._normalizer.monitor_open)
                 and not asks_the_person(event.result)
             )
@@ -1522,6 +1532,7 @@ class AcpSession:
         background = self._late_open or not self._prompt_active
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
+        self._normalizer.cancel_monitors()
         partial: ResultEvent | None = None
         children: list[str] = []
         if background:
@@ -1598,6 +1609,10 @@ class AcpSession:
         return self._late_open
 
     @property
+    def monitor_open(self) -> bool:
+        return self._normalizer.monitor_open
+
+    @property
     def own_late_turn_open(self) -> bool:
         """A late turn with the agent's own work in it (not only background progress)."""
         return self._late_open and self._late_own
@@ -1624,7 +1639,9 @@ class AcpSession:
     def finish_late_reader(self) -> None:
         # End the reader *after* answers already on its queue. Its finally
         # releases the park if no newer result superseded it.
-        self._close_late()
+        event = self._end_late(interrupted=self.own_late_turn_open)
+        if event is not None:
+            self._late_queue.put_nowait(event)
         self._late_queue.put_nowait(None)
 
     def _stop_children(self, *, stopped: bool = False) -> None:
@@ -1677,7 +1694,7 @@ class AcpSession:
     def background_shells_running(self) -> bool:
         """True while background work runs, or its end notice is still on its way."""
         return bool(
-            self.workflow_open or self.running_agents or self._shells.tracking
+            self.workflow_open or self.running_agents or self._normalizer.monitor_open or self._shells.tracking
             or self._deferred_ends or self._end_tasks
         )
 

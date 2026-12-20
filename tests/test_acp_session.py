@@ -954,6 +954,29 @@ async def test_close_finishes_open_late_turn(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("late_open", [True, False])
+async def test_stop_clears_monitor_without_a_terminal_tool_update(tmp_path: Path, late_open: bool) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=30) as harness:
+        session = harness.session
+        session.on_update({"sessionId": session.session_id, "sessionUpdate": "tool_call",
+                           "toolCallId": "monitor", "title": "Monitor"})
+        if late_open:
+            session._shells.track_unpolled("shell", command="sleep 3600")
+        else:
+            session._close_late()
+        assert session._normalizer.monitor_open and session.result_work_pending
+        await session.cancel()
+        assert not session._normalizer.monitor_open
+        assert not session.result_work_pending
+        assert any(isinstance(event, ResultEvent) and not event.is_error for event in await _collect(harness, "next"))
+        assert not session.result_work_pending
+        session.on_update({"sessionId": session.session_id, **_text("The next reply is complete.")})
+        session._close_late()
+        result = await asyncio.wait_for(_late_result(session), 1)
+        assert result.result == "The next reply is complete." and not result.background_progress
+
+
+@pytest.mark.asyncio
 async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_path: Path) -> None:
     # Stop (cancel) ends the late turn and the shells it was tracking; neither may wake the chat.
     async with _started(tmp_path, spec_quiet_period_s=30) as harness:

@@ -357,6 +357,12 @@ class UpdateNormalizer:
         """A live Monitor call can report updates before its terminal result."""
         return any((call.claude_tool or call.name) == "Monitor" for call in self._calls.values())
 
+    def cancel_monitors(self) -> None:
+        """A cancelled Monitor may never send a terminal tool update."""
+        for call_id, call in list(self._calls.items()):
+            if (call.claude_tool or call.name) == "Monitor":
+                del self._calls[call_id]
+
     def take_finished_children(self) -> list[FinishedChild]:
         finished, self._finished_children = self._finished_children, []
         return finished

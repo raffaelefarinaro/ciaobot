@@ -2802,7 +2802,11 @@ class ChatStreaming:
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
                             self._host._save()
-                        if settled or is_error:
+                        if is_error and chat_now is not None and chat_now.failure_resend:
+                            # The older retry owns the stored error. This failed
+                            # wake cannot turn parked progress into a result.
+                            self._host._discard_result_announce(chat_id)
+                        elif settled or is_error:
                             self._host._flush_result_announce(chat_id)
                     self._host._publish_result_pending(chat_id)
         except asyncio.CancelledError:

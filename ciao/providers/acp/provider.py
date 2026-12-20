@@ -1368,7 +1368,9 @@ class AcpProvider(BaseProvider):
     @property
     def late_turn_open(self) -> bool:
         session = self._session
-        return session is not None and session.late_turn_open
+        # Between Monitor updates the foreground handle is gone. Stop must
+        # still reach the session through the background cancellation path.
+        return session is not None and (session.late_turn_open or session.monitor_open)
 
     @property
     def running_shells(self) -> int:
