@@ -972,7 +972,11 @@ class AcpProvider(BaseProvider):
                             if attachment.on_turn_end is not None:
                                 attachment.on_turn_end(completed)
                                 notified = True
-                            registry.complete_linked_turn(credential, attachment.bearer, completed=completed)
+                            if connection.alive:
+                                registry.complete_linked_turn(credential, attachment.bearer, completed=completed)
+                            else:
+                                # A crashed process has no session to reuse.
+                                registry.revoke(attachment.bearer)
                             managed_started = False
                             managed_completed = True
                         yield self._seen(event)
