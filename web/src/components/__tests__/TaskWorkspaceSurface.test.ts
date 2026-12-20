@@ -816,6 +816,29 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     return { wrapper, sheet, speech, send }
   }
 
+  it('keeps merged IME instructions for an explicit second Delegate click', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const { wrapper, sheet, speech, send } = await dictateInstructions('')
+    const field = sheet.get<HTMLTextAreaElement>('#task-delegate-instructions')
+    field.element.focus()
+    await field.trigger('compositionstart')
+    field.element.value = '明日'
+    await field.trigger('input')
+    speech('final', 'Check the build')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    await field.trigger('compositionend')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(field.element.value).toBe('明日Check the build')
+    expect(send.attributes('disabled')).toBeUndefined()
+    await send.trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/delegate', expect.objectContaining({ instructions: '明日Check the build' }))
+    wrapper.unmount()
+  })
+
   it('never delegates without instructions when hiding the Mac window interrupts inference', async () => {
     vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
     const { wrapper, speech, send } = await dictateInstructions('')

@@ -103,15 +103,17 @@ it('offers only Cancel while preparing a Mac field and blocks submission on blur
   w.unmount()
 })
 
-it('publishes the final after the IME commits the field edit', async () => {
+it.each(['before', 'after'])('requires a fresh submission when composition begins %s finish', async when => {
   vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
   const w = await field()
   const input = w.get('textarea')
   input.element.focus()
   input.element.setSelectionRange(7, 7)
   await w.get('[aria-label="Dictate"]').trigger('click')
-  const done = w.getComponent(DictationField).vm.finish()
-  await input.trigger('compositionstart')
+  const mic = w.getComponent(DictationField).vm
+  if (when === 'before') await input.trigger('compositionstart')
+  const done = mic.finish()
+  if (when === 'after') await input.trigger('compositionstart')
   input.element.value = 'Before after明日'
   await input.trigger('input')
   await speak('final', 'during')
@@ -119,7 +121,8 @@ it('publishes the final after the IME commits the field edit', async () => {
   await input.trigger('compositionend')
   await flushPromises()
   expect(w.vm.text).toBe('Before during after明日')
-  expect(await done).toBe(true)
+  expect(await done).toBe(false)
+  expect(await mic.finish()).toBe(true)
   w.unmount()
 })
 

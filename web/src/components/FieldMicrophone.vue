@@ -33,6 +33,7 @@ const voice = dictation.connect({
 })
 let writing = false
 let composing = false
+let finishOverlappedComposition = false
 const finishing = shallowRef<Promise<boolean>>()
 let resolveFinish: ((ok: boolean) => void) | undefined
 let lastValue = ''
@@ -97,7 +98,9 @@ watch(() => voice.inline, (active, _, cleanup) => {
   const complete = voice.inlineFinal && !failed && !voice.error && input.value?.value === draft.value
   failed = !complete
   if (!complete && original !== lastValue) emit('incomplete')
-  resolveFinish?.(complete)
+  // The merge succeeded, but the caller submitted before the IME committed.
+  // Only reject that pending action; a fresh click can use the merged draft.
+  resolveFinish?.(complete && !finishOverlappedComposition)
   resolveFinish = finishing.value = undefined
 }, { flush: 'post' })
 function finish(): Promise<boolean> {
@@ -108,6 +111,7 @@ function finish(): Promise<boolean> {
     voice.saveDictation()
     return Promise.resolve(false)
   }
+  finishOverlappedComposition = composing
   const pending = finishing.value = new Promise<boolean>(resolve => { resolveFinish = resolve })
   // Mac starts transcription on finish. Long takes can take longer than
   // the streaming recognizer's grace period; wait for final/error or teardown.
@@ -141,7 +145,11 @@ onBeforeUnmount(() => {
 })
 defineExpose({
   toggle, finish, edit,
-  startComposition() { composing = true; dictation.startComposition() },
+  startComposition() {
+    composing = true
+    if (finishing.value) finishOverlappedComposition = true
+    dictation.startComposition()
+  },
   finishComposition() {
     dictation.finishComposition()
     composing = false
