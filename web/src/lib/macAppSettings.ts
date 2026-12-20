@@ -223,9 +223,14 @@ async function send(request: Request): Promise<MacAppSettings | null> {
   return parse(await post(request))
 }
 
-/** Older apps reject this handshake. No settings snapshot is needed. */
-export function notifyMacSettingsNavigation(on: boolean): void {
-  void post({ op: 'settingsNavigation', on })
+/** Only advertise router navigation for the lifetime of the signed-in layout. */
+export function bindMacSettingsNavigation(router: import('vue-router').Router, signal: AbortSignal): void {
+  if (signal.aborted || !hasMacAppSettings()) return
+  window.addEventListener('ciaobot-open-mac-settings', () => {
+    void router.push('/settings#settings-this-mac')
+  }, { signal })
+  void post({ op: 'settingsNavigation', on: true })
+  signal.addEventListener('abort', () => void post({ op: 'settingsNavigation', on: false }), { once: true })
 }
 
 /** The current snapshot, or null: no handler, a refused request, or a reply
