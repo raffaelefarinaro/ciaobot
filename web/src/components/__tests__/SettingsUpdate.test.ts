@@ -24,8 +24,8 @@ async function mountCard(
   { attach = false }: { attach?: boolean } = {},
 ) {
   setActivePinia(createPinia())
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: { template: '<div />' } }] })
-  await router.push('/settings')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab?', component: { template: '<div />' } }] })
+  await router.push('/settings#updates')
   await router.isReady()
   const packageAnswers = Array.isArray(packageStatus) ? [...packageStatus] : [packageStatus]
   let packageReads = 0
@@ -45,7 +45,7 @@ async function mountCard(
     attachTo: attach ? document.body : undefined,
   })
   await flushPromises()
-  return { wrapper, getSpy, post, beginRestart }
+  return { wrapper, getSpy, post, beginRestart, router }
 }
 
 function buttonLabels(wrapper: Awaited<ReturnType<typeof mountCard>>['wrapper']) {
@@ -60,6 +60,15 @@ function button(wrapper: Awaited<ReturnType<typeof mountCard>>['wrapper'], label
 function requestedPaths(getSpy: Awaited<ReturnType<typeof mountCard>>['getSpy']) {
   return getSpy.mock.calls.map(call => call[0])
 }
+
+it.each([{ update_available: true, latest_version: '2.1.0' }, { error: 'offline' }])('shows the installed version with %o', async status => {
+  const { wrapper } = await mountCard({ mode: 'editable', current_version: '2.0.0', ...status })
+  try {
+    expect(wrapper.get('#updates').text()).toContain('Version · 2.0.0')
+  } finally {
+    wrapper.unmount()
+  }
+})
 
 it('says the app updates the engine together with Ciaobot for Mac, and offers no button', async () => {
   const { wrapper } = await mountCard(
@@ -223,6 +232,8 @@ it('keeps bundled Mac login preferences out of browsers', async () => {
     { mode: 'bundled_app', current_version: '2.0.0', update_available: false, latest_version: '2.0.0' },
   )
   try {
+    await wrapper.vm.$router.push('/settings/advanced')
+    await flushPromises()
     expect(wrapper.find('#settings-this-mac').exists()).toBe(false)
     expect(wrapper.find('#settings-start-at-sign-in').exists()).toBe(false)
   } finally {

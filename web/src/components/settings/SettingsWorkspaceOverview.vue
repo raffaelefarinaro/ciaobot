@@ -40,7 +40,7 @@
       </div>
     </div>
 
-    <SettingsWorkspaceModels />
+    <SettingsWorkspaceModels v-if="active" />
 
     <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
 
@@ -69,13 +69,19 @@
 
 <script setup lang="ts">
 import { t } from '../../i18n'
-import { inject } from 'vue'
+import { inject, onActivated, onDeactivated, ref } from 'vue'
 import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'
 import SettingsWorkspaceModels from './SettingsWorkspaceModels.vue'
 import SettingsSharedBrains from './SettingsSharedBrains.vue'
 import WorkspaceColorPicker from './WorkspaceColorPicker.vue'
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
+
+// Keep the folder picker draft, but reread model availability and engine
+// defaults on return: the user may just have changed them under Providers.
+const active = ref(true)
+onDeactivated(() => { active.value = false })
+onActivated(() => { active.value = true })
 
 // Workspace: the page for the workspace the sidebar has active. The
 // editor state belongs to SettingsView's useWorkspaceAdmin (one load, one set

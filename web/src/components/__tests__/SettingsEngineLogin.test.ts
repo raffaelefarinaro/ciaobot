@@ -257,7 +257,7 @@ describe('SettingsEngineLogin in the Mac app with no CLI service', () => {
     }))
     const view = await mountPanel()
 
-    expect(view.text()).toContain('Settings → General → This Mac → Start at sign-in')
+    expect(view.text()).toContain('Settings → Advanced → This Mac → Start at sign-in')
     expect(view.text()).not.toContain('This host')
     expect(view.text()).not.toContain('next sign-in')
     expect(view.text()).not.toContain('ciao service start')

@@ -5,7 +5,7 @@
       <!-- Three separate things, kept separate: what this control changes (the
            next sign-in), what it never touches (the engine running now), and
            the optional app window that SettingsAppInstall owns. -->
-      <p v-if="appOwnsLogin" class="hint">Ciaobot for Mac: {{ t('Settings') }} → {{ t('General') }} → {{ t('This Mac') }} → {{ t('Start at sign-in') }}</p>
+      <p v-if="appOwnsLogin" class="hint">Ciaobot for Mac: {{ t('Settings') }} → {{ t('Advanced') }} → {{ t('This Mac') }} → {{ t('Start at sign-in') }}</p>
       <p v-else-if="loaded" class="hint">
         {{ t('Whether the Ciaobot engine service on this host is registered to start by itself when you sign in to this computer. That is the next sign-in: changing it here never starts or stops the engine you are talking to now.') }}
         <template v-if="!desktop">

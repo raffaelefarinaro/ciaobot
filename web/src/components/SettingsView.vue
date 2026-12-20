@@ -4,10 +4,18 @@
          it is the whole window; a failed run returns to the card, and a
          settled one hands over to the app-level restart notice. -->
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
-    <PaneHeader :page-tag="pageTag" @open-sidebar="emit('open-sidebar')" />
-    <div ref="bodyEl" class="pane-body" @scroll.passive="onBodyScroll">
-      <div class="page-grid">
-      <div ref="mainEl" class="page-main settings-main">
+    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')" />
+    <button v-else type="button" class="settings-back" @click="returnToIndex">
+      <AppIcon name="chevron" /> {{ t('Settings') }}
+    </button>
+    <SettingsSidebarNav v-if="compact" v-show="indexOpen" ref="mobileNav" :label="currentWorkspaceLabel" mobile />
+    <!-- Keep the editor caches mounted while the mobile list is open. -->
+    <div v-show="!indexOpen" ref="bodyEl" class="pane-body">
+      <div class="settings-main" :data-section="selected">
+        <header class="settings-heading">
+          <h1 tabindex="-1" ref="heading">{{ section.label }} <span v-if="extensionCount != null" class="extension-count">{{ extensionCount }}</span></h1>
+          <p v-if="scope" class="hint">{{ scope }}</p>
+        </header>
 
       <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
         <p class="section-title">{{ t('Unsaved changes for') }} {{ draft.name }}</p>
@@ -19,15 +27,15 @@
         <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">{{ t('Dismiss draft') }}</button>
       </div>
 
-      <!-- HOME TAB -->
-      <template v-if="currentTab === 'home'">
-        <!-- Package update. The first section of General. Up to date with nothing
+      <template v-if="selected === 'updates'">
+        <!-- Package update. Up to date with nothing
              in progress it is only its title and a status in the corner; every
              other state is the full card, with its copy and its controls. -->
         <div id="updates" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">{{ t('Updates') }}</p>
+              <p v-if="!upToDate && packageStatus?.current_version" class="hint">{{ t('Version') }} · {{ packageStatus.current_version }}</p>
               <p v-if="!updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
                   {{ t('Ciaobot for Mac updates this engine together with the app.') }}
@@ -102,57 +110,25 @@
           <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
         </div>
 
-        <SettingsLanguage />
-
-        <div id="settings-what-can-ciaobot-do" class="card">
-          <div class="settings-card-header">
-            <p class="section-title">{{ t('What can Ciaobot do?') }}</p>
-            <p class="hint">
-              {{ t('Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.') }}
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">{{ t('Explore the feature guide') }}</a>
-            <p class="hint">
-              {{ t('You can choose a browser for the agent and a tool to track usage.') }}
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('Tools to pair with Ciaobot') }}</a>
-          </div>
-        </div>
-
-        <!-- Installing is optional and the guidance is permanent in a browser: the
-             Home setup reminder can be closed for good, so Settings keeps the
-             steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
-
-        <!-- Notifications. -->
-        <SettingsNotifications />
-        <section v-if="desktopClient" id="settings-this-mac" class="card" aria-labelledby="mac-preferences-title">
-          <h2 id="mac-preferences-title" class="section-title">{{ t('This Mac') }}</h2>
-          <SettingsMacDevice @summary="macDeviceSummary = $event" />
-        </section>
-
-        <!-- Phones have no hardware keyboard to bind, and the sign-in switch
-             belongs to the computer running the engine. -->
-        <SettingsKeyboardShortcuts v-if="!phone" id="settings-keyboard-shortcuts" />
-
-        <!-- Start at sign-in. It changes whether the engine service starts at
-             the *next* sign-in, never the engine running now, and never the
-             optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!phone && !packageLoading && packageStatus?.mode !== 'bundled_app'" />
-
-        <!-- Appearance: theme, type and colours, shared by every device. Its id is
-             where /settings/appearance lands (router.ts). -->
+      </template>
+      <SettingsLanguage v-if="selected === 'language'" />
+      <SettingsNotifications v-if="selected === 'notifications'" />
+      <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
+      <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
+      <template v-if="selected === 'voice'">
+        <SettingsVoiceModels v-if="hasVoiceModels()" />
+        <p v-else class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+      </template>
+      <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
-          <div class="settings-card-header">
-            <p class="section-title">{{ t('Appearance') }}</p>
-            <p class="hint">{{ t('Control the visual theme, text and type used across Ciaobot.') }}</p>
-          </div>
-          <div class="setting-row setting-row--inline setting-row--flush">
+          <div class="setting-row setting-row--flush">
             <div class="routine-info">
               <span class="routine-name">{{ t('Theme') }}</span>
               <span class="routine-detail">{{ t('Choose light, dark, or match the device appearance.') }}</span>
             </div>
-            <div class="settings-control">
+            <div class="settings-control theme-control">
               <SettingsRadioGroup
+                variant="theme"
                 :label="t('Theme')"
                 :options="THEME_OPTIONS"
                 :model-value="activeTheme"
@@ -160,7 +136,7 @@
               />
             </div>
           </div>
-          <div class="setting-row setting-row--inline">
+          <div id="font-size" class="setting-row setting-row--inline">
             <div class="routine-info">
               <span class="routine-name">{{ t('Font size') }}</span>
               <span class="routine-detail">{{ t('Adjust messages, code blocks, sidebars, and menus together.') }}</span>
@@ -176,6 +152,22 @@
           </div>
           <SettingsAppearance />
           <p v-if="appearanceError" class="action-result" role="alert">{{ appearanceError }}</p>
+        </div>
+
+      </template>
+      <template v-if="selected === 'about'">
+        <div id="settings-what-can-ciaobot-do" class="card">
+          <div class="settings-card-header">
+            <p class="section-title">{{ t('What can Ciaobot do?') }}</p>
+            <p class="hint">
+              {{ t('Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.') }}
+            </p>
+            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">{{ t('Explore the feature guide') }}</a>
+            <p class="hint">
+              {{ t('You can choose a browser for the agent and a tool to track usage.') }}
+            </p>
+            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('Tools to pair with Ciaobot') }}</a>
+          </div>
         </div>
 
         <!-- Open source. The Ciaobot mark on the right appears only while the
@@ -206,6 +198,11 @@
            every device signs in with. SettingsDevices owns its address reads. -->
       <template v-if="currentTab === 'devices'">
         <SettingsDevices />
+        <!-- Installing is optional and the guidance is permanent in a browser: the
+             Home setup reminder can be closed for good, so Settings keeps the
+             steps. Ciaobot for Mac is the installed app, so it shows no card. -->
+        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
+
 
         <div id="password" class="card">
           <div class="settings-card-header settings-card-header--split">
@@ -270,7 +267,16 @@
 
 
       <!-- ADVANCED TAB -->
-      <template v-if="currentTab === 'advanced'">
+      <template v-if="selected === 'advanced'">
+        <section v-if="desktopClient" id="settings-this-mac" class="card" aria-labelledby="mac-preferences-title">
+          <h2 id="mac-preferences-title" class="section-title">{{ t('This Mac') }}</h2>
+          <SettingsMacDevice />
+        </section>
+        <!-- Start at sign-in. It changes whether the engine service starts at
+             the *next* sign-in, never the engine running now, and never the
+             optional app window SettingsAppInstall owns. -->
+        <SettingsEngineLogin v-if="!phone && !packageLoading && packageStatus?.mode !== 'bundled_app'" />
+
         <!-- Actions. This card is about the Ciaobot *program*: the checkout it
              runs from, and whether it is up to date. It shares a repository and
              a serialization with the memory backup below, but never the
@@ -322,7 +328,6 @@
           </div>
         </div>
 
-        <SettingsVoiceModels />
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
@@ -362,12 +367,15 @@
         </div>
 
         <!-- Developer switches: server settings that used to live in the workspace .env. -->
+      </template>
+      <KeepAlive>
         <SettingsServer
+          v-if="selected === 'advanced'"
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
         />
-      </template>
+      </KeepAlive>
 
       <!-- PROVIDERS TAB: chat providers. The old models tab was renamed;
            /settings/models redirects here (router.ts). -->
@@ -678,10 +686,11 @@
         </div>
       </template>
 
-      <!-- The active workspace first, then the registry of every workspace. -->
-      <template v-if="currentTab === 'workspace'">
-        <SettingsWorkspaceOverview />
-        <section id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
+
+      <KeepAlive>
+        <SettingsWorkspaceOverview v-if="selected === 'workspace'" />
+      </KeepAlive>
+        <section v-if="selected === 'health'" id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <h2 id="workspace-health-title" class="section-title">{{ t('Workspace health') }}</h2>
@@ -724,27 +733,12 @@
             </div>
           </div>
         </section>
-        <SettingsMemoryBackup id="settings-memory-backup" @open-chat="openBackupSetupChat" />
-        <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
-        <SettingsAllWorkspaces />
-      </template>
+        <SettingsMemoryBackup v-if="selected === 'backup'" id="settings-memory-backup" @open-chat="openBackupSetupChat" />
+        <p v-if="selected === 'workspaces' && workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
+        <SettingsAllWorkspaces v-if="selected === 'workspaces'" />
 
-      <!-- EXTENSIONS TAB: what the agent can use in this workspace, one section
-           per kind. Each section's id is its anchor; /settings/skills and the
-           other old per-kind addresses redirect to it (router.ts). -->
       <template v-if="currentTab === 'extensions'">
-        <nav class="extensions-jump" :aria-label="t('Extensions on this page')">
-          <a
-            v-for="section in extensionJump"
-            :key="section.id"
-            class="extensions-jump-link"
-            :href="`#${section.id}`"
-            :aria-current="activeTocId === section.id ? 'location' : undefined"
-            @click.prevent="openExtensionSection(section.id)"
-          >{{ section.label }}<span v-if="section.count !== null" class="extensions-jump-count">{{ section.count }}</span></a>
-        </nav>
-
-        <div id="skills" class="card">
+        <div v-if="selected === 'skills'" id="skills" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">{{ t('Skills') }}</p>
@@ -876,7 +870,7 @@
           </template>
         </div>
 
-        <div id="subagents" class="card">
+        <div v-if="selected === 'subagents'" id="subagents" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">{{ t('Subagents') }}</p>
@@ -999,7 +993,7 @@
           </template>
         </div>
 
-        <div id="commands" class="card">
+        <div v-if="selected === 'commands'" id="commands" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">{{ t('Commands') }}</p>
@@ -1140,7 +1134,7 @@
           </template>
         </div>
 
-        <div id="mcp" class="card">
+        <div v-if="selected === 'mcp'" id="mcp" class="card">
           <div class="settings-card-header">
             <p class="section-title">{{ t('MCP servers') }}</p>
             <p class="hint">{{ t('Each agent manages its own MCP servers and sign-ins. A button opens that agent\'s own MCP command in the terminal.') }}</p>
@@ -1154,118 +1148,10 @@
           </template>
         </div>
       </template>
+      <RouterLink v-if="currentTab === 'extensions'" class="settings-guide-link" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+        {{ t('Review provider status') }}
+      </RouterLink>
 
-      </div>
-
-      <!-- The rail repeats no task controls: actual section navigation, facts
-           already known by this tab, and links to the owning provider page. -->
-      <aside class="page-rail settings-rail" :aria-label="t('About this page')">
-        <DockedWindow v-if="tocItems.length > 1" id="settings-toc-title" :title="t('On this page')" class="settings-toc-window">
-          <nav class="settings-toc docked-list docked-list--end" :aria-label="t('Sections on this page')">
-            <button
-              v-for="item in tocItems"
-              :key="item.id"
-              type="button"
-              class="settings-toc-item docked-row"
-              :aria-current="item.id === activeTocId ? 'location' : undefined"
-              @click="scrollToSection(item.id)"
-            ><span class="docked-row-title">{{ item.label }}</span></button>
-          </nav>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'home'" id="settings-install-title" :title="t('This install')">
-          <p class="docked-window-note">{{ t('Connected engine:') }} {{ engineHost }}</p>
-          <SkeletonLoader v-if="packageLoading && !packageStatus" :label="t('Checking this install')" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
-                <dd><span class="sk-line" style="width: 72px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <dl v-else-if="packageStatus" class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Version') }}</dt><dd>{{ packageStatus.current_version || t('Not reported') }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Updates') }}</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
-          </dl>
-          <p v-else class="docked-window-empty">{{ t('Package status unavailable.') }}</p>
-          <p class="docked-window-note">{{ t('Settings on this page apply to the whole install unless a row names a device.') }}</p>
-        </DockedWindow>
-        <DockedWindow v-if="currentTab === 'home' && desktopClient" id="settings-mac-summary" :title="t('This Mac')">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Start at sign-in') }}</dt><dd>{{ t(macDeviceSummary.login) }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Menu bar') }}</dt><dd>{{ t(macDeviceSummary.menuBar) }}</dd></div>
-          </dl>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'devices'" id="settings-access-title" :title="t('Access')">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Password') }}</dt><dd>{{ t('Always required') }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('This browser') }}</dt><dd>{{ authSettings?.on_host === true ? t('On this host') : authSettings?.on_host === false ? t('Another device') : t('Not reported') }}</dd></div>
-          </dl>
-          <p class="docked-window-note">{{ t('Only an HTTPS address can pair the iPhone app, install the web app or receive push notifications.') }}</p>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'providers'" id="settings-rail-status-title" :title="t('Provider status')" class="settings-rail-status">
-          <SkeletonLoader v-if="!providerKeysLoaded" :label="t('Checking provider status')" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 76px"></span></dt>
-                <dd><span class="sk-line" style="width: 58px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <p v-else-if="providerKeysError" class="docked-window-empty">{{ providerKeysError }}</p>
-          <dl v-else-if="providerKeys?.connections && Object.keys(providerKeys.connections).length" class="docked-facts">
-            <div v-for="(conn, connKey) in providerKeys.connections" :key="connKey" class="docked-fact">
-              <dt>{{ conn.label || connKey }}</dt>
-              <dd :class="{ 'docked-attention': conn.state === 'failed' || conn.state === 'adapter_missing' }">{{ t(providerStateView(String(connKey), conn.state).label) }}</dd>
-            </div>
-          </dl>
-          <p v-else class="docked-window-empty">{{ providerKeys?.connections ? t('No provider status reported.') : t('Provider status unavailable.') }}</p>
-          <p v-if="providerKeysLoaded && providerKeys && !providerKeysError" class="docked-window-note">{{ t('Verify re-reads CLI status and models. It does not test upstream credentials.') }}</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'advanced'" id="settings-system-status-title" :title="t('System status')">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Program') }}</dt><dd>{{ advancedProgramLabel }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Host update') }}</dt><dd>{{ advancedHostUpdateLabel }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Workspace health') }}</dt><dd :class="{ 'docked-attention': housekeeping.healthIssueCount > 0 }">{{ workspaceHealthLabel }}</dd></div>
-          </dl>
-          <p class="docked-window-note">{{ t('Program updates and memory backup remain separate operations.') }}</p>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'workspace'" id="settings-workspace-registry-title" :title="t('Workspaces')">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Active') }}</dt><dd>{{ workspaceActiveCount }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Archived') }}</dt><dd>{{ workspaceArchivedCount }}</dd></div>
-            <div class="docked-fact"><dt>{{ t('Current') }}</dt><dd>{{ currentWorkspaceLabel }}</dd></div>
-          </dl>
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/extensions"><span class="docked-row-title">{{ t('Extensions') }}</span><span class="docked-row-detail">{{ t('Skills, subagents, commands and MCP servers') }}</span></RouterLink>
-          </div>
-          <p class="docked-window-note">{{ t('List order sets the sidebar order and the default 1–9 workspace shortcuts.') }}</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'extensions'" id="settings-extensions-rail-title" :title="t('Where they live')" class="settings-rail-extensions">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>{{ t('Skills') }}</dt><dd><code>skills/</code></dd></div>
-            <div class="docked-fact"><dt>{{ t('Subagents') }}</dt><dd><code>subagents/</code></dd></div>
-            <div class="docked-fact"><dt>{{ t('Commands') }}</dt><dd><code>commands/</code></dd></div>
-            <div class="docked-fact"><dt>{{ t('MCP servers') }}</dt><dd>{{ t('In each CLI') }}</dd></div>
-          </dl>
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
-              <span class="docked-row-title">{{ t('Review provider status') }}</span>
-              <span class="docked-row-detail">{{ t('CLI-provided assets and sign-in') }}</span>
-            </RouterLink>
-          </div>
-          <p class="docked-window-note">{{ t('Custom extensions are saved in') }} {{ assetWorkspaceLabel }}{{ t('\'s own folders. Provider-installed ones stay with each CLI; Ciaobot does not infer MCP server health or credentials.') }}</p>
-        </DockedWindow>
-
-      </aside>
       </div>
     </div>
   </div>
@@ -1277,7 +1163,7 @@ import { t } from '../i18n'
 // scoped styles in the chunk's CSS (settingsPanels.css explains why).
 import './settings/settingsPanels.css'
 import CiaoMark from './CiaoMark.vue'
-import DockedWindow from './DockedWindow.vue'
+import AppIcon from './AppIcon.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
 import SettingsProvidersSkeleton from './settings/SettingsProvidersSkeleton.vue'
@@ -1347,7 +1233,7 @@ import ProviderInventory from './settings/ProviderInventory.vue'
 import ProviderSignInGuidance from './settings/ProviderSignInGuidance.vue'
 import ProviderInstallBlock from './settings/ProviderInstallBlock.vue'
 import ProviderStateBadge from './settings/ProviderStateBadge.vue'
-import { isMissingInstall, providerStateView } from '../lib/providerState'
+import { isMissingInstall } from '../lib/providerState'
 import WorkspaceMoveDialog from './WorkspaceMoveDialog.vue'
 import ModelSelector from './ModelSelector.vue'
 import {
@@ -1376,7 +1262,10 @@ import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { EXTENSION_SECTIONS, TAB_ANCHORS, settingsTabLabel, type ExtensionSectionId } from '../lib/settingsNav'
+import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
+import { hasVoiceModels } from '../lib/voiceModels'
+import { useWindowSize } from '@vueuse/core'
+import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
 import { assetOriginClass, assetOriginLabel, commandOrigin, subagentOrigin } from '../lib/assetOrigin'
@@ -1392,7 +1281,6 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
-const engineHost = window.location.hostname || 'Not reported'
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
 const phone = isPhone()
@@ -1402,112 +1290,46 @@ const projectStore = useProjectStore()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 
-const macDeviceSummary = ref({ login: 'Checking…', menuBar: 'Checking…' })
-const currentTab = computed(() => {
-  const tab = (route.params.tab as string) || 'home'
-  return tab
-})
-// The Workspace page is about one workspace first, so its header names it.
-const pageTag = computed(() => (
-  currentTab.value === 'workspace'
-    ? `${workspaceLabel(projectStore.activeWorkspace)} · ${t('Workspace')}`
-    : settingsTabLabel(route.path)
-))
 
-// ── Keyboard shortcuts: the common four, the rest behind a disclosure ────
-
-// ── On this page ─────────────────────────────────────────────────────────
-// Read from the rendered tab, not a hand-kept list: a section is any
-// top-level .card with a .section-title, so conditional sections (debug,
-// client scope, loading states) appear and disappear with the page itself.
-type TocItem = { id: string; label: string }
-const bodyEl = ref<HTMLElement | null>(null)
-const mainEl = ref<HTMLElement | null>(null)
-const tocItems = ref<TocItem[]>([])
-const activeTocId = ref('')
-let tocObserver: MutationObserver | null = null
-
-function slugify(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section'
-}
-
-function tocSections(): HTMLElement[] {
-  const main = mainEl.value
-  if (!main) return []
-  return Array.from(main.querySelectorAll<HTMLElement>('.card')).filter(card => (
-    card.parentElement?.closest('.card') == null
-    && card.querySelector('.section-title')
-  ))
-}
-
-function rebuildToc(): void {
-  const used = new Set<string>()
-  const items: TocItem[] = []
-  for (const card of tocSections()) {
-    const label = card.querySelector('.section-title')?.textContent?.trim() || ''
-    if (!label) continue
-    let id = card.id
-    if (!id || used.has(id)) {
-      const base = `settings-${slugify(label)}`
-      id = base
-      for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`
-      card.id = id
-    }
-    used.add(id)
-    items.push({ id, label })
+const { width } = useWindowSize({ listenOrientation: false })
+const compact = computed(() => width.value < 768)
+const indexOpen = computed(() => compact.value && route.path === '/settings' && !route.hash)
+const section = computed(() => settingsSection(route.path, route.hash))
+const selected = computed(() => indexOpen.value ? '' : section.value.id)
+const mobileNav = ref<InstanceType<typeof SettingsSidebarNav>>()
+function returnToIndex() {
+  const back = router.options.history.state.back
+  if (typeof back === 'string' && back.split('?')[0] === '/settings' && !back.includes('#')) {
+    router.back()
+  } else {
+    // Direct links may have no previous entry, or one outside Settings.
+    void router.replace('/settings')
   }
-  const same = items.length === tocItems.value.length
-    && items.every((item, i) => item.id === tocItems.value[i].id && item.label === tocItems.value[i].label)
-  if (!same) tocItems.value = items
-  updateActiveToc()
 }
-
-// The active entry is the last section whose top has scrolled past a line a
-// little below the pane's top edge.
-function updateActiveToc(): void {
-  const body = bodyEl.value
-  if (!body || !tocItems.value.length) return
-  const line = body.getBoundingClientRect().top + 96
-  let active = tocItems.value[0].id
-  for (const item of tocItems.value) {
-    const el = document.getElementById(item.id)
-    if (el && el.getBoundingClientRect().top <= line) active = item.id
-  }
-  activeTocId.value = active
-}
-
-function onBodyScroll(): void {
-  updateActiveToc()
-}
-
-function scrollToSection(id: string): void {
-  const el = document.getElementById(id)
-  if (!el) return
-  const reduce = typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  el.scrollIntoView?.({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
-  // Move focus with the view so keyboard users land in the section too.
-  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
-  el.focus({ preventScroll: true })
-  activeTocId.value = id
-}
-
-watch(currentTab, () => {
-  void nextTick(rebuildToc)
-})
-
-onMounted(() => {
-  void nextTick(rebuildToc)
-  if (mainEl.value && typeof MutationObserver !== 'undefined') {
-    tocObserver = new MutationObserver(rebuildToc)
-    tocObserver.observe(mainEl.value, { childList: true, subtree: true, characterData: true })
+watch(indexOpen, open => {
+  if (open) void nextTick(() => {
+    if (indexOpen.value) mobileNav.value?.restoreFocus()
+  })
+}, { flush: 'post' })
+const groupLabel = computed(() => SETTINGS_NAV_GROUPS.find(group => group.items.includes(section.value))?.label)
+const currentTab = computed(() => section.value.tab)
+const scope = computed(() => {
+  switch (section.value.scope) {
+    case 'workspace': return `${t('Workspace')} · ${currentWorkspaceLabel.value}`
+    case 'install': return t('Applies to all devices.')
+    case 'device': return t('Applies to this device.')
+    case 'providers': return `${t('Provider connections on this host.')} ${t('Workspace')} · ${currentWorkspaceLabel.value}`
+    case 'all': return t('All workspaces')
+    case 'host': return `${t('Connected engine:')} ${window.location.hostname}`
+    default: return ''
   }
 })
-
-onUnmounted(() => {
-  tocObserver?.disconnect()
-  tocObserver = null
-})
+const heading = ref<HTMLElement>()
+const bodyEl = ref<HTMLElement>()
+watch([selected, indexOpen], () => {
+  if (bodyEl.value) bodyEl.value.scrollTop = 0
+  if (compact.value && !indexOpen.value) heading.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 // ── GitHub star nudge, mirrored onto the open-source card ─────────────────
 // The home strip's ask-style action is the source of truth: the backend gates
@@ -1915,41 +1737,25 @@ watch(() => route.fullPath, () => {
 }, { flush: 'sync' })
 watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 
-// Home links land on these cards (#install-app on General from the setup
-// card's "How to install", #other-devices on Devices from "Phone setup").
-// A link mounts the tab and sets the hash in one navigation and the cards
-// mount after the tab flips, so the scroll re-runs on either change. A
-// restart card's button lands on #updates (General) or #restart-host
-// (Advanced); the pages that became sections land on theirs (router.ts).
-// The jump bar scrolls its own section; its hash change must not scroll again.
-let jumpHash = ''
+// Only scroll for a deep link within a section. A navigation selection
+// starts at the heading, including when only the hash changed.
 watch(
   [() => route.hash, currentTab],
   ([hash, tab]) => {
-    if (hash === jumpHash) { jumpHash = ''; return }
-    if (!TAB_ANCHORS[tab]?.includes(hash)) return
+    if (hash === '#workspace-health') {
+      void nextTick(() => document.getElementById('workspace-health')?.focus({ preventScroll: true }))
+      return
+    }
+    if (!hash || section.value.to.endsWith(hash)) return
+    if (hash !== '#install-app' && !TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
       const section = document.getElementById(hash.slice(1))
       section?.scrollIntoView?.({ block: 'start' })
-      if (hash === '#workspace-health') section?.focus({ preventScroll: true })
     })
   },
   { immediate: true },
 )
-// The Extensions sections grow as their lists load, which moves a linked
-// section down the page; land on it again once every list is in.
-watch(
-  () => currentTab.value === 'extensions' && skillsLoaded.value && agentAssetsLoaded.value && providerKeysLoaded.value,
-  ready => {
-    if (!ready || !TAB_ANCHORS.extensions.includes(route.hash)) return
-    void nextTick(() => {
-      document.getElementById(route.hash.slice(1))?.scrollIntoView?.({ block: 'start' })
-    })
-  },
-)
-
-// The Ciaobot folder card, and so #settings-ciaobot-folder, mounts only after
-// the routines read returns; its anchor waits for that read instead of the tab.
+// The Ciaobot folder card mounts only after the routines read returns.
 // One scroll per visit, not one per routines refresh.
 let folderAnchorScrolled = false
 watch(
@@ -2175,28 +1981,16 @@ function agentAssetListError(field: AgentAssetList): string {
   return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
 }
 
-// The Extensions page's jump bar: one pill per section, with its count once
-// that section's list has loaded (null while loading or after a failed read).
-const extensionJump = computed(() => {
-  const counts: Record<ExtensionSectionId, number | null> = {
-    skills: skillsLoaded.value && !skillsError.value ? customSkills.value.length + stockSkills.value.length : null,
-    subagents: agentAssetsLoaded.value && !agentAssetListError('subagents') ? subagentAssets.value.length : null,
-    commands: agentAssetsLoaded.value && !agentAssetListError('commands') ? commandAssets.value.length : null,
-    mcp: providerKeysLoaded.value && providerKeys.value?.connections
-      ? Object.values(providerKeys.value.connections).filter(conn => conn.mcp_command).length
-      : null,
+const extensionCount = computed(() => {
+  switch (selected.value) {
+    case 'skills': return skillsLoaded.value && !skillsError.value ? customSkills.value.length + stockSkills.value.length : null
+    case 'subagents': return agentAssetsLoaded.value && !agentAssetListError('subagents') ? subagentAssets.value.length : null
+    case 'commands': return agentAssetsLoaded.value && !agentAssetListError('commands') ? commandAssets.value.length : null
+    case 'mcp': return providerKeysLoaded.value && providerKeys.value?.connections
+      ? Object.values(providerKeys.value.connections).filter(conn => conn.mcp_command).length : null
+    default: return null
   }
-  return EXTENSION_SECTIONS.map(section => ({ ...section, count: counts[section.id] }))
 })
-
-function openExtensionSection(id: ExtensionSectionId): void {
-  const hash = `#${id}`
-  if (route.hash !== hash) {
-    jumpHash = hash
-    void router.replace({ path: route.path, query: route.query, hash })
-  }
-  scrollToSection(id)
-}
 
 const workspaceHealth = computed(() => housekeeping.health)
 const workspaceHealthLabel = computed(() => {
@@ -2615,16 +2409,6 @@ const {
   fetchArchivedWorkspaces,
 } = workspaceAdmin
 const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : t('Not selected'))
-const workspaceActiveCount = computed(() => {
-  if (workspaceAdmin.workspacesError.value) return t('Unavailable')
-  if (!workspacesLoaded.value) return 'Checking…'
-  if (workspaceAdmin.workspaceRegistryStale.value) return t('Needs refresh')
-  return workspaceAdmin.workspaceForms.value.length
-})
-const workspaceArchivedCount = computed(() => {
-  if (workspaceAdmin.archivedLoadError.value) return t('Unavailable')
-  return workspaceAdmin.archivedLoading.value ? 'Checking…' : workspaceAdmin.archivedWorkspaces.value.length
-})
 // #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
@@ -2754,7 +2538,7 @@ function loadSettingsTab(tab: string): Promise<void> {
       break
     case 'advanced':
       housekeeping.init()
-      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()]
+      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), loadSettingsTab('home')]
       break
     case 'providers':
       reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
@@ -2783,9 +2567,6 @@ onMounted(() => {
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
-watch(currentTab, tab => {
-  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
-})
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
   workspaceAdmin.invalidateWorkspaceDraft()
@@ -2987,17 +2768,6 @@ async function fixDeployErrorInChat() {
 
 // ── Workspace git sync (current branch) ──────────────────────────────────
 const localStatus = ref<LocalStatus | null>(null)
-const advancedProgramLabel = computed(() => {
-  if (!localStatus.value) return t('Unavailable')
-  if (!localStatus.value.git_repo) return t('No Git checkout')
-  return localStatus.value.dirty ? t('Local changes') : t('No local changes')
-})
-const advancedHostUpdateLabel = computed(() => {
-  if (localStatus.value?.restart_only === true) return t('Restart only')
-  if (localStatus.value?.restart_only === false) return t('Deploy from source')
-  return 'Not reported'
-})
-
 async function fetchLocalStatus() {
   try {
     localStatus.value = await api.get<LocalStatus>('/api/local/status')
@@ -3123,14 +2893,6 @@ function openBackupSetupChat(chatId: string) {
 
 // ── Package update ────────────────────────────────────────────────────────
 const packageStatus = ref<PackageStatus | null>(null)
-const installUpdateLabel = computed(() => {
-  const status = packageStatus.value
-  if (status?.error) return t('Check failed')
-  if (status?.mode === 'bundled_app') return t('Via Ciaobot for Mac')
-  if (status?.mode === 'installer') return t('Self-update unavailable')
-  if (status?.update_available) return t('Update available')
-  return status?.update_available === false && upToDate.value ? t('Up to date') : t('Not reported')
-})
 const packageLoading = ref(false)
 const packageUpdating = ref(false)
 const packageResult = ref('')
@@ -3230,27 +2992,55 @@ const updatesCompact = computed(() => {
 .pane-body {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-6) 0 48px;
+  padding: clamp(22px, 5cqi, 36px) 0 calc(48px + var(--safe-bottom, 0px));
 }
 
-/* Give settings sections more space than the supporting rail windows. */
+
 .settings-main {
   display: flex;
   flex-direction: column;
-  gap: 36px;
+  gap: var(--space-6);
+  max-width: 810px;
+  margin: 0 auto;
+  padding-inline: clamp(16px, 5cqi, 42px);
 }
-
-.settings-rail {
-  display: grid;
-  gap: var(--space-4);
+.settings-heading h1 {
+  margin: 0;
+  font-size: 1.85em;
+  line-height: 1.22;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
 }
-
-.settings-toc-item[aria-current="location"] .docked-row-title {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
+.settings-heading .hint { margin-top: var(--space-2); }
+.extension-count { font-size: var(--text-base); color: var(--fg2); }
+.settings-back {
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--safe-top) var(--space-4) 0;
+  min-height: calc(50px + var(--safe-top, 0px));
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  text-decoration: none;
 }
-
+.settings-back svg { transform: rotate(180deg); }
+/* These cards have standalone headings. The detail title already names the
+   same section; retain the original labels for aria-labelledby references. */
+.settings-main:is([data-section="notifications"], [data-section="keyboard"], [data-section="health"], [data-section="updates"], [data-section="skills"], [data-section="subagents"], [data-section="commands"], [data-section="mcp"]) :deep(.card > .settings-card-header .section-title) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#appearance .theme-control { width: 100%; min-width: 0; }
+@container (max-width: 560px) {
+  .settings-heading h1 { font-size: 1.5em; }
+}
 .settings-guide-link {
   display: inline-flex;
   align-items: center;
@@ -3286,9 +3076,6 @@ const updatesCompact = computed(() => {
   white-space: nowrap;
 }
 
-@container chat-pane (max-width: 940px) {
-  .settings-toc-window { display: none; }
-}
 /* Open-source card with the star ask still live: the Ciaobot mark sits on the
    right, out of the prose's flow. Without the nudge the card has no class and
    no image renders, so plain cards are untouched. */
@@ -3832,16 +3619,21 @@ a.btn-secondary {
 
 .font-scale-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin-top: 0;
   width: 100%;
-}
-.font-scale-row {
   justify-content: flex-end;
 }
 .font-scale-row .btn-small {
-  flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@container (max-width: 480px) {
+  .font-scale-row { justify-content: center; }
+  .font-scale-row .btn-small { flex-grow: 1; }
 }
 .font-scale-display {
   font-size: var(--text-base);
@@ -3882,36 +3674,6 @@ a.btn-secondary {
 /* /settings/providers scrolls here; keep the card clear of the pane header. */
 #chat-providers, #install-app, #other-devices, #appearance, #password,
 #skills, #subagents, #commands, #mcp { scroll-margin-top: var(--space-4); }
-/* The Extensions jump bar: a pill per section with its count. Each is a real
-   link to the section's anchor, with the 44px touch height. */
-.extensions-jump {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-4);
-}
-.extensions-jump-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  text-decoration: none;
-}
-.extensions-jump-link:hover { color: var(--fg); background: var(--bg3); }
-.extensions-jump-link[aria-current="location"] {
-  border-color: var(--border-strong);
-  background: var(--bg3);
-  color: var(--fg);
-}
-.extensions-jump-count {
-  color: var(--fg3);
-  font-variant-numeric: tabular-nums;
-}
 :is(.provider-brings, .provider-advanced) > summary:hover { color: var(--fg); }
 :is(.provider-brings, .provider-advanced) > summary:focus-visible {
   outline: 2px solid var(--accent);

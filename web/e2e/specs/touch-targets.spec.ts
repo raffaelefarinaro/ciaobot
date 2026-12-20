@@ -11,10 +11,10 @@ const TOUCH_MIN = 44
 // cards, not the skeleton that satisfies the settings shell (#2274).
 const WORKSPACE_READY = '.workspace-row'
 const TABS: Array<[string, string]> = [
-  ['/settings', '.settings-main'],
+  ['/settings#appearance', '.settings-main'],
   ['/settings/devices', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspace#settings-all-workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/extensions', '.settings-main'],
 ]
@@ -34,7 +34,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/memory/unsure', '.rq-link'],
   ['/memory/skills', '[data-skills-empty]'],
   ['/memory/changes', '.mch-empty'],
-  ['/project/alpha-general', '.text-action'],
+  ['/project/alpha-general', '.project-view .chat-list .chat-row'],
   ['/schedules/alpha-daily-brief', '.text-link'],
   ['/tasks/0123456789abcdef0123456789abcdef', '.task-status-opt'],
 ]
@@ -47,7 +47,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
 const POPUP_SURFACES: Array<[string, string]> = [
   ...MAIN_SURFACES,
   ['/chat/alpha-chat-1', COMPOSER],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspace#settings-all-workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
 ]
@@ -180,7 +180,8 @@ const TRIGGER_CAP = 80
 const KNOWN_TRIGGERS: Record<string, string[]> = {
   '/': ['Model for the new chat'],
   '/chat/alpha-chat-1': ['More chat actions'],
-  '/settings/workspace': ['New workspace', 'Actions for workspace'],
+  '/project/alpha-general': ['Project actions'],
+  '/settings/workspace#settings-all-workspaces': ['New workspace', 'Actions for workspace'],
 }
 // Triggers a surface may legitimately fail to click because another element
 // covers them. This was one whole-run cap of 3; each surface is now its own
@@ -295,7 +296,10 @@ async function checkPopupSurface(
   const opened: string[] = []
   const skipped: string[] = []
   let boots = 0
-  const bootSurface = () => {
+  const bootSurface = async () => {
+    // A fragment navigation can reuse the document, including its open forms
+    // and loaded workspaces. Each popup walk needs a fresh boot and fetch.
+    if (route.includes('#') && page.url() !== 'about:blank') await page.goto('about:blank')
     boots += 1
     return boot(page, route, ready, {
       beforeNavigate: options.beforeNavigate ? () => options.beforeNavigate!(boots) : undefined,
@@ -623,7 +627,7 @@ test.describe('touch targets', () => {
    * existing per-trigger assertion.
    */
   test('#2274: New workspace is reached when /api/workspaces is still pending at boot', async ({ page }) => {
-    const route = '/settings/workspace'
+    const route = '/settings/workspace#settings-all-workspaces'
     // One gate per boot, created before that boot navigates. A request captures
     // the gate current when it starts, so a later boot can neither release an
     // earlier document's fetch nor be released by it.
@@ -735,7 +739,7 @@ test.describe('touch targets', () => {
       // The walk is now inside boot 2's readiness wait with its response held.
       const stage = await Promise.race([
         reloadWait.then(() => 'reload-waiting'),
-        walk.then(() => 'finished', () => 'failed'),
+        walk.then(() => 'finished'),
       ])
       expect(stage, 'the walk reached the reload readiness wait').toBe('reload-waiting')
 
@@ -775,7 +779,7 @@ test.describe('touch targets', () => {
   })
 
   test('the workspace reorder handle and Move up / Move down are at least 44×44 on touch', async ({ page }) => {
-    await boot(page, '/settings/workspace', WORKSPACE_READY)
+    await boot(page, '/settings/workspace#settings-all-workspaces', WORKSPACE_READY)
     const handle = page.locator('[data-workspace-handle="beta"]')
     await expect(handle).toBeVisible()
     const box = await handle.boundingBox()

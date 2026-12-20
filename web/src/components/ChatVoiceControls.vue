@@ -56,7 +56,7 @@
               <DialogClose class="btn-icon done">{{ t('Done') }}</DialogClose>
             </div>
             <DialogDescription v-if="singlePicker">
-              {{ t('Settings') }} → {{ t('Advanced') }} → {{ t('Voice models') }}
+              {{ t('Settings') }} → {{ t('Voice') }}
             </DialogDescription>
             <DialogDescription v-else>
               {{ t('Apple transcribes speech on this device and reads non-English replies.') }}

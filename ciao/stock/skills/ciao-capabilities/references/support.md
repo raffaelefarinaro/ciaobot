@@ -19,7 +19,7 @@ fixed from the scoped evidence alone.
 
 ## Check whether an update already fixes it
 
-Before recommending a new issue, compare the installed version (`version` from `context {action:'logs'}`, or Settings → General)
+Before recommending a new issue, compare the installed version (`version` from `context {action:'logs'}`, or Settings → Updates)
 with the [releases](https://github.com/raffaelefarinaro/ciaobot/releases) and
 [changelog](https://github.com/raffaelefarinaro/ciaobot/blob/main/CHANGELOG.md).
 Search [existing issues](https://github.com/raffaelefarinaro/ciaobot/issues)

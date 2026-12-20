@@ -68,7 +68,7 @@ async function mountSettings(tab = 'extensions') {
     ],
   })
   // The home tab is the bare `/settings` route: it has no tab segment.
-  await router.push(tab === 'home' ? '/settings' : `/settings/${['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? 'extensions' : tab}`)
+  await router.push(tab === 'home' ? '/settings' : `/settings/${['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? `extensions#${tab}` : tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -102,7 +102,7 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
       }
       return (responses[raw.split('?')[0]] ?? {}) as never
     })
-    const { app, host } = await mountSettings('workspace')
+    const { app, host } = await mountSettings('workspace#workspace-health')
     try {
       await vi.waitFor(() => expect(healthCard(host).textContent).toContain('Vault is not writable'))
       store.activeWorkspace = 'work'
@@ -123,11 +123,11 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
 
     const { app, host } = await mountSettings()
     try {
-      // The Extensions page shows all four kinds, so it reads all of them.
+      // The four inventories share a workspace-scoped load.
       for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=personal`)
       }
-      expect(host.textContent).toContain('MCP servers')
+      expect(host.querySelector('#skills')).toBeTruthy()
     } finally {
       app.unmount()
       host.remove()
@@ -154,7 +154,7 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
       for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=work`)
       }
-      expect(host.textContent).toContain('MCP servers')
+      expect(host.querySelector('#skills')).toBeTruthy()
     } finally {
       app.unmount()
       host.remove()

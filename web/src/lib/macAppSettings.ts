@@ -227,7 +227,7 @@ async function send(request: Request): Promise<MacAppSettings | null> {
 export function bindMacSettingsNavigation(router: import('vue-router').Router, signal: AbortSignal): void {
   if (signal.aborted || !hasMacAppSettings()) return
   window.addEventListener('ciaobot-open-mac-settings', () => {
-    void router.push('/settings#settings-this-mac')
+    void router.push('/settings/advanced#settings-this-mac')
   }, { signal })
   void post({ op: 'settingsNavigation', on: true })
   signal.addEventListener('abort', () => void post({ op: 'settingsNavigation', on: false }), { once: true })

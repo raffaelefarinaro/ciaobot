@@ -214,7 +214,7 @@ defineExpose({ refresh: loadSummary })
       <summary>{{ t('Tips') }}</summary>
       <OnboardingStack gap="xl" class="tips-body">
         <p><strong>{{ t('Dictation') }}</strong> — {{ t('In the Mac and iPhone apps, tap the microphone to dictate on device. Choose Edit to review your words before sending.') }}</p>
-        <p><strong>{{ t('Keeping the host awake') }}</strong> — {{ t('In Ciaobot for Mac, look for Keep this Mac awake in Settings → General → This Mac. On Linux, use the system power settings.') }}</p>
+        <p><strong>{{ t('Keeping the host awake') }}</strong> — {{ t('In Ciaobot for Mac, look for Keep this Mac awake in Settings → Advanced → This Mac. On Linux, use the system power settings.') }}</p>
         <OnboardingStack as="section" aria-labelledby="tools-title">
           <h3 id="tools-title">{{ t('Tools to pair with Ciaobot') }}</h3>
           <p class="hint">

@@ -6,7 +6,7 @@ test.use({ locale: 'it-CH' })
 
 test('uses the device language, remembers a keyboard override and restores automatic selection', async ({ page }) => {
   await isolate(page, 'interface-language-keyboard')
-  await boot(page, '/settings', picker)
+  await boot(page, '/settings#interface-language', picker)
   const select = page.locator(picker)
   await expect(select).toHaveAccessibleName('Lingua dell’interfaccia')
   await expect(select).toHaveValue('auto')
@@ -27,7 +27,7 @@ test.describe('narrow phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 360, height: 780 } })
   test('keeps the language selector inside the pane in every language', async ({ page }) => {
     await isolate(page, 'interface-language-touch')
-    await boot(page, '/settings', picker)
+    await boot(page, '/settings#interface-language', picker)
     const select = page.locator(picker)
     const labels = {
       de: 'Sprache der Benutzeroberfläche', fr: 'Langue de l’interface',

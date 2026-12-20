@@ -62,7 +62,10 @@ async function mountView(options: { attach?: boolean } = {}) {
     props: { projectId: 'project-1' },
     // Focus assertions need the tabs in the real document.
     ...(options.attach ? { attachTo: document.body } : {}),
-    global: { stubs: { PaneHeader: { template: '<div><slot name="title" /><slot name="actions" /></div>' } } },
+    global: { stubs: {
+      PaneHeader: { template: '<div><slot name="title" /><slot name="actions" /></div>' },
+      NewScheduleForm: { props: ['initialProjectId'], template: '<form :data-project="initialProjectId" />' },
+    } },
   })
   // Let onMounted's reloadAll settle so the automations load state resolves.
   await flush()
@@ -263,6 +266,7 @@ describe('ProjectView chat rows', () => {
 
     const wrapper = await mountView()
 
+    await wrapper.get('.project-automations .text-action').trigger('click')
     const text = wrapper.get('.project-automations').text()
     expect(text).toContain('PR watcher')
     expect(text).toContain('every 10 min')
@@ -271,26 +275,52 @@ describe('ProjectView chat rows', () => {
     // Bound to a chat outside this project.
     expect(text).not.toContain('Other watcher')
     expect(text).not.toContain('Send another brief')
-    expect(wrapper.get('#project-automations-title').text()).toContain('3')
+    expect(wrapper.findAll('.automation-row')).toHaveLength(3)
+    expect(wrapper.get('#project-automations-title').text()).toBe('Automations for Upwordo')
+    expect(text).toContain('Paused')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    expect(wrapper.get('.project-create form').attributes('data-project')).toBe('project-1')
   })
 })
 
-// The Overview / Automations tabs became plain sections on one page (the
-// aligned-pages redesign): every capability stays reachable without a tab
-// switch, so the tablist contract no longer applies here.
 describe('ProjectView layout', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.restoreAllMocks()
   })
 
-  it('shows context, chats and automations together, with no tabs', async () => {
-    seed()
+  it('prioritizes chats that need a decision without repeating them in recent chats', async () => {
+    const store = seed()
+    vi.spyOn(store, 'chatNeedsYou').mockImplementation(id => id === 'chat-read')
+    vi.spyOn(store, 'chatPendingQuestion').mockReturnValue('Which screen?')
     const wrapper = await mountView()
-    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
-    expect(wrapper.find('.project-context').exists()).toBe(true)
-    expect(wrapper.find('#project-chats-title').text()).toBe('Chats')
-    expect(wrapper.find('.project-automations').exists()).toBe(true)
+    expect(wrapper.get('.attention').text()).toContain('Which screen?')
+    expect(wrapper.findAll('.chat-name').map(row => row.text())).toEqual(['Read chat', 'Unread chat'])
+    expect(wrapper.get('.project-context').isVisible()).toBe(false)
+    expect(wrapper.get('#project-automations-title').text()).toBe('Upcoming automations')
+  })
+
+  it('moves focus and selection together and preserves the context draft across tabs', async () => {
+    seed()
+    const wrapper = await mountView({ attach: true })
+    try {
+      expect(wrapper.findAll('[role="tab"]').map(node => node.text())).toEqual(['Overview', 'Chats', 'Project automations', 'Details'])
+      const selected = () => wrapper.get('[role="tab"][aria-selected="true"]')
+      await selected().trigger('keydown', { key: 'End' })
+      expect(document.activeElement).toBe(selected().element)
+      expect(wrapper.get('.project-context').isVisible()).toBe(true)
+      await wrapper.get('.project-context button').trigger('click')
+      await wrapper.get('textarea').setValue('Keep this')
+      await selected().trigger('keydown', { key: 'ArrowRight' })
+      expect(selected().text()).toBe('Overview')
+      expect(wrapper.findAll('[role="tab"][tabindex="0"]')).toHaveLength(1)
+      await selected().trigger('keydown', { key: 'ArrowLeft' })
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep this')
+      await selected().trigger('keydown', { key: 'Home' })
+      expect(selected().text()).toBe('Overview')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('names the project without repeating its workspace', async () => {
@@ -307,6 +337,7 @@ describe('ProjectView layout', () => {
     vi.spyOn(store, 'projectNeedsInput').mockReturnValue(2)
     vi.spyOn(store, 'projectUnread').mockReturnValue(1)
     const wrapper = await mountView()
+    await wrapper.get('[data-tab="details"]').trigger('click')
     expect(wrapper.find('.project-stats').exists()).toBe(false)
     const rows = Object.fromEntries(
       wrapper.findAll('.project-rail .rail-kv').map(row => [
@@ -374,12 +405,15 @@ describe('ProjectView progressive actions', () => {
     } as typeof store.projects[number])
     const wrapper = await mountView()
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.get('.project-context').get('button').trigger('click')
     await wrapper.get('textarea').setValue('Draft for the first project')
     await wrapper.setProps({ projectId: 'project-2' })
     await nextTick()
 
     expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.get('[aria-selected="true"]').text()).toBe('Overview')
+    await wrapper.get('[data-tab="details"]').trigger('click')
     expect(wrapper.get('.context-display').text()).toContain('Shared context')
     await wrapper.get('.project-context').get('button').trigger('click')
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Shared context')
@@ -450,7 +484,7 @@ describe('ProjectView automations load state', () => {
     expect(wrapper.find('.project-files').exists()).toBe(false)
     expect(fetchMock).not.toHaveBeenCalledWith('/api/projects/project-1/files', expect.anything())
 
-    await wrapper.get('.rail-browse').trigger('click')
+    await wrapper.get('.project-shortcuts .browse-files').trigger('click')
     await flush()
     expect(fetchMock).toHaveBeenCalledWith('/api/workspace-dir?project_id=project-1', expect.anything())
     const { useFileViewerStore } = await import('../../stores/fileViewer')
@@ -469,6 +503,7 @@ describe('ProjectView automations load state', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ error: 'outside_roots' }) }))
     const wrapper = await mountView()
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.get('.rail-browse').trigger('click')
     await flush()
     expect(wrapper.get('.rail-browse-error').text()).toContain('outside the folders Ciaobot can browse')

@@ -59,6 +59,6 @@ onBeforeUnmount(() => { disposed = true })
     <ProviderMcpButton v-else-if="connection?.mcp_command" :connection="connection"
       :workspace="action.params.workspace" :authorize="authorize" :is-current="current" :disabled="disabled"
       @pending="emit('pending', $event)" />
-    <p v-else>{{ t('Provider MCP settings are unavailable. Open Settings → Extensions → MCP servers on the computer running Ciaobot.') }}</p>
+    <p v-else>{{ t('Provider MCP settings are unavailable. Open Settings → MCP servers on the computer running Ciaobot.') }}</p>
   </template>
 </template>

@@ -71,6 +71,7 @@ async function mountView(options: { attach?: boolean } = {}) {
   })
   // Let onMounted's reloadAll settle so the automations load state resolves.
   await flush()
+  await wrapper.get('[data-tab="details"]').trigger('click')
   return wrapper
 }
 

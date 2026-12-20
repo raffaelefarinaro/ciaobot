@@ -3004,7 +3004,7 @@ describe('ChatLayout home arrow navigation', () => {
         expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: true })
         window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
         await flushPromises()
-        expect(router.currentRoute.value.fullPath).toBe('/settings#settings-this-mac')
+        expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#settings-this-mac')
       } finally {
         wrapper.unmount()
       }
