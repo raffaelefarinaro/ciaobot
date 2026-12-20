@@ -144,7 +144,7 @@ terminal without a chat token.
 
 ## Operation registry
 
-Managed MCP discovery exposes twelve tools. For the ten below, pass `action`
+Managed MCP discovery exposes thirteen tools. For the eleven below, pass `action`
 alongside its fields, e.g. `task {action:'get', task_id:'…'}`. `request_input`
 and `file_surface` take their own arguments without an action.
 
@@ -153,6 +153,7 @@ and `file_surface` take their own arguments without an action.
 | `chat` | list, get, create, update, send, follow_up, archive, continue, stop, handover, reload, retry, delete |
 | `task` | list, get, create, update, delete, delegate, report, add_update, link, complete, stop, resume, retry, detach |
 | `project` | list, get, repo_candidates, create, update, complete, delete |
+| `artifact` | list, get, create, publish |
 | `schedule` | list, draft, preview, create, update, pause, resume, run, delete |
 | `loop` | list, start, stop |
 | `webhook` | list, create, update, rotate, delete |
@@ -160,6 +161,15 @@ and `file_surface` take their own arguments without an action.
 | `vault` | search, create_note, related |
 | `context` | get, logs, usage, workspaces |
 | `request_action` | command, permission_mode, device_code, system_setting, restart, provider_settings |
+
+`artifact {action:'create', title:'Sales', html:'…'}` saves a page in the
+caller's workspace and records the source project and chat. Pass its `id` as
+`artifact_id` to `get` for the folder and `revision`. Publish with
+`artifact_id`, `expected_revision`, optional `summary`, and complete replacement
+`html`, `data_json` (JSON text), or both. A stale revision returns
+`artifact_conflict`. `list` and `get` work in plan mode. Archive and delete
+remain app actions. To refresh a page, use `schedule` preview/create/update
+with `artifact_id` as the sole target. Switching to a project clears the binding.
 
 `chat {action:'retry'}` takes `retry_action` (`set`, `stop` or `try_now`).
 Use `task {action:'link'}` with `remove:true` to unlink. Attempt controls

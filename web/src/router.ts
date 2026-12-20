@@ -115,6 +115,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/artifacts/:artifactId?',
+    name: 'artifacts',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     // The Usage page: a read-only look back; reached from the sidebar's Usage entry and Home's At a glance.
     path: '/stats',
     name: 'stats',

@@ -145,8 +145,8 @@
           </div>
         </form>
       </div>
-      <div v-else-if="draftSeed" class="page-grid schedule-grid">
         <NewScheduleForm
+          v-else-if="draftSeed"
           :key="draftId"
           ref="draftForm"
           :draft="draftSeed"
@@ -154,11 +154,9 @@
           @created="onDraftCreated"
           @cancel="closeAfterDraftCancel"
         />
-      </div>
     </div>
     <div v-else-if="showNew" class="scroll-body">
-      <div class="page-grid schedule-grid">
-        <NewScheduleForm @created="onCreated" @cancel="closeSchedule">
+        <NewScheduleForm :key="artifactFilter" :artifact-id="artifactFilter" @created="onCreated" @cancel="closeSchedule">
           <template #rail>
             <details class="rail-section new-about">
               <summary>{{ t('How automations run') }}</summary>
@@ -180,7 +178,6 @@
             </details>
           </template>
         </NewScheduleForm>
-      </div>
     </div>
 
     <!-- Webhooks: the triggers page. A trigger needs no automation, so the
@@ -236,6 +233,67 @@
       <p v-if="!schedule.enabled" class="disabled-banner">
         {{ isIntervalSchedule(schedule) ? t('Stopped') : t('Paused') }} {{ t('— it won\'t run on its own. You can still start a run manually.') }}
       </p>
+      <div v-if="editingCard === 'content'" class="card-form content-form">
+        <div class="form-group">
+          <div class="prop-card-head">
+            <h2 :id="`${uid}-prompt-heading`" class="prop-card-name">{{ t('Prompt') }}</h2>
+            <span class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
+          </div>
+          <DictationField @recording="recording.prompt = $event">
+            <textarea :id="`${uid}-prompt`" v-model="editData.prompt" :aria-labelledby="`${uid}-prompt-heading`" rows="8"></textarea>
+          </DictationField>
+        </div>
+        <div class="form-group">
+          <label :for="`${uid}-title`">{{ t('Name') }}</label>
+          <DictationField @recording="recording.title = $event">
+            <input :id="`${uid}-title`" v-model="editData.title" type="text" :placeholder="t('e.g. Weekly customer intel sweep')" />
+          </DictationField>
+        </div>
+        <div class="form-group">
+          <label :for="`${uid}-description`">{{ t('Description (optional)') }}</label>
+          <DictationField @recording="recording.description = $event">
+            <textarea :id="`${uid}-description`" v-model="editData.description" rows="2" :placeholder="t('Optional plain-language summary')"></textarea>
+          </DictationField>
+        </div>
+        <div v-if="schedule.command" class="form-group">
+          <label :for="`${uid}-command`">{{ t('Command') }}</label>
+          <input
+            :id="`${uid}-command`"
+            v-model="editData.command"
+            class="schedule-command"
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            :aria-describedby="`${uid}-command-hint`"
+          />
+          <p :id="`${uid}-command-hint`" class="label-hint">{{ t('Runs first. If it prints nothing and exits 0, no chat is opened.') }}</p>
+        </div>
+        <div class="card-actions">
+          <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+          <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+          <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">{{ t('Save') }}</button>
+        </div>
+      </div>
+
+      <section v-else class="prompt-display">
+        <div class="prompt-heading">
+          <h2 class="prompt-label">{{ t('Prompt') }}</h2>
+          <div class="prompt-actions">
+            <button type="button" class="text-link" @click="copyPrompt(schedule.prompt, schedule.schedule_id)">
+              {{ promptCopyLabel(schedule.schedule_id) }}
+            </button>
+            <button v-if="canEditPrompt && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">{{ t('Edit') }}</button>
+          </div>
+        </div>
+        <p v-if="schedule.description" class="schedule-description">{{ schedule.description }}</p>
+        <p class="full-prompt">{{ schedule.prompt }}</p>
+        <template v-if="schedule.command">
+          <h3 class="command-label">{{ t('Command') }} <span class="label-hint">{{ t('runs first, before the prompt') }}</span></h3>
+          <pre class="full-command"><code>{{ schedule.command }}</code></pre>
+        </template>
+      </section>
+
       <div class="prop-cards">
         <!-- Schedule -->
         <section class="prop-card prop-card-wide" :class="{ 'card-editing': editingCard === 'schedule' }">
@@ -390,7 +448,8 @@
               <div class="prop-row">
                 <dt>{{ t('Deliver to') }}</dt>
                 <dd :class="{ 'context-unavailable': contextUnavailable(schedule) }">
-                  {{ contextLabel(schedule) }}
+                  <router-link v-if="schedule.artifact_id" class="text-link" :to="{ path: '/schedules', query: { artifact_id: schedule.artifact_id } }">{{ contextLabel(schedule) }}</router-link>
+                  <template v-else>{{ contextLabel(schedule) }}</template>
                 </dd>
               </div>
             </dl>
@@ -434,13 +493,18 @@
             </div>
             <div class="form-group">
               <label>{{ t('Deliver to') }}</label>
-              <select v-model="editData.contextKey" :disabled="scheduleUpdating">
+              <select v-model="editData.contextKey" :aria-label="t('Deliver to')" :disabled="scheduleUpdating">
                 <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                   <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
                     {{ ctx.label || ctx.key }}
                   </option>
                 </optgroup>
               </select>
+              <p v-if="loadingArtifacts" class="context-help" role="status">{{ t('Loading artifacts…') }}</p>
+              <p v-else-if="artifactError" class="context-help" role="alert">
+                {{ t('Could not load artifacts.') }} <button type="button" class="btn-small" @click="retryArtifacts">{{ t('Retry') }}</button>
+              </p>
+              <p v-else-if="missingArtifact" class="context-help" role="alert">{{ t('Artifacts') }}: {{ t('Unavailable') }}</p>
             </div>
             <label v-if="workspaceMoveNeedsDefault">
               <input v-model="acceptDestinationDefault" type="checkbox" :disabled="scheduleUpdating" :aria-label="t('Use destination workspace default model')">
@@ -565,68 +629,6 @@
         </section>
       </div>
 
-      <!-- Name, description and prompt -->
-      <div v-if="editingCard === 'content'" class="card-form content-form">
-        <div class="prop-card-head">
-          <h2 class="prop-card-name">{{ t('Prompt') }}</h2>
-          <span class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
-        </div>
-        <div class="form-group">
-          <label :for="`${uid}-title`">{{ t('Name') }}</label>
-          <DictationField @recording="recording.title = $event">
-            <input :id="`${uid}-title`" v-model="editData.title" type="text" :placeholder="t('e.g. Weekly customer intel sweep')" />
-          </DictationField>
-        </div>
-        <div class="form-group">
-          <label :for="`${uid}-description`">{{ t('Description') }} <span class="label-hint">{{ t('(shown above the prompt)') }}</span></label>
-          <DictationField @recording="recording.description = $event">
-            <textarea :id="`${uid}-description`" v-model="editData.description" rows="2" :placeholder="t('Optional plain-language summary')"></textarea>
-          </DictationField>
-        </div>
-        <div class="form-group">
-          <label :for="`${uid}-prompt`">{{ t('Prompt') }}</label>
-          <DictationField @recording="recording.prompt = $event">
-            <textarea :id="`${uid}-prompt`" v-model="editData.prompt" rows="10"></textarea>
-          </DictationField>
-        </div>
-        <div class="form-group">
-          <label for="sp-command">{{ t('Command (optional)') }}</label>
-          <input
-            id="sp-command"
-            v-model="editData.command"
-            class="schedule-command"
-            type="text"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            aria-describedby="sp-command-hint"
-          />
-          <p id="sp-command-hint" class="label-hint">{{ t('Runs first. If it prints nothing and exits 0, no chat is opened.') }}</p>
-        </div>
-        <div class="card-actions">
-          <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
-          <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
-          <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">{{ t('Save') }}</button>
-        </div>
-      </div>
-
-      <section v-else class="prompt-display">
-        <div class="prompt-heading">
-          <h2 class="prompt-label">{{ t('Prompt') }}</h2>
-          <div class="prompt-actions">
-            <button type="button" class="text-link" @click="copyPrompt(schedule.prompt, schedule.schedule_id)">
-              {{ promptCopyLabel(schedule.schedule_id) }}
-            </button>
-            <button v-if="canEditPrompt && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">{{ t('Edit') }}</button>
-          </div>
-        </div>
-        <p v-if="schedule.description" class="schedule-description">{{ schedule.description }}</p>
-        <p class="full-prompt">{{ schedule.prompt }}</p>
-        <template v-if="schedule.command">
-          <h3 class="command-label">{{ t('Command') }} <span class="label-hint">{{ t('runs first, before the prompt') }}</span></h3>
-          <pre class="full-command"><code>{{ schedule.command }}</code></pre>
-        </template>
-      </section>
       </div>
 
       <!-- Rail: this automation's own run state. The job-run log covers
@@ -683,6 +685,7 @@
       <AutomationLoopsPage v-if="overviewPage === 'loops'" />
       <AutomationSchedulesPage
         v-else
+        :artifact-id="artifactFilter"
         :running-all-missed="runningAllMissed"
         :run-blocked="runBlocked"
         @run-again="runNow"
@@ -727,6 +730,7 @@ import { automationsPageFor, automationsPagePath } from '../lib/automationsNav'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
+import { useScheduleArtifacts } from '../composables/useScheduleArtifacts'
 import { isMemoryProject } from '../lib/memoryPass'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
@@ -1007,7 +1011,11 @@ watch(schedule, (s, previous) => {
 // The title rail: the workspace's automations in the sidebar's order. The panel
 // stays mounted across automations, so an arrival from the rail is read on each
 // change of automation rather than at setup.
-const titleRail = useScheduleRail(() => scheduleId.value)
+const artifactFilter = computed(() => {
+  const id = route.query.artifact_id
+  return !props.peekTarget && route.path.startsWith('/schedules') && typeof id === 'string' ? id : ''
+})
+const titleRail = useScheduleRail(() => scheduleId.value, () => artifactFilter.value)
 const titleRailOn = computed(() => !props.peekTarget && !props.showNew && titleRail.items.value.length > 1)
 const titleRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
 const railLean = ref(0)
@@ -1093,9 +1101,12 @@ watch(
 
 // The Automations pages: which one the route shows, and the missed routines
 // Run all starts (the Schedules page's notice).
-const workspaceSchedules = useWorkspaceSchedules()
+const workspaceSchedules = useWorkspaceSchedules(() => artifactFilter.value)
 const missedSchedules = computed(() => workspaceSchedules.value.filter(bulkStartEligible))
 const overviewPage = computed(() => automationsPageFor(route.path, schedule.value))
+const overviewLocation = computed(() => artifactFilter.value
+  ? { path: '/schedules', query: { artifact_id: artifactFilter.value } }
+  : automationsPagePath(overviewPage.value))
 
 // Moving between the three pages moves focus to the new page's heading, the
 // way a page load would, so a screen reader hears where it landed. Not from
@@ -1197,6 +1208,10 @@ function selectScheduleModel(value: string | string[], sectionKey: string) {
   editModelProvider.value = providerForModelSection(sectionKey)
 }
 
+const { group: artifactGroup, loading: loadingArtifacts, failed: artifactError, retry: retryArtifacts } =
+  useScheduleArtifacts(() => editingCard.value === 'delivery' ? editData.value.workspace : '')
+const missingArtifact = computed(() => editingCard.value === 'delivery' && editData.value.contextKey.startsWith('artifact:')
+  && !artifactGroup.value.items.some(item => item.key === editData.value.contextKey))
 const contextGroups = computed(() => {
   const groups: { label: string; items: { key: string; label: string }[] }[] = []
   const workspace = editData.value.workspace || schedule.value?.workspace || projectStore.activeWorkspace
@@ -1206,6 +1221,7 @@ const contextGroups = computed(() => {
     label: p.name,
   }))
   if (projItems.length) groups.push({ label: t('Projects (new chat per run)'), items: projItems })
+  if (artifactGroup.value.items.length) groups.push(artifactGroup.value)
   const webItems: { key: string; label: string }[] = []
   for (const p of projects) {
     const pChats = projectStore.projectChats(p.project_id)
@@ -1328,7 +1344,7 @@ watch(editSupportsAutoArchive, (supported) => {
 // automation that reads as enabled in the UI and silently never fires. Every
 // Save in this panel sends the whole payload, so all of them are gated.
 const cardEditValid = computed(
-  () => !dictating.value && !editConflict.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
+  () => !dictating.value && !editConflict.value && !missingArtifact.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
     && (editData.value.frequency !== 'once' || !!editData.value.run_at_date),
 )
 const cardEditBlocked = computed(() => cardDirty.value && editShowsTimeOfDay.value
@@ -1374,6 +1390,7 @@ function frequencyLabel(s: Schedule): string {
 }
 
 function contextLabel(s: Schedule): string {
+  if (s.artifact_id) return `${t('Artifacts')}: ${s.context_label || s.artifact_id}`
   if (s.web_project_id) {
     const proj = projectStore.projects.find(p => p.project_id === s.web_project_id)
     if (proj) return `A new chat in ${proj.name} each run`
@@ -1425,6 +1442,7 @@ function promptCopyLabel(key: string): string {
 }
 
 function contextKeyFor(s: Schedule): string {
+  if (s.artifact_id) return `artifact:${s.artifact_id}`
   if (s.web_project_id) return `proj:${s.web_project_id}`
   if (s.web_chat_id) return `web:${s.web_chat_id}`
   if (s.thread_id) return `${s.chat_id}:${s.thread_id}`
@@ -1629,7 +1647,8 @@ async function saveCardEdit() {
     description: d.description,
     time: d.frequency === 'manual' || d.frequency === 'interval' ? '' : d.time,
     prompt: d.prompt,
-    command: d.command,
+    ...(editingCard.value === 'content' && schedule.value.command && d.command !== schedule.value.command
+      ? { command: d.command } : {}),
     timezone: d.timezone,
     frequency: d.frequency,
     interval_minutes: d.frequency === 'interval' ? d.interval_minutes : undefined,
@@ -1640,7 +1659,10 @@ async function saveCardEdit() {
     provider: workspaceMoveNeedsDefault.value ? '' : d.model ? (editModelProvider.value || schedule.value.provider || 'claude') : '',
     archive_policy: d.archive_policy,
   }
-  if (d.contextKey.startsWith('proj:')) {
+  if (schedule.value.artifact_id && !d.contextKey.startsWith('artifact:')) updates.artifact_id = ''
+  if (d.contextKey.startsWith('artifact:')) {
+    updates.artifact_id = d.contextKey.slice(9)
+  } else if (d.contextKey.startsWith('proj:')) {
     updates.web_project_id = d.contextKey.replace('proj:', '')
     updates.web_chat_id = null
     updates.chat_id = 0
@@ -1661,11 +1683,22 @@ async function saveCardEdit() {
   const originalWorkspace = schedule.value.workspace
   const movingWorkspace = editingCard.value === 'delivery'
     && d.workspace !== (originalWorkspace || projectStore.activeWorkspace)
+  const filteredRoute = editingCard.value === 'delivery' && artifactFilter.value ? router.currentRoute.value : null
+  function followSavedTarget(saved: Schedule | undefined) {
+    if (!filteredRoute || router.currentRoute.value !== filteredRoute || !saved
+      || saved.artifact_id === artifactFilter.value) return
+    void router.replace({
+      path: filteredRoute.path, hash: filteredRoute.hash,
+      query: { ...filteredRoute.query, artifact_id: saved.artifact_id || undefined },
+    })
+  }
   if (!movingWorkspace) {
     try {
-      await store.updateSchedule(id, updates)
+      const saved = await store.updateSchedule(id, updates)
+      if (scheduleId.value !== id) return
       editingCard.value = ''
       editBaseline.value = ''
+      followSavedTarget(saved)
     } catch (error) { showCardError(error) }
     return
   }
@@ -1698,7 +1731,7 @@ async function saveCardEdit() {
     if (!switched || !current() || projectStore.activeWorkspace !== d.workspace
       || workspaceSequence !== sourceSequence + (source === d.workspace ? 0 : 1)) return
     const switchedSequence = workspaceSequence
-    await store.updateSchedule(id, updates, owner)
+    const saved = await store.updateSchedule(id, updates, owner)
     const unchangedEditor = sameEditor()
     if (sequence === cardSaveSequence && schedule.value?.schedule_id === id
       && editingCard.value === 'delivery' && updates.model === '' && updates.provider === '') {
@@ -1708,6 +1741,7 @@ async function saveCardEdit() {
     if (unchangedEditor && workspaceSequence === switchedSequence && projectStore.activeWorkspace === d.workspace) {
       editingCard.value = ''
       editBaseline.value = ''
+      followSavedTarget(saved)
     }
   } catch (error: unknown) {
     showCardError(error)
@@ -1898,7 +1932,7 @@ async function onDelete() {
   })) return
   if (props.peekTarget && !(await canClose())) return
   if (!schedule.value || schedule.value.schedule_id !== id || deletingSchedule.value || scheduleUpdating.value) return
-  const listPage = automationsPagePath(overviewPage.value)
+  const listPage = overviewLocation.value
   deletingSchedule.value = true
   deleteError.value = ''
   try {
@@ -1966,7 +2000,7 @@ function closeSchedule() {
   } else if (props.showNew) {
     emit('close')
   } else {
-    router.push(automationsPagePath(overviewPage.value))
+    router.push(overviewLocation.value)
   }
 }
 </script>
@@ -2065,7 +2099,7 @@ function closeSchedule() {
   line-height: 1.4;
 }
 
-.prompt-display { margin-top: var(--space-6); }
+.prompt-display, .content-form { margin-bottom: var(--space-6); }
 .prompt-label {
   margin: 0;
   color: var(--fg);
@@ -2078,12 +2112,13 @@ function closeSchedule() {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 .prompt-actions { display: flex; gap: var(--space-3); }
 
 .schedule-description {
-  margin: 0 0 10px;
+  margin: 0 0 var(--space-4);
+  overflow-wrap: anywhere;
   color: var(--fg2);
   font-size: var(--text-sm);
   line-height: 1.5;
@@ -2092,7 +2127,7 @@ function closeSchedule() {
 /* The prompt reads as prose, so it is set in the sans face, not as code. */
 .full-prompt {
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg2);
@@ -2147,22 +2182,25 @@ function closeSchedule() {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: var(--space-3);
 }
-.form-group { display: flex; flex-direction: column; gap: 4px; }
-.form-group label { font-size: var(--text-xs); color: var(--fg2); }
+.form-group { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.form-group label { font-size: var(--text-sm); color: var(--fg2); }
 .field-hint { margin: 4px 0 0; font-size: var(--text-xs); }
 .field-hint--warn { color: var(--warning); }
 .form-group input, .form-group select, .form-group textarea {
-  padding: 6px 10px;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--bg);
   color: var(--fg);
   font-size: var(--text-base);
 }
-.form-group textarea { resize: vertical; min-height: 160px; font-family: ui-monospace, monospace; }
+.form-group textarea { resize: vertical; font-family: var(--font); line-height: 1.55; }
 .form-group input.schedule-command { min-height: 44px; font-family: var(--font-mono); }
 
-.days-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.days-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 .form-actions { display: flex; gap: 8px; margin-top: 4px; }
 
@@ -2182,7 +2220,7 @@ function closeSchedule() {
   min-width: 0;
 }
 .prop-card.card-editing .card-form {
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid color-mix(in srgb, var(--accent2) 55%, var(--border));
   border-radius: var(--radius);
   background: var(--bg-elev);
@@ -2231,7 +2269,8 @@ function closeSchedule() {
   align-items: baseline;
   gap: var(--space-4);
   min-height: 44px;
-  padding: 11px 2px;
+  padding: var(--space-3) 0;
+  line-height: 1.5;
   box-sizing: border-box;
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
@@ -2257,21 +2296,21 @@ function closeSchedule() {
   border-bottom: 0;
 }
 
-.card-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.card-form { display: flex; flex-direction: column; gap: var(--space-4); }
 .card-form .form-group textarea { min-height: 64px; }
 .content-form {
-  padding: var(--space-3);
-  border: 1px solid var(--accent2);
-  border-radius: var(--radius);
-  background: var(--bg-elev);
+  gap: var(--space-5);
 }
-.content-form .form-group textarea:last-child { min-height: 200px; }
+.content-form .prop-card-head { margin: 0; }
+.content-form :is(input, textarea) { width: 100%; padding: var(--space-3); }
+.content-form .label-hint { font-size: var(--text-sm); margin: 0; }
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  padding-top: var(--space-2);
+  padding-top: var(--space-4);
   border-top: 1px solid var(--border);
 }
 .dirty-flag {
@@ -2291,8 +2330,10 @@ function closeSchedule() {
 }
 .card-actions .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
-@media (max-width: 640px) {
+@media (pointer: coarse) {
   .card-edit { min-height: var(--touch); min-width: var(--touch); }
+  .form-group :is(input:not([type="checkbox"]), select, textarea) { min-height: var(--touch); font-size: max(16px, var(--text-base)); }
+  .days-row label, .new-about summary { min-height: var(--touch); }
 }
 
 .hint { font-size: var(--text-xs); color: var(--fg2); margin: 0; }
@@ -2375,9 +2416,9 @@ function closeSchedule() {
 .desktop-only { display: inline-flex; }
 .item-menu-slot { display: inline-flex; }
 
-@media (max-width: 768px) {
+@container chat-pane (max-width: 560px) {
   .prompt-heading { align-items: flex-start; }
-  .prop-row { flex-direction: column; gap: 2px; }
+  .prop-row { flex-direction: column; gap: var(--space-1); align-items: stretch; }
   .prop-row dt { flex: none; }
 }
 

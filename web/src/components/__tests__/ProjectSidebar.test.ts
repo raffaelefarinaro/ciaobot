@@ -1056,7 +1056,7 @@ describe('ProjectSidebar global new chat', () => {
   it.each(['chat', 'schedules', 'tasks', 'memory'] as const)('keeps the same destination order in %s', async (mode) => {
     const wrapper = await mountSidebar(mode)
     const links = wrapper.findAll('.nav-links a')
-    expect(links.map(link => link.attributes('href'))).toEqual(['/', '/schedules', '/memory', '/tasks', '/stats', '/settings'])
+    expect(links.map(link => link.attributes('href'))).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
     expect(links.every(link => link.classes().includes('nav-item'))).toBe(true)
     wrapper.unmount()
   })
@@ -1279,10 +1279,10 @@ describe('ProjectSidebar global new chat', () => {
     wrapper.unmount()
   })
 
-  it('lists Usage between Tasks and Settings in the main nav', async () => {
+  it('lists Artifacts and Usage between Tasks and Settings in the main nav', async () => {
     const wrapper = await mountSidebar('chat')
     const labels = wrapper.findAll('.nav-links .nav-item-label').map(l => l.text())
-    expect(labels.slice(-3)).toEqual(['Tasks', 'Usage', 'Settings'])
+    expect(labels.slice(-4)).toEqual(['Tasks', 'Artifacts', 'Usage', 'Settings'])
     const usage = wrapper.get('.nav-links a[href="/stats"]')
     expect(usage.attributes('aria-label')).toBe('usage')
     expect(usage.classes()).not.toContain('nav-item--active')

@@ -1206,6 +1206,8 @@ class ChatInfo:
     unsure_scope: str = ""
     unsure_finding_key: str = ""
     care_key: str = ""
+    # Engine-owned association: a vault file cannot nominate a chat for archive.
+    artifact_id: str = ""
     # Provenance survives consuming the active finding link on archive.
     unsure_discussion: bool = False
     # Only a freshly prepared packaged Care chat can replay current Care work.
@@ -1312,6 +1314,8 @@ class ChatInfo:
     schedule_id: str = ""
     schedule_title: str = ""
     schedule_prompt_digest: str = ""
+    # Keep the run's original target even if its schedule is retargeted or consumed.
+    schedule_artifact_id: str = ""
     # Server-owned lifecycle metadata for chats created by the proposal review
     # UI. Resolution helpers may auto-archive only after their target proposal
     # IDs have durably left the queue; discussion helpers always remain manual.
@@ -1927,6 +1931,7 @@ class ProjectChatManager:
                 unsure_scope=cd.get("unsure_scope", ""),
                 unsure_finding_key=cd.get("unsure_finding_key", ""),
                 care_key=cd.get("care_key", ""),
+                artifact_id=cd.get("artifact_id", ""),
                 unsure_discussion=cd.get("unsure_discussion") is True,
                 memory_draft=(draft[0], draft[1]) if (
                     isinstance(draft := cd.get("memory_draft"), list) and len(draft) == 2
@@ -1965,6 +1970,7 @@ class ProjectChatManager:
                 fork_base_title=cd.get("fork_base_title", ""),
                 schedule_id=cd.get("schedule_id", ""),
                 schedule_prompt_digest=cd.get("schedule_prompt_digest", ""),
+                schedule_artifact_id=cd.get("schedule_artifact_id", ""),
                 schedule_title=cd.get("schedule_title", ""),
                 helper=chat_service._normalize_chat_helper(cd.get("helper")),
                 # A record written before pins existed (#1118) has none of
@@ -2157,6 +2163,7 @@ class ProjectChatManager:
                     "retry_prompt": c.retry_prompt,
                     **({"unsure_scope": c.unsure_scope, "unsure_finding_key": c.unsure_finding_key} if c.unsure_finding_key else {}),
                     **({"care_key": c.care_key} if c.care_key else {}),
+                    **({"artifact_id": c.artifact_id} if c.artifact_id else {}),
                     **({"unsure_discussion": True} if c.unsure_discussion else {}),
                     "memory_draft": list(c.memory_draft) if c.memory_draft else None,
                     "queue_care": c.queue_care,
@@ -2194,6 +2201,7 @@ class ProjectChatManager:
                     "fork_base_title": c.fork_base_title,
                     "schedule_id": c.schedule_id,
                     **({"schedule_prompt_digest": c.schedule_prompt_digest} if c.schedule_prompt_digest else {}),
+                    **({"schedule_artifact_id": c.schedule_artifact_id} if c.schedule_artifact_id else {}),
                     "schedule_title": c.schedule_title,
                     "helper": c.helper,
                     "postprocess": c.postprocess,
@@ -4748,6 +4756,7 @@ class ProjectChatManager:
         _unsure_scope: str = "",
         _unsure_finding_key: str = "",
         _care_key: str = "",
+        _artifact_id: str = "",
         _initial_pin: str = "",
     ) -> ChatInfo:
         if project_id not in self._projects:
@@ -4809,6 +4818,7 @@ class ProjectChatManager:
             unsure_scope=_unsure_scope,
             unsure_finding_key=_unsure_finding_key,
             care_key=_care_key,
+            artifact_id=_artifact_id,
             pinned_file_path=_initial_pin,
             pin_revision=1 if _initial_pin else 0,
         )
@@ -4816,7 +4826,7 @@ class ProjectChatManager:
         try:
             self._save()
         except Exception as exc:
-            if _care_key:
+            if _care_key or _artifact_id:
                 self._chats.pop(cid, None)
             if not _unsure_finding_key:
                 raise
@@ -6699,6 +6709,9 @@ class ProjectChatManager:
 
     def _schedule_target_project(self, entry: object) -> ProjectInfo | None:
         """The project a schedule runs in: its target chat's, else its named project."""
+        artifact_id = getattr(entry, "artifact_id", "")
+        if artifact_id:
+            return self.resolve_schedule_artifact(getattr(entry, "workspace", ""), artifact_id)[1]
         web_chat_id = getattr(entry, "web_chat_id", None)
         if web_chat_id:
             chat = self._chats.get(web_chat_id)
@@ -6923,13 +6936,20 @@ class ProjectChatManager:
         return f"[CIAO_CONTEXT_BEGIN]\n{capsule}\n[CIAO_CONTEXT_END]\n\n"
 
     def _core_for_chat(self, chat: ChatInfo) -> str:
-        """The Ciaobot core, sent in the stable block of ACP chats only."""
+        """Include artifact routing on all drivers, and the core on ACP."""
         descriptor = provider_registry.get(chat.provider)
-        # Non-ACP drivers still send the core as a system prompt; C2b/D2 delete this condition.
-        if descriptor is None or not descriptor.acp_spec_path:
-            return ""
-        from ciao.core_prompt import managed_mcp_core
-        return managed_mcp_core()
+        parts = []
+        if descriptor is not None and descriptor.acp_spec_path:
+            from ciao.core_prompt import managed_mcp_core
+            parts.append(managed_mcp_core())
+        if chat.artifact_id:
+            parts.append(
+                f"Working artifact_id={chat.artifact_id}. Use artifact action get to read its "
+                "current revision and folder. For requested changes use artifact action publish "
+                "with expected_revision and a summary. Preserve the layout on data refreshes. "
+                "Do not write directly to the published files."
+            )
+        return "\n".join(parts)
 
     def _needs_stable_context(self, chat: ChatInfo) -> bool:
         digest, session_key = self._stable_context_marker(chat)
@@ -7195,6 +7215,9 @@ class ProjectChatManager:
 
     def schedule_workspace(self, entry: object) -> str:
         """Resolve the workspace that owns a schedule's execution context."""
+        if getattr(entry, "artifact_id", ""):
+            # Listing an unavailable artifact must never infer a different vault.
+            return getattr(entry, "workspace", "")
         project = self._schedule_target_project(entry)
         if project is not None:
             return project.workspace
@@ -9341,6 +9364,8 @@ class ProjectChatManager:
         unattended = resend.get("unattended") is True
         provenance = self._failed_turn_provenance(chat)
         origin = str(provenance.get("origin") or "")
+        if origin == "schedule" and chat.schedule_artifact_id and not self._artifact_retry_available(chat):
+            return None
         images = []
         for ref in resend["images"]:
             attachment = self.resolve_image_ref(ref)
@@ -9535,6 +9560,14 @@ class ProjectChatManager:
         retry_parts = verified_prompt_parts(chat.retry_prompt_parts, retry_prompt)
         retry_unattended = chat.retry_unattended
         provenance = dict(chat.retry_provenance)
+        if chat.schedule_artifact_id and provenance.get("origin") == "schedule":
+            if not self._artifact_retry_available(chat):
+                if schedule_id is None:
+                    # A saved unattended prompt is tied to its original
+                    # revision. A fresh run can re-read the current target.
+                    self._clear_chat_retry(chat, status="stopped")
+                    self._settle_schedule_retry(chat_id, succeeded=False)
+                return None
         network = chat.retry_kind == _NETWORK_RETRY_KIND
         if network and chat.retry_attempts >= _MAX_NETWORK_RETRIES:
             if schedule_id is not None:
@@ -12609,6 +12642,51 @@ class ProjectChatManager:
             entry, prompt, model, mode, provider, target_chat_id=target_chat_id
         )
 
+    def artifact_run_chat_ids(self, workspace: str, artifact_id: str) -> list[str]:
+        """Open run chats in this workspace, independent of the schedule's lifetime."""
+        return [
+            chat.chat_id for chat in self._chats.values()
+            if artifact_id and chat.schedule_artifact_id == artifact_id and not chat.archived
+            and (project := self._projects.get(chat.project_id)) is not None
+            and project.workspace == workspace
+        ]
+
+    def artifact_run_active(self, workspace: str, artifact_id: str) -> bool:
+        return any(self.chat_stream_active(cid) for cid in self.artifact_run_chat_ids(workspace, artifact_id))
+
+    def _artifact_retry_available(self, chat: ChatInfo) -> bool:
+        """A retry outlives the dispatch task, so check its project and sibling streams."""
+        project = self._projects.get(chat.project_id)
+        if project is None:
+            return False
+        try:
+            _, target = self.resolve_schedule_artifact(project.workspace, chat.schedule_artifact_id)
+        except ValueError:
+            return False
+        return target.project_id == chat.project_id and not self.artifact_run_active(
+            project.workspace, chat.schedule_artifact_id,
+        )
+
+    def resolve_schedule_artifact(self, workspace: str, artifact_id: str) -> tuple[dict[str, Any], ProjectInfo]:
+        """Resolve a live target in exactly the stored vault, never re-home a stale link."""
+        from ciao.artifacts import ArtifactStore
+
+        if not workspace or workspace not in self._config.workspace_names():
+            raise ValueError("Choose a registered workspace for this artifact.")
+        if not isinstance(artifact_id, str) or not artifact_id.strip():
+            raise ValueError("Choose an artifact.")
+        try:
+            artifact = ArtifactStore(self._workspace_vault_root(workspace)).get(artifact_id)
+        except (ValueError, LookupError, OSError, RuntimeError) as exc:
+            raise ValueError("Artifact unavailable in this workspace.") from exc
+        if not artifact or artifact.get("id") != artifact_id or artifact.get("archived"):
+            raise ValueError("Artifact unavailable in this workspace.")
+        project_id = artifact.get("project_id")
+        project = self._projects.get(project_id) if project_id else self.find_project("General", workspace)
+        if project is None or project.workspace != workspace or project.kind == MEMORY_PROJECT_KIND:
+            raise ValueError("Artifact project unavailable in this workspace.")
+        return artifact, project
+
     def schedule_target_refusal(self, entry: ScheduleEntry) -> str:
         """Why this entry's target is the app's memory machinery, or ''.
 
@@ -12621,6 +12699,14 @@ class ProjectChatManager:
         The re-home of a deleted target counts too: that project is where the
         run's chat would be opened.
         """
+        if entry.artifact_id:
+            if (entry.web_chat_id or entry.web_project_id or entry.owner_chat_id
+                    or entry.scope == "system" or entry.command_approval or entry.artifact_paused):
+                return "This schedule cannot run against that artifact."
+            try:
+                self.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+            except ValueError as exc:
+                return str(exc)
         if entry.command_approval:
             chat = self._chats.get(entry.web_chat_id or "")
             project = self._projects.get(chat.project_id) if chat is not None else None

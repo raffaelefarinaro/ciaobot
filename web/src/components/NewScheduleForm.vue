@@ -1,28 +1,19 @@
 <template>
-  <!-- Same sections, in the same order, as the automation detail page
-       (SchedulePanel): creating and reading an automation look alike. The
-       parent supplies the .page-grid; this renders its main column and rail. -->
-  <form class="new-form page-main" :aria-label="t('New automation')" @submit.prevent="submit">
+  <form class="page-grid schedule-grid" :aria-label="t('New automation')" @submit.prevent="submit">
+  <div class="new-form page-main">
     <p v-if="draft" role="status">{{ t('Draft · no runs scheduled') }}</p>
     <section class="nsf-sec" aria-labelledby="nsf-prompt-h">
       <h2 id="nsf-prompt-h" class="nsf-h">{{ t('Prompt') }}</h2>
-      <p class="nsf-hint">{{ t('What Ciao does each time this runs.') }}</p>
-      <label class="nsf-command-label" for="nsf-title">{{ t('Title (optional)') }}</label>
-      <DictationField @recording="recording.title = $event">
-        <input id="nsf-title" v-model="title" class="nsf-command" maxlength="256" />
-      </DictationField>
-      <label class="nsf-command-label" for="nsf-description">{{ t('Description (optional)') }}</label>
-      <DictationField @recording="recording.description = $event">
-        <textarea id="nsf-description" v-model="description" class="nsf-prompt" maxlength="2000" rows="2"></textarea>
-      </DictationField>
+      <p id="nsf-prompt-hint" class="nsf-hint">{{ t('What Ciao does each time this runs.') }}</p>
       <DictationField @recording="recording.prompt = $event">
         <textarea
           id="nsf-prompt"
           v-model="prompt"
           class="nsf-prompt"
           aria-labelledby="nsf-prompt-h"
+          aria-describedby="nsf-prompt-hint"
           :placeholder="t('Review the latest project activity and write a concise briefing.')"
-          rows="4"
+          rows="6"
           required
         ></textarea>
       </DictationField>
@@ -34,21 +25,17 @@
           {{ t('Approve this command to run on the host at the scheduled times.') }}
         </label>
       </div>
-      <div v-else class="nsf-command-field">
-        <label class="nsf-command-label" for="nsf-command">{{ t('Command (optional)') }}</label>
-        <input
-          id="nsf-command"
-          v-model="command"
-          class="nsf-command"
-          type="text"
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-          placeholder="e.g. git -C docs pull && ./scripts/sync.sh"
-          aria-describedby="nsf-command-hint"
-        />
-        <p id="nsf-command-hint" class="nsf-hint">{{ t('Runs first. If it prints nothing and exits 0, no chat is opened.') }}</p>
-      </div>
+      <details class="nsf-details" :open="!!(seed?.title || seed?.description)">
+        <summary>{{ t('Title and description (optional)') }}</summary>
+        <label for="nsf-title">{{ t('Title (optional)') }}</label>
+        <DictationField @recording="recording.title = $event">
+          <input id="nsf-title" v-model="title" maxlength="256" :placeholder="t('e.g. Weekly customer intel sweep')" />
+        </DictationField>
+        <label for="nsf-description">{{ t('Description (optional)') }}</label>
+        <DictationField @recording="recording.description = $event">
+          <textarea id="nsf-description" v-model="description" maxlength="2000" rows="2"></textarea>
+        </DictationField>
+      </details>
     </section>
 
     <section class="nsf-sec" aria-labelledby="nsf-when-h">
@@ -140,7 +127,7 @@
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-target">{{ t('Deliver to') }}</label>
           <div class="nsf-v">
-            <select id="nsf-target" v-model="contextKey" :disabled="!!seed?.command">
+            <select id="nsf-target" v-model="contextKey" :disabled="!!seed?.command || !!artifactId">
               <option value="" disabled>{{ t('Select a target…') }}</option>
               <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                 <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
@@ -148,6 +135,11 @@
                 </option>
               </optgroup>
             </select>
+            <p v-if="loadingArtifacts" class="nsf-note" role="status">{{ t('Loading artifacts…') }}</p>
+            <p v-else-if="artifactError" class="nsf-note" role="alert">
+              {{ t('Could not load artifacts.') }} <button type="button" class="btn-small" @click="retryArtifacts">{{ t('Retry') }}</button>
+            </p>
+            <p v-else-if="selectedArtifact && !targetLabel" class="nsf-note" role="alert">{{ t('Artifacts') }}: {{ t('Unavailable') }}</p>
           </div>
         </div>
         <div class="nsf-row nsf-row--top">
@@ -221,26 +213,27 @@
       </div>
     </section>
 
-    <div class="nsf-foot">
-      <p v-if="submitError" role="alert">{{ submitError }}</p>
-      <p v-if="dictating" class="nsf-hint" role="status">{{ t('Stop dictation to create the automation.') }}</p>
-      <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">{{ t('Cancel') }}</button>
-      <button type="submit" class="btn-primary" :disabled="!canSubmit">{{ t('Create automation') }}</button>
-    </div>
-  </form>
+  </div>
 
   <aside class="page-rail" :aria-label="t('Preview')">
     <section class="rail-section">
       <h2 class="rail-title">{{ t('Preview') }}</h2>
-      <div class="rail-kvs">
+      <dl class="rail-kvs" aria-live="polite" aria-atomic="true">
         <div v-for="row in previewRows" :key="row.label" class="rail-kv">
-          <span>{{ row.label }}</span><strong>{{ row.value }}</strong>
+          <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
         </div>
-      </div>
+      </dl>
       <p class="rail-note">{{ previewNote }}</p>
     </section>
     <slot name="rail" />
   </aside>
+  <div class="nsf-foot">
+    <p v-if="submitError" role="alert">{{ submitError }}</p>
+    <p v-if="dictating" class="nsf-hint" role="status">{{ t('Stop dictation to create the automation.') }}</p>
+    <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">{{ t('Cancel') }}</button>
+    <button type="submit" class="btn-primary" :disabled="!canSubmit">{{ t('Create automation') }}</button>
+  </div>
+  </form>
 </template>
 
 <script setup lang="ts">
@@ -255,6 +248,7 @@ import { askConfirm } from '../lib/confirm'
 import ModelSelector from '../components/ModelSelector.vue'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
 import { contextBindsFixedChat } from '../lib/scheduleBinding'
+import { useScheduleArtifacts } from '../composables/useScheduleArtifacts'
 import { effectiveWorkspaceDefaultModel } from '../lib/workspaceOverrides'
 type CreateInput = Parameters<ReturnType<typeof useTaskStore>['createSchedule']>[0]
 type DraftFields = {
@@ -266,7 +260,7 @@ type DraftFields = {
 }
 type DraftSeed = { draftId: string; workspace: string; fields: DraftFields }
 type DraftReceipt = { schedule: Schedule; href: string }
-const props = defineProps<{ draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string; approveCommand?: boolean }) => Promise<DraftReceipt> }>()
+const props = defineProps<{ artifactId?: string; draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string; approveCommand?: boolean }) => Promise<DraftReceipt> }>()
 const emit = defineEmits<{ created: [receipt?: DraftReceipt]; cancel: [] }>()
 const store = useTaskStore()
 const projectStore = useProjectStore()
@@ -276,11 +270,18 @@ const title = ref(seed?.title ?? '')
 const description = ref(seed?.description ?? '')
 const time = ref(seed?.daily_time ?? '')
 const prompt = ref(seed?.prompt ?? '')
-const command = ref(seed?.command ?? '')
 const approveCommand = ref(false)
 const timezone = ref(seed?.timezone ?? (props.draft ? '' : 'Europe/Zurich'))
 const knownTimezones = ['Europe/Zurich', 'Europe/Rome', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']
-const contextKey = ref(seed?.chat_id ? `web:${seed.chat_id}` : seed?.project_id ? `proj:${seed.project_id}` : '')
+const contextKey = ref(props.artifactId ? `artifact:${props.artifactId}` : seed?.chat_id ? `web:${seed.chat_id}` : seed?.project_id ? `proj:${seed.project_id}` : '')
+const selectedArtifact = computed(() => contextKey.value.startsWith('artifact:') ? contextKey.value.slice(9) : '')
+const { group: artifactGroup, loading: loadingArtifacts, failed: artifactError, retry: retryArtifacts } =
+  useScheduleArtifacts(() => props.draft ? '' : projectStore.activeWorkspace)
+const refreshPrompt = 'Refresh this artifact from its original sources. Verify the latest data, preserve the layout and interactions, and summarize what changed. If a source is unavailable, keep the last verified data and flag it.'
+watch(selectedArtifact, id => {
+  if (id && !prompt.value.trim()) prompt.value = refreshPrompt
+  else if (!id && prompt.value === refreshPrompt) prompt.value = ''
+}, { immediate: true })
 const frequency = ref(seed?.frequency ?? (props.draft ? '' : 'weekly'))
 const intervalMinutes = ref<number | undefined>(seed?.interval_minutes ?? (props.draft ? undefined : 10))
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -359,6 +360,7 @@ const canSubmit = computed(() => {
   if (dictating.value) return false
   if (submitting.value || !prompt.value.trim() || !contextKey.value || !frequency.value) return false
   if (props.draft && !props.commitDraft) return false
+  if (selectedArtifact.value && !targetLabel.value) return false
   if (seed?.command && !approveCommand.value) return false
   if (props.draft && !contextGroups.value.some(g => g.items.some(item => item.key === contextKey.value))) return false
   if (props.draft && !inheritsChatModel.value && (!modelChoice.value || (modelChoice.value === 'custom' && !model.value))) return false
@@ -439,6 +441,7 @@ const contextGroups = computed(() => {
     label: p.name,
   }))
   if (projItems.length) groups.push({ label: t('Projects (new chat per run)'), items: projItems })
+  if (artifactGroup.value.items.length) groups.push(artifactGroup.value)
   // Fixed web chats
   const webItems: { key: string; label: string }[] = []
   for (const p of projects) {
@@ -457,7 +460,7 @@ watch(
     () => projectStore.chats.length,
   ],
   () => {
-    if (props.draft) return
+    if (props.draft || selectedArtifact.value) return
     const projects = projectStore.projects.filter(
       p => p.workspace === projectStore.activeWorkspace,
     )
@@ -554,6 +557,8 @@ const previewNote = computed(() => {
   const target = targetLabel.value
   const where = !target
     ? t('Pick where it delivers.')
+    : selectedArtifact.value
+      ? `${t('Refresh')}: ${target.label}`
     : target.fixedChat
       ? t('Each run continues {target}.').replace('{target}', () => target.label)
       : t('Each run opens a new chat in {target}.').replace('{target}', () => target.label)
@@ -571,7 +576,7 @@ async function submit() {
     webProjectId = contextKey.value.replace('proj:', '')
   } else if (contextKey.value.startsWith('web:')) {
     webChatId = contextKey.value.replace('web:', '')
-  } else if (contextKey.value) {
+  } else if (!selectedArtifact.value && contextKey.value) {
     const parts = contextKey.value.split(':')
     chatId = parseInt(parts[0], 10)
     threadId = parts.length > 1 ? parseInt(parts[1], 10) : null
@@ -581,7 +586,6 @@ async function submit() {
     title: title.value,
     description: description.value,
     prompt: prompt.value,
-    command: command.value,
     frequency: frequency.value,
     time: needsTimeOfDay.value ? time.value : '',
     timezone: timezone.value || undefined,
@@ -592,10 +596,7 @@ async function submit() {
     dayOfMonth: frequency.value === 'monthly' ? dayOfMonth.value : undefined,
     runAtDate: frequency.value === 'once' ? runAtDate.value : null,
     intervalMinutes: intervalMinutes.value,
-    webChatId,
-    webProjectId,
-    chatId,
-    threadId,
+    ...(selectedArtifact.value ? { artifactId: selectedArtifact.value } : { webChatId, webProjectId, chatId, threadId }),
     // A chat-bound interval run inherits the chat, so never send an override.
     model: inheritsChatModel.value || (props.draft && modelChoice.value === 'default') ? undefined : model.value || undefined,
     provider: inheritsChatModel.value || (props.draft && modelChoice.value === 'default') ? undefined : selectedProvider.value,
@@ -606,7 +607,8 @@ async function submit() {
   try {
     const receipt = props.draft
       ? await props.commitDraft!(props.draft.draftId, {
-        ...input, workspace: destinationWorkspace.value, approveCommand: approveCommand.value || undefined,
+        ...input, workspace: destinationWorkspace.value,
+        ...(seed?.command ? { command: seed.command, approveCommand: approveCommand.value } : {}),
       })
       : (await store.createSchedule(input), undefined)
     if (props.draft) {
@@ -617,7 +619,6 @@ async function submit() {
   title.value = ''
   description.value = ''
   prompt.value = ''
-  command.value = ''
   frequency.value = 'weekly'
   intervalMinutes.value = 10
   selectedDays.value = []
@@ -636,7 +637,7 @@ async function submit() {
 }
 
 function snapshot() {
-  return JSON.stringify([title.value, description.value, prompt.value, command.value, frequency.value, time.value,
+  return JSON.stringify([title.value, description.value, prompt.value, frequency.value, time.value,
     timezone.value, selectedDays.value, dayOfMonth.value, runAtDate.value, intervalMinutes.value,
     destinationWorkspace.value, contextKey.value, model.value, modelChoice.value, selectedProvider.value, archivePolicy.value])
 }
@@ -658,48 +659,66 @@ defineExpose({ requestClose })
 <style scoped>
 /* Sections mirror SchedulePanel's detail view: sentence-case heading, muted
    line, hairline key/value rows. No card, no uppercase field labels. */
-.new-form { display: flex; flex-direction: column; gap: 28px; }
+.schedule-grid { row-gap: var(--space-5); }
+.new-form { display: flex; flex-direction: column; gap: var(--space-6); }
+.nsf-sec { min-width: 0; }
 .nsf-h {
-  margin: 0 0 6px;
+  margin: 0 0 var(--space-3);
   color: var(--fg);
   font-size: var(--text-lg);
   font-weight: 650;
   letter-spacing: -0.02em;
 }
-.nsf-hint { margin: 0 0 var(--space-2); color: var(--fg3); font-size: var(--text-sm); }
-.nsf-prompt { width: 100%; box-sizing: border-box; min-height: 96px; resize: vertical; line-height: 1.5; }
-.nsf-command-field { margin-top: var(--space-3); }
-.nsf-command-preview { margin: 0 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.nsf-command-label { display: block; margin-bottom: var(--space-1); font-size: var(--text-sm); }
-.nsf-command { width: 100%; box-sizing: border-box; min-height: 44px; font-family: var(--font-mono); font-size: var(--text-sm); }
+.nsf-hint { margin: 0 0 var(--space-4); color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; }
+#nsf-prompt-h { margin-bottom: var(--space-1); }
+.nsf-prompt, .nsf-details :is(input, textarea) {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-3);
+  font-family: var(--font);
+  font-size: var(--text-base);
+  line-height: 1.55;
+  resize: vertical;
+}
+.nsf-prompt { padding: var(--space-4); min-height: 10rem; }
+.nsf-details { margin-top: var(--space-2); color: var(--fg2); font-size: var(--text-sm); }
+.nsf-details summary { cursor: pointer; padding-block: var(--space-3); line-height: 1.5; }
+.nsf-details summary:hover { color: var(--fg); }
+.nsf-details label { display: block; margin: var(--space-4) 0 var(--space-2); }
+.nsf-details label:first-of-type { margin-top: var(--space-1); }
+.nsf-command-field { margin-top: var(--space-5); }
+.nsf-command-field label { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
+.nsf-command-preview { margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nsf-command-label { margin: 0; font-weight: 600; }
 .nsf-rows { border-top: 1px solid var(--border); }
 .nsf-row {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  min-height: 52px;
-  padding: 8px 2px;
+  min-height: 60px;
+  padding: var(--space-4) 0;
   box-sizing: border-box;
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
 }
 .nsf-row--top { align-items: flex-start; }
 .nsf-row--top .nsf-k { padding-top: 9px; }
-.nsf-k { flex: 0 0 140px; color: var(--fg2); font-size: var(--text-sm); }
-.nsf-v { flex: 1; min-width: 0; color: var(--fg); }
-.nsf-v > select, .nsf-v > input { max-width: 100%; }
+.nsf-k { flex: 0 0 140px; color: var(--fg2); font-size: var(--text-sm); font-weight: 500; }
+.nsf-v { flex: 1; min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
+.nsf-v > select, .nsf-v > input { max-width: 100%; min-height: 40px; }
 .nsf-v > select, .nsf-model { width: min(100%, 360px); }
 .nsf-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .nsf-v.nsf-inline > select { width: auto; max-width: 100%; }
 .nsf-num { width: 96px; }
 .nsf-time { width: 120px; }
 .nsf-unit { color: var(--fg2); }
-.nsf-note { margin: 6px 0 0; color: var(--fg3); font-size: var(--text-xs); line-height: 1.45; max-width: 60ch; }
+.nsf-note { margin: var(--space-2) 0 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; max-width: 60ch; }
 
-.nsf-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.nsf-days { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .nsf-day {
   min-width: 44px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -738,7 +757,16 @@ defineExpose({ requestClose })
 .nsf-seg label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .nsf-seg input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 
-.nsf-foot { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-4); }
+.page-rail { overflow-wrap: anywhere; }
+.rail-title { margin-bottom: var(--space-3); font-size: var(--text-lg); }
+.rail-kvs { margin: 0; }
+.rail-kv { padding-block: var(--space-3); flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.rail-kv dd { margin: 0; color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rail-kv:first-child { align-items: flex-start; flex-direction: column; }
+.rail-kv:first-child dd { font-size: var(--text-lg); }
+.rail-note { margin-top: var(--space-4); color: var(--fg2); line-height: 1.55; }
+.nsf-foot { grid-column: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-4); }
+.nsf-foot p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 .nsf-cancel {
   min-height: 36px;
   padding: 0 4px;
@@ -752,11 +780,17 @@ defineExpose({ requestClose })
 .nsf-cancel:hover { color: var(--fg); }
 
 @media (pointer: coarse) {
-  .nsf-day, .nsf-seg label, .nsf-cancel { min-height: var(--touch); }
+  .nsf-day, .nsf-seg label, .nsf-foot button, .nsf-v :is(select, input:not([type="radio"])) { min-height: var(--touch); }
+  .schedule-grid :is(select, input, textarea) { font-size: max(16px, var(--text-base)); }
 }
 @container chat-pane (max-width: 560px) {
-  .nsf-row, .nsf-row--top { flex-direction: column; align-items: stretch; gap: 6px; }
+  .nsf-row, .nsf-row--top { flex-direction: column; align-items: stretch; gap: var(--space-2); }
   .nsf-k { flex: none; }
   .nsf-row--top .nsf-k { padding-top: 0; }
+  .nsf-v > select, .nsf-model { width: 100%; }
+  .nsf-days { gap: var(--space-1); }
+  .nsf-day { flex: 1 0 44px; padding-inline: var(--space-1); }
+  .nsf-seg { display: flex; }
+  .nsf-seg label { flex: 1 1 auto; justify-content: center; padding: var(--space-2); }
 }
 </style>

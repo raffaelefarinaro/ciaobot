@@ -24,6 +24,7 @@ from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
+from ciao.web.routes_artifacts import artifact_endpoint
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
     chat_action_answer,
@@ -447,6 +448,12 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # Preview side of the same file for artifacts: text/html under a
         # sandboxing CSP, so the panel can embed the rendered page.
         Route("/api/workspace-html", workspace_html, methods=["GET"]),
+        Route("/api/artifacts", artifact_endpoint, methods=["GET", "POST"]),
+        Route("/api/artifacts/{artifact_id}", artifact_endpoint, methods=["GET", "PATCH", "DELETE"]),
+        Route("/api/artifacts/{artifact_id}/preview", artifact_endpoint, methods=["GET"], name="artifact_preview"),
+        Route("/api/artifacts/{artifact_id}/history", artifact_endpoint, methods=["GET"], name="artifact_history"),
+        Route("/api/artifacts/{artifact_id}/restore", artifact_endpoint, methods=["POST"], name="artifact_restore"),
+        Route("/api/artifacts/{artifact_id}/chat", artifact_endpoint, methods=["POST"], name="artifact_chat"),
         Route("/api/workspace-file", workspace_file_write, methods=["POST"]),
         Route("/api/vault-markdown-paths", vault_markdown_paths, methods=["GET"]),
         Route("/api/vault/backlinks", vault_backlinks, methods=["GET"]),

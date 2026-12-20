@@ -25,6 +25,7 @@ export interface ScheduleCreateInput {
   intervalMinutes?: number
   webChatId?: string | null
   webProjectId?: string | null
+  artifactId?: string
   chatId?: number
   threadId?: number | null
   model?: string
@@ -54,6 +55,7 @@ export interface ScheduleUpdate {
   run_at_date?: string | null
   web_chat_id?: string | null
   web_project_id?: string | null
+  artifact_id?: string
   workspace?: string
   model?: string
   provider?: RuntimeProvider | ''
@@ -284,7 +286,10 @@ export const useTaskStore = defineStore('tasks', () => {
     if (input.runAtDate) body.run_at_date = input.runAtDate
     if (input.model) body.model = input.model
     if (input.provider) body.provider = input.provider
-    if (input.webProjectId) {
+    if (input.artifactId) {
+      body.artifact_id = input.artifactId
+      body.workspace = projects.activeWorkspace
+    } else if (input.webProjectId) {
       body.web_project_id = input.webProjectId
       body.chat_id = 0
     } else if (input.webChatId) {

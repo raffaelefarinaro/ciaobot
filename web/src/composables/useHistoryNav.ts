@@ -43,6 +43,7 @@ const SECTION_LABELS: Record<string, string> = {
   '/automations/webhooks': 'Webhooks',
   '/tasks': 'Tasks',
   '/stats': 'Usage',
+  '/artifacts': 'Artifacts',
   '/memory': 'Memory',
   '/memory/map': 'Memory map',
   '/memory/categories': 'Categories',
@@ -76,6 +77,7 @@ export function useHistoryNav() {
       return tasks.schedules.find(s => s.schedule_id === decodeURIComponent(id))?.title || t('Automation')
     }
     if (first === 'settings') return t('Settings')
+    if (first === 'artifacts' && id) return t('Artifact')
     return SECTION_LABELS[clean] ? t(SECTION_LABELS[clean]) : null
   }
 

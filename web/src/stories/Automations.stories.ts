@@ -60,6 +60,7 @@ const loadedHooks = webhooks(() => json({ triggers: [trigger] }))
 const automationRoutes = (component: Component) => [
   { path: '/schedules', component },
   { path: '/schedules/:scheduleId', component },
+  { path: '/artifacts/:artifactId', component: defineComponent({ render: () => h('p', 'Synthetic artifact') }) },
   { path: '/automations/loops', component },
   { path: '/automations/webhooks', component },
   { path: '/chat/:chatId', component: defineComponent({ render: () => h('p', 'Synthetic result chat') }) },
@@ -294,10 +295,39 @@ export const SidebarSection: Story = {
   },
 }
 
+const artifactsRoute = {
+  method: 'GET' as const, path: '/api/artifacts?workspace=personal',
+  respond: () => json({ artifacts: [{ id: 'briefing', title: 'Weekly briefing', project_id: 'story-project', archived: false }] }),
+}
+export const ArtifactSchedulesNarrow: Story = {
+  parameters: { fixture: { routes: [artifactsRoute, emptyHooks] } },
+  render: () => routedPanel(pinia => {
+    const tasks = useTaskStore(pinia)
+    const target = { ...schedule, artifact_id: 'briefing', context_label: 'Weekly briefing' }
+    tasks.schedules = [
+      target,
+      { ...target, schedule_id: 'friday', frequency: 'weekly', days_of_week: ['fri'], title: 'Friday review', enabled: false },
+      { ...schedule, schedule_id: 'other', title: 'Other project' },
+    ]
+    tasks.schedulesLoaded = true
+  }, '/schedules?artifact_id=briefing', 360),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByRole('link', { name: 'Weekly briefing' })).toHaveAttribute('href', '/artifacts/briefing')
+    expect(canvas.getByRole('link', { name: /Friday review/ })).toHaveAttribute('href', '/schedules/friday?artifact_id=briefing')
+    expect(canvas.queryByText('Other project')).toBeNull()
+    expect(canvas.getByRole('button', { name: 'New routine' })).toBeEnabled()
+  },
+}
 export const NewSchedule: Story = {
+  parameters: { fixture: { routes: [artifactsRoute] } },
   render: form,
   play: async ({ canvas, userEvent }) => {
     expect(await canvas.findByRole('form', { name: 'New automation' })).toBeTruthy()
+    expect(canvas.queryByLabelText('Command (optional)')).toBeNull()
+    expect(canvas.getByRole('textbox', { name: 'Prompt' })).toBeVisible()
+    await userEvent.click(canvas.getByText('Title and description (optional)'))
+    expect(canvas.getByLabelText('Title (optional)')).toBeVisible()
+    await userEvent.click(canvas.getByText('Title and description (optional)'))
     expect(canvas.getByRole('button', { name: 'Create automation' })).toBeDisabled()
     const frequency = canvas.getByLabelText('Repeats')
     await userEvent.selectOptions(frequency, 'interval')
@@ -309,6 +339,8 @@ export const NewSchedule: Story = {
     await userEvent.selectOptions(frequency, 'weekly')
     await userEvent.click(canvas.getByRole('button', { name: 'Monday' }))
     expect(canvas.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.selectOptions(canvas.getByLabelText('Deliver to'), 'artifact:briefing')
+    expect((canvas.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement).value).toContain('Refresh this artifact')
   },
 }
 const scheduleModelRoute = {
@@ -342,11 +374,12 @@ export const ProposedSchedule: Story = {
   }),
   play: async ({ canvas }) => {
     expect(await canvas.findByText('Draft · no runs scheduled')).toBeTruthy()
+    expect(canvas.getByLabelText('Title (optional)')).toBeVisible()
     expect(canvas.getByRole('button', { name: 'Create automation' })).toBeDisabled()
   },
 }
 export const NewScheduleModelAndArchive: Story = {
-  parameters: { fixture: { routes: [scheduleModelRoute] } },
+  parameters: { fixture: { routes: [scheduleModelRoute, artifactsRoute] } },
   render: () => connectedRender({ component: NewScheduleForm, seed: (pinia) => {
     const projects = useProjectStore(pinia)
     projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces

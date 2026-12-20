@@ -8,6 +8,7 @@
         <HomeOnboardingResume />
         <HomeWelcomeCard v-if="welcome?.pending" />
         <HomeSetupCard />
+        <ArtifactGallery v-if="projects.bootstrapped" :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" home />
         <HomeRecentChats ref="homeRecentRef" @choose-new-chat="emit('choose-new-chat', $event)" />
       </div>
       <div class="home-rail">
@@ -26,6 +27,8 @@ import { useHousekeepingStore } from '../stores/housekeeping'
 import { chunkError } from './chunkError'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
 import HomeRecentChats from './HomeRecentChats.vue'
+import ArtifactGallery from './ArtifactGallery.vue'
+import { useProjectStore } from '../stores/projects'
 import HomeIntake from './HomeIntake.vue'
 import HomeReviewSummary from './HomeReviewSummary.vue'
 import HomeSetupCard from './HomeSetupCard.vue'
@@ -40,6 +43,7 @@ const HomeWelcomeCard = defineAsyncComponent({
   errorComponent: chunkError('Welcome'),
 })
 const housekeeping = useHousekeepingStore()
+const projects = useProjectStore()
 const route = useRoute()
 const { pendingReveal } = useHomeNoticeWindows()
 // Keep the strip mounted after the last action so it can announce its outcome

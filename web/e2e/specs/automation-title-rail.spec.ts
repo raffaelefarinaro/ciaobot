@@ -174,7 +174,7 @@ test.describe('automation title rail, desktop', () => {
 
     // A card's textarea: the draft survives and the automation stays.
     await page.locator('.prompt-actions').getByRole('button', { name: 'Edit' }).click()
-    const prompt = page.locator('.content-form textarea').last()
+    const prompt = page.locator('.content-form').getByRole('textbox', { name: 'Prompt', exact: true })
     await prompt.fill('A draft to keep')
     await page.keyboard.press('Alt+ArrowRight')
     await stays()

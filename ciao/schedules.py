@@ -700,6 +700,11 @@ def restorable_user_schedule(
         if target and foreign_target is not None and foreign_target(kind, target):
             target = ""
         targets[key] = target
+    artifact_id = _restored_text(item.get("artifact_id"), limit=80)
+    if artifact_id is None or (artifact_id and (
+        not re.fullmatch(r"[A-Za-z0-9_-]+", artifact_id) or any(targets.values()) or chat_id or thread_id
+    )):
+        return None
     entry = ScheduleEntry(
         schedule_id=schedule_id,
         daily_time_utc=daily_time,
@@ -717,6 +722,7 @@ def restorable_user_schedule(
         run_at_date=run_at_date or None,
         web_chat_id=targets["web_chat_id"] or None,
         web_project_id=targets["web_project_id"] or None,
+        artifact_id=artifact_id,
         web_project_name=texts["web_project_name"],
         fallback_project_id=targets["fallback_project_id"],
         workspace=workspace,
@@ -832,6 +838,8 @@ def _owned_loop_violation(entry: "ScheduleEntry") -> str:
         return "a loop must be an interval"
     if entry.web_chat_id != entry.owner_chat_id:
         return "a loop must be bound to its owner chat"
+    if entry.artifact_id:
+        return "a loop cannot be bound to an artifact"
     if entry.web_project_id:
         return "a loop cannot be bound to a project"
     if entry.command:
@@ -1526,6 +1534,8 @@ class ScheduleEntry:
     # than the agent turn that created or last edited it. Runs start at this
     # depth, so a routine an agent arms cannot reset the agent hop limit.
     agent_hops: int = 0
+    artifact_id: str = ""               # Workspace-local target; resolve its project afresh on every run.
+    artifact_paused: bool = False       # Only archive-paused rows resume on artifact restore.
 
     def command_scope_key(self, project_id: str, workspace_lifetime: str) -> str:
         scope = json.dumps([
@@ -1566,6 +1576,10 @@ _DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "remov
 def _stored_row(entry: "ScheduleEntry") -> dict:
     """Omit optional control fields when they do not apply to this schedule."""
     row = asdict(entry)
+    if not entry.artifact_id:
+        row.pop("artifact_id")
+    if not entry.artifact_paused:
+        row.pop("artifact_paused")
     if row.get("agent_hops") == 0:
         del row["agent_hops"]
     if not row.get("command_approval"):
@@ -1946,6 +1960,7 @@ class ScheduleStore:
         thread_id: int | None = None, frequency: str = "weekly", interval_minutes: int = 0,
         day_of_month: int | None = None, run_at_date: str | None = None,
         web_chat_id: str | None = None, web_project_id: str | None = None,
+        artifact_id: str = "",
         web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
         workspace: str = "", title: str = "", description: str = "", command: str = "",
         agent_hops: int = 0,
@@ -1955,6 +1970,7 @@ class ScheduleStore:
             timezone_name=timezone_name, days_of_week=days_of_week, thread_id=thread_id,
             frequency=frequency, interval_minutes=interval_minutes, day_of_month=day_of_month,
             run_at_date=run_at_date, web_chat_id=web_chat_id, web_project_id=web_project_id,
+            artifact_id=artifact_id,
             web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
             workspace=workspace, title=title, description=description, command=command,
         )
@@ -1983,6 +1999,7 @@ class ScheduleStore:
         run_at_date: str | None = None,
         web_chat_id: str | None = None,
         web_project_id: str | None = None,
+        artifact_id: str = "",
         web_project_name: str = "",
         provider: str = "",
         archive_policy: str = "manual",
@@ -1994,6 +2011,10 @@ class ScheduleStore:
         time_error = wall_clock_time_value_error(frequency, daily_time_utc)
         if time_error:
             raise ValueError(time_error)
+        if not isinstance(artifact_id, str) or (artifact_id and (
+            not artifact_id.strip() or not workspace or web_project_id or web_chat_id or chat_id or thread_id
+        )):
+            raise ValueError("An artifact must be the only target in a registered workspace.")
         entry = ScheduleEntry(
             schedule_id=f"sched-{uuid.uuid4().hex[:8]}",
             daily_time_utc=daily_time_utc,
@@ -2015,6 +2036,7 @@ class ScheduleStore:
             run_at_date=run_at_date or None,
             web_chat_id=web_chat_id or None,
             web_project_id=web_project_id or None,
+            artifact_id=artifact_id,
             web_project_name=web_project_name or "",
             archive_policy=normalize_archive_policy(archive_policy),
             workspace=workspace or "",
@@ -2125,6 +2147,39 @@ class ScheduleStore:
             items.append(row)
             self._save(data)
         return entry
+
+    def pause_artifact_schedules(self, workspace: str, artifact_id: str) -> list[str]:
+        return self._set_artifact_archived(workspace, artifact_id, archived=True)
+
+    def restore_artifact_schedules(self, workspace: str, artifact_id: str, *, resume: bool = True) -> list[str]:
+        return self._set_artifact_archived(workspace, artifact_id, archived=False, resume=resume)
+
+    def _set_artifact_archived(
+        self, workspace: str, artifact_id: str, *, archived: bool, resume: bool = False,
+    ) -> list[str]:
+        """Change all affected user rows atomically, preserving manual pauses."""
+        if not workspace or not artifact_id:
+            return []
+        changed: list[str] = []
+        with self._txn():
+            data = self._load_for_write()
+            for row in data.get("schedules", []):
+                if (not isinstance(row, dict) or row.get("scope") == "system"
+                        or row.get("workspace") != workspace or row.get("artifact_id") != artifact_id
+                        or row.get("owner_chat_id")):
+                    continue
+                if archived:
+                    if not row.get("enabled", True):
+                        continue
+                    row["artifact_paused"] = True
+                elif not row.pop("artifact_paused", False):
+                    continue
+                row["enabled"] = not archived and resume
+                bump_row_revision(row)
+                changed.append(row["schedule_id"])
+            if changed:
+                self._save(data)
+        return changed
 
     def delete_owned_by(self, owner_chat_id: str) -> list[str]:
         """Remove every chat-owned loop of one chat in a single write.
@@ -2291,6 +2346,12 @@ class ScheduleStore:
     ) -> ScheduleEntry:
         base_values, edited_values = asdict(base), asdict(edited)
         changes = {k: v for k, v in edited_values.items() if base_values.get(k) != v}
+        # The binding is one choice. Never combine a concurrent project/chat
+        # edit with a different writer's artifact or workspace.
+        if current.artifact_id or edited.artifact_id or base.artifact_id:
+            binding = {"workspace", "artifact_id", "web_project_id", "web_chat_id", "chat_id", "thread_id"}
+            if binding.intersection(changes) and any(getattr(current, k) != base_values[k] for k in binding):
+                raise ScheduleConflict(current.schedule_id)
         return dataclasses.replace(current, **changes)
 
     @staticmethod
@@ -3151,6 +3212,15 @@ def _catch_up_clock() -> float:
     return time.monotonic()
 
 
+@dataclass(frozen=True, slots=True)
+class _DeferredArtifactSlot:
+    day: str
+    revision: str
+    last_dispatch_id: str
+    last_dispatched_at: str
+    recovering: bool
+
+
 class ScheduleManager:
     """Polls schedules of every cadence and dispatches them as chat turns.
 
@@ -3240,6 +3310,10 @@ class ScheduleManager:
         # the task, so a collected task would strand its schedule id there and
         # the automation would read "run in progress" forever.
         self._run_tasks: set[asyncio.Task[Any]] = set()
+        self._artifact_runs: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        # Only automatic wall-clock collisions wait. On restart, ordinary
+        # catch-up owns the latest missed slot again.
+        self._deferred_artifacts: dict[str, _DeferredArtifactSlot] = {}
         self._care_writers: dict[str, asyncio.Lock] = {}
         self.care_rechecking_since: dict[str, str] = {}
         self._care_rechecks: set[str] = set()
@@ -3329,6 +3403,7 @@ class ScheduleManager:
         run_at_date: str | None = None,
         web_chat_id: str | None = None,
         web_project_id: str | None = None,
+        artifact_id: str = "",
         web_project_name: str = "",
         provider: str = "",
         archive_policy: str = "manual",
@@ -3348,6 +3423,7 @@ class ScheduleManager:
             days_of_week=days_of_week,
             web_chat_id=web_chat_id,
             web_project_id=web_project_id,
+            artifact_id=artifact_id,
             web_project_name=web_project_name,
             thread_id=thread_id,
             frequency=frequency,
@@ -3469,6 +3545,22 @@ class ScheduleManager:
 
     def snapshot(self) -> list[tuple[ScheduleEntry, str]]:
         return self._store.snapshot()
+
+    def pause_artifact(self, workspace: str, artifact_id: str) -> list[str]:
+        # A command can be running before its first chat exists, and a
+        # prepared chat may not have reached the broker yet.
+        if self.artifact_busy(workspace, artifact_id):
+            raise ScheduleConflict("Wait for the artifact refresh to finish before archiving.")
+        changed = self._store.pause_artifact_schedules(workspace, artifact_id)
+        if changed and self._on_change:
+            self._on_change()
+        return changed
+
+    def resume_artifact(self, workspace: str, artifact_id: str, *, resume: bool = True) -> list[str]:
+        changed = self._store.restore_artifact_schedules(workspace, artifact_id, resume=resume)
+        if changed and self._on_change:
+            self._on_change()
+        return changed
 
     def get_with_revision(self, schedule_id: str) -> tuple[ScheduleEntry, str] | None:
         return self._store.get_with_revision(schedule_id)
@@ -3601,6 +3693,53 @@ class ScheduleManager:
                 self._on_change()
         return True
 
+    def artifact_busy(self, workspace: str, artifact_id: str) -> bool:
+        if not artifact_id:
+            return False
+        task = self._artifact_runs.get((workspace, artifact_id))
+        return task is not None and not task.done()
+
+    def _defer_artifact_slot(self, entry: ScheduleEntry, day: str, *, recovering: bool = False) -> None:
+        # Capture the edit counter as well as the binding: even a pause and
+        # resume or retarget and revert between ticks invalidates this work.
+        snapshot = self._store.get_with_revision(entry.schedule_id)
+        if snapshot and snapshot[0] == entry:
+            self._deferred_artifacts[entry.schedule_id] = _DeferredArtifactSlot(
+                day, snapshot[1], entry.last_dispatch_id, entry.last_dispatched_at, recovering,
+            )
+
+    def _deferred_slot_current(
+        self, entry: ScheduleEntry, slot: _DeferredArtifactSlot, now: datetime,
+    ) -> bool:
+        snapshot = self._store.get_with_revision(entry.schedule_id)
+        if (not snapshot or snapshot[0] != entry or snapshot[1] != slot.revision
+                or not entry.enabled or not entry.artifact_id or entry.artifact_paused
+                or entry.last_dispatch_id != slot.last_dispatch_id
+                or entry.last_dispatched_at != slot.last_dispatched_at
+                or entry.last_completed_on >= slot.day):
+            return False
+        if slot.recovering:
+            # A retry or manual recovery may have settled the failed slot
+            # without changing the dispatch id or the editable revision.
+            decision = self._catch_up_due(entry, now, skip_system=False)
+            return decision is not None and decision[4] == slot.day and decision[5]
+        return not entry.last_triggered_on or entry.last_triggered_on < slot.day
+
+    def _track_dispatch(self, entry: ScheduleEntry, task: asyncio.Task[Any]) -> None:
+        self._run_tasks.add(task)
+        task.add_done_callback(self._run_tasks.discard)
+        if entry.artifact_id:
+            # Claim before yielding, including the command and follow-up phases.
+            # A one-shot may already be deleted when this task finishes.
+            key = (entry.workspace, entry.artifact_id)
+            self._artifact_runs[key] = task
+
+            def release(done: asyncio.Task[Any]) -> None:
+                if self._artifact_runs.get(key) is done:
+                    del self._artifact_runs[key]
+
+            task.add_done_callback(release)
+
     async def _dispatch_entry(
         self,
         entry: ScheduleEntry,
@@ -3630,8 +3769,7 @@ class ScheduleManager:
             )
             # The loop keeps only a weak reference; without one of ours the
             # task can be collected mid-run and the dispatch simply vanishes.
-            self._run_tasks.add(task)
-            task.add_done_callback(self._run_tasks.discard)
+            self._track_dispatch(entry, task)
 
     # ── Interval cadence ────────────────────────────────────────────────
 
@@ -3645,7 +3783,7 @@ class ScheduleManager:
         Only meaningful for the fixed-chat binding: a project-bound interval
         entry opens a fresh chat per run, so there is nothing to collide with.
         """
-        if entry.schedule_id in self._inflight:
+        if entry.schedule_id in self._inflight or self.artifact_busy(entry.workspace, entry.artifact_id):
             return True
         if not self._binds_existing_chat(entry):
             return False
@@ -3828,8 +3966,7 @@ class ScheduleManager:
         )
         # Hold a strong reference until the task finishes: the loop keeps only
         # a weak one, and every release of `_inflight` happens inside the task.
-        self._run_tasks.add(task)
-        task.add_done_callback(self._run_tasks.discard)
+        self._track_dispatch(entry, task)
         return chat_id
 
     async def _run_interval(
@@ -4042,6 +4179,8 @@ class ScheduleManager:
             entry = snapshot[0] if snapshot else None
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        if self.artifact_busy(entry.workspace, entry.artifact_id):
+            return {"schedule_id": schedule_id, "status": "busy", "error": "artifact update already running"}
         if self._agent_run_capped(entry, dataclasses.replace(entry)):
             return {"schedule_id": entry.schedule_id, "status": "refused",
                     "error": f"an agent's schedule pauses after {AGENT_SCHEDULE_MAX_RUNS} runs; "
@@ -4161,8 +4300,26 @@ class ScheduleManager:
             return
         current = now or _now_utc()
         self._record_first_seen(current)
-        for entry in self._store.list_entries():
+        entries = self._store.list_entries()
+        waiting = self._deferred_artifacts
+        if waiting:
+            # Give a waiting wall-clock run priority over another interval
+            # claiming the same artifact. Drop deleted schedules as well.
+            entries.sort(key=lambda row: row.schedule_id not in waiting)
+            live = {row.schedule_id for row in entries}
+            for deleted in waiting.keys() - live:
+                del waiting[deleted]
+        for entry in entries:
             base = dataclasses.replace(entry)
+            deferred = waiting.get(entry.schedule_id)
+            if deferred and not self._deferred_slot_current(entry, deferred, current):
+                # Do not reinterpret an invalidated occurrence as a new fire
+                # in the remaining seconds of the very same scheduled minute.
+                local = current.astimezone(ZoneInfo(entry.timezone_name))
+                if local.date().isoformat() == deferred.day and local.strftime("%H:%M") == entry.daily_time_utc:
+                    continue
+                del waiting[entry.schedule_id]
+                deferred = None
             if is_owned_loop(entry):
                 await self._tick_owned_loop(entry, current)
                 continue
@@ -4175,26 +4332,29 @@ class ScheduleManager:
                 await self._tick_interval(entry, current)
                 continue
             localized = current.astimezone(ZoneInfo(entry.timezone_name))
-            current_time = localized.strftime("%H:%M")
             current_day = localized.date().isoformat()
-            if entry.daily_time_utc != current_time:
-                continue
-            if entry.last_triggered_on == current_day:
-                continue
-            # Check frequency filter
-            if entry.frequency == "once":
-                # Fires only on its exact target date.
-                if not entry.run_at_date or entry.run_at_date != current_day:
+            due = (entry.daily_time_utc == localized.strftime("%H:%M")
+                   and entry.last_triggered_on != current_day and _matches_frequency(entry, localized))
+            if deferred and not (due and current_day > deferred.day):
+                if self.artifact_busy(entry.workspace, entry.artifact_id):
                     continue
-            elif entry.frequency == "monthly":
-                if localized.day != entry.day_of_month:
+                del waiting[entry.schedule_id]
+                if self._refused_target(entry):
                     continue
-            elif entry.frequency == "weekly":
-                if entry.days_of_week:
-                    current_weekday = WEEKDAY_NAMES[localized.weekday()]
-                    if current_weekday not in entry.days_of_week:
+                current_day = deferred.day
+            elif due:
+                # Like catch-up, coalesce to the latest occurrence. A manual
+                # launch during this minute has already served it.
+                waiting.pop(entry.schedule_id, None)
+                deferred = None
+                if entry.artifact_id:
+                    if was_dispatched_since(entry, localized.replace(second=0, microsecond=0)):
                         continue
-            # frequency == "daily" → no filter, always fires
+                    if self.artifact_busy(entry.workspace, entry.artifact_id):
+                        self._defer_artifact_slot(entry, current_day)
+                        continue
+            else:
+                continue
             if self._agent_run_capped(entry, base):
                 continue
             _, model, mode, provider = (
@@ -4259,6 +4419,8 @@ class ScheduleManager:
                     self._store.delete(entry.schedule_id)
             else:
                 entry.last_triggered_on = current_day
+                if deferred and deferred.recovering:
+                    entry.last_recovered_on = current_day
                 entry.last_dispatched_at = localized.isoformat(timespec="seconds")
                 # The dispatch stamps above say a run started, not that it
                 # finished. Mark the turn in flight so the outcome the
@@ -4484,6 +4646,17 @@ class ScheduleManager:
                 continue
             base = dataclasses.replace(entry)
             model, mode, provider, last_expected, expected_day, recovering, localized = decision
+            if entry.artifact_id:
+                pending = self._deferred_artifacts.get(entry.schedule_id)
+                if pending and pending.day >= expected_day:
+                    # The regular tick owns validation and release of this slot.
+                    continue
+                if self._refused_target(entry):
+                    continue
+                if self.artifact_busy(entry.workspace, entry.artifact_id):
+                    self._defer_artifact_slot(entry, expected_day, recovering=recovering)
+                    continue
+                self._deferred_artifacts.pop(entry.schedule_id, None)
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,

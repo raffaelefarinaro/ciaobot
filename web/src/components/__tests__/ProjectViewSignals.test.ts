@@ -62,7 +62,7 @@ async function mountView(options: { attach?: boolean } = {}) {
     props: { projectId: 'project-1' },
     // Focus assertions need the tabs in the real document.
     ...(options.attach ? { attachTo: document.body } : {}),
-    global: { stubs: { PaneHeader: { template: '<div><slot name="title" /><slot name="actions" /></div>' } } },
+    global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to.path + `?project_id=` + to.query.project_id"><slot /></a>' }, PaneHeader: { template: '<div><slot name="title" /><slot name="actions" /></div>' } } },
   })
   // Let onMounted's reloadAll settle so the automations load state resolves.
   await flush()
@@ -479,5 +479,6 @@ describe('ProjectView automations load state', () => {
     seed()
     const wrapper = await mountView()
     expect(wrapper.find('.rail-browse').exists()).toBe(false)
+    expect(wrapper.get('.rail-artifacts').attributes('href')).toBe('/artifacts?project_id=project-1')
   })
 })

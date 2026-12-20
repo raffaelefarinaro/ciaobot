@@ -368,6 +368,9 @@
             {{ t('Browse files') }}
           </button>
           <p v-if="browseError" class="rail-note rail-browse-error" role="alert">{{ browseError }}</p>
+          <RouterLink class="btn-small rail-artifacts" :to="{ path: '/artifacts', query: { project_id: project.project_id } }">
+            <AppIcon name="grid" />{{ t('Project artifacts') }}
+          </RouterLink>
         </section>
       </aside>
     </div>
@@ -1620,7 +1623,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   font-size: var(--text-sm);
 }
 
-.rail-browse {
+.rail-browse, .rail-artifacts {
   display: inline-flex;
   align-items: center;
   gap: 6px;
