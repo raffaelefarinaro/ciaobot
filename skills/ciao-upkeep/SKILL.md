@@ -103,21 +103,21 @@ age with it. Decide early.
 
 ### ACP adapters and provider CLIs
 
-The engine never bundles a provider CLI: each adapter drives the `claude`,
-`codex` or `opencode` installed on the machine. So a pin can be current on
+The engine uses the installed `claude` and `codex` through adapters, and
+`opencode acp` and `agy acp` directly. So a pin can be current on
 npm and still broken against the CLI people actually run. Check both sides
 on every upkeep pass:
 
 ```bash
 # Our pins against npm latest
 grep -nE 'AdapterPin\(|CODEX_CLI_INSTALL' ciao/adapter_install.py
-for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code opencode-ai; do
+for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code @opencode/cli; do
   printf '%-40s %s\n' "$p" "$(npm view "$p" version 2>/dev/null)"; done
 # The CLI range each pinned adapter is built against
 grep -n '"@openai/codex":' ciao/stock/adapters/codex-acp/package-lock.json | head -1
 # What a release recorded as tested, and what this machine runs
 cat ciao/stock/provider-versions.json
-claude --version; codex --version; opencode --version
+claude --version; codex --version; opencode --version; agy --version
 ```
 
 Then prove each installed adapter still opens a session against the
