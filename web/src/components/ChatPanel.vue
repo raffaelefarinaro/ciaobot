@@ -1662,7 +1662,6 @@ import {
   fileCardIcon,
   findFinalAnswerIndex,
   isInterruptedTail,
-  isPermissionActivityLine,
   formatTokenUsage,
   isImageFilePath,
   isScratchPath,
@@ -4432,10 +4431,6 @@ const liveTraceMetaParts = computed(() => {
   return parts
 })
 
-// Live trace detail: the step name, or an ellipsis when real tool work or visible text is in
-// progress, otherwise "Thinking..." while the model reasons.
-// What the agent is doing right now, for the live Activity line. Read from
-// the last timeline entry; empty when the timeline gives nothing concrete.
 // Permission lines still waiting for an answer. An answered one stays in the
 // trace as history but is no longer the current step (#1618).
 const openPermissionLines = computed(() => new Set(
@@ -4445,19 +4440,25 @@ const openPermissionLines = computed(() => new Set(
 // of the prefix comparison and timer; opening either disclosure reads now.
 const hasLiveThinking = computed(() => Boolean(view.currentStreamingThinking))
 const thinkingSource = computed(() => liveTraceOpen.value && thinkingExpanded.value ? view.currentStreamingThinking : '')
+const liveTool = computed(() => {
+  const last = view.currentTimeline.at(-1)
+  return last?.kind === 'tool'
+    ? liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds), last.completedIds)
+    : null
+})
 const liveStepLabel = computed(() => {
   if (hasLiveThinking.value) return ''
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
-  if (last.kind === 'filecard' && last.file_path) {
+  if ((last.kind === 'shell' || last.kind === 'subagent') && last.card.state === 'running') return LIVE_STEP_PLACEHOLDER
+  if (last.kind === 'filecard' && last.file_path && !last.latestCallDone) {
     const name = fileCardBasename(last.file_path)
     return t('Editing {name}').replace('{name}', () => name)
   }
   if (last.kind === 'schedule') return last.card.action === 'create' ? t('Created a schedule') : t('Updated a schedule')
-  if (last.kind !== 'tool') return ''
-  return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
+  return liveTool.value?.label || ''
 })
-// The label already says Working, so a step with no detail shows only an ellipsis.
+// A running card can have no detail yet. Once it settles, return to Thinking.
 const LIVE_STEP_PLACEHOLDER = '…'
 // The main agent is waiting rather than producing: its own text has ended
 // (a later event committed it to the timeline, or a subagent spoke since),
@@ -4512,9 +4513,8 @@ const liveStepPreview = computed(() => {
   if (liveIsWaiting.value) return liveWaitingPreview.value
   if (view.currentStreamingText) return t('Writing response…')
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  return t('Thinking…')
+  return liveStepLabel.value || t('Thinking…')
 })
 // Key the selected activity, not its rendered description: IDs distinguish
 // repeated same-label tools, and the line index covers providers with no IDs.
@@ -4524,18 +4524,9 @@ const liveStepIdentity = computed(() => {
   if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (!last) return 'phase:thinking'
+  if (!last || (last.kind !== 'status' && !liveStepLabel.value)) return 'phase:thinking'
   const entryIndex = view.currentTimeline.length - 1
-  if (last.kind === 'tool') {
-    const lines = activityLines(last.content)
-    let lineIndex = lines.length - 1
-    while (lineIndex >= 0 && isPermissionActivityLine(lines[lineIndex]) && !openPermissionLines.value.has(lines[lineIndex].trim())) lineIndex--
-    if (lineIndex < 0) return `activity:${entryIndex}:tool:idle`
-    const toolId = last.tool_use_ids?.[lineIndex]
-    const denied = lineIndex < lines.length - 1 && !!toolId && new Set(view.currentDeniedToolUseIds).has(toolId)
-    const permissionState = isPermissionActivityLine(lines[lineIndex]) ? 'pending' : denied ? 'denied' : 'active'
-    return `activity:${entryIndex}:tool:${lineIndex}:${toolId || 'line'}:${permissionState}`
-  }
+  if (last.kind === 'tool') return `activity:${entryIndex}:tool:${liveTool.value?.key}`
   if (last.kind === 'filecard') return `activity:${entryIndex}:file:${last.tool_use_id || last.file_path}`
   return `activity:${entryIndex}:${last.kind}`
 })

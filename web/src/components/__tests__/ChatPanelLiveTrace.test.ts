@@ -245,6 +245,104 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
   })
 
+  it('keeps Working mounted from the initial wait through tool results until the reply settles', async () => {
+    vi.useFakeTimers()
+    const { wrapper, send } = await mountWithSocket()
+    const row = wrapper.get('.trace-block.live .trace-summary').element
+    function expectStep(text: string) {
+      expect(wrapper.get('.trace-block.live .trace-summary').element).toBe(row)
+      expect(wrapper.get('.live-preview-text').text()).toBe(text)
+      expect(wrapper.find('.send-btn.is-stop').exists()).toBe(true)
+    }
+    await vi.advanceTimersByTimeAsync(1200)
+    send({ type: 'RUN_STARTED', threadId: 'chat', runId: 'run' })
+    await flushPromises()
+    expectStep('Thinking…')
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    toolCall('Read', 'b.py', 'b').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r1', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expectStep('Reading b.py')
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r2', toolCallId: 'b', content: '' })
+    await flushPromises()
+    expectStep('Thinking…')
+    const key = livePreviewKey(wrapper)
+    await vi.advanceTimersByTimeAsync(5000)
+    send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'private marker' })
+    await flushPromises()
+    expectStep('Thinking…')
+    expect(livePreviewKey(wrapper)).toBe(key)
+    expect(wrapper.text()).not.toContain('private marker')
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Done.' })
+    await flushPromises()
+    expectStep('Writing response…')
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Done.', session_id: 's1' } })
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+    expect(wrapper.get('.message-wrap.assistant').text()).toContain('Done.')
+    wrapper.unmount()
+  })
+
+  it('returns to the newest unfinished tool when parallel calls finish in reverse order', async () => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    await flushPromises()
+    const first = livePreviewKey(wrapper)
+    toolCall('Read', 'b.py', 'b').forEach(part => send(part))
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading b.py')
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r2', toolCallId: 'b', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading a.py')
+    expect(livePreviewKey(wrapper)).toBe(first)
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r1', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
+  it('keeps a completed call settled through a fuller summary until a new ID arrives', async () => {
+    const { wrapper, send, store } = await mountWithSocket()
+    toolCall('Read', '', 'a').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    await flushPromises()
+    expect(store.currentTimeline[0]).toMatchObject({ content: expect.stringContaining('a.py') })
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    toolCall('Read', 'a.py', 'b').forEach(part => send(part))
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading a.py')
+    wrapper.unmount()
+  })
+
+  it('keeps a pending permission visible after the preceding call finishes', async () => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'a', content: '' })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'b', tool_name: 'shell', message: 'Approve shell?' } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Permission: shell - Approve shell?')
+    send({ type: 'CUSTOM', name: 'ciao.permission_resolved', value: { request_id: 'b' } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['Edit', { file_touch: { file_path: 'a.py', action: 'edit' } }],
+    ['Bash', { shell: true }],
+    ['Read', {}],
+  ] as const)('stops naming %s when its call fails', async (tool, details) => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall(tool, 'a.py', 'call', details).forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'call', content: '', ciao: { is_error: true } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
   it('keys the preview to its selected phase and logical tool activity', async () => {
     const { wrapper, store, send } = await mountWithSocket()
     toolCall('shell', 'ls', 'tool-a').forEach(part => send(part))
@@ -766,7 +864,7 @@ describe('ChatPanel live trace', () => {
     }
   })
 
-  it('falls back to a bare ellipsis after a denied permission (#1618)', async () => {
+  it('returns to Thinking after a denied permission (#1618)', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()
       toolCall('shell', 'ls', 'c1').forEach(part => send(part))
@@ -774,8 +872,8 @@ describe('ChatPanel live trace', () => {
       send({ type: 'CUSTOM', name: 'ciao.permission_resolved', value: { request_id: 'c1' } })
       send({ type: 'CUSTOM', name: 'ciao.tool_denied', value: { tool_use_id: 'c1' } })
       await flushPromises()
-      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('…')
-      expect(wrapper.get('.trace-block.live .live-preview-text').attributes('aria-hidden')).toBe('true')
+      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Thinking…')
+      expect(wrapper.get('.trace-block.live .live-preview-text').attributes('aria-hidden')).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }

@@ -1,5 +1,5 @@
-import { snapshot, toolCall } from '../../src/test/agUiFixtures'
-import { devices, expect, test } from '@playwright/test'
+import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
+import { devices, expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
 test('switching between background work and a wake keeps the settled reply in place', async ({ page }, info) => {
@@ -77,6 +77,166 @@ for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools a
   await page.screenshot({ path: info.outputPath('thinking-reply.png') })
 })
 
+for (const activity of ['insert', 'update']) test(`Working stays in view from send through echo and history refresh (${activity} previous Activity)`, async ({ page }, info) => {
+  await isolate(page, `working-${info.testId}`)
+  const chat_id = 'alpha-chat-1'
+  const text = 'Check the messages.'
+  const sent_at = '2026-12-01T12:00:17.000Z'
+  const earlier = Array.from({ length: 46 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}`, turn_index: Math.floor(i / 2),
+  }))
+  let send_id = ''
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith(`/ws/chat/${chat_id}`)) return
+    socket.on('framesent', ({ payload }) => {
+      const frame = JSON.parse(String(payload))
+      if (frame.runId) send_id = sentRun(frame).send_id
+    })
+  })
+  let refreshed = false
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => {
+    const history: object[] = [...earlier, { role: 'user', content: 'Run the checks.', turn_index: 23 }]
+    if (refreshed || activity === 'update') history.push({ role: 'system', tool_name: '_activity', content: 'Read checks.md' })
+    history.push({
+      role: 'assistant', content: 'The checks passed.', turn_index: 23, phase: 'final_answer',
+      sent_at: '2026-12-01T12:00:00.000Z', duration_ms: refreshed ? 31000 : undefined,
+    })
+    if (refreshed) history.push({ role: 'user', content: text, turn_index: 24, sent_at, send_id })
+    return route.fulfill({ json: {
+      events: snapshot(history.map((row, i) => ({ ...row, i }))), total: history.length, limit: 50, offset: 0, hasMore: false, nextOffset: null,
+    } })
+  })
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('The checks passed.')).toBeInViewport()
+  await page.locator(COMPOSER).fill(text)
+  // A later text delta restores the bottom. Sample every frame from the first
+  // Stop button so an offscreen Working row cannot pass by recovering later.
+  await transcript.evaluate(el => {
+    let started = false
+    const sample = () => {
+      if (el.querySelector('.live-update-body')) return
+      if (!started && document.querySelector('.chat-panel .send-btn.is-stop')) {
+        started = true
+        el.setAttribute('data-sampled', 'true')
+      }
+      if (started) {
+        const row = el.querySelector('.trace-block.live .trace-summary')?.getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        if (!row || !row.height || row.top < box.top - 1 || row.bottom > box.bottom + 1) {
+          el.setAttribute('data-working-gap', String(el.scrollHeight - el.scrollTop - el.clientHeight))
+          return
+        }
+      }
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  })
+  await page.locator('.chat-panel .send-btn').click()
+  await expect(transcript).toHaveAttribute('data-sampled', 'true')
+  await expect.poll(() => send_id).toBeTruthy()
+  const send = (...frames: object[]) => page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames } })
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+  await send({ type: 'RUN_STARTED', threadId: chat_id, runId: send_id },
+    { type: 'CUSTOM', name: 'ciao.user_echo', value: { text, turn_index: 24, sent_at, send_id } })
+  await expect(transcript.getByText(text)).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('echo.png') })
+  expect(await transcript.getAttribute('data-working-gap')).toBeNull()
+  // Refresh before the first tool or text. Replacing the optimistic user
+  // bubble with its stamped copy can clamp WebKit even at unchanged height.
+  refreshed = true
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(transcript.locator('.trace-block:not(.live) .trace-label')).toHaveText('Worked for 31s')
+  await expect(transcript.locator('.message.user').last()).toHaveAttribute('data-msg-id', `msg-${sent_at}`)
+  await expect(page.locator('.chat-panel .send-btn.is-stop')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('working.png') })
+  await send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Here is the answer.', ciao: { phase: 'final_answer' } })
+  await expect(transcript.locator('.live-update-body')).toBeInViewport()
+  expect(await transcript.getAttribute('data-working-gap')).toBeNull()
+})
+
+async function scrollUp(page: Page, transcript: Locator, distance: number) {
+  await transcript.hover()
+  // WebKit can continue scrolling after mouse.wheel resolves and the bottom
+  // button appears. Measure the reader's position once the wheel scroll ends.
+  await transcript.evaluate(el => {
+    el.addEventListener('wheel', () => {
+      el.addEventListener('scrollend', () => el.setAttribute('data-test-wheel-ended', 'true'), { once: true })
+    }, { once: true, passive: true })
+  })
+  await page.mouse.wheel(0, -distance)
+  await expect(transcript).toHaveAttribute('data-test-wheel-ended', 'true')
+}
+
+for (const scenario of ['replace Activity', 'insert Activity', 'scroll up']) test(`a delayed full history page preserves the reading position (${scenario})`, async ({ page }, info) => {
+  await isolate(page, `late-trace-${info.testId}`)
+  const chat_id = 'alpha-chat-1'
+  const start = (runId: string) => ({ type: 'RUN_STARTED', threadId: chat_id, runId })
+  const echo = (turn_index: number, text: string) => ({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text, turn_index } })
+  const finish = (runId: string, text: string) => ({ type: 'RUN_FINISHED', threadId: chat_id, runId, result: { text } })
+  const runs: object[][] = Array.from({ length: 60 }, (_, i) => [
+    start(`run-${i}`), echo(i, `Question ${i}`), finish(`run-${i}`, `Earlier reply ${i}`),
+  ])
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(`**/api/chats/${chat_id}/messages*`, async route => {
+    if (runs.length > 60) await held
+    await route.fulfill({ json: {
+      events: runs.slice(-50).flat(), total: runs.length, limit: 50, offset: 0, hasMore: true, nextOffset: 50,
+    } })
+  })
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('Earlier reply 59')).toBeInViewport()
+  const send = (...frames: object[]) => page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames } })
+  const prompt = [start('latest'), echo(60, 'Check the messages.')]
+  const tools = ['a', 'b', 'c'].flatMap(id => [
+    ...toolCall('Read', `/fixture/${id}.md`, id),
+    { type: 'TOOL_CALL_RESULT', messageId: id, toolCallId: id, content: '', ciao: { tool_name: 'Read' } },
+  ])
+  const text = 'The checks are complete.\n\nWhat did you see?\n\n- Duplicate messages\n- Missing replies\n- Messages in a different order\n- A delay after sending\n\nA screenshot would help.'
+  const answer = [
+    { type: 'TEXT_MESSAGE_START', messageId: 'm', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: text, ciao: { phase: 'final_answer' } },
+    { type: 'TEXT_MESSAGE_END', messageId: 'm' },
+  ]
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+  const lateTrace = scenario === 'insert Activity'
+  await send(...prompt, ...(lateTrace ? [] : tools))
+  await expect(transcript.locator('.trace-block.live')).toBeInViewport()
+  await send(...answer)
+  const gap = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+  await expect(transcript.locator('.live-update-body')).toContainText('A screenshot would help.')
+  await expect.poll(gap).toBeLessThanOrEqual(4)
+  const result = finish('latest', text)
+  // A new completion stamp replaces the keyed reply. Even when the new
+  // Activity row is the same height, WebKit can clamp away the whole answer.
+  runs.push([...prompt, ...tools, ...answer, {
+    ...result, timestamp: Date.parse('2026-12-01T12:00:17Z'), result: { text, duration_ms: 17000 },
+  }])
+  await send(result)
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+  const lastLine = transcript.locator('.message.assistant').last().getByText('A screenshot would help.')
+  await expect(lastLine).toBeInViewport()
+  await expect(transcript.locator('.trace-summary')).toHaveCount(lateTrace ? 0 : 1)
+  await expect.poll(gap).toBeLessThanOrEqual(4)
+  if (scenario === 'scroll up') await scrollUp(page, transcript, 360)
+  const position = () => transcript.getByText('Earlier reply 59').evaluate(el => el.getBoundingClientRect().top)
+  const before = await position()
+  await page.screenshot({ path: info.outputPath('provisional.png') })
+  release()
+  await expect(transcript.locator('.trace-summary')).toContainText('Worked for 17s')
+  await expect(transcript.locator('.trace-summary')).toContainText('3 tool calls')
+  if (scenario === 'scroll up') {
+    await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
+    expect(Math.abs(await position() - before)).toBeLessThanOrEqual(2)
+  } else {
+    await expect.poll(gap).toBeLessThanOrEqual(4)
+    await expect(lastLine).toBeInViewport()
+  }
+  await page.screenshot({ path: info.outputPath('persisted.png') })
+})
+
 for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reader's place without opening Activity`, async ({ page }, info) => {
   await isolate(page, `activity-${info.testId}`)
   const chat_id = 'alpha-chat-1'
@@ -100,18 +260,7 @@ for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reade
   const more = transcript.locator('.live-update-more')
   await expect(more).toBeInViewport()
   if (action === 'Show more') await more.click()
-  else {
-    await transcript.hover()
-    // WebKit can continue scrolling after mouse.wheel resolves and the bottom
-    // button appears. Measure the reader's position once the wheel scroll ends.
-    await transcript.evaluate(el => {
-      el.addEventListener('wheel', () => {
-        el.addEventListener('scrollend', () => el.setAttribute('data-test-wheel-ended', 'true'), { once: true })
-      }, { once: true, passive: true })
-    })
-    await page.mouse.wheel(0, -100)
-    await expect(transcript).toHaveAttribute('data-test-wheel-ended', 'true')
-  }
+  else await scrollUp(page, transcript, 100)
   await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
   await expect(transcript.locator('.trace-summary')).toHaveAttribute('aria-expanded', 'false')
   const position = () => prompt.evaluate(el => el.getBoundingClientRect().top)
