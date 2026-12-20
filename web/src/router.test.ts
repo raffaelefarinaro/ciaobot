@@ -47,6 +47,7 @@ describe('router', () => {
     ['/settings/appearance?x=1', '/settings', '#appearance'],
     ['/settings/access?x=1#other-devices', '/settings/devices', '#other-devices'],
     ['/settings/workspaces?x=1#new-workspace', '/settings/workspace', '#new-workspace'],
+    ['/settings/workspaces?x=1', '/settings/workspace', '#settings-all-workspaces'],
     ['/settings/skills?x=1', '/settings/extensions', '#skills'],
     ['/settings/subagents?x=1', '/settings/extensions', '#subagents'],
     ['/settings/commands?x=1', '/settings/extensions', '#commands'],

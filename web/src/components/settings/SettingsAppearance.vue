@@ -1,5 +1,5 @@
 <template>
-  <div class="setting-row setting-row--inline">
+  <div id="text-contrast" class="setting-row setting-row--inline">
     <div class="routine-info">
       <span class="routine-name">{{ t('Text contrast') }}</span>
       <span class="routine-detail">{{ t('Soft makes body text a little dimmer so it glows less on dark backgrounds.') }}</span>
@@ -13,7 +13,7 @@
       />
     </div>
   </div>
-  <div class="setting-row setting-row--inline">
+  <div id="body-font" class="setting-row setting-row--inline">
     <div class="routine-info">
       <span class="routine-name">{{ t('Body font') }}</span>
       <span class="routine-detail">{{ t('Applies to chat text and menus. Code stays monospace.') }}</span>
@@ -27,7 +27,7 @@
       />
     </div>
   </div>
-  <div class="setting-row setting-row--inline">
+  <div id="custom-colours" class="setting-row setting-row--inline">
     <div class="routine-info">
       <span class="routine-name">{{ t('Custom colours') }}</span>
       <span class="routine-detail">{{ customColorsDetail }}</span>
@@ -48,6 +48,10 @@
   <p v-if="softIgnored" class="hint">
     {{ t('Soft text contrast has no effect while custom colours are on for this theme.') }}
   </p>
+  <div class="type-sample">
+    <span class="routine-detail">{{ t('Preview') }}</span>
+    <p>{{ t('What should Ciaobot help with?') }}</p>
+  </div>
   <CustomColorsDialog v-model:open="customOpen" />
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
@@ -141,4 +145,15 @@ function useChoice<K extends 'text_contrast' | 'body_font'>(key: K) {
 const textContrast = useChoice('text_contrast')
 const bodyFont = useChoice('body_font')
 </script>
+
+<style scoped>
+.type-sample {
+  background: var(--bg2);
+  color: var(--fg);
+  padding: 16px;
+  border-radius: var(--radius);
+  font: var(--text-base)/1.5 var(--font);
+}
+.type-sample p { margin: 6px 0 0; }
+</style>
 

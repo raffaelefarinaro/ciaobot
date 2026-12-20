@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, waitFor } from 'storybook/test'
+import { expect, userEvent, waitFor } from 'storybook/test'
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import type { Pinia } from 'pinia'
 import ProjectView from '../components/ProjectView.vue'
@@ -31,12 +31,15 @@ function seedProject(pinia: Pinia): void {
   projects.projects = [
     {
       project_id: 'story-project', name: 'Skeleton work', workspace: 'personal', is_auto: false,
+      context: 'Keep loading states aligned with the finished page.',
+      vault_folder: 'projects/active/skeleton-work', vault_doc_path: 'projects/active/skeleton-work/README.md',
       color: 'orange', created_at: '2026-11-01T09:00:00Z',
     },
   ] as never
   projects.chats = [
     {
       chat_id: 'story-chat-1', project_id: 'story-project', title: 'Match the provider cards',
+      pending_question: JSON.stringify({ questions: [{ question: 'Which providers should appear first?', header: 'Providers' }] }),
       archived: false, local: true, created_at: '2026-11-27T09:00:00Z', last_activity_at: '2026-11-27T09:30:00Z',
     },
     {
@@ -95,5 +98,15 @@ export const Loaded: Story = {
     await waitFor(() => expect(canvas.getByText('Morning briefing')).toBeTruthy())
     expect(canvas.queryByRole('status', { name: 'Loading automations' })).toBeNull()
     expect(canvas.getByText('Match the provider cards')).toBeTruthy()
+  },
+}
+
+export const ProjectAutomations: Story = {
+  parameters: { fixture: { routes: [loadedSchedules] } },
+  render: renderProject,
+  play: async ({ canvas }) => {
+    await userEvent.click(await canvas.findByRole('tab', { name: 'Project automations' }))
+    expect(await canvas.findByRole('heading', { name: 'Automations for Skeleton work' })).toBeTruthy()
+    expect(await canvas.findByText('Morning briefing')).toBeTruthy()
   },
 }

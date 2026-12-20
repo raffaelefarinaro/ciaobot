@@ -926,8 +926,10 @@
    accent fill - the accent stays reserved for each section's one action. */
 .settings-pane .toggle-btn {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 4px clamp(4px, 2cqi, 14px);
   border: 0;
   border-radius: 6px;
   cursor: pointer;

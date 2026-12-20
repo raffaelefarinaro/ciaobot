@@ -73,7 +73,7 @@ async function mountSettings(tab: string) {
       { path: '/chat/:id', component: Stub },
     ],
   })
-  await router.push(['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? '/settings/extensions' : `/settings/${tab}`)
+  await router.push(['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? `/settings/extensions#${tab}` : `/settings/${tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -112,7 +112,7 @@ describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empt
     { state: 'invalid response', payload: null, loaded: false },
     { state: 'error response', payload: { error: 'Inventory unavailable' }, loaded: false },
     { state: 'failed request', payload: new Error('Inventory unavailable'), loaded: false },
-  ])('agrees between the body and the jump bar for a $state', async ({ payload, loaded }) => {
+  ])('agrees between the body and the heading for a $state', async ({ payload, loaded }) => {
     vi.mocked(api.get).mockImplementation(async (raw: string) => {
       const path = raw.split('?')[0]
       if (path === endpoint) {
@@ -124,7 +124,7 @@ describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empt
     const { app, host } = await mountSettings(tab)
     try {
       const main = host.querySelector('.settings-main')!
-      const count = host.querySelector(`.extensions-jump-link[href="#${tab}"] .extensions-jump-count`)
+      const count = host.querySelector('.extension-count')
       if (loaded) {
         expect(main.textContent).toContain(empty)
         expect(count?.textContent).toBe('0')
@@ -159,11 +159,13 @@ it.each([
   const { app, router, host } = await mountSettings(validTab)
   try {
     expect(badgesOf(host, name)).toEqual([origin])
-    expect(host.querySelector(`.extensions-jump-link[href="#${validTab}"] .extensions-jump-count`)?.textContent).toBe('1')
+    expect(host.querySelector('.extension-count')?.textContent).toBe('1')
+    await router.push(`/settings/extensions#${invalidTab}`)
+    await nextTick()
     expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
-    expect(host.querySelector(`.extensions-jump-link[href="#${invalidTab}"] .extensions-jump-count`)).toBeNull()
+    expect(host.querySelector('.extension-count')).toBeNull()
 
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#workspace-health')
     await vi.waitFor(() => {
       expect(host.querySelector('.health-title')?.textContent).toBe('Asset links need repair')
       expect(host.querySelector('#workspace-health .badge')?.textContent).toContain('Needs attention')

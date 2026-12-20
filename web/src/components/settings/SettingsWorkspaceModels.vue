@@ -7,7 +7,7 @@
       </p>
     </div>
     <div class="models-body">
-      <div class="set-subrow">
+      <div id="default-harness" class="set-subrow">
         <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">{{ t('Default harness') }}</span>
         <div
           class="set-seg set-subrow-control"
@@ -29,7 +29,7 @@
         </div>
       </div>
 
-      <div class="set-subrow">
+      <div id="default-model" class="set-subrow">
         <span :id="`workspace-model-${form.name}`" class="ws-label set-subrow-label">{{ t('Default model') }}</span>
         <div class="set-subrow-control">
           <ModelSelector
@@ -49,7 +49,7 @@
         {{ !form.name ? t('Workspace unavailable; model options cannot be loaded.') : modelsLoading ? t('Loading model options…') : models ? t('Model options loaded.') : t('Model options unavailable.') }}
       </p>
 
-      <label class="set-subrow">
+      <label id="workspace-thinking" class="set-subrow">
         <span class="ws-label set-subrow-label">{{ t('Thinking') }}</span>
         <select
           :key="`${generation}:${providerGeneration}`"
@@ -71,7 +71,7 @@
         {{ modelsError || !form.name ? t('Effort options unavailable.') : t('Loading effort options…') }}
       </p>
 
-      <label class="set-subrow">
+      <label id="workspace-permission" class="set-subrow">
         <span class="ws-label set-subrow-label">{{ t('Permission mode') }}</span>
         <select
           :id="`ws-override-permission_mode-${provider}`"
@@ -89,7 +89,7 @@
         <a v-if="permissionDocs" :href="permissionDocs.href" target="_blank" rel="noopener">{{ t(permissionDocs.label) }}</a>
       </p>
 
-      <div class="set-subrow">
+      <div id="workspace-insights" class="set-subrow">
         <span
           :id="`workspace-insights-model-${form.name}`"
           class="ws-label set-subrow-label"

@@ -53,7 +53,7 @@ function registry(names: string[]): WorkspacesResponse {
   } as WorkspacesResponse
 }
 
-async function mountManage(path = '/settings/workspace') {
+async function mountManage(path = '/settings/workspace#settings-all-workspaces') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -107,7 +107,7 @@ describe('Settings > All workspaces', () => {
     const { wrapper, router, store } = await mountManage('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await router.push('/settings/workspace')
+      await router.push('/settings/workspace#settings-all-workspaces')
       await flushPromises()
       vi.mocked(api.post).mockImplementation((path: string) => {
         if (path === '/api/workspaces') state.workspaces = registry(['personal', 'work', 'side'])
@@ -137,7 +137,7 @@ describe('Settings > All workspaces', () => {
     const { wrapper, router } = await mountManage('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await router.push('/settings/workspace')
+      await router.push('/settings/workspace#settings-all-workspaces')
       await flushPromises()
       vi.mocked(api.post).mockImplementation((path: string) => {
         if (path === '/api/workspaces/work/archive') {
@@ -260,7 +260,7 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it.each(['#new-workspace', '#workspace-name'])('Settings \u2191 scrolls to the top even when the page carries %s', async (hash) => {
+  it.each(['#new-workspace', '#settings-all-workspaces'])('Settings \u2191 scrolls to the top even when the page carries %s', async (hash) => {
     const { wrapper } = await mountManage(`/settings/workspace${hash}`)
     try {
       const scrollTo = vi.fn()
@@ -273,11 +273,11 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it('shows the active workspace first and every workspace last, on one page', async () => {
+  it('shows the registry independently of the active workspace editor', async () => {
     const { wrapper } = await mountManage()
     try {
       const titles = wrapper.findAll('.card .section-title').map(t => t.text())
-      expect(titles[0]).toBe('Workspace')
+      expect(titles).not.toContain('Workspace')
       expect(titles[titles.length - 1]).toBe('All workspaces')
     } finally {
       wrapper.unmount()
