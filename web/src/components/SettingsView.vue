@@ -112,7 +112,7 @@
             </p>
             <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">{{ t('Explore the feature guide') }}</a>
             <p class="hint">
-              {{ t('Dictation, keeping this computer awake, a browser for the agent and usage tracking are left to tools you choose.') }}
+              {{ t('You can choose a browser for the agent and a tool to track usage.') }}
             </p>
             <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('Tools to pair with Ciaobot') }}</a>
           </div>
@@ -128,7 +128,6 @@
         <section v-if="desktopClient" id="settings-this-mac" class="card" aria-labelledby="mac-preferences-title">
           <h2 id="mac-preferences-title" class="section-title">{{ t('This Mac') }}</h2>
           <SettingsMacDevice @summary="macDeviceSummary = $event" />
-          <p class="hint">{{ t('These preferences also apply in the Mac app’s menu-bar Settings.') }}</p>
         </section>
 
         <!-- Phones have no hardware keyboard to bind, and the sign-in switch
@@ -138,7 +137,7 @@
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!phone && (!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app'))" :app-managed="packageStatus?.mode === 'bundled_app'" />
+        <SettingsEngineLogin v-if="!phone && !packageLoading && packageStatus?.mode !== 'bundled_app'" />
 
         <!-- Appearance: theme, type and colours, shared by every device. Its id is
              where /settings/appearance lands (router.ts). -->

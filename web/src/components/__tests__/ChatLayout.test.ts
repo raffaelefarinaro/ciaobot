@@ -2993,6 +2993,31 @@ describe('ChatLayout home arrow navigation', () => {
     return wrapper
   }
 
+  it('advertises Mac settings navigation only while mounted and uses the router for tray requests', async () => {
+    setDesktopClientForStory(true)
+    const postMessage = vi.fn().mockRejectedValue(new Error('Unsupported on older Macs'))
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage } } })
+    try {
+      const wrapper = await mountHome()
+      const push = vi.spyOn(router, 'push')
+      try {
+        expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: true })
+        window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe('/settings#settings-this-mac')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: false })
+      push.mockClear()
+      window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+      expect(push).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      setDesktopClientForStory(false)
+    }
+  })
+
   it('renders the recent-chat lane of the selected workspace on home', async () => {
     const wrapper = await mountHome()
     expect(wrapper.findAll('.home-lane')).toHaveLength(1)

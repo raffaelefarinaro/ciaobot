@@ -164,7 +164,9 @@ describe('ArchiveTaskDialog', () => {
     apiPost.mockResolvedValueOnce({ task: { revision: FRESH } })
     const { answer } = await open()
     button('Complete task…').click()
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Dictate"]')).toBeTruthy())
+    await settle()
+    await vi.dynamicImportSettled()
+    await settle()
     find<HTMLButtonElement>('[aria-label="Dictate"]').click()
     const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'Verify' } }))

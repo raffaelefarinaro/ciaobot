@@ -37,7 +37,7 @@ export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 
 // Settings scrolling and in-app Markdown navigation share these destinations.
 export const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
+  home: ['#install-app', '#updates', '#settings-this-mac', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
   advanced: ['#restart-host', '#voice-models', '#settings-source-checkout'],
   workspace: ['#workspace-health', '#settings-memory-backup'],

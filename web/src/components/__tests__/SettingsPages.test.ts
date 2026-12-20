@@ -72,6 +72,7 @@ describe('Settings pages', () => {
         expect(t).toContain(title)
       }
       expect(t).not.toContain('Use Ciaobot as an app')
+      expect(general.wrapper.text()).not.toContain('menu-bar Settings')
       expect(general.wrapper.find('#install-app').exists()).toBe(false)
     } finally {
       general.wrapper.unmount()
@@ -87,6 +88,7 @@ describe('Settings pages', () => {
       }
       // Appearance closes General, before the open-source note.
       expect(t.slice(-2)).toEqual(['Appearance', 'Open source'])
+      expect(general.wrapper.find('#settings-this-mac').exists()).toBe(false)
       for (const title of MOVED) expect(t).not.toContain(title)
     } finally {
       general.wrapper.unmount()
@@ -320,6 +322,17 @@ describe('Settings pages', () => {
         await flushPromises()
         const spy = vi.mocked(Element.prototype.scrollIntoView)
         expect(spy.mock.contexts.some(el => (el as Element).id === id)).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('scrolls the tray Settings link to This Mac on General', async () => {
+      ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+      const { wrapper } = await mountSettings('/settings#settings-this-mac')
+      try {
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        expect(spy.mock.contexts).toContain(wrapper.get('#settings-this-mac').element)
       } finally {
         wrapper.unmount()
       }

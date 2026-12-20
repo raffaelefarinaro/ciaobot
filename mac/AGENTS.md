@@ -11,8 +11,10 @@ CI is the `mac-app` job in the root `.github/workflows/ci.yml` (macOS 15). It ru
 On the maintainer's Mac, `xcode-select` points at the Command Line Tools, which cannot link the package manifest. Prefix every SwiftPM command:
 
 ```bash
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer swift test
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
+
+Use `Xcode-beta.app` instead on machines with only the beta installed.
 
 Traps:
 

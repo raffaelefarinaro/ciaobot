@@ -214,6 +214,7 @@ defineExpose({ refresh: loadSummary })
       <summary>{{ t('Tips') }}</summary>
       <OnboardingStack gap="xl" class="tips-body">
         <p><strong>{{ t('Dictation') }}</strong> — {{ t('In the Mac and iPhone apps, tap the microphone to dictate on device. Choose Edit to review your words before sending.') }}</p>
+        <p><strong>{{ t('Keeping the host awake') }}</strong> — {{ t('In Ciaobot for Mac, look for Keep this Mac awake in Settings → General → This Mac. On Linux, use the system power settings.') }}</p>
         <OnboardingStack as="section" aria-labelledby="tools-title">
           <h3 id="tools-title">{{ t('Tools to pair with Ciaobot') }}</h3>
           <p class="hint">
@@ -221,7 +222,6 @@ defineExpose({ refresh: loadSummary })
             <a href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('See the guide') }}</a>.
           </p>
           <ul>
-            <li><strong>{{ t('Keeping the host awake') }}</strong> — {{ t('KeepingYouAwake (macOS); use the system power settings on Linux.') }}</li>
             <li><strong>{{ t('An agent browser') }}</strong> — {{ t('ego lite, for pages without an API.') }}</li>
             <li><strong>{{ t('Usage left') }}</strong> — {{ t('OpenUsage, to see a subscription limit coming.') }}</li>
           </ul>

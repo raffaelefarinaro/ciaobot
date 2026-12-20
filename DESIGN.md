@@ -203,6 +203,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- In Ciaobot for Mac, **Settings…** opens **General → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
+
 - Offer **Interface language** before the first password, in the onboarding header and in **Settings → General** directly after Updates. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
 - During automatic setup handoff, show the iPhone connecting C, still under reduced motion. Keep setup recovery available if startup is slow. The Mac app owns its engine and never asks for terminal service commands.
 - In the iPhone and iPad app, **General → Notifications** controls chat alerts for this device across servers. Read permission without prompting. Offer **Open Settings** for blocked notifications and delivery preferences, and refresh when the user returns.

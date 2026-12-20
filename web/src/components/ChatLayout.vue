@@ -203,6 +203,7 @@ import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
 import { isDesktopClient } from '../lib/pwaPlatform'
+import { hasMacAppSettings, notifyMacSettingsNavigation } from '../lib/macAppSettings'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
@@ -704,6 +705,10 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 // The new-chat shortcut and every visible New action use the same project picker.
 async function handleNewChatShortcut() {
   await chooseNewChat()
+}
+
+function openMacSettings() {
+  void router.push('/settings#settings-this-mac')
 }
 
 async function handleWidgetNewChat(request: Event) {
@@ -1767,6 +1772,10 @@ onMounted(() => {
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  if (isDesktopClient() && hasMacAppSettings()) {
+    window.addEventListener('ciaobot-open-mac-settings', openMacSettings)
+    notifyMacSettingsNavigation(true)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -1781,6 +1790,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  window.removeEventListener('ciaobot-open-mac-settings', openMacSettings)
+  if (isDesktopClient()) notifyMacSettingsNavigation(false)
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)

@@ -363,6 +363,19 @@ final class AppSessionStatus: ObservableObject {
         }
     }
 
+    var canOpenMacSettings: Bool {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow,
+              let coordinator = webView.navigationDelegate as? WebWindow.Coordinator else { return false }
+        return coordinator.canOpenMacSettings
+    }
+
+    func openMacSettings() {
+        guard canOpenMacSettings else { return }
+        // Let the router run unsaved-edit guards instead of reloading the view.
+        webView?.evaluateJavaScript("window.dispatchEvent(new Event('ciaobot-open-mac-settings'))")
+    }
+
     func openWidgetTask(workspace: String, id: String?) {
         guard let origin = currentOrigin, let path = TaskGlance.path(workspace: workspace, task: id),
               let url = URL(string: path, relativeTo: origin.url)?.absoluteURL else { return }
