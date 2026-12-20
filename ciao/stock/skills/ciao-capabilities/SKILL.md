@@ -36,7 +36,7 @@ for current commands; do not invent version-sensitive install or login syntax.
 
 For provider login or installation prefer the existing Settings flow. The
 engine manages `ciaobot` per turn; it has no CLI sign-in. For external MCP
-sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
+sign-in use [MCP servers](/settings/extensions#mcp) (Settings → MCP servers), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
 manual setup details. For an operator-run command, raise it with
 `request_action {action:'command', params:{command:'…'}}`: the user reviews it and runs it from the
@@ -71,7 +71,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 ## Companion tools
 
-The maintainer's open-source picks, each installable by asking the agent: system-wide dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); keeping a Mac awake, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → What can Ciaobot do?.
+The maintainer's open-source picks, each installable by asking the agent: system-wide dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); keeping a Mac awake, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → About Ciaobot → What can Ciaobot do?.
 
 ## Privacy and trust posture
 
