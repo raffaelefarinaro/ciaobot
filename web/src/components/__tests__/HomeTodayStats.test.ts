@@ -103,10 +103,10 @@ describe('HomeTodayStats', () => {
     wrapper.unmount()
   })
 
-  it('says what the averages cover', () => {
+  it('keeps the averaging period available only to screen readers', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
-    expect(wrapper.get('.rail-note').text()).toBe('Averages over the last 30 days.')
+    expect(wrapper.get('.sr-only').text()).toBe('Averages over the last 30 days.')
     wrapper.unmount()
   })
 
