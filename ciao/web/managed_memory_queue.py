@@ -21,9 +21,10 @@ from ciao.memory_queue_question import QuestionAnswer, QuestionConflict, Questio
 from ciao.memory_queue_review import NOTE_TITLE_CHARS, STATEMENT_CHARS, ReviewConflict
 from ciao.unsure_list import UnsureError, is_line_id
 from ciao.web.routes_api import host_browser_request
-from ciao.workspaces import WorkspaceRegistryConflict
+from ciao.workspaces import WorkspaceRegistryBusy, WorkspaceRegistryConflict
 
 _HEADERS = {"Cache-Control": "no-store"}
+_READ_RETRY_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
 
 
 class _Stage(BaseModel):
@@ -224,10 +225,23 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 change = _CreateNote.model_validate(body)
             else:
                 change = _Decision.model_validate(body)
-        payload = await asyncio.to_thread(
-            _queue_request, config, workspace, request.query_params.get("after", ""),
-            request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
-        )
+        # Unsure and Captured activity can mount together. Wait outside the
+        # worker pool for a busy registry; each attempt revalidates the workspace.
+        delays = iter(_READ_RETRY_SECONDS)
+        while True:
+            try:
+                payload = await asyncio.to_thread(
+                    _queue_request, config, workspace, request.query_params.get("after", ""),
+                    request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
+                )
+                break
+            except WorkspaceRegistryBusy:
+                if request.method != "GET":
+                    raise
+                delay = next(delays, None)
+                if delay is None:
+                    return JSONResponse({"error": "The Queue is busy. Try again shortly."}, status_code=503, headers=_HEADERS)
+                await asyncio.sleep(delay)
     except asyncio.CancelledError:
         cancelled.set()
         raise
