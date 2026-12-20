@@ -187,6 +187,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
+- The Projects heading groups three icon buttons: Search chats, New project (+), and Completed projects. Keep their translated titles and accessible names. The collapsed rail keeps its search shortcut.
+
 - **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
   between the composer and recent chats. Square, scriptless previews link to the
   full artifact; list view keeps titles and timestamps and loads no frames.
