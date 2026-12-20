@@ -7,6 +7,7 @@
 // Every scenario is driven through the store's real entry points: switchChat,
 // sendMessage, the /ws/events socket (snapshot, chat_streaming_started/done)
 // and the per-chat /ws/chat/<id> socket (broker frames).
+import { snapshot as transcript, toolCall } from '../test/agUiFixtures'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectStore } from './projects'
@@ -48,7 +49,7 @@ const snapshot = (active_streams: object[] = []) => ({
 
 // What GET /api/chats/<id>/messages returns right now, per chat.
 let history: Record<string, object[]> = {}
-const envelope = (items: object[]) => ({ items, total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+const envelope = (items: object[]) => ({ events: transcript(items), total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
 
 beforeEach(() => {
   // restoreState() reads the last active chat; a leftover 'B' would make
@@ -98,8 +99,8 @@ async function leaveBMidTurnAndLetItFinish() {
   await store.switchChat('B')
   store.sendMessage('B', PROMPT)
   frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'B', project_id: 'p1' })
-  frame('/ws/chat/B', { type: 'user_echo', text: PROMPT, turn_index: 1 })
-  frame('/ws/chat/B', { type: 'tool_use', tool_name: 'Read', tool_input: '{}', description: 'Read report guide' })
+  frame('/ws/chat/B', { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: PROMPT, turn_index: 1 } })
+  toolCall('Read', '{}', undefined, { description: 'Read report guide' }).forEach(part => frame('/ws/chat/B', part))
   await store.switchChat('A')
   history.B = finishedTurn
   frame('/ws/events', { type: 'chat_streaming_done', chat_id: 'B', project_id: 'p1' })
@@ -132,14 +133,8 @@ for (const [label, engineRow] of engineTurns) {
 
     await store.switchChat('B')
     // The broker replay of the running engine turn lands after history.
-    frame('/ws/chat/B', {
-      type: 'user_echo', text: engineRow.content, turn_index: 2,
-      ...('origin' in engineRow ? { origin: engineRow.origin } : {}),
-    })
-    frame('/ws/chat/B', {
-      type: 'tool_use', tool_name: 'Read', tool_input: '{}',
-      description: 'Read report guide and locate html-artifact skill',
-    })
+    frame('/ws/chat/B', { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: engineRow.content, turn_index: 2, ...('origin' in engineRow ? { origin: engineRow.origin } : {}) } })
+    toolCall('Read', '{}', undefined, { description: 'Read report guide and locate html-artifact skill' }).forEach(part => frame('/ws/chat/B', part))
 
     // Screenshot 1: "Working · Read report guide and locate html-artifact
     // skill", composer "Reply — it is queued until Ciao finishes" ...
@@ -396,7 +391,7 @@ const dReply = (store: ReturnType<typeof useProjectStore>) =>
 test('a fresh page whose newest turn is settled ends a stream the events socket missed', async () => {
   const store = await openDWhileItRuns(earlier)
   frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
-  frame('/ws/chat/D', { type: 'user_echo', text: PROMPT, turn_index: 1 })
+  frame('/ws/chat/D', { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: PROMPT, turn_index: 1 } })
   await store.switchChat('A')
   history.D = finishedTurn
   // No chat_streaming_done: the socket missed it.
@@ -418,7 +413,7 @@ test('a fresh page whose newest turn is settled ends a stream the events socket 
 test('a live turn the history has not caught up with keeps streaming', async () => {
   const store = await openDWhileItRuns(finishedTurn)
   frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
-  frame('/ws/chat/D', { type: 'user_echo', text: 'And email it', turn_index: 2 })
+  frame('/ws/chat/D', { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'And email it', turn_index: 2 } })
   await store.switchChat('A')
   // The server's history still ends on the settled turn 1 reply.
   await store.switchChat('D')
@@ -429,7 +424,7 @@ test('a live turn the history has not caught up with keeps streaming', async () 
 test('a turn that starts while the history request is in flight keeps streaming', async () => {
   const store = await openDWhileItRuns(earlier)
   frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
-  frame('/ws/chat/D', { type: 'user_echo', text: PROMPT, turn_index: 1 })
+  frame('/ws/chat/D', { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: PROMPT, turn_index: 1 } })
   await store.switchChat('A')
   history.D = finishedTurn
   const gate = gateHistory('D')

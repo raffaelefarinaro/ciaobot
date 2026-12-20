@@ -343,7 +343,14 @@ async def test_late_workflow_batch_closes_without_replacing_answer(admission_cas
         assert not any(e["type"].startswith("chat_streaming_") for e in seen.published)
         assert not seen.registered and manager.get_active_stream(chat.chat_id) is None
         frame = await asyncio.wait_for(delivered.get(), 2)
-        assert frame["type"] == "tool_use" and frame["workflow_tool_use_id"] == "w1"
+        assert frame["type"] == "TOOL_CALL_START" and frame["ciao"]["workflow_tool_use_id"] == "w1"
+        assert frame["toolCallName"] == "Agent"
+        for kind in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "SUBAGENT_STARTED", "SUBAGENT_FINISHED"):
+            part = await asyncio.wait_for(delivered.get(), 2)
+            assert part["type"] == kind
+            key = "subagentRunId" if kind.startswith("SUBAGENT_") else "toolCallId"
+            assert part[key] == frame["toolCallId"]
+        assert part["outcome"]["type"] == "suspended"
         assert unrelated.empty() and delivered.empty()
         assert chat.last_response == "Original answer" and chat.failure_id == "retry-me"
         batch = watch.take()

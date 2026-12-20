@@ -567,6 +567,23 @@ either rule.
 
 Comment highlights inside an HTML artifact are painted with the CSS Custom Highlight API, which Safari only has from 17.2. Older iOS Safari and desktop-shell webviews still open artifacts, so the bridge (`ciao/web/artifact_bridge.py`) keeps a `<mark>` fallback for them. The fallback changes the document's DOM, and so it never wraps whitespace-only text or text that is a direct child of table structure. Keep the fallback until 17.2 is the floor.
 
+### Conversation protocol
+
+`src/lib/agUi.ts` reduces AG-UI events for both `/ws/chat/:id` and
+`/api/chats/:id/messages`. Socket instances own partial tool arguments.
+History reads use isolated buffers and never trigger live effects such as
+permission prompts, notifications or send acknowledgements. Each paginated
+slot holds either one snapshot message or one run. A run can produce many
+rendered rows; `i` identifies its slot and `run_row` identifies a row within
+it. `messages/part` expands pruned snapshot rows only.
+
+Composer sends use `RunAgentInput` with one user message. The same send ID
+survives retries as `runId` and the message ID. Queue options, image references,
+retry origin and voice corrections travel in `forwardedProps.ciao`. The
+engine's additional event fields live in `ciao`; application controls arrive
+as `CUSTOM` events named `ciao.*`. Client control commands and the separate
+`/ws/events` awareness socket retain their existing protocols.
+
 ### WebSocket suspension
 
 iOS Safari suspends JS and WebSockets when the PWA is backgrounded. On resume, `readyState` may still report `OPEN` while no events flow. Listen for `visibilitychange` (visible) and `pageshow` (bfcache restore) on any view that depends on a WebSocket, and force-disconnect + reconnect.

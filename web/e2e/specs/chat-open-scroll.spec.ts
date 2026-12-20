@@ -1,3 +1,4 @@
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
@@ -7,7 +8,7 @@ test('switching between background work and a wake keeps the settled reply in pl
   const rows = Array.from({ length: 20 }, (_, i) => ({
     role: i % 2 ? 'assistant' : 'user', content: `Message ${i}`, turn_index: Math.floor(i / 2),
   }))
-  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: snapshot(rows) }))
   await page.routeWebSocket('**/ws/events', ws => {
     const server = ws.connectToServer()
     server.onMessage(message => {
@@ -37,23 +38,23 @@ for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools a
   const rows = Array.from({ length: 40 }, (_, i) => ({
     role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}`, turn_index: Math.floor(i / 2),
   }))
-  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: snapshot(rows) }))
   await boot(page, `/chat/${chat_id}`, COMPOSER)
   const transcript = page.locator('.chat-panel .messages')
   await expect(transcript.getByText('Earlier message 39')).toBeInViewport()
   await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
   const send = (...frames: object[]) => page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames } })
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
-  await send({ type: 'user_echo', text: 'Check this', turn_index: 20 }, { type: 'thinking', text: 'Checking the code.' })
+  await send({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check this', turn_index: 20 } }, { type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'Checking the code.', ciao: {  } })
   await expect(transcript.locator('.trace-block.live')).toBeInViewport()
   await send(
-    { type: 'tool_use', tool_use_id: 'r', tool_name: 'Read', tool_input: '/fixture/example.md' },
-    { type: 'tool_result', tool_use_id: 'r', tool_name: 'Read' },
-    { type: 'text_delta', phase: 'commentary', text: 'Checking results. '.repeat(60) },
+    ...toolCall('Read', '/fixture/example.md', 'r'),
+    { type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'r', content: '', ciao: { tool_name: 'Read' } },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Checking results. '.repeat(60), ciao: { phase: 'commentary' } },
   )
   const more = transcript.locator('.live-update-more')
   await expect(more).toBeInViewport()
-  await send({ type: 'thinking', text: 'Planning the reply.' })
+  await send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'Planning the reply.', ciao: {  } })
   // Scrolling down at the end is not leaving it. Both previews are clipped:
   // replacing one with the other must not drop the height of Show more.
   if (input === 'wheel down') {
@@ -62,13 +63,13 @@ for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools a
     await page.mouse.wheel(0, 200)
   }
   const text = Array.from({ length: 35 }, (_, i) => `Result ${i}.`).join('\n\n')
-  await send({ type: 'text_delta', phase: 'final_answer', text })
+  await send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: text, ciao: { phase: 'final_answer' } })
   await expect(transcript.locator('.live-update-body')).toContainText('Result 34.')
   const gap = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
   await expect.poll(gap).toBeLessThanOrEqual(4)
   if (input === 'wheel down') await expect(more).toBeFocused()
   rows.push({ role: 'user', content: 'Check this', turn_index: 20 }, { role: 'assistant', content: text, turn_index: 20 })
-  await send({ type: 'result', text, session_id: 's1' })
+  await send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text, session_id: 's1' } })
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
   await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
   await expect(transcript.getByText('Result 34.', { exact: true })).toBeInViewport()
@@ -83,7 +84,7 @@ for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reade
     ...Array.from({ length: 16 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}` })),
     { role: 'user', content: 'Check all the files.', turn_index: 8 },
   ]
-  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: snapshot(rows) }))
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
   await boot(page, `/chat/${chat_id}`, COMPOSER)
   const transcript = page.locator('.chat-panel .messages')
@@ -92,9 +93,9 @@ for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reade
   await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
   const text = Array.from({ length: 35 }, (_, i) => `File ${i + 1} passed.`).join('\n\n')
   await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [
-    { type: 'tool_use', tool_use_id: 'r', tool_name: 'Read', tool_input: '/fixture/check.md' },
-    { type: 'tool_result', tool_use_id: 'r', tool_name: 'Read' },
-    { type: 'text_delta', phase: 'final_answer', text },
+    ...toolCall('Read', '/fixture/check.md', 'r'),
+    { type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'r', content: '', ciao: { tool_name: 'Read' } },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: text, ciao: { phase: 'final_answer' } },
   ] } })
   const more = transcript.locator('.live-update-more')
   await expect(more).toBeInViewport()
@@ -117,7 +118,7 @@ for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reade
   const before = await position()
   rows.push({ role: 'system', tool_name: '_activity', content: 'Read check.md' },
     { role: 'assistant', content: text, phase: 'final_answer', turn_index: 8 })
-  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'result', text, session_id: 's1' }] } })
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text, session_id: 's1' } }] } })
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
   await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
   await expect(transcript.locator('.message.assistant').last()).toContainText('File 35 passed.')
@@ -136,13 +137,13 @@ for (const first of ['result', 'done']) test(`a clipped live update gives way to
   const held = new Promise<void>(resolve => { release = resolve })
   await page.route(`**/api/chats/${chat_id}/messages*`, async route => {
     if (delayHistory) await held
-    await route.fulfill({ json: rows })
+    await route.fulfill({ json: snapshot(rows) })
   })
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
   await boot(page, `/chat/${chat_id}`, COMPOSER)
   const transcript = page.locator('.chat-panel .messages')
   await expect(transcript.locator('.trace-block.live')).toBeVisible()
-  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'text_delta', text }] } })
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: text, ciao: {  } }] } })
   await expect(transcript.getByText('Show more', { exact: true })).toBeInViewport()
   await page.screenshot({ path: info.outputPath('live-preview.png') })
   // The result and end-of-stream signals travel on separate sockets. Catch
@@ -169,7 +170,7 @@ for (const first of ['result', 'done']) test(`a clipped live update gives way to
   }
   const final = { role: 'assistant', content: text, phase: 'final_answer', turn_index: 0 }
   rows.push(final)
-  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'result', text, session_id: 's1' }] } })
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text, session_id: 's1' } }] } })
   if (first === 'result') await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
   release()
   await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
@@ -208,7 +209,7 @@ test('reopening a paged fork lands on the reply without paging from the loading 
     const offset = Number(params.get('offset'))
     const limit = Number(params.get('limit'))
     const start = Math.max(0, total - offset - limit)
-    const json = { items: rows.slice(start, total - offset), total, offset, limit,
+    const json = { events: snapshot(rows.slice(start, total - offset)), total, offset, limit,
       hasMore: start > 0, nextOffset: start ? offset + limit : null }
     if (offset) offsets.push(offset)
     if (!offset && total === rows.length) await held
@@ -221,7 +222,7 @@ test('reopening a paged fork lands on the reply without paging from the loading 
   await expect(last).toContainText('Earlier answer 73')
   await page.request.post('/__fixture__/streams', { data: { chat_ids: [id] } })
   await page.request.post('/__fixture__/chat-frame', { data: {
-    chat_id: id, frames: [{ type: 'user_echo', text: 'yes', turn_index: 74 }],
+    chat_id: id, frames: [{ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'yes', turn_index: 74 } }],
   } })
   await expect(last).toContainText('yes')
   await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
@@ -248,11 +249,11 @@ test.describe('on a phone', () => {
   test('follows late transcript growth after switching chats until the reader scrolls up', async ({ page }, testInfo) => {
     await isolate(page, `chat-open-scroll-${testInfo.workerIndex}`)
     await page.route('**/api/chats/alpha-chat-2/messages*', route => route.fulfill({
-      json: Array.from({ length: 18 }, (_, index) => ({
+      json: snapshot(Array.from({ length: 18 }, (_, index) => ({
         role: index % 2 ? 'assistant' : 'user',
         content: `Conversation message ${index + 1}`,
         timestamp: '2026-11-01T12:00:00Z',
-      })),
+      }))),
     }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
@@ -309,7 +310,7 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
     const end = total - offset
     const start = Math.max(0, end - limit)
     return route.fulfill({ json: {
-      items: rows.slice(start, end), total, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null,
+      events: snapshot(rows.slice(start, end)), total, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null,
     } })
   })
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
@@ -317,7 +318,7 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
   await expect(transcript.getByText('The phone layout.')).toBeVisible()
   await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: 'alpha-chat-1',
-    frames: [{ type: 'user_echo', text: prompt, turn_index: 1, sent_at: sentAt }],
+    frames: [{ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: prompt, turn_index: 1, sent_at: sentAt } }],
   } })
   await expect(transcript.getByText(prompt)).toBeVisible()
   total = rows.length
@@ -339,7 +340,7 @@ test('keeps the reader’s place while a lost connection recovers', async ({ pag
   }))
   const historyPath = '**/api/chats/alpha-chat-1/messages*'
   await page.route(historyPath, route => route.fulfill({
-    json: { items: rows, total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
+    json: { events: snapshot(rows), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
   }))
   const [events] = await Promise.all([
     page.waitForEvent('websocket', { predicate: socket => new URL(socket.url()).pathname === '/ws/events', timeout: 7000 }),
@@ -381,7 +382,7 @@ test('keeps the reader’s place while a lost connection recovers', async ({ pag
   await page.route(historyPath, async route => {
     await held
     await route.fulfill({
-      json: { items: updatedRows, total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
+      json: { events: snapshot(updatedRows), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
     })
   })
   try {
@@ -406,7 +407,7 @@ test('keeps a running chat opened from Home at its newest message through a layo
   await isolate(page, `chat-open-running-${testInfo.workerIndex}`)
   const NEWEST = 'Newest message, sent while Ciao works'
   await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({
-    json: [
+    json: snapshot([
       ...Array.from({ length: 12 }, (_, index) => ({
         role: index % 2 ? 'assistant' : 'user',
         content: `Conversation message ${index + 1}`,
@@ -414,15 +415,15 @@ test('keeps a running chat opened from Home at its newest message through a layo
         ...(index % 2 ? {} : { turn_index: index / 2 }),
       })),
       { role: 'user', content: NEWEST, timestamp: '2026-11-01T12:10:00Z', turn_index: 6 },
-    ],
+    ]),
   }))
   // The turn is running when the chat opens: the events snapshot says so and
   // the chat socket replays its prompt and first step.
   await page.request.post('/__fixture__/streams', { data: { chat_ids: ['alpha-chat-1'] } })
   await boot(page, '/')
   await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [
-    { type: 'user_echo', text: NEWEST, turn_index: 6 },
-    { type: 'tool_use', tool_use_id: 'read-1', tool_name: 'Read', tool_input: '/fixture/first.md' },
+    { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: NEWEST, turn_index: 6 } },
+    ...toolCall('Read', '/fixture/first.md', 'read-1'),
   ] } })
   await page.getByRole('link', { name: /alpha first conversation/ }).first().click()
   await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)

@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 
@@ -78,7 +79,7 @@ async function open(page: Page, session: string, shell: Shell = 'browser'): Prom
       : c.chat_id === 'alpha-chat-2' ? { ...c, title: OTHER_TITLE } : c
     await route.fulfill({ response, json: Array.isArray(body) ? body.map(retitle) : retitle(body) })
   })
-  await page.route('**/api/chats/*/messages*', route => route.fulfill({ json: TRANSCRIPT }))
+  await page.route('**/api/chats/*/messages*', route => route.fulfill({ json: snapshot(TRANSCRIPT) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await expect(page.locator('.message-content .markdown-table-scroll')).toBeVisible()
   await quiesce(page)

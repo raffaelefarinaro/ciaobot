@@ -13,6 +13,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 
 
 _TRANSCRIPT = """---
@@ -300,7 +301,7 @@ async def _archived_rows(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
     payload = json.loads(response.body.decode())
-    return payload["messages"] if isinstance(payload, dict) else payload
+    return snapshot_rows(payload)
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type CDPSession, type Page } from '@playwright/test'
 import { COMPOSER, boot, fixtureWrites, isolate, quiesce } from '../support/app'
 
@@ -117,9 +118,9 @@ test.describe('a task link in a chat reply', () => {
         ? { ...body, tasks: body.tasks.filter((row: { id: string }) => !removed || row.id !== TASK_ID).map(withRevision) }
         : withRevision(body) })
     })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'assistant', content: `[Review deletion](/tasks/${TASK_ID}?reviewDelete=${requestedRevision}&reviewWorkspace=${reviewWorkspace})`, turn_index: 0 },
-    ] }))
+    ]) }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.locator(COMPOSER).fill('Keep this unsent')
     const link = page.getByRole('link', { name: 'Review deletion' })

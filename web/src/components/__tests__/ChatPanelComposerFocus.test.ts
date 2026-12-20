@@ -6,6 +6,7 @@
 // question card when focus is NOT in a text field), so a ChatPanel-only test
 // would not exercise the part that can regress.
 
+import { snapshot } from '../../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -204,7 +205,7 @@ describe('native composer dictation', () => {
   const activate = (action: string) => window.dispatchEvent(new CustomEvent('ciaobot-quick-action', { detail: { action } }))
 
   async function loadEmptyHistory() {
-    apiGet.mockResolvedValueOnce({ items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+    apiGet.mockResolvedValueOnce({ events: snapshot([]), total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
     await useProjectStore().loadMessages(CHAT_ID)
     await nextTick()
   }

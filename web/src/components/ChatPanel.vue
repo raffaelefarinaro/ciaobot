@@ -1560,6 +1560,7 @@
 </template>
 
 <script setup lang="ts">
+import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useQuickActions } from '../composables/useQuickActions'
@@ -5311,18 +5312,19 @@ watch(
     try {
       const path = `/api/chats/${encodeURIComponent(chatId)}`
       const before = await api.get<ChatInfo>(path)
-      type Page = { items: ChatMessage[]; total?: number; hasMore?: boolean; nextOffset?: number | null }
-      const history = await api.get<Page | ChatMessage[]>(`${path}/messages?limit=50`)
-      const rows = Array.isArray(history) ? history : [...history.items]
+      const history = readHistory(await api.get<HistoryPage | ChatEvent[]>(`${path}/messages?limit=50`))
+      const rows = Array.isArray(history) ? history : [...history.rows]
       if (!Array.isArray(history)) {
         let page = history
         let offset = 0
         while (!rows.some(row => row.role === 'user') && page.hasMore) {
           if (typeof page.nextOffset !== 'number' || page.nextOffset <= offset) return
           offset = page.nextOffset
-          page = await api.get<Page>(`${path}/messages?offset=${offset}&limit=50`)
+          const older = readHistory(await api.get<HistoryPage>(`${path}/messages?offset=${offset}&limit=50`))
+          if (Array.isArray(older)) return
+          page = older
           if (page.total !== history.total) return
-          rows.unshift(...page.items)
+          rows.unshift(...page.rows)
         }
       }
       const after = await api.get<ChatInfo>(path)

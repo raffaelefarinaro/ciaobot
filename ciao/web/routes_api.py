@@ -183,7 +183,7 @@ from ciao.web import chat_service
 # And again for the transcript read path: everything that turns a provider's
 # stored messages into the rows the PWA renders. The handlers below keep the
 # query params, the pagination envelope and the part cache.
-from ciao.web import transcript_service
+from ciao.web import conversation_log, transcript_service
 
 logger = logging.getLogger(__name__)
 
@@ -3096,9 +3096,6 @@ async def chat_archive(request: Request) -> JSONResponse:
 
 _MSG_PAGE_DEFAULT_LIMIT = 50
 _MSG_PAGE_MAX_LIMIT = 200
-_PART_CACHE_TTL_SECONDS = 1.2
-_PART_CACHE_MAX_ENTRIES = 256
-_PART_CACHE: dict[str, tuple[float, list[dict]]] = {}
 
 
 def _request_params(request: Request) -> QueryParams:
@@ -3113,19 +3110,15 @@ def _request_params(request: Request) -> QueryParams:
 
 def _messages_json_response(
     params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
+    *, chat_id: str, runs: list[list[dict]],
 ) -> JSONResponse:
-    """Serve history rows, paginated from the newest end when asked.
-
-    Without ``offset``/``limit`` params this returns the legacy flat array so
-    older clients keep working. With either param the response becomes
-    ``{items, total, offset, limit, hasMore, nextOffset}`` where ``offset``
-    counts rows back from the newest end (offset 0 is the live tail), and
-    pruning + lazy markers are applied.
-    """
+    """Page migrated messages and whole runs so deltas never lose their start."""
     if "offset" not in params and "limit" not in params:
-        return JSONResponse(rows)
+        events = [conversation_log.snapshot(chat_id, rows)] if rows else []
+        events.extend(event for run in runs for event in run)
+        return JSONResponse(events)
 
-    total = len(rows)
+    total = len(rows) + len(runs)
     try:
         limit = int(params.get("limit", _MSG_PAGE_DEFAULT_LIMIT))
     except ValueError:
@@ -3140,9 +3133,12 @@ def _messages_json_response(
     end = max(0, total - offset)
     start = max(0, end - limit)
     items = transcript_service._prune_rows_for_wire(rows[start:end], start=start)
+    events = [conversation_log.snapshot(chat_id, items, start)] if items else []
+    for run in runs[max(0, start - len(rows)):max(0, end - len(rows))]:
+        events.extend(run)
     has_more = start > 0
     return JSONResponse({
-        "items": items,
+        "events": events,
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -3153,24 +3149,7 @@ def _messages_json_response(
 
 
 async def chat_messages(request: Request) -> JSONResponse:
-    """Return conversation history for a chat.
-
-    Claude chats read the SDK session file via ``get_session_messages``.
-    ACP chats, opencode included, read the session history from their session journal. Both
-    fall back to the durable ``.runtime`` transcript when the provider-side session
-    is unreadable.
-
-    When a chat is archived, provider-side session storage is deleted to reclaim
-    disk space (Claude SDK blob or opencode session). In that case we fall back to the
-    durable markdown transcript in the vault so the PWA can still render the
-    conversation read-only.
-
-    Pagination: without ``offset``/``limit`` query params the response is the
-    legacy flat array. With either param it becomes a
-    ``{items, total, offset, limit, hasMore, nextOffset}`` envelope where
-    ``offset=0`` is the newest tail; oversized ``_thinking`` rows are pruned
-    and flagged ``lazy`` (fetch the full row from the part endpoint).
-    """
+    """Return chronological AG-UI events, optionally paginated from the tail."""
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
     chat = pcm.get_chat(chat_id)
@@ -3182,9 +3161,10 @@ async def chat_messages(request: Request) -> JSONResponse:
         return JSONResponse({"error": f"Request at most {MAX_SEND_IDS_PER_TURN} send IDs."}, status_code=400)
     if params.get("offset") in (None, "", "0"):
         pcm.schedule_repo_location_refresh(chat_id)
-    rows = await transcript_service._assemble_chat_messages(
-        pcm, request.app.state.config, chat
-    )
+    try:
+        rows, runs = await conversation_log.history(pcm, chat)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
     receipts = None
     if requested_ids and ("limit" in params or "offset" in params):
         # Use the same ownership checks as a duplicate WebSocket send, after
@@ -3196,27 +3176,7 @@ async def chat_messages(request: Request) -> JSONResponse:
                 receipts[send_id] = {"turn_index": turn["turn_index"]}
             elif pcm.has_pending_send(chat_id, send_id):
                 receipts[send_id] = {"pending": True}
-    return _messages_json_response(params, rows, receipts)
-
-
-async def _cached_assembled_messages(pcm: Any, config: Any, chat: Any) -> list[dict]:
-    """Assemble full history with a tiny TTL cache for part fetches.
-
-    Expanding a lazy row rebuilds the whole assembly otherwise; consecutive
-    expands within the TTL reuse one build. The list endpoint never uses this
-    cache — polls must stay fresh.
-    """
-    chat_id = chat.chat_id
-    now = time.monotonic()
-    hit = _PART_CACHE.get(chat_id)
-    if hit is not None and now - hit[0] < _PART_CACHE_TTL_SECONDS:
-        return hit[1]
-    rows = await transcript_service._assemble_chat_messages(pcm, config, chat)
-    if len(_PART_CACHE) >= _PART_CACHE_MAX_ENTRIES:
-        oldest = min(_PART_CACHE, key=lambda k: _PART_CACHE[k][0])
-        _PART_CACHE.pop(oldest, None)
-    _PART_CACHE[chat_id] = (now, rows)
-    return rows
+    return _messages_json_response(params, rows, receipts, chat_id=chat_id, runs=runs)
 
 
 async def chat_message_part(request: Request) -> JSONResponse:
@@ -3236,9 +3196,10 @@ async def chat_message_part(request: Request) -> JSONResponse:
         idx = int(_request_params(request).get("i", ""))
     except ValueError:
         return JSONResponse({"error": "invalid i"}, status_code=400)
-    rows = await _cached_assembled_messages(
-        pcm, request.app.state.config, chat
-    )
+    try:
+        rows, _ = await conversation_log.history(pcm, chat)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
     if idx < 0 or idx >= len(rows):
         return JSONResponse({"error": "out of range"}, status_code=404)
     row = dict(rows[idx])

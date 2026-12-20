@@ -239,6 +239,8 @@ ciao/                          Python backend (Starlette).
     heif_images.py             HEIC/HEIF chat photos to an upright, bounded JPEG through macOS `sips`; elsewhere the original is attached as a file.
     routes_auth.py             Auth login/logout/check routes.
     routes_chat.py             Chat WebSocket + events routes.
+    conversation_events.py     AG-UI 1.0 run, message, reasoning, tool and subagent events for a chat. The broker publishes each transition once, independently of the number of connected browsers.
+    conversation_log.py        Workspace-scoped replay log in the private runtime. Imports older conversations through transcript_service into a MESSAGES_SNAPSHOT once, then records display events. History reads page through the snapshot and subsequent runs. Live permissions and queue management stay with the engine.
     routes_chat_actions.py     POST /api/chats/{id}/actions/{aid}/start|dismiss|continue: browser-only action routes.
     routes_node.py             Package status, changelog and update routes (`/api/package/*`).
     routes_mcp_agent.py        Engine-owned stateless Streamable HTTP SDK adapter at `POST /agent/mcp`, with peer, authority, bearer and bounded-body admission before SDK dispatch. Its `tools/list` marks only `request_action` with `_meta["anthropic/alwaysLoad"]`, so Claude Code loads that tool upfront instead of deferring it behind tool search; other providers ignore the key. Keep that set tiny: each upfront tool costs context on every turn.

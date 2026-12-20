@@ -1,0 +1,125 @@
+import { expect, test } from 'vitest'
+import { EventType as E } from '@ag-ui/core'
+import { historyRows, runInput } from './agUi'
+import { formatTokenUsage } from './chatActivity'
+import { toolCall } from '../test/agUiFixtures'
+import type { ChatEvent } from './agUi'
+
+test('a nested agent owns its failure and tools, while its parent succeeds', () => {
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },
+    ...toolCall('Agent', 'research', 'a'),
+    { type: 'SUBAGENT_STARTED', subagentRunId: 'a', parentToolCallId: 'a', name: 'Agent' },
+    ...toolCall('Agent', 'check', 'b', { parent_tool_use_id: 'a' }),
+    { type: 'SUBAGENT_STARTED', subagentRunId: 'b', parentToolCallId: 'b', parentSubagentRunId: 'a', name: 'Agent' },
+    ...toolCall('Read', 'notes', 'c', { parent_tool_use_id: 'b' }),
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'nested', subagentRunId: 'b', delta: 'private' },
+    { type: 'SUBAGENT_ERROR', subagentRunId: 'b', message: 'oops' },
+    { type: 'TOOL_CALL_RESULT', messageId: 'm', toolCallId: 'b', subagentRunId: 'a', content: 'oops', ciao: { is_error: true, subagent_status: 'failed' } },
+    { type: 'SUBAGENT_FINISHED', subagentRunId: 'a', outcome: { type: 'success' } },
+    { type: 'TOOL_CALL_RESULT', messageId: 'n', toolCallId: 'a', content: 'done', ciao: { subagent_status: 'completed' } },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'r', result: { text: 'ok' } },
+  ] as ChatEvent[])
+  expect(rows).toMatchObject([
+    { subagent: { tool_use_id: 'a', state: 'done', steps: [{ tool_use_id: 'b' }] } },
+    { subagent: { tool_use_id: 'b', state: 'failed', steps: [{ tool_use_id: 'c' }] } },
+    { content: 'ok' },
+  ])
+})
+
+test('a late workflow child receives its own identity without renumbering the answer', () => {
+  const events = [
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },
+    ...toolCall('Workflow', '', 'wf'),
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'r', result: { text: 'answer' } },
+  ] as ChatEvent[]
+  const before = historyRows(events, 5)
+  const after = historyRows([...events, ...toolCall('Agent', 'late', 'child', { workflow_tool_use_id: 'wf' })] as ChatEvent[], 5)
+  expect(after.map(row => [row.i, row.run_row])).toEqual([[4, 0], [4, 2], [4, before[1].run_row]])
+})
+
+test('partial provider usage augments standard counts and preserves context', () => {
+  const [reply] = historyRows([{ type: E.RUN_FINISHED, threadId: 'chat', runId: 'r',
+    usage: [{ inputTokens: 3, outputTokens: 5 }],
+    result: { text: 'ok', usage: { output_tokens: '5', context_pct: '19%' } },
+  }])
+  expect(reply.usage).toMatchObject({ input_tokens: '3', output_tokens: '5', context_pct: '19%' })
+  expect(formatTokenUsage(reply.usage)).toBe(formatTokenUsage({ inputTokens: 3, outputTokens: 5 }))
+})
+
+test('send uses AG-UI IDs, message content and Ciao options only under forwardedProps', () => {
+  expect(runInput('chat', { text: 'hello', send_id: 's', images: ['a'], mode: 'queue', entry_id: 'q' })).toEqual({
+    protocolVersion: '1.0', threadId: 'chat', runId: 's', state: {}, tools: [], context: [],
+    messages: [{ id: 's', role: 'user', content: 'hello' }],
+    forwardedProps: { ciao: { send_id: 's', images: ['a'], mode: 'queue', entry_id: 'q' } },
+  })
+})
+
+test('the footer sums SDK usage entries without counting cached or reasoning tokens twice', () => {
+  const [reply] = historyRows([{
+    type: E.RUN_FINISHED, threadId: 'chat', runId: 's', result: { text: 'done' },
+    usage: [
+      { model: 'a', inputTokens: 12, outputTokens: 5, cachedInputTokens: 3, reasoningTokens: 2 },
+      { model: 'b', inputTokens: 4, outputTokens: 0 },
+    ],
+  }])
+  expect(formatTokenUsage(reply.usage)).toBe(formatTokenUsage({ input_tokens: 16, output_tokens: 5 }))
+})
+
+test('replays snapshots, reasoning, fragmented tool arguments, and final text in order', () => {
+  const rows = historyRows([
+    { type: E.MESSAGES_SNAPSHOT, messages: [{ id: 'u', role: 'user', content: 'hi', ciao: { i: 4, turn_index: 2 } }] },
+    { type: E.REASONING_MESSAGE_CONTENT, messageId: 'r', delta: 'plan' },
+    { type: E.TOOL_CALL_START, toolCallId: 't', toolCallName: 'Read' },
+    { type: E.TOOL_CALL_ARGS, toolCallId: 't', delta: '{"input":"a' },
+    { type: E.TOOL_CALL_ARGS, toolCallId: 't', delta: '.md"}' },
+    { type: E.TOOL_CALL_END, toolCallId: 't' },
+    { type: E.TEXT_MESSAGE_CONTENT, messageId: 'a', delta: 'done' },
+    { type: E.RUN_FINISHED, threadId: 'chat', runId: 's', result: { text: 'done', effective_model: 'model' } },
+  ])
+  expect(rows).toMatchObject([
+    { role: 'user', content: 'hi', i: 4, turn_index: 2 },
+    { tool_name: '_thinking', content: 'plan' },
+    { tool_name: '_activity', content: expect.stringContaining('Read a.md') },
+    { role: 'assistant', content: 'done', effective_model: 'model' },
+  ])
+})
+
+test('snapshot metadata restores notices, timestamps and settled background progress', () => {
+  expect(historyRows([{ type: E.MESSAGES_SNAPSHOT, messages: [
+    { id: 'n', role: 'assistant', content: 'wake', ciao: { role: 'system', timestamp: 'T' } },
+    { id: 'a', role: 'assistant', content: 'progress', ciao: { phase: 'commentary', background_progress: true } },
+  ] }])).toMatchObject([
+    { role: 'system', content: 'wake', timestamp: 'T' },
+    { role: 'assistant', phase: 'commentary', background_progress: true },
+  ])
+})
+
+test('a partial failed run cannot leak text into the following answer', () => {
+  const rows = historyRows([
+    { type: E.RUN_STARTED, threadId: 't', runId: 'one' },
+    { type: E.TEXT_MESSAGE_CONTENT, messageId: 'a', delta: 'incomplete' },
+    { type: E.RUN_ERROR, message: 'Failed' },
+    { type: E.RUN_STARTED, threadId: 't', runId: 'two' },
+    { type: E.TEXT_MESSAGE_CONTENT, messageId: 'b', delta: 'private', subagentRunId: 'child' },
+    { type: E.TEXT_MESSAGE_CONTENT, messageId: 'c', delta: 'answer' },
+    { type: E.RUN_FINISHED, threadId: 't', runId: 'two', timestamp: 1000 },
+  ], 5)
+  expect(rows).toMatchObject([
+    { i: 3, content: 'Error: Failed' },
+    { i: 4, content: 'answer', timestamp: '1970-01-01T00:00:01.000Z' },
+  ])
+})
+
+test('a handover between the snapshot and the first run preserves the context card and index', () => {
+  const marker = { role: 'system' as const, origin: 'handover' as const, content: 'Handed over.', timestamp: 'T', sent_context: 'pack' }
+  expect(historyRows([
+    { type: E.MESSAGES_SNAPSHOT, messages: [{ id: 'u', role: 'user', content: 'hi', ciao: { i: 0 } }] },
+    { type: E.CUSTOM, name: 'ciao.handover', value: marker },
+    { type: E.RUN_STARTED, threadId: 't', runId: 'new' },
+    { type: E.RUN_ERROR, message: 'Unavailable', ciao: { is_error: true, text: ' ' } },
+  ], 3)).toMatchObject([
+    { i: 0, content: 'hi' }, { ...marker, i: 1 },
+    { i: 2, role: 'assistant', content: 'Unavailable', is_error: true },
+  ])
+})

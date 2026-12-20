@@ -1,3 +1,4 @@
+import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator } from '@playwright/test'
 import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
@@ -205,19 +206,13 @@ test.describe('short touch viewport', () => {
 
     const response = await page.request.post('/__fixture__/chat-frame', { data: {
       chat_id: 'alpha-chat-1',
-      frames: [{
-        type: 'tool_use',
-        tool_name: 'AskUserQuestion',
-        request_id: 'folded-composer-question',
-        session_id: 'folded-composer-session',
-        tool_input: JSON.stringify({
+      frames: [...toolCall('AskUserQuestion', JSON.stringify({
           questions: [{
             id: 'rollout',
             question: 'Which rollout should we choose?',
             options: [{ label: 'Staged' }, { label: 'All at once' }],
           }],
-        }),
-      }],
+        }), undefined, { request_id: 'folded-composer-question', session_id: 'folded-composer-session' })],
     } })
     expect(response.ok()).toBe(true)
     await expect(page.locator('.question-form-card')).toBeVisible()

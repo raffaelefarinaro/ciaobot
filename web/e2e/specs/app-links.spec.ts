@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 
 import { COMPOSER, boot, horizontalOverflow, isolate } from '../support/app'
@@ -17,7 +18,7 @@ const DRAFT = 'add the design workspace before I forget'
  * include a settings link and the fixture server is not this change's to edit.
  */
 async function transcriptWithSettingsLink(page: import('@playwright/test').Page): Promise<void> {
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Where do I add a workspace?', sent_at: '2026-01-01T09:50:00Z', turn_index: 0 },
     {
       role: 'assistant',
@@ -28,7 +29,7 @@ async function transcriptWithSettingsLink(page: import('@playwright/test').Page)
       usage: { input_tokens: 18, output_tokens: 64, context_pct: '1%' },
       turn_index: 0,
     },
-  ] }))
+  ]) }))
 }
 
 test.describe('an app page link in a chat reply', () => {

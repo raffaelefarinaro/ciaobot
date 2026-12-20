@@ -1,11 +1,4 @@
-"""Tests for paginated /messages history (W4 backend).
-
-The endpoint keeps its legacy flat-array shape when called without paging
-params, and serves a ``{items,total,offset,limit,hasMore,nextOffset}``
-envelope from the newest end when either param is present. Oversized
-``_thinking`` rows are pruned with a lazy marker in envelope mode only, and
-the full unpruned row stays fetchable from the part endpoint by index.
-"""
+"""AG-UI migration, replay, newest-first pagination and lazy part reads."""
 
 from __future__ import annotations
 
@@ -114,9 +107,9 @@ def test_only_visible_thinking_rows_are_pruned() -> None:
     hidden = {"tool_name": "_thinking", "content": OffPageText("hidden")}
     visible = {"tool_name": "_thinking", "content": "x" * 10000}
     rows = [hidden, visible, hidden]
-    page = json.loads(_messages_json_response(QueryParams("limit=1&offset=1"), rows).body)
-    assert page["items"][0]["i"] == 1
-    assert page["items"][0]["lazy"] is True
+    page = json.loads(_messages_json_response(QueryParams("limit=1&offset=1"), rows, chat_id="c", runs=[]).body)
+    assert page["events"][0]["messages"][0]["ciao"]["i"] == 1
+    assert page["events"][0]["messages"][0]["ciao"]["lazy"] is True
     assert "i" not in visible
 
 
@@ -145,7 +138,7 @@ async def test_requested_send_receipts_use_chat_ownership_not_transcript_text(tm
 
 
 @pytest.mark.asyncio
-async def test_no_params_keeps_legacy_flat_array(
+async def test_no_params_returns_bare_event_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm = _make_manager(tmp_path)
@@ -156,7 +149,10 @@ async def test_no_params_keeps_legacy_flat_array(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", lambda session_id, directory: _SEGMENTS[session_id])
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(response.body.decode())
+    events = json.loads(response.body.decode())
+    assert [event["type"] for event in events] == ["MESSAGES_SNAPSHOT"]
+    rows = events[0]["messages"]
+    assert len({row["id"] for row in rows}) == 6
 
     assert isinstance(rows, list)
     assert [r["content"] for r in rows] == [
@@ -188,8 +184,9 @@ async def test_envelope_serves_newest_window(
     assert body["hasMore"] is True
     assert body["nextOffset"] == 2
     # Newest end first window: the last two rows of the conversation.
-    assert [item["i"] for item in body["items"]] == [4, 5]
-    assert [item["content"] for item in body["items"]] == ["question 2", "answer 2"]
+    messages = body["events"][0]["messages"]
+    assert [item["ciao"]["i"] for item in messages] == [4, 5]
+    assert [item["content"] for item in messages] == ["question 2", "answer 2"]
 
 
 @pytest.mark.asyncio
@@ -208,7 +205,7 @@ async def test_envelope_older_page_ends_with_has_more_false(
     )
     body = json.loads(response.body.decode())
 
-    assert [item["i"] for item in body["items"]] == [0, 1, 2, 3]
+    assert [item["ciao"]["i"] for item in body["events"][0]["messages"]] == [0, 1, 2, 3]
     assert body["hasMore"] is False
     assert body["nextOffset"] is None
 
@@ -232,7 +229,8 @@ async def test_envelope_prunes_long_thinking_with_lazy_marker(
         _request(pcm, pcm._config, chat.chat_id, b"limit=10")
     )
     body = json.loads(response.body.decode())
-    row = body["items"][0]
+    message = body["events"][0]["messages"][0]
+    row = {**message["ciao"], "content": message["content"]}
 
     assert row["tool_name"] == "_thinking"
     assert row["lazy"] is True
@@ -240,9 +238,9 @@ async def test_envelope_prunes_long_thinking_with_lazy_marker(
     assert "chars hidden" in row["content"]
     assert len(row["content"]) < 1200
 
-    # Legacy mode must stay verbatim: no pruning, no lazy flag.
+    # Unpaginated snapshots stay verbatim: no pruning, no lazy flag.
     legacy = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(legacy.body.decode())
+    rows = json.loads(legacy.body.decode())[0]["messages"]
     assert rows[0]["content"] == _LONG_THINKING
     assert "lazy" not in rows[0]
 
@@ -293,3 +291,502 @@ async def test_part_endpoint_rejects_bad_indices(
         _part_request(pcm, pcm._config, chat.chat_id, b"i=abc")
     )
     assert invalid.status_code == 400
+
+
+async def test_append_before_read_migrates_once_and_recovers_torn_batch(tmp_path, monkeypatch):
+    from ciao.web import conversation_log, transcript_service
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Migration", workspace="personal").project_id, title="old")
+    chat.handover_messages = [{"role": "user", "content": "before", "turn_index": 0}]
+    pcm._save()
+    cid = chat.chat_id
+    start = {"type": "RUN_STARTED", "threadId": cid, "runId": "r"}
+    text = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "go"}
+    finish = {"type": "RUN_FINISHED", "threadId": cid, "runId": "r"}
+    conversation_log.append_events(cid, [
+        {**start, "input": {"password": "forbidden"}},
+        {"type": "CUSTOM", "name": "permission", "value": "forbidden"},
+        {"type": "RAW", "event": "forbidden"},
+        text, text,
+    ])
+    await conversation_log.history(pcm, chat)
+    log, = (tmp_path / ".runtime" / "conversations").glob("*.jsonl")
+    assert b"forbidden" not in log.read_bytes()
+    assert log.stat().st_mode & 0o077 == 0
+    with log.open("ab") as output:
+        output.write(b'[{"type":"TEXT_MESSAGE_')
+    pcm = _make_manager(tmp_path)
+    assert pcm.get_chat(cid).handover_messages[0]["content"] == "before"
+    monkeypatch.setattr(transcript_service, "_assemble_chat_messages", lambda *_: pytest.fail("remigrated"))
+    conversation_log.append_events(cid, [finish])
+    events = json.loads((await chat_messages(_request(pcm, pcm._config, cid))).body)
+    assert events[0]["messages"][0]["content"] == "before"
+    assert events[0]["messages"][0]["ciao"]["turn_index"] == 0
+    assert events[1:] == [start, text, text, finish]
+    page = json.loads((await chat_messages(_request(pcm, pcm._config, cid, b"limit=1"))).body)
+    assert page["events"] == events[1:]
+    assert page["nextOffset"] == 1
+    pcm.get_chat(cid).archived = True
+    conversation_log.append_events(cid, [text])
+    assert json.loads((await chat_messages(_request(pcm, pcm._config, cid))).body) == events
+    assert pcm.delete_chat(cid)
+    await conversation_log.flush()
+    assert not log.exists()
+
+
+async def test_archive_migration_rejects_symlink_and_foreign_workspace(tmp_path):
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Mine", workspace="personal")
+    foreign = tmp_path / "other" / "Logs" / "Chats" / "foreign.md"
+    foreign.parent.mkdir(parents=True)
+    from tests.test_chat_messages_archived import _TRANSCRIPT
+    foreign.write_text(_TRANSCRIPT)
+    for symbolic in (True, False):
+        chat = pcm.create_chat(project.project_id, title="Archive")
+        archive = pcm._config.chats_root(project.workspace) / chat.chat_id / "claude" / "turn.md"
+        archive.parent.mkdir(parents=True)
+        archive.symlink_to(foreign)
+        chat.archived = True
+        chat.archive_path = str(archive if symbolic else foreign)
+        response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
+        assert b"archived chat" not in response.body
+
+
+async def test_new_session_resets_events_and_tool_credentials_stay_out(tmp_path):
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Test", workspace="personal").project_id, title="Tool")
+    args = '{"password":"forbidden","file":"notes.md"}'
+    conversation_log.append_events(chat.chat_id, [
+        {"type": "TOOL_CALL_START", "toolCallId": "t", "toolCallName": "Read", "ciao": {"tool_input": args}},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "t", "delta": args},
+        {"type": "TOOL_CALL_END", "toolCallId": "t"},
+    ])
+    await conversation_log.history(pcm, chat)
+    log, = (tmp_path / ".runtime" / "conversations").glob("*.jsonl")
+    assert b"forbidden" not in log.read_bytes()
+    events = json.loads((await chat_messages(_request(pcm, pcm._config, chat.chat_id))).body)
+    assert json.loads(events[1]["delta"])["file"] == "notes.md"
+    pcm.new_session(chat.chat_id)
+    await conversation_log.flush()
+    assert not log.exists()
+    assert json.loads((await chat_messages(_request(pcm, pcm._config, chat.chat_id))).body) == []
+
+
+@pytest.mark.parametrize("separate_batches", [True, False])
+async def test_fragmented_arguments_scrubbed_before_any_write(tmp_path, separate_batches):
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Fragments", workspace="personal").project_id, title="Tool")
+    fragments = ['{"api', 'Key":"forbidden-first', '-forbidden-second","file":"notes.md"}']
+    frames = [
+        {"type": "TOOL_CALL_START", "toolCallName": "Read", "toolCallId": "t",
+         "rawEvent": {"text": "forbidden-copy"},
+         "ciao": {"tool_input": "".join(fragments), "rawEvent": "forbidden-raw",
+                  "arguments": "forbidden-other", "parent_tool_use_id": "parent"}},
+        *[{"type": "TOOL_CALL_ARGS", "toolCallId": "t", "delta": fragment,
+           "rawEvent": fragment, "ciao": {"tool_input": fragment, "delta": fragment}}
+          for fragment in fragments],
+        {"type": "TOOL_CALL_END", "toolCallId": "t"},
+    ]
+    for batch in ([[event] for event in frames] if separate_batches else [frames]):
+        conversation_log.append_events(chat.chat_id, batch)
+        await conversation_log.history(pcm, chat)
+        log, = (tmp_path / ".runtime" / "conversations").glob("*.jsonl")
+        assert b"forbidden" not in log.read_bytes()
+    events = json.loads((await chat_messages(_request(pcm, pcm._config, chat.chat_id))).body)
+    assert events[0]["ciao"] == {"parent_tool_use_id": "parent"}
+    assert json.loads("".join(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")) == {"file": "notes.md"}
+    assert frames[1]["delta"] == fragments[0]
+
+
+async def test_crashed_run_flushes_partial_response_before_next_turn(tmp_path):
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Partial", workspace="personal").project_id, title="Crash")
+    cid = chat.chat_id
+    start = {"type": "RUN_STARTED", "threadId": cid, "runId": "first"}
+    conversation_log.append_events(cid, [
+        start,
+        {"type": "TEXT_MESSAGE_START", "messageId": "m", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "partial"},
+    ])
+    pcm = _make_manager(tmp_path)
+    events = json.loads((await chat_messages(_request(pcm, pcm._config, cid))).body)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert events[-1]["outcome"] == {"type": "cancelled"}
+    assert events[-1]["runId"] == "first"
+    conversation_log.append_events(cid, [{**start, "runId": "second"}])
+    again = json.loads((await chat_messages(_request(pcm, pcm._config, cid))).body)
+    assert again[:len(events)] == events
+    assert again[len(events)]["runId"] == "second"
+
+
+async def test_active_broker_replay_preserves_events_and_omits_controls(tmp_path):
+    from ciao.web.chat_broker import ChatStream
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Live", workspace="personal").project_id, title="Live")
+    stream = ChatStream()
+    pcm._broker.register(chat.chat_id, stream)
+    stream.publish({"type": "queue_state", "queue": [{"text": "forbidden"}]})
+    stream.publish({"type": "user_echo", "text": "hi", "turn_index": 0})
+    stream.publish({"type": "text_delta", "text": "hello"})
+    request = _request(pcm, pcm._config, chat.chat_id)
+    partial = json.loads((await chat_messages(request)).body)
+    assert [event["type"] for event in partial] == [
+        "RUN_STARTED", "CUSTOM", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT",
+    ]
+    stream.publish({"type": "result", "text": "hello", "usage": {"input_tokens": 1}})
+    stream.finish()
+    events = json.loads((await chat_messages(request)).body)
+    assert events == [event async for event in stream.conversation_events()
+                      if event.get("name") != "ciao.queue_state"]
+    assert json.loads((await chat_messages(request)).body) == events
+
+
+async def test_unavailable_archive_can_be_restored_without_losing_native_tail(tmp_path):
+    from tests.test_chat_messages_archived import _TRANSCRIPT
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Restore", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Restore")
+    archive = pcm._config.chats_root(project.workspace) / chat.chat_id / "claude" / "turn.md"
+    archive.parent.mkdir(parents=True)
+    chat.archived = True
+    chat.archive_path = str(archive)
+    chat.handover_messages = [{"role": "user", "content": "seed"}]
+    req = _request(pcm, pcm._config, chat.chat_id)
+    assert b"seed" in (await chat_messages(req)).body
+    chat.archived = False
+    event = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "later"}
+    conversation_log.append_events(chat.chat_id, [event])
+    await conversation_log.flush()
+    chat.archived = True
+    archive.write_text(_TRANSCRIPT)
+    body = json.loads((await chat_messages(req)).body)
+    assert len(body[0]["messages"]) == 5
+    assert body[1:] == [event]
+    archive.unlink()
+    assert json.loads((await chat_messages(req)).body) == body
+
+
+async def test_publish_batches_off_loop_across_event_loops(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Threads", workspace="personal").project_id, title="Batch")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    real = conversation_log._migrate
+    main = threading.get_ident()
+
+    def slow(*args):
+        assert threading.get_ident() != main
+        entered.set()
+        assert release.wait(5)
+        return real(*args)
+
+    def record(handle):
+        calls.append(threading.get_ident())
+        return repair(handle)
+
+    repair = conversation_log._repair_tail
+    monkeypatch.setattr(conversation_log, "_migrate", slow)
+    monkeypatch.setattr(conversation_log, "_repair_tail", record)
+    def publish(i):
+        event = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": str(i)}
+        conversation_log.append_events(chat.chat_id, [event])
+        event["delta"] = "mutated"
+
+    try:
+        publish(0)
+        assert await asyncio.to_thread(entered.wait, 2)
+        for i in range(1, 100):
+            publish(i)
+        async def other_loop():
+            publish(100)
+        await asyncio.to_thread(asyncio.run, other_loop())
+    finally:
+        release.set()
+    _, runs = await conversation_log.history(pcm, chat)
+    assert [event["delta"] for event in runs[0]] == list(map(str, range(101)))
+    assert len(calls) <= 2 and main not in calls
+
+
+async def test_write_failure_is_visible_and_reset_clears_failure(tmp_path, monkeypatch, caplog):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Errors", workspace="personal").project_id, title="Errors")
+    def fail(_):
+        raise OSError("sensitive path")
+    with monkeypatch.context() as patch:
+        patch.setattr(conversation_log, "_repair_tail", fail)
+        conversation_log.append_events(chat.chat_id, [{"type": "RUN_ERROR", "message": "secret value"}])
+        with pytest.raises(OSError, match="conversation"):
+            await conversation_log.history(pcm, chat)
+    assert "OSError" in caplog.text
+    assert "sensitive path" not in caplog.text and "secret value" not in caplog.text
+    assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
+    pcm.new_session(chat.chat_id)
+    assert await conversation_log.history(pcm, chat) == ([], [])
+
+
+async def test_reset_and_delete_ordered_behind_inflight_io(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from ciao.web import conversation_log
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Lifecycle", workspace="personal").project_id, title="Reset")
+    entered, release = threading.Event(), threading.Event()
+    repair = conversation_log._repair_tail
+    def blocked(handle):
+        entered.set()
+        assert release.wait(5)
+        return repair(handle)
+    monkeypatch.setattr(conversation_log, "_repair_tail", blocked)
+    frame = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "old"}
+    try:
+        conversation_log.append_events(chat.chat_id, [frame])
+        assert await asyncio.to_thread(entered.wait, 2)
+        pcm.new_session(chat.chat_id)
+        conversation_log.append_events(chat.chat_id, [{**frame, "delta": "new"}])
+    finally:
+        release.set()
+    assert await conversation_log.history(pcm, chat) == ([], [[{**frame, "delta": "new"}]])
+    conversation_log.append_events(chat.chat_id, [frame])
+    pcm.delete_chat(chat.chat_id)
+    await conversation_log.flush()
+    assert not list((tmp_path / ".runtime" / "conversations").glob("*.jsonl"))
+
+
+def test_hyphenated_nonmatch_and_credential_suffix():
+    from ciao.web.conversation_log import _clean
+    text = "a-" * 100_000 + " example"
+    assert _clean(text) == text
+    assert "forbidden" not in _clean("service-token=forbidden")
+
+
+async def test_first_publish_excludes_its_turn_from_delayed_migration(tmp_path, monkeypatch):
+    from ciao.web import conversation_log, transcript_service
+
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Race", workspace="personal").project_id, title="Race")
+    async def assembled(*_):
+        return [{"role": "user", "turn_index": 0, "content": "old"},
+                {"role": "assistant", "content": "old answer"},
+                {"role": "user", "turn_index": 1, "content": "new"},
+                {"role": "assistant", "content": "new answer"}]
+    monkeypatch.setattr(transcript_service, "_assemble_chat_messages", assembled)
+    echo = {"type": "CUSTOM", "name": "ciao.user_echo", "value": {"turn_index": 1, "text": "new"}}
+    conversation_log.append_events(chat.chat_id, [echo])
+    rows, runs = await conversation_log.history(pcm, chat)
+    assert [row["content"] for row in rows] == ["old", "old answer"]
+    assert runs == [[echo]]
+
+
+@pytest.mark.parametrize("temporary", [None, b"", b"\xff"])
+async def test_temporarily_unreadable_archive_retries_across_restart(tmp_path, temporary):
+    from tests.test_chat_messages_archived import _TRANSCRIPT
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Missing", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Missing")
+    archive = pcm._config.chats_root(project.workspace) / chat.chat_id / "claude" / "turn.md"
+    archive.parent.mkdir(parents=True)
+    chat.archived = True
+    chat.archive_path = str(archive)
+    pcm._save()
+    if temporary is not None:
+        archive.write_bytes(temporary)
+    response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
+    assert json.loads(response.body) == []
+    archive.write_text(_TRANSCRIPT)
+    pcm = _make_manager(tmp_path)
+    response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
+    assert len(json.loads(response.body)[0]["messages"]) == 4
+
+
+async def test_saturated_writer_and_reset_wait_for_capacity(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Saturation", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Saturation")
+    await conversation_log.flush()
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(conversation_log, "_slots", slots)
+    for fn, args in [
+        (conversation_log.append_events, (chat.chat_id, [{"type": "RUN_ERROR", "message": "oops"}])),
+        (conversation_log.forget, (pcm, chat)),
+    ]:
+        assert slots.acquire(False)
+        operation = asyncio.create_task(asyncio.to_thread(fn, *args))
+        try:
+            await asyncio.sleep(0.02)
+            assert not operation.done()
+            assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
+        finally:
+            slots.release()
+        await asyncio.wait_for(operation, 2)
+        assert await asyncio.to_thread(slots.acquire, True, 2)
+        slots.release()
+    assert not conversation_log._path(pcm, chat).exists()
+    assert slots.acquire(False)
+    prep = asyncio.create_task(conversation_log.prepare(pcm, chat))
+    try:
+        await asyncio.sleep(0.02)
+        assert not prep.done()
+    finally:
+        slots.release()
+        await asyncio.wait_for(prep, 2)
+    assert conversation_log._path(pcm, chat).exists()
+
+
+async def test_prepare_and_generation_fence(tmp_path, monkeypatch):
+    from ciao.web import conversation_log, transcript_service
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Generation", workspace="personal").project_id, title="Gen")
+    chat.handover_messages = [{"role": "user", "content": "old"}]
+    await conversation_log.prepare(pcm, chat)
+    old = conversation_log._path(pcm, chat)
+    with monkeypatch.context() as patch:
+        patch.setattr(transcript_service, "_assemble_chat_messages", lambda *_: pytest.fail("read twice"))
+        await conversation_log.prepare(pcm, chat)
+    conversation_log.forget(pcm, chat)
+    chat.handover_messages = []
+    chat.conversation_generation = "next"
+    assert old != conversation_log._path(pcm, chat)
+    await conversation_log.prepare(pcm, chat)
+    assert not old.exists()
+    assert await conversation_log.history(pcm, chat) == ([], [])
+
+
+async def test_streaming_credentials_and_history_controls(tmp_path):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Credentials", workspace="personal").project_id, title="Secret")
+    cid = chat.chat_id
+    controls = [
+        {"type": "CUSTOM", "name": "ciao.prompt_cancelled", "value": {"turn_index": 1}},
+        {"type": "CUSTOM", "name": "ciao.handover", "value": {"content": "continuing"}},
+    ]
+    conversation_log.append_events(cid, controls)
+    for kind in ("TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT"):
+        for text in ("Bea", "rer ", "forbidden", "more-hidden", "\n", "forbidden" * 6):
+            conversation_log.append_events(cid, [{"type": kind, "messageId": kind, "delta": text}])
+    for text in ("forbidden" * 6, "\n", "Bearer ", "forbidden", "\n", "sk-proj-forbidden123"):
+        conversation_log.append_events(cid, [{"type": "TOOL_CALL_RESULT", "toolCallId": "t",
+                                               "content": text, "ciao": {"output_tail": text}}])
+    _, runs = await conversation_log.history(pcm, chat)
+    assert runs[0][:2] == controls
+    raw = conversation_log._path(pcm, chat).read_bytes()
+    assert b"forbidden" not in raw and b"more-hidden" not in raw
+
+
+async def test_first_handover_marker_is_replayed_once_without_provider_context(tmp_path):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Switch", workspace="personal").project_id, title="Provider")
+    marker = {"role": "system", "origin": "handover", "content": "Switch"}
+    chat.handover_messages = [{"role": "user", "content": "previous"}, {**marker, "sent_context": "private"}]
+    event = {"type": "CUSTOM", "name": "ciao.handover", "value": marker}
+    conversation_log.append_events(chat.chat_id, [event])
+    rows, runs = await conversation_log.history(pcm, chat)
+    assert rows == [{"role": "user", "content": "previous"}]
+    assert runs == [[event]]
+    assert b"private" not in conversation_log._path(pcm, chat).read_bytes()
+
+
+async def test_only_valid_top_level_protocol_ids_bypass_redaction(tmp_path):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("IDs", workspace="personal").project_id, title="IDs")
+    good = "0123456789abcdef" * 4
+    bad = {"runId": {"password": "forbidden"}, "messageId": [{"cookie": "forbidden"}],
+           "toolCallId": "Bearer forbidden"}
+    chat.handover_messages = [{"role": "user", "content": "previous", "extra": bad}]
+    conversation_log.append_events(chat.chat_id, [
+        {"type": "RUN_STARTED", "threadId": chat.chat_id, "runId": good},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": good, "delta": json.dumps(bad)},
+        {"type": "RUN_ERROR", "message": "oops", "ciao": {"turn_index": 7, "schedule": bad}},
+        {"type": "RUN_FINISHED", "threadId": chat.chat_id, "runId": {"password": "forbidden"},
+         "result": bad},
+    ])
+    _, runs = await conversation_log.history(pcm, chat)
+    assert b"forbidden" not in conversation_log._path(pcm, chat).read_bytes()
+    assert runs[0][0]["runId"] == runs[0][1]["toolCallId"] == good
+    assert runs[0][2]["ciao"]["turn_index"] == 7
+
+
+@pytest.mark.parametrize("kind", ["TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT", "TOOL_CALL_RESULT"])
+async def test_json_secret_never_reaches_disk_even_before_closing_brace(tmp_path, kind):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("JSON", workspace="personal").project_id, title="JSON")
+    await conversation_log.prepare(pcm, chat)
+    log = conversation_log._path(pcm, chat)
+    for fragment in ('prefix ', '{', '"coo', 'kie":"', 'forbidden', 'fragment', '", "ok":',
+                     '"visible } text", "nested": {"runId":{"password":"forbidden"}}', '} suffix'):
+        event = {"type": kind, "messageId": "m", "delta": fragment}
+        if kind == "TOOL_CALL_RESULT":
+            event = {"type": kind, "toolCallId": "t", "content": fragment,
+                     "ciao": {"output_tail": fragment}}
+        conversation_log.append_events(chat.chat_id, [event])
+        await conversation_log.flush()
+        assert b"forbidden" not in log.read_bytes()
+        assert b"fragment" not in log.read_bytes()
+    assert b"visible } text" in log.read_bytes()
+    assert b"suffix" in log.read_bytes()
+
+
+async def test_buffered_safe_json_and_code_keep_original_format(tmp_path):
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Code", workspace="personal").project_id, title="Code")
+    parts = ['function f() {', '\n  return ', '{"a":', '"b"}', ';\n}']
+    for text in parts:
+        conversation_log.append_events(chat.chat_id, [
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": text},
+        ])
+    _, runs = await conversation_log.history(pcm, chat)
+    assert "".join(event["delta"] for event in runs[0]) == "".join(parts)
+
+
+async def test_saturated_queue_still_coalesces_without_waiting(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from ciao.web import conversation_log
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("Coalesce", workspace="personal").project_id, title="Batch")
+    await conversation_log.flush()
+    monkeypatch.setattr(conversation_log, "_slots", threading.BoundedSemaphore(2))
+    entered, release = threading.Event(), threading.Event()
+    original = conversation_log._repair_tail
+    def block(handle):
+        entered.set()
+        assert release.wait(5)
+        original(handle)
+    monkeypatch.setattr(conversation_log, "_repair_tail", block)
+    def publish(text):
+        conversation_log.append_events(chat.chat_id, [
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": text},
+        ])
+    try:
+        publish("a")
+        assert await asyncio.to_thread(entered.wait, 2)
+        publish("b")
+        await asyncio.wait_for(asyncio.to_thread(publish, "c"), 1)
+    finally:
+        release.set()
+    await conversation_log.prepare(pcm, chat)
+    _, runs = await conversation_log.history(pcm, chat)
+    assert [event["delta"] for event in runs[0]] == ["a", "b", "c"]

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { snapshot } from '../../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
@@ -206,7 +207,7 @@ function verifyCurrentFailure(store: ReturnType<typeof useProjectStore>) {
   }))
   Object.assign(store.chats[0], { failure_id: 'failure-1', recovery_eligible: true, user_turn_count: count })
   vi.mocked(api.get).mockImplementation((path: string) => {
-    if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+    if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
     if (path === '/api/chats/chat-1') return Promise.resolve({ ...store.chats[0] }) as never
     if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE) as never
     return Promise.resolve([]) as never
@@ -253,7 +254,7 @@ describe('ChatPanel retry from error bubble', () => {
       { role: 'assistant', content: 'usage limit', is_error: true, i: 1 },
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -280,7 +281,7 @@ describe('ChatPanel retry from error bubble', () => {
       { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -316,7 +317,7 @@ describe('ChatPanel retry from error bubble', () => {
       { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -340,7 +341,7 @@ describe('ChatPanel retry from error bubble', () => {
       { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -371,9 +372,9 @@ describe('ChatPanel retry from error bubble', () => {
     const error = { role: 'assistant', content: 'usage limit', is_error: true, i: 101 }
     const trace = Array.from({ length: 100 }, (_, i) => ({ role: 'assistant', content: 'tool output', tool_name: 'tool', i: i + 1 }))
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: [...trace.slice(51), error], total: 102, hasMore: true, nextOffset: 50 }) as never
-      if (path.endsWith('/messages?offset=50&limit=50')) return Promise.resolve({ items: trace.slice(1, 51), total: 102, hasMore: true, nextOffset: 100 }) as never
-      if (path.endsWith('/messages?offset=100&limit=50')) return Promise.resolve({ items: [user, trace[0]], total: 102, hasMore: false, nextOffset: null }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot([...trace.slice(51), error]), total: 102, hasMore: true, nextOffset: 50 }) as never
+      if (path.endsWith('/messages?offset=50&limit=50')) return Promise.resolve({ events: snapshot(trace.slice(1, 51)), total: 102, hasMore: true, nextOffset: 100 }) as never
+      if (path.endsWith('/messages?offset=100&limit=50')) return Promise.resolve({ events: snapshot([user, trace[0]]), total: 102, hasMore: false, nextOffset: null }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -391,7 +392,7 @@ describe('ChatPanel retry from error bubble', () => {
       { role: 'assistant', content: 'Error: connection refused', is_error: true, i: 1 },
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
       return Promise.resolve([]) as never
     })
@@ -417,7 +418,7 @@ describe('ChatPanel retry from error bubble', () => {
     ]
     let chatReads = 0
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(++chatReads === 1 ? old : { ...old, failure_id: 'new' }) as never
       return Promise.resolve([]) as never
     })
@@ -474,7 +475,7 @@ describe('ChatPanel retry from error bubble', () => {
     ]
     let conflict = false
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(rows) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(conflict ? {
         ...failed, retry: { status: 'pending', mode: 'literal', last_error: 'manual', next_at: '', attempts: 0, interval_seconds: 3600 },
       } : failed) as never
@@ -506,7 +507,7 @@ describe('ChatPanel retry from error bubble', () => {
     const oldHistory = new Promise(resolve => { resolveHistory = resolve })
     let calls = 0
     vi.mocked(api.get).mockImplementation((path: string) => {
-      if (path.endsWith('/messages?limit=50')) return (++calls === 1 ? oldHistory : Promise.resolve({ items: [] })) as never
+      if (path.endsWith('/messages?limit=50')) return (++calls === 1 ? oldHistory : Promise.resolve({ events: snapshot([]) })) as never
       if (path === '/api/chats/chat-1') return Promise.resolve(old) as never
       return Promise.resolve([]) as never
     })
@@ -514,7 +515,7 @@ describe('ChatPanel retry from error bubble', () => {
     await flushPromises()
     store.chats[0].failure_id = 'new'
     await flushPromises()
-    resolveHistory({ items: rows })
+    resolveHistory({ events: snapshot(rows) })
     await flushPromises()
     const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
     expect(retry.attributes('disabled')).toBeDefined()
@@ -1484,11 +1485,7 @@ describe('ChatPanel retry from error bubble', () => {
 
     store.connectWs('chat-1')
     const chatSocket = sockets.find(socket => socket.url.endsWith('/ws/chat/chat-1'))!
-    chatSocket.emit({
-      type: 'chat_retry', status: 'pending', next_at: nextAt,
-      last_error: 'Provider quota limit reached.', attempts: 0,
-      interval_seconds: 3600, kind: 'quota', mode: 'literal', schedule_id: 'quota-1',
-    })
+    chatSocket.emit({ type: 'CUSTOM', name: 'ciao.chat_retry', value: { status: 'pending', next_at: nextAt, last_error: 'Provider quota limit reached.', attempts: 0, interval_seconds: 3600, kind: 'quota', mode: 'literal', schedule_id: 'quota-1' } })
     await flushPromises()
     expect(wrapper.get('.retry-state-title').text()).toBe('Retrying this turn')
     expect(wrapper.get('.retry-state-meta').text()).toContain(expectedNextTry)
@@ -1669,7 +1666,7 @@ describe('ChatPanel recovery model picker', () => {
     ]
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE) as never
-      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: store.messages['chat-1'] }) as never
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ events: snapshot(store.messages['chat-1']) }) as never
       if (path === '/api/chats/chat-1') return Promise.resolve({ ...store.chats[0] }) as never
       return Promise.resolve([]) as never
     })
@@ -2570,7 +2567,7 @@ describe('ChatPanel retry turn rendering', () => {
     const { wrapper, store } = await mountPanel()
     const retry = vi.spyOn(store, 'retryUnsent').mockImplementation(() => {})
     vi.spyOn(store, 'unsentFor').mockReturnValue([
-      { type: 'message', text: ORIGINAL, send_id: 'held', images: [IMAGE], rejection: 'Turn closing.' },
+      { text: ORIGINAL, send_id: 'held', images: [IMAGE], rejection: 'Turn closing.' },
     ])
     wrapper.vm.$forceUpdate()
     await flushPromises()
@@ -2589,7 +2586,7 @@ describe('ChatPanel retry turn rendering', () => {
     const { wrapper, store } = await mountPanel()
     const dismiss = vi.spyOn(store, 'dismissUnsent').mockImplementation(() => {})
     vi.spyOn(store, 'unsentFor').mockReturnValue([
-      { type: 'message', text: ORIGINAL, send_id: 'unknown' },
+      { text: ORIGINAL, send_id: 'unknown' },
     ])
     wrapper.vm.$forceUpdate()
     await flushPromises()

@@ -10,7 +10,7 @@ wiped the optimistic bubble.
 
 Also covers the idle keepalive: an open chat with no active stream used to
 get no frames at all, so the PWA watchdog closed and reconnected the socket
-every ~14 s. `_attach_streams` now sends `{"type": "keepalive"}` on the
+every ~14 s. `_attach_streams` now sends `ciao.keepalive` on the
 STREAM_KEEPALIVE_SECONDS cadence.
 """
 
@@ -51,12 +51,35 @@ def _storage_app(manager):
     return app
 
 
-def _bounded_frame(ws):
+def _send_run(ws, text="", **options):
+    run = options.get("send_id", "test-run")
+    ws.send_json({
+        "threadId": ws.scope["path"].split("/")[-1], "runId": run,
+        "messages": [{"id": run, "role": "user", "content": text}],
+        "forwardedProps": {"ciao": options},
+    })
+
+
+def _raw_frame(ws):
     async def receive():
         return await asyncio.wait_for(ws._send_rx.receive(), 5)
     frame = ws.portal.call(receive)
     assert frame["type"] == "websocket.send", frame
-    return json.loads(frame.get("text") or frame["bytes"])
+    event = json.loads(frame.get("text") or frame["bytes"])
+    assert event["type"].isupper()
+    return event
+
+
+def _bounded_frame(ws):
+    event = _raw_frame(ws)
+    if event["type"] == "CUSTOM":
+        assert event["name"].startswith("ciao.")
+        return {"type": event["name"][5:], **event["value"]}
+    if event["type"] == "RUN_ERROR":
+        return {"type": "error", "message": event["message"], **event["ciao"]}
+    if event["type"] == "RUN_FINISHED":
+        return {"type": "result", **event["result"]}
+    return event
 
 
 def _frames_until(ws, predicate):
@@ -119,7 +142,7 @@ def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatc
                                                        background_work_outstanding=False)
     app = _storage_app(manager)
     app.add_route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"])
-    message = {"type": "message", "text": "retry me", "send_id": "same-id"}
+    message = {"text": "retry me", "send_id": "same-id"}
 
     async def reach_teardown():
         stream = manager.start_stream(chat.chat_id, "initial")
@@ -141,7 +164,7 @@ def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatc
                 response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
                 assert response.status_code == 409 and response.json()["retryable"] is True
             else:
-                ws.send_json(message)
+                _send_run(ws, **message)
                 frames = _frames_until(ws, lambda frames: frames[-1].get("retryable")
                                        or frames[-1].get("message") == "thinking")
                 assert frames[-1]["type"] == "error" and frames[-1]["send_id"] == "same-id"
@@ -155,9 +178,9 @@ def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatc
             response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
             assert response.status_code == 200
         else:
-            ws.send_json(message)
+            _send_run(ws, **message)
             _frames_until(ws, lambda frames: frames[-1].get("message") == "thinking")
-            ws.send_json(message)
+            _send_run(ws, **message)
             _frames_until(ws, lambda frames: frames[-1].get("duplicate") is True)
         ws.portal.call(asyncio.wait_for, retry_entered.wait(), 2)
         assert calls == ["initial", "retry me"]
@@ -179,8 +202,8 @@ def test_managed_socket_queues_during_native_settlement(admission_case, monkeypa
     probe = _socket_probe(manager, chat, monkeypatch)
     client = signed_in(TestClient(_storage_app(manager)))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        frame = {"type": "message", "text": "wait for native", "send_id": "queued-send"}
-        ws.send_json(frame)
+        frame = {"text": "wait for native", "send_id": "queued-send"}
+        _send_run(ws, **frame)
         accepted = _bounded_frame(ws)
         assert accepted["type"] == "queued" and accepted["waiting"] is True
         assert accepted["settling"] is True
@@ -191,7 +214,7 @@ def test_managed_socket_queues_during_native_settlement(admission_case, monkeypa
         assert not probe.calls and chat.user_turn_count == 0
         assert chat.memory_draft == expected_draft
 
-        ws.send_json(frame)
+        _send_run(ws, **frame)
         assert _bounded_frame(ws)["duplicate"] is True
         assert [entry["id"] for entry in chat.pending_queue] == [accepted["id"]]
         ws.send_json({"type": "queue_send_now", "entry_ids": [accepted["id"]]})
@@ -228,7 +251,7 @@ def test_storage_failure_reports_error_without_active_turn(admission_case, stora
     before = registry.read_bytes()
     client = signed_in(TestClient(_storage_app(manager)))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        ws.send_json({"type": "message", "text": "synthetic", "send_id": "storage-send"})
+        _send_run(ws, "synthetic", send_id="storage-send")
         frames = _frames_until(ws, lambda frames: frames[-1]["type"] == "error")
         assert frames[-1]["send_id"] == "storage-send"
         assert not any(frame["type"] == "user_echo" or frame.get("message") == "thinking" for frame in frames)
@@ -249,12 +272,12 @@ def test_storage_recovery_accepts_same_send_id(admission_case, storage_fault, mo
     fault = storage_fault(manager, registry)
     client = signed_in(TestClient(_storage_app(manager)))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        message = {"type": "message", "text": "synthetic", "send_id": "storage-send"}
-        ws.send_json(message)
+        message = {"text": "synthetic", "send_id": "storage-send"}
+        _send_run(ws, **message)
         _frames_until(ws, lambda frames: frames[-1]["type"] == "error")
         fault.armed = False
         try:
-            ws.send_json(message)
+            _send_run(ws, **message)
             frames = _frames_until(ws, lambda frames:
                 any(frame.get("message") == "thinking" for frame in frames)
                 and any(frame["type"] == "user_echo" for frame in frames))
@@ -276,16 +299,16 @@ def test_postcommit_failure_does_not_report_rejected_send(admission_case, storag
     fault = storage_fault(manager, registry, "audit")
     client = signed_in(TestClient(_storage_app(manager)))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        message = {"type": "message", "text": "synthetic", "send_id": "committed-send"}
+        message = {"text": "synthetic", "send_id": "committed-send"}
         try:
-            ws.send_json(message)
+            _send_run(ws, **message)
             frames = _frames_until(ws, lambda frames:
                 any(frame.get("message") == "thinking" for frame in frames)
                 and any(frame["type"] == "user_echo" for frame in frames))
             fault.armed = False
             assert not any(frame["type"] == "error" for frame in frames)
             assert manager._streaming.drive_task(chat.chat_id) is not None
-            ws.send_json(message)
+            _send_run(ws, **message)
             duplicate = _frames_until(ws, lambda frames: frames[-1].get("duplicate") is True)
             assert not any(frame["type"] == "error" for frame in duplicate)
             assert duplicate[-1]["type"] == "user_echo"
@@ -296,7 +319,7 @@ def test_postcommit_failure_does_not_report_rejected_send(admission_case, storag
             _finish_socket_probe(ws, manager, probe)
             _frames_until(ws, lambda frames: frames[-1]["type"] == "result")
             # Replay after completion must still deduplicate, not just reuse a live stream.
-            ws.send_json(message)
+            _send_run(ws, **message)
             replay = _frames_until(ws, lambda frames: frames[-1].get("duplicate") is True)
             assert replay[-1]["turn_index"] == 0
             assert probe.calls == ["synthetic"] and chat.user_turn_count == 1
@@ -332,7 +355,7 @@ def test_message_starts_turn_even_when_socket_dies_immediately() -> None:
     started: list[tuple[str, str]] = []
     client = signed_in(TestClient(_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello there"}')
+        _send_run(ws, "hello there")
         # The client dies right after the frame (suspension). Exiting the
         # context closes the socket before the handler can write anything.
     # The turn must still have been started server-side; the reconnecting
@@ -344,9 +367,122 @@ def test_message_acks_thinking_when_socket_stays_open() -> None:
     started: list[tuple[str, str]] = []
     client = signed_in(TestClient(_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello there"}')
-        assert ws.receive_json() == {"type": "status", "message": "thinking"}
+        _send_run(ws, "hello there")
+        assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
     assert started == [("chat-1", "hello there")]
+
+
+def test_only_run_agent_input_can_start_a_turn():
+    started = []
+    with signed_in(TestClient(_app(started))).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "message", "text": "legacy"})
+        assert ws.receive_json()["type"] == "RUN_ERROR"
+        ws.send_json({"threadId": "wrong", "runId": "run",
+                      "messages": [{"role": "user", "content": "wrong chat", "id": "id"}]})
+        assert ws.receive_json()["type"] == "RUN_ERROR"
+        _send_run(ws, "valid")
+        assert ws.receive_json()["name"] == "ciao.status"
+    assert started == [("chat-1", "valid")]
+
+
+def test_failed_provider_run_on_raw_wire(admission_case, monkeypatch):
+    manager, chat, _ = admission_case
+
+    async def fail(chat_id, prompt, **kwargs):
+        yield ResultEvent(type="result", result="invalid command", is_error=True, session_id="native",
+                          effective_model="model", usage={"input_tokens": "3"}, quota={"left": "2"})
+
+    monkeypatch.setattr(manager, "stream_chat", fail)
+    with signed_in(TestClient(_storage_app(manager))).websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        ws.send_json({"threadId": chat.chat_id, "runId": "a.b",
+                      "messages": [{"role": "user", "id": "user", "content": "fail"}]})
+        events = []
+        for _ in range(12):
+            event = _raw_frame(ws)
+            events.append(event)
+            if event["type"] in ("RUN_ERROR", "RUN_FINISHED"):
+                break
+    assert [e["runId"] for e in events if e["type"] == "RUN_STARTED"] == ["a.b"]
+    assert events[-1]["type"] == "RUN_ERROR"
+    assert events[-1]["message"] == "invalid command"
+    assert events[-1]["usage"] == [{"model": "model", "inputTokens": 3}]
+    detail = events[-1]["ciao"]
+    assert detail["text"] == "invalid command" and detail["is_error"] is True
+    assert detail["quota"] == {"left": "2"} and detail["usage"] == {"input_tokens": "3"}
+    assert detail["session_id"] == "native" and detail["effective_model"] == "model"
+    assert detail["completed_at"] and detail["sent_at"] and detail["duration_ms"] >= 0
+
+
+def test_provider_exception_retry_has_one_new_wire_run(admission_case, monkeypatch):
+    manager, chat, _ = admission_case
+    attempts = []
+
+    async def run(chat_id, prompt, **kwargs):
+        attempts.append(prompt)
+        if len(attempts) == 1:
+            raise ConnectionError("Unable to connect to API (ENOTFOUND)")
+        yield ResultEvent(type="result", result="recovered")
+
+    monkeypatch.setattr(manager, "stream_chat", run)
+    with signed_in(TestClient(_storage_app(manager))).websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        _send_run(ws, "try this", send_id="original")
+        events = []
+        for _ in range(12):
+            events.append(_raw_frame(ws))
+            if events[-1].get("name") == "ciao.chat_retry":
+                break
+        assert events[-1]["value"]["status"] == "pending"
+
+        async def retry():
+            task = manager._streaming.drive_task(chat.chat_id)
+            if task is not None:
+                await asyncio.wait_for(task, 5)
+            assert manager.try_chat_retry_now(chat.chat_id) is not None
+
+        ws.portal.call(retry)
+        for _ in range(12):
+            events.append(_raw_frame(ws))
+            if events[-1]["type"] == "RUN_FINISHED":
+                break
+    runs = [e for e in events if e["type"].startswith("RUN_")]
+    assert [e["type"] for e in runs] == ["RUN_STARTED", "RUN_ERROR", "RUN_STARTED", "RUN_FINISHED"]
+    assert runs[0]["runId"] == "original" != runs[2]["runId"] == runs[3]["runId"]
+    assert runs[1]["ciao"]["is_error"] and "ENOTFOUND" in runs[1]["message"]
+    assert runs[3]["result"]["text"] == "recovered"
+    assert attempts == ["try this", "try this"]
+
+
+@pytest.mark.parametrize("ids", [("a.b", "ab"), ("x" * 64 + "1", "x" * 64 + "2"), ("...", "***")])
+def test_distinct_implicit_send_ids_and_redelivery_on_raw_wire(ids):
+    started = []
+    with signed_in(TestClient(_duplicate_app(started))).websocket_connect("/ws/chat/chat-1") as ws:
+        for run in ids:
+            frame = {"threadId": "chat-1", "runId": run,
+                     "messages": [{"role": "user", "id": "user", "content": "test"}]}
+            ws.send_json(frame)
+            assert _raw_frame(ws)["name"] == "ciao.status"
+            ws.send_json(frame)
+            duplicate = _raw_frame(ws)
+            assert duplicate["name"] == "ciao.user_echo" and duplicate["value"]["duplicate"] is True
+            assert duplicate["value"]["send_id"] == started[-1]["send_id"]
+    assert len(started) == 2 and started[0]["send_id"] != started[1]["send_id"]
+
+
+def test_queue_preserves_run_identity_distinct_from_send_id(admission_case, monkeypatch):
+    manager, chat, _ = admission_case
+    probe = _socket_probe(manager, chat, monkeypatch)
+    with signed_in(TestClient(_storage_app(manager))).websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        try:
+            for name in ("first", "second"):
+                ws.send_json({"threadId": chat.chat_id, "runId": f"run-{name}",
+                              "messages": [{"role": "user", "id": name, "content": name}],
+                              "forwardedProps": {"ciao": {"send_id": name}}})
+            frames = _frames_until(ws, lambda f: f[-1]["type"] == "queued")
+            _finish_socket_probe(ws, manager, probe)
+            frames += _frames_until(ws, lambda f: sum(e["type"] == "result" for e in f) == 2)
+            assert [e["runId"] for e in frames if e["type"] == "RUN_STARTED"] == ["run-first", "run-second"]
+        finally:
+            _finish_socket_probe(ws, manager, probe)
 
 
 def test_deeply_nested_frame_is_an_invalid_json_error_and_the_socket_stays_open() -> None:
@@ -354,9 +490,9 @@ def test_deeply_nested_frame_is_an_invalid_json_error_and_the_socket_stays_open(
     client = signed_in(TestClient(_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text('{"type":' * 20000 + "0" + "}" * 20000)
-        assert ws.receive_json() == {"type": "error", "message": "invalid json"}
-        ws.send_text('{"type":"message","text":"still here"}')
-        assert ws.receive_json() == {"type": "status", "message": "thinking"}
+        assert _bounded_frame(ws) == {"type": "error", "message": "invalid json"}
+        _send_run(ws, "still here")
+        assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
     assert started == [("chat-1", "still here")]
 
 
@@ -366,9 +502,9 @@ def test_non_object_frame_is_an_error_and_the_socket_stays_open(frame: str) -> N
     client = signed_in(TestClient(_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text(frame)
-        assert ws.receive_json() == {"type": "error", "message": "invalid frame"}
-        ws.send_text('{"type":"message","text":"still here"}')
-        assert ws.receive_json() == {"type": "status", "message": "thinking"}
+        assert _bounded_frame(ws) == {"type": "error", "message": "invalid frame"}
+        _send_run(ws, "still here")
+        assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
     assert started == [("chat-1", "still here")]
 
 
@@ -376,7 +512,7 @@ def test_empty_message_is_ignored_without_starting_a_stream() -> None:
     started: list[tuple[str, str]] = []
     client = signed_in(TestClient(_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":""}')
+        _send_run(ws, "")
     assert started == []
 
 
@@ -393,14 +529,14 @@ def test_rejected_message_identifies_its_send(failure):
         raise RestartDrainingError()
 
     pcm.start_stream = draining
-    frame = {"type": "message", "text": "go", "send_id": "rejected"}
+    frame = {"text": "go", "send_id": "rejected"}
     if failure in {"missing-image", "invalid-images"}:
         frame.update(text="", images=["missing.jpg"] if failure == "missing-image" else None)
     if failure == "deleted":
         states = iter([pcm.get_chat("chat-1"), None])
         pcm.get_chat = lambda _: next(states)
     with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_json(frame)
+        _send_run(ws, **frame)
         response = _bounded_frame(ws)
     assert response["send_id"] == "rejected"
     assert response["type"] == ("server_restarting" if failure == "restart" else "error")
@@ -415,14 +551,14 @@ def test_unavailable_image_rejects_the_entire_send(refs):
     app.state.project_chat_manager.resolve_image_ref = lambda ref: (
         SimpleNamespace(original_filename=ref) if ref in available else None
     )
-    frame = {"type": "message", "text": "compare these", "images": refs, "send_id": "with-images"}
+    frame = {"text": "compare these", "images": refs, "send_id": "with-images"}
     with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_json(frame)
+        _send_run(ws, **frame)
         response = _bounded_frame(ws)
         assert response["type"] == "error" and response["send_id"] == frame["send_id"]
         assert not started
         available.add("missing.jpg")
-        ws.send_json(frame)
+        _send_run(ws, **frame)
         assert _bounded_frame(ws)["message"] == "thinking"
     assert len(started) == 1
 
@@ -436,7 +572,7 @@ def test_duplicate_send_with_expired_image_needs_no_image_lookup(queued):
     pcm.find_turn_by_send_id = lambda chat_id, send_id: None if queued else {"turn_index": 4}
     pcm.resolve_image_ref = lambda ref: pytest.fail("a duplicate must not reopen an attachment")
     with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_json({"type": "message", "images": ["expired.jpg"], "send_id": "already-owned"})
+        _send_run(ws, images=["expired.jpg"], send_id="already-owned")
         echo = _bounded_frame(ws)
     assert echo["type"] == "user_echo" and echo["duplicate"] is True
     assert echo["send_id"] == "already-owned" and echo["images"] == ["expired.jpg"]
@@ -480,7 +616,7 @@ def test_ws_message_queues_image_only_follow_up() -> None:
 
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"","images":["shot.png"]}')
+        _send_run(ws, images=["shot.png"])
 
     assert queued == [("", ["shot.png"])], queued
 
@@ -505,8 +641,8 @@ def test_archived_chat_is_rejected_without_starting_a_stream() ->  None:
 
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_json({"type": "message", "text": "hello", "send_id": "archived-id"})
-        frame = ws.receive_json()
+        _send_run(ws, "hello", send_id="archived-id")
+        frame = _bounded_frame(ws)
         assert frame["archived"] is True and frame["send_id"] == "archived-id"
     assert started == []
 
@@ -517,9 +653,9 @@ def test_idle_chat_socket_receives_keepalive(monkeypatch) -> None:
     monkeypatch.setattr(routes_chat, "_ATTACH_POLL_SECONDS", 0.01)
     client = signed_in(TestClient(_app([])))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        assert ws.receive_json() == {"type": "keepalive"}
+        assert _bounded_frame(ws) == {"type": "keepalive"}
         # It repeats: the client stamps liveness on every keepalive.
-        assert ws.receive_json() == {"type": "keepalive"}
+        assert _bounded_frame(ws) == {"type": "keepalive"}
 
 
 async def test_attach_streams_ends_when_keepalive_send_fails(monkeypatch) -> None:
@@ -583,9 +719,9 @@ def test_ws_message_delivery_field_is_ignored_mid_turn(tmp_path: Path) -> None:
     app.state.serializer = URLSafeTimedSerializer("test-secret")
     client = signed_in(TestClient(app))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        ws.send_text('{"type":"message","text":"x","delivery":"steer","entry_id":"e1"}')
-        ws.send_text('{"type":"message","text":"y","entry_id":"e2"}')
-        ws.send_text('{"type":"message","text":"z","delivery":"bogus","entry_id":"e3"}')
+        _send_run(ws, "x", delivery="steer", entry_id="e1", send_id="s1")
+        _send_run(ws, "y", entry_id="e2", send_id="s2")
+        _send_run(ws, "z", delivery="bogus", entry_id="e3", send_id="s3")
     queued = [event for event in stream.buffered_events() if event.get("type") == "queued"]
     assert [event["text"] for event in queued] == ["x", "y", "z"]
     assert all("delivery" not in event for event in queued)
@@ -639,7 +775,7 @@ def test_queue_send_now_during_restart_drain_answers_server_restarting() -> None
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text('{"type":"queue_send_now","entry_ids":["e1"]}')
-        assert ws.receive_json()["type"] == "server_restarting"
+        assert _bounded_frame(ws)["type"] == "server_restarting"
 
 
 @pytest.mark.parametrize("interrupt", [False, True])
@@ -659,7 +795,7 @@ def test_queue_send_now_refusal_answers_the_requesting_socket(interrupt) -> None
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_json({"type": "queue_send_now", "entry_ids": ids, "interrupt": interrupt})
-        error = ws.receive_json()
+        error = _bounded_frame(ws)
         assert error["type"] == "queue_send_error"
         assert error["entry_ids"] == ids
 
@@ -674,7 +810,7 @@ def test_queue_send_now_duplicate_refusal_identifies_the_missing_entry() -> None
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_json({"type": "queue_send_now", "entry_ids": ["gone"]})
-        error = ws.receive_json()
+        error = _bounded_frame(ws)
         assert error["type"] == "queue_send_error"
         assert error["entry_ids"] == ["gone"]
 
@@ -684,7 +820,7 @@ def test_queue_send_now_reports_too_many_entries_without_dispatching() -> None:
     client = signed_in(TestClient(_steer_app(calls, None)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_json({"type": "queue_send_now", "entry_ids": [f"e{i}" for i in range(101)]})
-        error = ws.receive_json()
+        error = _bounded_frame(ws)
         assert error["type"] == "queue_send_error"
         assert "entry_ids" not in error
     assert calls == []
@@ -701,7 +837,7 @@ def test_queue_send_now_failure_is_an_error_frame_not_a_crash() -> None:
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text('{"type":"queue_send_now","entry_ids":["e1"]}')
-        assert ws.receive_json() == {
+        assert _bounded_frame(ws) == {
             "type": "queue_send_error", "message": "This chat has been archived.", "entry_ids": ["e1"],
         }
 
@@ -723,7 +859,7 @@ def _duplicate_app(started: list[dict]) -> Starlette:
     def find_turn_by_send_id(chat_id: str, send_id: str):
         return turns.get(send_id)
 
-    def start_stream(chat_id: str, text: str, images=None, send_id: str = "") -> None:
+    def start_stream(chat_id: str, text: str, images=None, send_id: str = "", run_id: str = "") -> None:
         started.append({"chat_id": chat_id, "text": text, "send_id": send_id})
         if send_id:
             turns[send_id] = {"turn_index": 7, "sent_at": "2026-10-20T12:20:40Z"}
@@ -747,11 +883,11 @@ def test_duplicate_send_id_does_not_start_a_second_turn() -> None:
     started: list[dict] = []
     client = signed_in(TestClient(_duplicate_app(started)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello","send_id":"s-1"}')
-        assert ws.receive_json() == {"type": "status", "message": "thinking"}
+        _send_run(ws, "hello", send_id="s-1")
+        assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
         # The same logical send arrives a second time (a recovery resend).
-        ws.send_text('{"type":"message","text":"hello","send_id":"s-1"}')
-        echo = ws.receive_json()
+        _send_run(ws, "hello", send_id="s-1")
+        echo = _bounded_frame(ws)
 
     # Only the first frame started a turn.
     assert len(started) == 1
@@ -778,8 +914,8 @@ def test_replayed_parked_send_id_is_suppressed_by_real_manager(tmp_path: Path) -
 
     client = signed_in(TestClient(app))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
-        ws.send_text('{"type":"message","text":"hello","send_id":"s-parked"}')
-        echo = ws.receive_json()
+        _send_run(ws, "hello", send_id="s-parked")
+        echo = _bounded_frame(ws)
 
     assert echo["type"] == "user_echo"
     assert echo["duplicate"] is True
@@ -799,8 +935,8 @@ def test_every_send_frame_is_logged_with_its_send_id(
     with caplog.at_level(logging.DEBUG, logger="ciao.web.routes_chat"):
         client = signed_in(TestClient(_duplicate_app(started)))
         with client.websocket_connect("/ws/chat/chat-1") as ws:
-            ws.send_text('{"type":"message","text":"hello there","send_id":"s-1"}')
-            assert ws.receive_json() == {"type": "status", "message": "thinking"}
+            _send_run(ws, "hello there", send_id="s-1")
+            assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
 
     send_lines = [
         rec.getMessage() for rec in caplog.records
@@ -821,18 +957,19 @@ def test_a_send_id_with_unsafe_characters_is_sanitized(
 ) -> None:
     """A send id is written to a log line and to chat metadata.
 
-    It is therefore reduced to a token alphabet: whitespace and control
-    characters are stripped, so no log record can be forged with a newline
-    and the id the engine records is the sanitized one.
+    Encode the full ID so a newline cannot forge a log record or alias an
+    otherwise distinct ID.
     """
     started: list[dict] = []
     with caplog.at_level(logging.DEBUG, logger="ciao.web.routes_chat"):
         client = signed_in(TestClient(_duplicate_app(started)))
         with client.websocket_connect("/ws/chat/chat-1") as ws:
-            ws.send_text('{"type":"message","text":"hello","send_id":"a b\\nc"}')
-            assert ws.receive_json() == {"type": "status", "message": "thinking"}
+            _send_run(ws, "hello", send_id="a b\nc")
+            assert _bounded_frame(ws) == {"type": "status", "message": "thinking"}
 
-    assert started[0]["send_id"] == "abc", started
+    token = started[0]["send_id"]
+    assert token != "abc" and len(token) <= 64 and token.isascii()
+    assert token.replace("_", "").isalnum()
     # No log record carries a newline out of the id.
     for rec in caplog.records:
         assert "\n" not in rec.getMessage(), rec.getMessage()
@@ -841,7 +978,7 @@ def test_a_send_id_with_unsafe_characters_is_sanitized(
         if rec.name == "ciao.web.routes_chat" and "ws send" in rec.getMessage()
     ]
     assert len(send_lines) == 1, caplog.records
-    assert "abc" in send_lines[0], send_lines[0]
+    assert token in send_lines[0], send_lines[0]
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -1162,10 +1299,10 @@ def test_a_duplicate_send_id_is_not_queued_twice() -> None:
 
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello","send_id":"s-1"}')
+        _send_run(ws, "hello", send_id="s-1")
         # The same logical send arrives a second time (a recovery resend).
-        ws.send_text('{"type":"message","text":"hello","send_id":"s-1"}')
-        echo = ws.receive_json()
+        _send_run(ws, "hello", send_id="s-1")
+        echo = _bounded_frame(ws)
 
     # Only one queue entry: the second frame was refused at the route.
     assert queued_ids == ["s-1"], queued_ids
@@ -1216,9 +1353,9 @@ def test_a_retry_tagged_send_starts_a_retry_tagged_turn() -> None:
     calls: list = []
     client = signed_in(TestClient(_origin_app(calls)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"try again","origin":"retry"}')
+        _send_run(ws, "try again", origin="retry")
     assert calls == [
-        ("start_stream", "try again", {"send_id": "", "origin": "retry"}),
+        ("start_stream", "try again", {"send_id": "test-run", "origin": "retry"}),
     ], calls
 
 
@@ -1227,8 +1364,8 @@ def test_an_ordinary_send_passes_no_origin() -> None:
     calls: list = []
     client = signed_in(TestClient(_origin_app(calls)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello"}')
-    assert calls == [("start_stream", "hello", {"send_id": ""})], calls
+        _send_run(ws, "hello")
+    assert calls == [("start_stream", "hello", {"send_id": "test-run"})], calls
 
 
 def test_no_origin_other_than_retry_is_accepted_from_the_wire() -> None:
@@ -1248,10 +1385,8 @@ def test_no_origin_other_than_retry_is_accepted_from_the_wire() -> None:
         calls: list = []
         client = signed_in(TestClient(_origin_app(calls)))
         with client.websocket_connect("/ws/chat/chat-1") as ws:
-            ws.send_text(
-                json.dumps({"type": "message", "text": "hello", "origin": forged})
-            )
-        assert calls == [("start_stream", "hello", {"send_id": ""})], forged
+            _send_run(ws, "hello", origin=forged)
+        assert calls == [("start_stream", "hello", {"send_id": "test-run"})], forged
 
 
 def test_a_retry_tagged_send_is_queued_with_its_origin() -> None:
@@ -1259,12 +1394,12 @@ def test_a_retry_tagged_send_is_queued_with_its_origin() -> None:
     calls: list = []
     client = signed_in(TestClient(_origin_app(calls, ChatStream("chat-1"))))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"try again","origin":"retry"}')
+        _send_run(ws, "try again", origin="retry")
     assert calls == [
         (
             "queue_message",
             "try again",
-            {"entry_id": None, "send_id": "", "origin": "retry"},
+            {"entry_id": None, "send_id": "test-run", "origin": "retry"},
         ),
     ], calls
 
@@ -1273,14 +1408,12 @@ def test_a_retry_tagged_mid_turn_message_is_queued_with_its_origin() -> None:
     calls: list = []
     client = signed_in(TestClient(_origin_app(calls, ChatStream("chat-1"))))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text(
-            '{"type":"message","text":"try again","origin":"retry","delivery":"steer"}'
-        )
+        _send_run(ws, "try again", origin="retry", delivery="steer")
     assert calls == [
         (
             "queue_message",
             "try again",
-            {"entry_id": None, "send_id": "", "origin": "retry"},
+            {"entry_id": None, "send_id": "test-run", "origin": "retry"},
         ),
     ], calls
 
@@ -1294,8 +1427,8 @@ def test_an_archived_chat_refuses_a_retry_tagged_send() -> None:
     )
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"try again","origin":"retry"}')
-        frame = ws.receive_json()
+        _send_run(ws, "try again", origin="retry")
+        frame = _bounded_frame(ws)
     assert frame["type"] == "error"
     assert frame["archived"] is True
     assert calls == [], calls
@@ -1343,8 +1476,8 @@ def test_a_duplicate_send_echoes_the_recorded_origin(recorded_origin: str) -> No
     calls: list = []
     client = signed_in(TestClient(_duplicate_origin_app(calls, recorded_origin)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"try again","send_id":"s-1","origin":"retry"}')
-        echo = ws.receive_json()
+        _send_run(ws, "try again", send_id="s-1", origin="retry")
+        echo = _bounded_frame(ws)
     assert echo["type"] == "user_echo"
     assert echo["duplicate"] is True
     assert echo["turn_index"] == 7
@@ -1358,10 +1491,8 @@ def test_a_duplicate_send_does_not_take_the_origin_from_the_frame() -> None:
     calls: list = []
     client = signed_in(TestClient(_duplicate_origin_app(calls, "")))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text(
-            '{"type":"message","text":"try again","send_id":"s-1","origin":"retry"}'
-        )
-        echo = ws.receive_json()
+        _send_run(ws, "try again", send_id="s-1", origin="retry")
+        echo = _bounded_frame(ws)
     assert echo["duplicate"] is True
     assert "origin" not in echo
     assert calls == [], calls
@@ -1375,10 +1506,8 @@ def test_a_pending_duplicate_is_not_tagged_as_a_retry() -> None:
     calls: list = []
     client = signed_in(TestClient(_duplicate_origin_app(calls, "", owned=False, pending=True)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text(
-            '{"type":"message","text":"try again","send_id":"s-1","origin":"retry"}'
-        )
-        echo = ws.receive_json()
+        _send_run(ws, "try again", send_id="s-1", origin="retry")
+        echo = _bounded_frame(ws)
     assert echo["duplicate"] is True
     assert "origin" not in echo
     assert calls == [], calls
@@ -1405,7 +1534,7 @@ def test_queue_frames_reorder_edit_take_and_remove_the_live_queue(tmp_path: Path
     client = signed_in(TestClient(app))
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
         for entry_id, text in (("e1", "first"), ("e2", "second"), ("e3", "third")):
-            ws.send_json({"type": "message", "text": text, "entry_id": entry_id})
+            _send_run(ws, text, entry_id=entry_id, send_id=entry_id)
         ws.send_json({"type": "queue_reorder", "entry_id": "e3", "before_id": "e1"})
         ws.send_json({"type": "queue_edit", "entry_id": "e1", "text": "first, edited"})
         ws.send_json({"type": "queue_remove", "entry_id": "e2"})
@@ -1421,7 +1550,7 @@ def test_queue_frames_reorder_edit_take_and_remove_the_live_queue(tmp_path: Path
         # The socket also relays the stream's own queue events; keep the answers.
         answers = []
         for _ in range(50):
-            frame = ws.receive_json()
+            frame = _bounded_frame(ws)
             if frame["type"] == "queue_take_result":
                 answers.append(frame)
                 if len(answers) == 2:

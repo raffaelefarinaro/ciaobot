@@ -15,26 +15,8 @@ import { buildFixPrompt } from '../lib/fixError'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
-import { isPlausibleFilePath } from '../lib/filePaths'
-import { activityLines, permissionActivityLine } from '../lib/chatActivity'
-import {
-  SUBAGENT_STEP_LIMIT,
-  addSubagentStep,
-  isSubagentCallName,
-  newSubagentCard,
-  rememberSubagentCall,
-  settleSubagentCard,
-  subagentTitle,
-  type SubagentCard,
-} from '../lib/subagentCard'
-import {
-  newShellCard,
-  rememberShellCall,
-  settleShellCard,
-  shellTitle,
-  type ShellCard,
-} from '../lib/shellCard'
-import { scheduleCardFromResult, type ScheduleCardRef } from '../lib/scheduleCard'
+import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
+import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -63,7 +45,6 @@ import type {
   ChatPinState,
   ChatPostprocess,
   ChatMessage,
-  WsEvent,
   EventsWsMessage,
   InAppToast,
   PackageStatus,
@@ -91,17 +72,11 @@ import {
 } from '../lib/chatWs'
 import {
   dropSupersededLiveTail,
-  hasRenderedFinalAnswer,
-  historySignature,
   isSettledHistoryRow,
   mergeMessageFields,
-  mergeMetadata,
   normalizeMessages,
   pruneOrphanOptimisticUsers,
   queuedTextAlreadyRendered,
-  toChatMessage,
-  toolIcon,
-  type ServerRow,
 } from '../lib/chatHistory'
 import {
   mirroredPendingQuestion,
@@ -357,7 +332,15 @@ export const useProjectStore = defineStore('projects', () => {
   // fetch); an older one must not overwrite rows a newer one already applied.
   const messageRequestsIssued = new Map<string, number>()
   const messageRequestsApplied = new Map<string, number>()
-  // Pagination state for envelope-mode history loads (see loadMessagesFromServer).
+  const conversations = new Map<string, ConversationState>()
+  function conversationState(id: string) {
+    let state = conversations.get(id)
+    if (!state) {
+      state = new ConversationState()
+      conversations.set(id, state)
+    }
+    return state
+  }
   const historyMeta = ref<Record<string, { total: number; hasMore: boolean; nextOffset: number | null; limit: number } | undefined>>({})
   const loadingOlder = ref<Record<string, boolean>>({})
   const partRequests = new Map<string, Promise<void>>()
@@ -447,22 +430,6 @@ export const useProjectStore = defineStore('projects', () => {
   // 'filecard' carries a file-write tool call (Write/Edit/MultiEdit/NotebookEdit).
   // It breaks contiguous 'tool' groups so the PWA can render a standalone
   // clickable card with a preview link instead of folding it into _activity.
-  type StreamEntry =
-    // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
-    // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
-    // id sets its slot's `failed` (#1416).
-    | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string }
-    | { kind: 'thinking'; content: string }
-    | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
-    | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string }
-    | { kind: 'status'; content: string }
-    // One subagent call; its children are in `card.steps`, not in the trace lines.
-    // `started_at` is when the live card was created (epoch ms): the running-work elapsed time.
-    | { kind: 'subagent'; card: SubagentCard; started_at?: number; workflow_tool_use_id?: string }
-    // One shell call; its output tail and state are on the card, not in the trace lines.
-    | { kind: 'shell'; card: ShellCard; started_at?: number }
-    // A schedule the call saved; the card reads its live state from the schedules list.
-    | { kind: 'schedule'; card: ScheduleCardRef }
   const streamingTimeline = ref<Record<string, StreamEntry[]>>({})  // per-chat interleaved tool/text entries
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
@@ -527,7 +494,6 @@ export const useProjectStore = defineStore('projects', () => {
     return held
   }
   type SendFrame = {
-    type: 'message'
     text: string
     send_id: string
     images?: string[]
@@ -550,7 +516,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: RetainedSend = { type: 'message', send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { send_id: f.send_id, text: f.text }
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
@@ -624,7 +590,7 @@ export const useProjectStore = defineStore('projects', () => {
     delete frame.rejection
     persistFrames()
     try {
-      ws.send(JSON.stringify(payload))
+      ws.send(JSON.stringify(runInput(chatId, payload)))
     } catch {
       frame.rejection = rejection
       persistFrames()
@@ -1184,7 +1150,7 @@ export const useProjectStore = defineStore('projects', () => {
   // queue frame; neither transcript text nor a missing receipt proves delivery.
   interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry' }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { type: 'message', text: send.text, images: send.images, send_id: send.id, origin: send.origin }
+    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1789,7 +1755,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function persistMessages() {
-    // No-op: server (SDK session file) is the source of truth. Keeping the
+    // No-op: the server conversation log is the source of truth. Keeping the
     // function so existing call sites stay valid during the transition.
   }
 
@@ -2553,6 +2519,9 @@ export const useProjectStore = defineStore('projects', () => {
     for (const key of Object.keys(messages.value)) {
       if (!validIds.has(key)) delete messages.value[key]
     }
+    for (const key of conversations.keys()) {
+      if (!validIds.has(key) && !sockets.value[key]) conversations.delete(key)
+    }
     for (const key of Object.keys(resolvedQuestions.value)) {
       if (!validIds.has(key)) delete resolvedQuestions.value[key]
     }
@@ -3199,8 +3168,8 @@ export const useProjectStore = defineStore('projects', () => {
     // not proof of an empty chat. Reopening may still proceed without reseeding.
     const url = `/api/chats/${encodeURIComponent(chatId)}`
     try {
-      const history = await api.get<{ items: unknown[]; total: number }>(`${url}/messages?limit=1`)
-      if (!history || history.total !== 0 || !Array.isArray(history.items) || history.items.length) return
+      const history = await api.get<HistoryPage>(`${url}/messages?limit=1`)
+      if (history.total !== 0 || historyWindow(history).rows.length) return
       const chat = await api.get<ChatInfo>(url)
       if (chat && untouched(chat) && available()) {
         writeChatDraft(chatId, seed, undefined, { projectId: chat.project_id, workspace })
@@ -3267,13 +3236,8 @@ export const useProjectStore = defineStore('projects', () => {
           if (!unchangedLocally()) throw changed()
           const encoded = encodeURIComponent(id)
           const remote = await api.get<ChatInfo>(`/api/chats/${encoded}`)
-          const history = await api.get<unknown>(`/api/chats/${encoded}/messages?limit=1`)
-          const empty = Array.isArray(history) ? history.length === 0
-            : !!history && typeof history === 'object'
-              && Array.isArray((history as { items?: unknown }).items)
-              && (history as { items: unknown[] }).items.length === 0
-              && (history as { total?: unknown }).total === 0
-          if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
+          const history = historyWindow(await api.get<HistoryPage | ChatEvent[]>(`/api/chats/${encoded}/messages?limit=1`))
+          if (!matches(remote) || history.total !== 0 || history.rows.length || !unchangedLocally()) throw changed()
         }
         const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string; discussion_reused?: boolean }>(
           `/api/projects/${projectId}/chats`,
@@ -3438,6 +3402,7 @@ export const useProjectStore = defineStore('projects', () => {
     clearChatDraft(chatId)
     chats.value = chats.value.filter(c => c.chat_id !== chatId)
     delete messages.value[chatId]
+    conversations.delete(chatId)
     persistMessages()
     if (options?.selectNext !== false && activeChatId.value === chatId) {
       await transitionToFirstChat()
@@ -3928,7 +3893,7 @@ export const useProjectStore = defineStore('projects', () => {
    * `waitForSettledReply: true` (switchChat's own open, not background polls)
    * keeps that same loading flag held past the first fetch when the chat's
    * last turn is an unanswered user message: the history endpoint can resolve
-   * before the SDK session file catches up with the just-finished reply (e.g.
+   * before the conversation log includes the just-finished reply (e.g.
    * opening a chat right as its turn settles, or from a push notification),
    * which used to clear the loading flag and show an incomplete transcript
    * with no visible sign anything was still pending. Retries on the same
@@ -4010,15 +3975,8 @@ export const useProjectStore = defineStore('projects', () => {
     // server history, so it survives the early returns below.
     rebuildPendingQuestion(chatId)
     rebuildPendingPermission(chatId)
-    // Fetch authoritative history from the SDK session on the server.
+    // Fetch the authoritative AG-UI conversation log.
     // This catches schedule outputs, turns from other devices, etc.
-    // `limit=50` asks for the paginated envelope (newest tail window); an
-    // older server answers with the legacy flat array and the code below
-    // handles both transparently.
-    type ServerEnvelope = {
-      items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
-      send_receipts?: Record<string, { pending?: boolean; turn_index?: number }>
-    }
     const indexedEnd = (rows: ChatMessage[]) => {
       for (let p = rows.length - 1; p >= 0; p--) {
         const index = rows[p].i
@@ -4030,8 +3988,8 @@ export const useProjectStore = defineStore('projects', () => {
       const query = new URLSearchParams({ limit: String(limit) })
       if (offset) query.set('offset', String(offset))
       for (const id of ids) query.append('send_id', id)
-      const page = await api.get<ServerRow[] | ServerEnvelope>(`/api/chats/${chatId}/messages?${query}`)
-      if (!Array.isArray(page)) {
+      const page = historyWindow(await api.get<ChatEvent[] | HistoryPage>(`/api/chats/${chatId}/messages?${query}`))
+      if (page.send_receipts) {
         for (const id of ids) {
           const receipt = page.send_receipts?.[id]
           if (receipt?.pending !== true && !Number.isInteger(receipt?.turn_index)) continue
@@ -4048,6 +4006,23 @@ export const useProjectStore = defineStore('projects', () => {
     const requestChat = chatById(chatId)
     const activityAtRequest = requestChat ? chatActivity(requestChat) : undefined
     const streamEpochAtRequest = streamStartEpochs.get(chatId) || 0
+    // Live activity owns the unfinished turn. Keep earlier replies even if a
+    // queue entry or background wake started while this chat was closed.
+    function visibleRows(items: ChatMessage[]) {
+      const rows = normalizeMessages(items)
+      if (historyEndsBelievedStream(chatId, rows, streamEpochAtRequest)) markServerStreamEnded(chatId)
+      const last = rows.at(-1)
+      if (!projectStreaming.value[chatId] || !last || (last.timestamp && !last.is_error && isSettledHistoryRow(last))) return rows
+      const localUser = messages.value[chatId]?.filter(row => row.role === 'user').at(-1)
+      if (!localUser) return rows
+      let cut = -1
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i]
+        if (cut < 0 && (wakeStreaming.value[chatId] ? row.role === 'system' && !row.tool_name : row.role === 'user')) cut = i
+        if (row.role === 'user' && row.content === localUser.content) return cut < 0 ? rows : rows.slice(0, cut + 1)
+      }
+      return rows
+    }
     try {
       const requestSeq = (messageRequestsIssued.get(chatId) || 0) + 1
       messageRequestsIssued.set(chatId, requestSeq)
@@ -4063,31 +4038,33 @@ export const useProjectStore = defineStore('projects', () => {
       // the intervening user row the merge would put the answer in the
       // preceding turn, above the still-unindexed local prompt. Bridge
       // only the gap to the cached server rows, before applying any page.
-      if (!Array.isArray(serverMsgs) && serverMsgs.hasMore) {
+      if (serverMsgs.hasMore) {
         const cached = messages.value[chatId] ?? []
         const cachedEnd = indexedEnd(cached)
-        let boundary = serverMsgs.items[0]?.i
+        let boundary = serverMsgs.start
         if (cachedEnd && boundary != null && boundary > cachedEnd) {
-          const pages = [serverMsgs.items]
+          const pages = [serverMsgs.rows]
           let total = serverMsgs.total
           while (boundary > cachedEnd) {
             if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
             const limit = Math.min(200, boundary - cachedEnd)
             let page = await fetchPage([], limit, total - boundary)
-            if (Array.isArray(page) || page.total < serverMsgs.total) return
+            if (page.total < serverMsgs.total) return
             // Offsets count back from the live end. Correct once if new
             // rows arrived while fetching this page (as in loadOlderMessages).
             if (page.total !== total) {
               page = await fetchPage([], limit, page.total - boundary)
-              if (Array.isArray(page) || page.total < serverMsgs.total) return
+              if (page.total < serverMsgs.total) return
             }
-            const start = page.items[0]?.i
-            if (start == null || start >= boundary || page.items.at(-1)?.i !== boundary - 1) return
-            pages.push(page.items)
+            const start = page.start
+            if (start >= boundary || page.end !== boundary) return
+            serverMsgs.state.absorb(page.state, true)
+            pages.push(page.rows)
             boundary = start
             total = page.total
           }
-          serverMsgs.items = pages.reverse().flat()
+          serverMsgs.start = boundary
+          serverMsgs.rows = pages.reverse().flat()
           serverMsgs.hasMore = cached[0].i !== 0
           serverMsgs.nextOffset = serverMsgs.hasMore ? serverMsgs.total - (cached[0].i ?? boundary) : null
         }
@@ -4096,7 +4073,7 @@ export const useProjectStore = defineStore('projects', () => {
       messageRequestsApplied.set(chatId, requestSeq)
       const pending = pendingFinal.value[chatId]
       if (pending && pending === messages.value[chatId]?.at(-1)) {
-        const rows = (Array.isArray(serverMsgs) ? serverMsgs : serverMsgs.items).map(toChatMessage)
+        const rows = serverMsgs.rows
         const tail = rows.at(-1)
         // A first page can otherwise replace the entire unindexed live turn
         // with just its user bubble and trace. Retry without flashing it.
@@ -4108,386 +4085,223 @@ export const useProjectStore = defineStore('projects', () => {
       }
       if (activityAtRequest === undefined) historySyncedActivity.delete(chatId)
       else historySyncedActivity.set(chatId, activityAtRequest)
-      if (Array.isArray(serverMsgs) && !serverMsgs.length) {
-        reconcileQueuedWithMessages(chatId)
-        return true
+      const env = serverMsgs
+      const state = conversationState(chatId)
+      state.absorb(env.state)
+      historyMeta.value[chatId] = {
+        total: env.total,
+        hasMore: Boolean(env.hasMore),
+        nextOffset: env.nextOffset ?? null,
+        limit: env.limit || 50,
       }
 
-      // ── Envelope mode: merge the newest window into the cached timeline ──
-      if (!Array.isArray(serverMsgs)) {
-        const env = serverMsgs
-        historyMeta.value[chatId] = {
-          total: env.total,
-          hasMore: Boolean(env.hasMore),
-          nextOffset: env.nextOffset ?? null,
-          limit: env.limit || 50,
+      const windowRows = visibleRows(env.rows)
+      // A cancelled run can occupy a page slot without producing any rows.
+      // Retire its cached echo by slot: a later run can reuse the turn index.
+      const rowKey = (row: ChatMessage) => `${row.i}:${row.run_row ?? ''}`
+      const returned = new Set(env.rows.map(rowKey))
+      const local = (messages.value[chatId] || []).filter(row =>
+        row.run_row == null || row.i == null || row.i < env.start || row.i >= env.end || returned.has(rowKey(row)))
+      const firstIndex = local.length ? local[0].i : undefined
+      // How far the cache claims to reach, from its last INDEXED row: rows
+      // added locally (a failed-send notice, say) carry no index and must not
+      // inflate it, or a shrink check built on length would discard them.
+      const cachedEnd = indexedEnd(local)
+      if (
+        !local.length ||
+        // A local cache holding only un-indexed rows (the optimistic user
+        // bubble on a brand-new chat's first turn, say) has no firstIndex
+        // to merge by - but only adopt the window wholesale once the
+        // server actually has rows to offer. An empty window here just
+        // means the turn hasn't persisted yet (still "Thinking..."), and
+        // wholesale-adopting it would wipe the pending optimistic bubble
+        // until the next reload repopulates it.
+        (typeof firstIndex !== 'number' && windowRows.length > 0) ||
+        (typeof firstIndex === 'number' && env.total <= firstIndex) ||
+        // The server assembled FEWER rows than we hold - a pruned or
+        // unreadable session segment. Merging by index would refresh the
+        // prefix and leave the stale tail untouched, showing messages that
+        // are no longer part of the chat, so the window wins outright.
+        (typeof firstIndex === 'number' && env.total < cachedEnd)
+      ) {
+        // Empty cache, cache from a pre-envelope server, or the session
+        // reset/shrank: adopt the window wholesale.
+        messages.value[chatId] = windowRows
+      } else {
+        // Index-addressed merge: refresh rows we already hold, append new
+        // tail rows, keep older pages loaded via loadOlderMessages.
+        //
+        // Rows are looked up by their ABSOLUTE index, never by `abs -
+        // firstIndex`: `local` is not a contiguous run of server-indexed
+        // rows. An optimistic user bubble, flushed streaming rows and the
+        // local system notices all sit in it with
+        // `i === undefined`, and every one of them shifted the position
+        // arithmetic by one - so the window's rows landed on the wrong slots,
+        // rendering an assistant reply twice and silently overwriting the
+        // failed-send warning on the next refresh.
+        const posByIndex = new Map<string, number>()
+        local.forEach((row, pos) => {
+          if (typeof row.i === 'number') posByIndex.set(rowKey(row), pos)
+        })
+        const merged = local.slice()
+        // Where the un-indexed live tail begins: everything the client
+        // rendered from streaming events (optimistic user bubble, activity
+        // groups, the final answer) sits after the last server-indexed row.
+        let tailStart = merged.length
+        for (let p = merged.length - 1; p >= 0; p--) {
+          if (typeof merged[p].i === 'number') {
+            tailStart = p + 1
+            break
+          }
         }
-
-        let windowRows = normalizeMessages(env.items.map(toChatMessage))
-
-        // Mid-stream guard, window-scoped version of the legacy rule below:
-        // while the chat streams, the live trace owns the in-flight turn, so
-        // drop trailing history past the last known user bubble unless the
-        // window already ends in a settled reply.
-        if (historyEndsBelievedStream(chatId, windowRows, streamEpochAtRequest)) markServerStreamEnded(chatId)
-        if (projectStreaming.value[chatId] && windowRows.length) {
-          const lastServer = windowRows[windowRows.length - 1]
-          const serverTurnSettled = Boolean(
-            lastServer
-            && isSettledHistoryRow(lastServer)
-            && !lastServer.is_error
-            && lastServer.timestamp,
-          )
-          if (!serverTurnSettled) {
-            const localMsgs = messages.value[chatId] || []
-            let lastLocalUserIdx = -1
-            for (let i = localMsgs.length - 1; i >= 0; i--) {
-              if (localMsgs[i].role === 'user') {
-                lastLocalUserIdx = i
+        // Exact identity, except for wire-pruned lazy rows: the server
+        // elides an oversized _thinking row's middle, so its content can
+        // never equal the live copy that holds the full text. Match those
+        // on head + tail + minimum length instead.
+        const LAZY_MARKER_RE = /\n… \(\d+ chars hidden, expand to load\)\n/
+        const sameRow = (row: ChatMessage, item: ChatMessage) => {
+          if (row.role !== item.role) return false
+          if ((row.tool_name || '') !== (item.tool_name || '')) return false
+          if (row.content === item.content) return true
+          if (item.lazy && item.full_length != null) {
+            const m = item.content.match(LAZY_MARKER_RE)
+            if (m && m.index !== undefined) {
+              const head = item.content.slice(0, m.index)
+              const tail = item.content.slice(m.index + m[0].length)
+              return row.content.length >= item.full_length
+                && row.content.startsWith(head)
+                && row.content.endsWith(tail)
+            }
+          }
+          return false
+        }
+        // Position of the last row the window has placed so far. Server rows
+        // are placed in window order, each after the one before it, and a
+        // new row goes at the END of the cursor's turn (just above the next
+        // user bubble), so each turn keeps its own rows. Inserting at one
+        // fixed boundary instead put a queued turn's activity and answer
+        // above its own user bubble whenever the turn before it was still
+        // un-indexed at reconcile time.
+        //
+        // A late workflow child is the one insertion inside the indexed
+        // prefix. Move the boundary and held positions along with it.
+        let cursor = tailStart - 1
+        const nextUserAfter = (pos: number) => {
+          let p = pos + 1
+          while (p < merged.length && merged[p].role !== 'user') p++
+          return p
+        }
+        const turnStartOf = (pos: number) => {
+          let p = pos
+          while (p > tailStart && merged[p].role !== 'user') p--
+          return Math.max(p, tailStart)
+        }
+        for (const item of windowRows) {
+          const abs = item.i
+          if (typeof abs !== 'number') continue
+          const pos = posByIndex.get(rowKey(item))
+          if (pos !== undefined) {
+            // The server row is authoritative for content, but its footer
+            // facts land only once `record_turn` has written the turn to the
+            // durable transcript. Keep whatever the live stream already gave
+            // us for the fields the row is still missing.
+            merged[pos] = mergeMessageFields(item, merged[pos])
+            cursor = pos
+            continue
+          }
+          if (item.workflow_tool_use_id && item.subagent && cursor >= 0 && cursor < tailStart
+            && merged[cursor].workflow_tool_use_id === item.workflow_tool_use_id) {
+            merged.splice(++cursor, 0, item)
+            tailStart++
+            for (let p = cursor; p < tailStart; p++) {
+              if (merged[p].i != null) posByIndex.set(rowKey(merged[p]), p)
+            }
+            continue
+          }
+          if (abs < cachedEnd && item.run_row == null) {
+            // An index below cachedEnd that we don't hold is a hole in the
+            // cache (loadOlderMessages fills those); skip it rather than
+            // appending it out of order at the tail.
+            continue
+          }
+          // A server row the cache holds only as an un-indexed live copy
+          // (optimistic user bubble, streamed activity group or final
+          // answer) must REPLACE that copy, not land next to it. A refresh
+          // while the turn was live (WS reconnect, chat switch back, the
+          // post-result reconcile) otherwise appended the server copy of
+          // the whole turn — the reported "double message", on the user
+          // bubble first and then on the Activity group + answer. A server
+          // user row pairs with a later live bubble, by the server-assigned
+          // turn_index first and then by text; any other row only with a
+          // copy inside the cursor's own turn. Identical texts pair
+          // one-to-one, so a genuine repeat send keeps both copies countable.
+          // A new row always lands after every held row.
+          cursor = Math.max(cursor, tailStart - 1)
+          const end = nextUserAfter(cursor)
+          let match = -1
+          if (item.role === 'user') {
+            // The next bubble is normally this row's live copy, but an
+            // undelivered one (a failed send kept in the transcript) can sit
+            // ahead of it. Skipped bubbles stay above, in their own turn.
+            let byText = -1
+            for (let p = end; p < merged.length; p++) {
+              const row = merged[p]
+              if (row.role !== 'user' || typeof row.i === 'number') continue
+              if (item.turn_index != null && row.turn_index === item.turn_index) {
+                match = p
+                break
+              }
+              // A bubble the server already numbered as another turn is not
+              // this row's copy, however alike the text.
+              const otherTurn = item.turn_index != null && row.turn_index != null
+              if (byText < 0 && !otherTurn && sameRow(row, item)) byText = p
+            }
+            if (match < 0) match = byText
+          } else {
+            for (let p = turnStartOf(cursor); p < end; p++) {
+              const row = merged[p]
+              if (typeof row.i !== 'number' && sameRow(row, item)) {
+                match = p
                 break
               }
             }
-            if (lastLocalUserIdx >= 0) {
-              const lastLocalUser = localMsgs[lastLocalUserIdx]
-              let serverLastUserIdx = -1
-              for (let i = windowRows.length - 1; i >= 0; i--) {
-                if (windowRows[i].role === 'user' && windowRows[i].content === lastLocalUser.content) {
-                  serverLastUserIdx = i
-                  break
-                }
-              }
-                if (serverLastUserIdx >= 0 && wakeStreaming.value[chatId]) {
-                // A wake follows a settled turn: keep that turn and cut at the
-                // wake's notice row, or nowhere when it has none yet.
-                let noticeIdx = -1
-                for (let i = windowRows.length - 1; i > serverLastUserIdx; i--) {
-                  const row = windowRows[i]
-                  if (row.role === 'system' && !row.tool_name) { noticeIdx = i; break }
-                }
-                if (noticeIdx >= 0) windowRows = windowRows.slice(0, noticeIdx + 1)
-              } else if (serverLastUserIdx >= 0) {
-                // The matched local bubble can be an older turn when the engine
-                // started a new one while this chat was not open (a background
-                // task wake, a drained queued follow-up). Cut after the newest
-                // server user row instead: the in-flight turn is that row, so
-                // its progress is still cut, and earlier settled replies stay.
-                let newestUserIdx = serverLastUserIdx
-                for (let i = windowRows.length - 1; i > serverLastUserIdx; i--) {
-                  if (windowRows[i].role === 'user') { newestUserIdx = i; break }
-                }
-                windowRows = windowRows.slice(0, newestUserIdx + 1)
-              }
-            }
+          }
+          if (match < 0) {
+            merged.splice(end, 0, item)
+            cursor = end
+            continue
+          }
+          // The live copy is the richer one for streamed turns (usage,
+          // phase, duration); the server row contributes only its index.
+          // A user bubble is the exception: the server owns the canonical
+          // turn_index/sent_at, so merge onto the server row.
+          const row = merged[match]
+          const placed = item.role === 'user'
+            ? mergeMessageFields(item, row)
+            : { ...row, i: item.i, run_row: item.run_row }
+          if (match < cursor) {
+            // Rows placed since sit above the live copy; move it after them
+            // so the turn reads in the server's order.
+            merged.splice(match, 1)
+            merged.splice(cursor, 0, placed)
+          } else {
+            merged[match] = placed
+            cursor = match
           }
         }
-
-        const local = messages.value[chatId] || []
-        const firstIndex = local.length ? local[0].i : undefined
-        // How far the cache claims to reach, from its last INDEXED row: rows
-        // added locally (a failed-send notice, say) carry no index and must not
-        // inflate it, or a shrink check built on length would discard them.
-        const cachedEnd = indexedEnd(local)
-        if (
-          !local.length ||
-          // A local cache holding only un-indexed rows (the optimistic user
-          // bubble on a brand-new chat's first turn, say) has no firstIndex
-          // to merge by - but only adopt the window wholesale once the
-          // server actually has rows to offer. An empty window here just
-          // means the turn hasn't persisted yet (still "Thinking..."), and
-          // wholesale-adopting it would wipe the pending optimistic bubble
-          // until the next reload repopulates it.
-          (typeof firstIndex !== 'number' && windowRows.length > 0) ||
-          (typeof firstIndex === 'number' && env.total <= firstIndex) ||
-          // The server assembled FEWER rows than we hold - a pruned or
-          // unreadable session segment. Merging by index would refresh the
-          // prefix and leave the stale tail untouched, showing messages that
-          // are no longer part of the chat, so the window wins outright.
-          (typeof firstIndex === 'number' && env.total < cachedEnd)
-        ) {
-          // Empty cache, cache from a pre-envelope server, or the session
-          // reset/shrank: adopt the window wholesale.
-          messages.value[chatId] = windowRows
-        } else {
-          // Index-addressed merge: refresh rows we already hold, append new
-          // tail rows, keep older pages loaded via loadOlderMessages.
-          //
-          // Rows are looked up by their ABSOLUTE index, never by `abs -
-          // firstIndex`: `local` is not a contiguous run of server-indexed
-          // rows. An optimistic user bubble, flushed streaming rows and the
-          // local system notices all sit in it with
-          // `i === undefined`, and every one of them shifted the position
-          // arithmetic by one - so the window's rows landed on the wrong slots,
-          // rendering an assistant reply twice and silently overwriting the
-          // failed-send warning on the next refresh.
-          const posByIndex = new Map<number, number>()
-          local.forEach((row, pos) => {
-            if (typeof row.i === 'number') posByIndex.set(row.i, pos)
-          })
-          const merged = local.slice()
-          // Where the un-indexed live tail begins: everything the client
-          // rendered from streaming events (optimistic user bubble, activity
-          // groups, the final answer) sits after the last server-indexed row.
-          let tailStart = merged.length
-          for (let p = merged.length - 1; p >= 0; p--) {
-            if (typeof merged[p].i === 'number') {
-              tailStart = p + 1
-              break
-            }
-          }
-          // Exact identity, except for wire-pruned lazy rows: the server
-          // elides an oversized _thinking row's middle, so its content can
-          // never equal the live copy that holds the full text. Match those
-          // on head + tail + minimum length instead.
-          const LAZY_MARKER_RE = /\n… \(\d+ chars hidden, expand to load\)\n/
-          const sameRow = (row: ChatMessage, item: ChatMessage) => {
-            if (row.role !== item.role) return false
-            if ((row.tool_name || '') !== (item.tool_name || '')) return false
-            if (row.content === item.content) return true
-            if (item.lazy && item.full_length != null) {
-              const m = item.content.match(LAZY_MARKER_RE)
-              if (m && m.index !== undefined) {
-                const head = item.content.slice(0, m.index)
-                const tail = item.content.slice(m.index + m[0].length)
-                return row.content.length >= item.full_length
-                  && row.content.startsWith(head)
-                  && row.content.endsWith(tail)
-              }
-            }
-            return false
-          }
-          // Position of the last row the window has placed so far. Server rows
-          // are placed in window order, each after the one before it, and a
-          // new row goes at the END of the cursor's turn (just above the next
-          // user bubble), so each turn keeps its own rows. Inserting at one
-          // fixed boundary instead put a queued turn's activity and answer
-          // above its own user bubble whenever the turn before it was still
-          // un-indexed at reconcile time.
-          //
-          // Every splice below lands at or after tailStart, so the held rows'
-          // positions in posByIndex never shift.
-          let cursor = tailStart - 1
-          const nextUserAfter = (pos: number) => {
-            let p = pos + 1
-            while (p < merged.length && merged[p].role !== 'user') p++
-            return p
-          }
-          const turnStartOf = (pos: number) => {
-            let p = pos
-            while (p > tailStart && merged[p].role !== 'user') p--
-            return Math.max(p, tailStart)
-          }
-          for (const item of windowRows) {
-            const abs = item.i
-            if (typeof abs !== 'number') continue
-            const pos = posByIndex.get(abs)
-            if (pos !== undefined) {
-              // The server row is authoritative for content, but its footer
-              // facts land only once `record_turn` has written the turn to the
-              // durable transcript. Keep whatever the live stream already gave
-              // us for the fields the row is still missing.
-              merged[pos] = mergeMessageFields(item, merged[pos])
-              cursor = pos
-              continue
-            }
-            if (abs < cachedEnd) {
-              // An index below cachedEnd that we don't hold is a hole in the
-              // cache (loadOlderMessages fills those); skip it rather than
-              // appending it out of order at the tail.
-              continue
-            }
-            // A server row the cache holds only as an un-indexed live copy
-            // (optimistic user bubble, streamed activity group or final
-            // answer) must REPLACE that copy, not land next to it. A refresh
-            // while the turn was live (WS reconnect, chat switch back, the
-            // post-result reconcile) otherwise appended the server copy of
-            // the whole turn — the reported "double message", on the user
-            // bubble first and then on the Activity group + answer. A server
-            // user row pairs with a later live bubble, by the server-assigned
-            // turn_index first and then by text; any other row only with a
-            // copy inside the cursor's own turn. Identical texts pair
-            // one-to-one, so a genuine repeat send keeps both copies countable.
-            // A new row always lands after every held row.
-            cursor = Math.max(cursor, tailStart - 1)
-            const end = nextUserAfter(cursor)
-            let match = -1
-            if (item.role === 'user') {
-              // The next bubble is normally this row's live copy, but an
-              // undelivered one (a failed send kept in the transcript) can sit
-              // ahead of it. Skipped bubbles stay above, in their own turn.
-              let byText = -1
-              for (let p = end; p < merged.length; p++) {
-                const row = merged[p]
-                if (row.role !== 'user' || typeof row.i === 'number') continue
-                if (item.turn_index != null && row.turn_index === item.turn_index) {
-                  match = p
-                  break
-                }
-                // A bubble the server already numbered as another turn is not
-                // this row's copy, however alike the text.
-                const otherTurn = item.turn_index != null && row.turn_index != null
-                if (byText < 0 && !otherTurn && sameRow(row, item)) byText = p
-              }
-              if (match < 0) match = byText
-            } else {
-              for (let p = turnStartOf(cursor); p < end; p++) {
-                const row = merged[p]
-                if (typeof row.i !== 'number' && sameRow(row, item)) {
-                  match = p
-                  break
-                }
-              }
-            }
-            if (match < 0) {
-              merged.splice(end, 0, item)
-              cursor = end
-              continue
-            }
-            // The live copy is the richer one for streamed turns (usage,
-            // phase, duration); the server row contributes only its index.
-            // A user bubble is the exception: the server owns the canonical
-            // turn_index/sent_at, so merge onto the server row.
-            const row = merged[match]
-            const placed = item.role === 'user'
-              ? mergeMessageFields(item, row)
-              : { ...row, i: item.i }
-            if (match < cursor) {
-              // Rows placed since sit above the live copy; move it after them
-              // so the turn reads in the server's order.
-              merged.splice(match, 1)
-              merged.splice(cursor, 0, placed)
-            } else {
-              merged[match] = placed
-              cursor = match
-            }
-          }
-          // The pairing loop above already matched a server row to its live
-          // copy. The prune is the leftover case: a hole below `cachedEnd`, an
-          // archived transcript window, or a turn the loop could not pair left
-          // an optimistic user bubble with no server counterpart of its own.
-          messages.value[chatId] = dropSupersededLiveTail(
-            pruneOrphanOptimisticUsers(merged, windowRows),
-            tailStart,
-            windowRows,
-          )
-        }
-        persistMessages()
-        // Same rule the flat branch below applies, through the same predicate:
-        // a trace-only tail is the turn still being written, not its end.
-        if (
-          streaming.value[chatId]
-          && !projectStreaming.value[chatId]
-          && !queuedMessages.value[chatId]?.length
-          && hasSettledHistory(chatId)
-        ) {
-          clearStreamingState(chatId)
-        }
-        reconcileQueuedWithMessages(chatId)
-        return true
-      }
-
-      let normalizedServer = normalizeMessages(serverMsgs.map(toChatMessage))
-
-      // While the server declares this chat is actively streaming, don't let
-      // /messages pull in the assistant's progress into the historical timeline:
-      // the live trace already owns the current turn. Loading mid-turn activity
-      // creates a duplicate Activity row below the live one.
-      //
-      // But `projectStreaming` reflects the events-WS view, which can lag the
-      // server truth — for example when the chat is opened from a push
-      // notification before the events socket re-snapshots `chat_streaming_done`.
-      // When the server's history already ends in a *completed* assistant reply
-      // (it carries a completion `sent_at`/timestamp overlaid by the
-      // orchestration layer), the turn is settled server-side and truncating
-      // would silently drop the real answer, leaving only the user's last turn.
-      // In that case skip the truncation so the finished reply renders.
-      if (historyEndsBelievedStream(chatId, normalizedServer, streamEpochAtRequest)) markServerStreamEnded(chatId)
-      if (projectStreaming.value[chatId]) {
-        const lastServer = normalizedServer[normalizedServer.length - 1]
-        const serverTurnSettled = Boolean(
-          lastServer
-          && isSettledHistoryRow(lastServer)
-          && !lastServer.is_error
-          && lastServer.timestamp,
+        // The pairing loop above already matched a server row to its live
+        // copy. The prune is the leftover case: a hole below `cachedEnd`, an
+        // archived transcript window, or a turn the loop could not pair left
+        // an optimistic user bubble with no server counterpart of its own.
+        messages.value[chatId] = dropSupersededLiveTail(
+          pruneOrphanOptimisticUsers(merged, windowRows),
+          tailStart,
+          windowRows,
         )
-        if (!serverTurnSettled) {
-          const localMsgs = messages.value[chatId] || []
-          let lastLocalUserIdx = -1
-          for (let i = localMsgs.length - 1; i >= 0; i--) {
-            if (localMsgs[i].role === 'user') {
-              lastLocalUserIdx = i
-              break
-            }
-          }
-          if (lastLocalUserIdx >= 0) {
-            const lastLocalUser = localMsgs[lastLocalUserIdx]
-            let serverLastUserIdx = -1
-            for (let i = normalizedServer.length - 1; i >= 0; i--) {
-              if (normalizedServer[i].role === 'user' && normalizedServer[i].content === lastLocalUser.content) {
-                serverLastUserIdx = i
-                break
-              }
-            }
-            if (serverLastUserIdx >= 0) {
-              // Cut after the newest server user row, not the matched local
-              // one: an engine-started turn (a background task wake, a drained
-              // queued follow-up) is not in the local cache yet, so the matched
-              // bubble can be an older turn whose finished reply must stay.
-              let newestUserIdx = serverLastUserIdx
-              for (let i = normalizedServer.length - 1; i > serverLastUserIdx; i--) {
-                if (normalizedServer[i].role === 'user') { newestUserIdx = i; break }
-              }
-              normalizedServer = normalizedServer.slice(0, newestUserIdx + 1)
-            }
-          }
-        }
       }
-
-      let normalizedLocal = normalizeMessages(messages.value[chatId] || [])
-
-      // Heal orphaned optimistic user bubbles. A send queued behind a still
-      // streaming turn can leave a turn_index-less copy that the live echo
-      // failed to reconcile (see the user_echo handler). The SDK session is
-      // authoritative and holds each turn exactly once, so drop any local
-      // null-turn_index user bubble whose text already appears as a server
-      // user turn before comparing lengths — otherwise the "never shrink
-      // history" guard below would preserve the duplicate forever. The
-      // pairing is one-to-one, so a genuine repeat keeps both copies.
-      if (normalizedServer.some(m => m.role === 'user')) {
-        normalizedLocal = pruneOrphanOptimisticUsers(normalizedLocal, normalizedServer)
-      }
-
-      if (historySignature(normalizedServer) !== historySignature(normalizedLocal)) {
-        // Guard: never replace a longer local history with a shorter server
-        // history. This can happen when the SDK session was reset (e.g. resume
-        // failure caused a fresh session) and the new session file has fewer
-        // messages than the frontend accumulated from streaming events.
-        const serverUserCount = normalizedServer.filter(m => m.role === 'user').length
-        const localUserCount = normalizedLocal.filter(m => m.role === 'user').length
-        if (serverUserCount < localUserCount) {
-          const serverUsers = normalizedServer.filter(m => m.role === 'user')
-          const localUsers = normalizedLocal.filter(m => m.role === 'user')
-          let isPrefix = true
-          for (let i = 0; i < serverUsers.length; i++) {
-            if (serverUsers[i].content !== localUsers[i].content) {
-              isPrefix = false
-              break
-            }
-          }
-          const extraLocalUsers = localUsers.slice(serverUsers.length)
-          const allExtraAreOptimistic = extraLocalUsers.every(m => m.turn_index == null)
-          if (!isPrefix || !allExtraAreOptimistic) {
-            console.warn(
-              `[loadMessages] Server returned ${serverUserCount} user turns but local has ${localUserCount}; keeping local to avoid data loss`,
-            )
-            return
-          }
-        }
-        messages.value[chatId] = mergeMetadata(normalizedServer, normalizedLocal)
-        persistMessages()
-      } else if (historySignature(normalizedLocal) !== historySignature(messages.value[chatId] || [])) {
-        messages.value[chatId] = normalizedLocal
-        persistMessages()
-      }
+      state.settle(messages.value[chatId])
+      persistMessages()
+      // A trace-only tail is the turn still being written, not its end.
       if (
         streaming.value[chatId]
         && !projectStreaming.value[chatId]
@@ -4520,12 +4334,11 @@ export const useProjectStore = defineStore('projects', () => {
     const meta = historyMeta.value[chatId]
     if (!meta?.hasMore || meta.nextOffset == null || loadingOlder.value[chatId]) return
     loadingOlder.value[chatId] = true
-    type OlderPage = { items: Parameters<typeof toChatMessage>[0][]; total: number; limit: number; hasMore: boolean; nextOffset: number | null }
     try {
       const firstIndex = messages.value[chatId]?.[0]?.i
-      const fetchPage = (offset: number) => api.get<OlderPage>(
+      const fetchPage = async (offset: number) => historyWindow(await api.get<HistoryPage>(
         `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}`
-      )
+      ))
       // `offset` counts BACKWARD from the server's CURRENT total, so
       // `meta.nextOffset` — computed when the tail window was loaded — aims at
       // the wrong boundary as soon as the session grows in between. A 75-row
@@ -4541,15 +4354,24 @@ export const useProjectStore = defineStore('projects', () => {
         ? Math.max(0, meta.total - firstIndex)
         : meta.nextOffset
       let env = await fetchPage(offset)
-      if (Array.isArray(env)) return
       if (typeof firstIndex === 'number' && env.total !== requestedTotal) {
         const corrected = Math.max(0, env.total - firstIndex)
         if (corrected !== offset) {
           requestedTotal = env.total
           offset = corrected
           env = await fetchPage(offset)
-          if (Array.isArray(env)) return
         }
+      }
+      // A page of cancelled runs has no visible anchor. Continue by slot or
+      // every scroll would request the same empty page.
+      let boundary = firstIndex
+      const pageState = env.state
+      while (!env.rows.length && env.hasMore && env.start > 0 && env.end === boundary) {
+        if (env.start >= env.end) return
+        boundary = env.start
+        env = await fetchPage(env.total - boundary)
+        if (env.end !== boundary) return
+        pageState.absorb(env.state, true)
       }
       // A reopen or background refresh can replace the timeline while this
       // request is in flight. Prepend to the current rows only if the same
@@ -4559,22 +4381,26 @@ export const useProjectStore = defineStore('projects', () => {
       if (!current || current[0]?.i !== firstIndex || !latest) return
       if (latest !== meta && latest.total < meta.total) return
       const total = latest === meta ? env.total : Math.max(latest.total, env.total)
-      const older = normalizeMessages(env.items.map(toChatMessage))
+      const older = normalizeMessages(env.rows)
+      const state = conversationState(chatId)
       const pageMeta = {
         total,
         hasMore: Boolean(env.hasMore),
         nextOffset: env.nextOffset == null ? null : env.nextOffset + total - env.total,
         limit: env.limit || meta.limit,
       }
-      if (!older.length || typeof firstIndex !== 'number') {
+      if (!older.length) {
+        state.absorb(pageState, true)
         historyMeta.value[chatId] = pageMeta
         return
       }
       // The page must continue directly above the loaded window; anything
       // else means the session changed underneath us and the next full
       // refresh will resync — don't splice misaligned rows in.
-      if (older[0].i === firstIndex - older.length) {
+      if ((boundary == null || env.end === boundary) && older[0].i != null && older[0].i >= env.start && older.at(-1)!.i! < env.end) {
         historyMeta.value[chatId] = pageMeta
+        state.absorb(pageState, true)
+        state.settle(older)
         messages.value[chatId] = [...older, ...current]
         persistMessages()
         return
@@ -4618,7 +4444,7 @@ export const useProjectStore = defineStore('projects', () => {
     return request
   }
 
-  // Post-result reconciliation: the SDK session file is sometimes a beat
+  // Post-result reconciliation: the conversation log is sometimes a beat
   // behind the result event (buffered writes, WS reconnect races). Retry
   // loadMessages until the server's history ends with a settled row, so the
   // bubble lands without needing a manual close/reopen.
@@ -4977,6 +4803,7 @@ export const useProjectStore = defineStore('projects', () => {
       delete queuedTakeAcks[chatId]
     }
 
+    const { reduce } = createConversation(conversationState(chatId))
     ws.onmessage = (ev) => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       // Any frame (including the server keepalive) proves the socket is live.
@@ -4984,20 +4811,11 @@ export const useProjectStore = defineStore('projects', () => {
       // A working socket clears the reconnect backoff so a later drop starts
       // from a fast first retry again.
       chatReconnectAttempts[chatId] = 0
-      const event: WsEvent = JSON.parse(ev.data)
-      // Liveness and an auth challenge are not chat events: neither may reach
-      // history, and the reconnect policy owns what happens after the second.
-      if (event.type === 'keepalive' || event.type === 'auth_required') return
-      // First real frame after a drop/half-open recovery: drop the frozen
-      // ephemeral timeline so broker replay rebuilds without duplicating it.
-      const sendRejection = (event.type === 'error' || event.type === 'server_restarting') && event.send_id
-      if (!sendRejection && event.type !== 'queue_send_error' && pendingStreamResync.delete(chatId)) {
-        streamingText.value[chatId] = ''
-        streamingThinking.value[chatId] = ''
-        streamingTimeline.value[chatId] = []
-        delete streamingTextPhase.value[chatId]
-      }
-      handleEvent(chatId, event)
+      let event: ChatEvent
+      try { event = JSON.parse(ev.data) } catch { return }
+      if (!event || typeof event.type !== 'string') return
+      if (event.type === 'CUSTOM' && (event.name === 'ciao.keepalive' || event.name === 'ciao.auth_required')) return
+      reduce(chatId, event)
     }
 
     ws.onclose = (event: CloseEvent) => {
@@ -5814,6 +5632,7 @@ export const useProjectStore = defineStore('projects', () => {
         setChatActions(msg.chat_id, [])
         dropChatPinState(msg.chat_id)
         if (messages.value[msg.chat_id]) delete messages.value[msg.chat_id]
+        conversations.delete(msg.chat_id)
         if (streaming.value[msg.chat_id]) delete streaming.value[msg.chat_id]
         if (streamingText.value[msg.chat_id]) delete streamingText.value[msg.chat_id]
         delete pendingFinal.value[msg.chat_id]
@@ -5980,7 +5799,7 @@ export const useProjectStore = defineStore('projects', () => {
     persistMessages()
   }
 
-  // A history reload (mergeMetadata keeps only turns the server knows about)
+  // A history reload
   // can wipe the optimistic bubble while the retry chain is still waiting, so
   // every caller must tolerate "not found". Matching on the whole payload, not
   // just the text, keeps two same-text sends carrying different attachments
@@ -6166,14 +5985,14 @@ export const useProjectStore = defineStore('projects', () => {
       const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: SendFrame = {
-        type: 'message', text: composed, mode: 'queue', send_id: sendId,
+        text: composed, mode: 'queue', send_id: sendId,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
       payload.entry_id = queueId
       retainFrame(chatId, payload)
       sendingIds.value.add(sendId)
-      ws.send(JSON.stringify({ ...payload, ...hints }))
+      ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
       onSent?.()
       return true
     }
@@ -6217,7 +6036,7 @@ export const useProjectStore = defineStore('projects', () => {
     persistStreamStartedAt()
     delete liveUsage.value[chatId]
 
-    const payload: Record<string, unknown> = { type: 'message', text: composed, send_id: sendId }
+    const payload: SendFrame = { text: composed, send_id: sendId }
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
@@ -6225,7 +6044,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
     unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
     persistUnackedSends()
-    ws.send(JSON.stringify({ ...payload, ...hints }))
+    ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
     return true
   }
@@ -6809,482 +6628,30 @@ export const useProjectStore = defineStore('projects', () => {
     return lines
   })
 
-  function _commitStreamingTextToTimeline(chatId: string) {
-    const text = (streamingText.value[chatId] || '').trim()
-    const phase = streamingTextPhase.value[chatId]
-    if (!text) {
-      delete streamingTextPhase.value[chatId]
-      return
-    }
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({ kind: 'text', content: text, phase })
-    streamingText.value[chatId] = ''
-    delete streamingTextPhase.value[chatId]
-  }
-
-  function _commitStreamingThinkingToTimeline(chatId: string) {
-    const text = (streamingThinking.value[chatId] || '').trim()
-    if (!text) return
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({ kind: 'thinking', content: text })
-    streamingThinking.value[chatId] = ''
-  }
-
-  // The open card of a subagent call in this turn's timeline, if there is one.
-  // The card of a subagent call: in this turn's timeline, else in an earlier turn's row. A
-  // background subagent outlives the turn that launched it, so its later steps and its end
-  // arrive in a later stream and still belong to that row's card.
-  function _findSubagentCard(chatId: string, toolUseId: string): SubagentCard | undefined {
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'subagent' && entry.card.tool_use_id === toolUseId) return entry.card
-    }
-    const rows = messages.value[chatId] || []
-    for (let index = rows.length - 1; index >= 0; index--) {
-      if (rows[index].subagent?.tool_use_id === toolUseId) return rows[index].subagent
-    }
-    return undefined
-  }
-
-  // The open card of a shell call in this turn's timeline, if there is one.
-  function _findShellCard(chatId: string, toolUseId: string): ShellCard | undefined {
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'shell' && entry.card.tool_use_id === toolUseId) return entry.card
-    }
-    return undefined
-  }
-
-  function _pushToolLine(chatId: string, line: string, toolUseId?: string, workflowId?: string) {
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    const arr = streamingTimeline.value[chatId]
-    const last = arr[arr.length - 1]
-    // One slot per *rendered* line. The template renders `activityLines(content)`,
-    // which trims and drops blanks, so normalise the same way here — a raw
-    // split('\n') desyncs the moment a tool input carries a newline (#1416).
-    const added = activityLines(line)
-    if (!added.length) return
-    if (last && last.kind === 'tool' && last.workflow_tool_use_id === workflowId && last.tool_use_ids && last.failed) {
-      const owned = activityLines(last.content)
-      const ids = last.tool_use_ids
-      const flags = last.failed
-      const lastOwned = owned[owned.length - 1]
-      const lastId = ids[ids.length - 1]
-      const toolName = added[0].split(' ')[1]
-      // A provider can re-announce one call with a fuller summary, reusing its
-      // tool_use_id: replace that call's lines instead of stacking a duplicate.
-      // Frames without an id keep the old heuristic (same tool name, longer
-      // line replaces) — the permission line is built that way.
-      const sameCall = toolUseId !== undefined && lastId === toolUseId
-      const grew = toolUseId === undefined
-        && lastOwned !== undefined
-        && lastOwned.split(' ')[1] === toolName
-        && line.trim().length > lastOwned.length
-      if (sameCall || grew) {
-        let start = ids.length
-        if (sameCall) {
-          // Drop the whole trailing run owned by this call, not just one line.
-          while (start > 0 && ids[start - 1] === toolUseId) start--
-        } else {
-          start = Math.max(0, start - 1)
+  function createConversation(state?: ConversationState) {
+    return conversationReducer({
+      messages, streamingText, streamingThinking, streamingTextPhase, streamingTimeline,
+      deniedToolUseIds, liveSubagentActivity, state,
+    }, {
+      changed: persistMessages,
+      resync: id => pendingStreamResync.delete(id),
+      start(chatId) {
+        delete optimisticStreamOwner[chatId]
+        if (!streaming.value[chatId]) {
+          streaming.value[chatId] = true
+          if (streamingText.value[chatId] === undefined) streamingText.value[chatId] = ''
+          if (streamingThinking.value[chatId] === undefined) streamingThinking.value[chatId] = ''
         }
-        last.content = owned.slice(0, start).concat(added).join('\n')
-        last.tool_use_ids = ids.slice(0, start).concat(added.map(() => toolUseId))
-        last.failed = flags.slice(0, start).concat(added.map(() => false))
-        return
-      }
-      // A repeated id-less frame — the permission line re-announcing the same
-      // request — is the same line, not a new one (the pre-#1416 behaviour).
-      // Id-bearing calls are never deduped this way: two identical calls are two
-      // calls (#1416 review round 2), and an id-bearing call is never swallowed
-      // by an identical id-less line above it (round 3).
-      if (toolUseId === undefined && lastId === undefined && added.join('\n') === lastOwned) return
-      last.content = last.content + '\n' + added.join('\n')
-      last.tool_use_ids = ids.concat(added.map(() => toolUseId))
-      last.failed = flags.concat(added.map(() => false))
-      return
-    }
-    arr.push({
-      kind: 'tool',
-      content: added.join('\n'),
-      ...(workflowId && { workflow_tool_use_id: workflowId }),
-      tool_use_ids: added.map(() => toolUseId),
-      failed: added.map(() => false),
-    })
-  }
-
-  function _pushStatusLine(chatId: string, text: string) {
-    // Compaction (and similar) status ticks arrive repeatedly while a turn
-    // works — fold them into one live line in the trace instead of stacking
-    // a new bubble per tick.
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    const arr = streamingTimeline.value[chatId]
-    const last = arr[arr.length - 1]
-    if (last && last.kind === 'status') {
-      last.content = text
-    } else {
-      arr.push({ kind: 'status', content: text })
-    }
-  }
-
-  function _pushFileCard(
-    chatId: string,
-    payload: { file_path: string; action: string; tool: string; tool_use_id?: string },
-  ) {
-    // Ignore shell false positives ("There") that are not real paths.
-    if (!isPlausibleFilePath(payload.file_path)) return
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({
-      kind: 'filecard',
-      content: payload.file_path,
-      file_path: payload.file_path,
-      action: payload.action,
-      tool: payload.tool,
-      tool_use_id: payload.tool_use_id,
-    })
-  }
-
-  // The `file_surface` MCP tool is the engine's durable surface-intent writer:
-  // it records the pin server-side, and the browser learns about it through the
-  // `chat_pin_changed` event / snapshot, never by re-deriving a pin from replayed
-  // `tool_use` touches. Ordinary Write/Edit touches still get an inline card
-  // (`_pushFileCard`), but no client-side pin mutation or auto-open remains here.
-
-  function _flushTimeline(chatId: string): StreamEntry[] {
-    const entries = streamingTimeline.value[chatId] || []
-    streamingTimeline.value[chatId] = []
-    delete deniedToolUseIds.value[chatId]
-    delete liveSubagentActivity.value[chatId]
-    return entries
-  }
-
-  function lastWorkflowRow(rows: (StreamEntry | ChatMessage)[], workflowId: string): number {
-    for (let index = rows.length - 1; index >= 0; index--) {
-      const row = rows[index]
-      if ('workflow_tool_use_id' in row && row.workflow_tool_use_id === workflowId) return index
-    }
-    return -1
-  }
-
-  function handleEvent(chatId: string, event: WsEvent) {
-    const msgs = messages.value[chatId] || []
-
-    // A Workflow can launch its next batch after the answer, even while a
-    // different turn streams. Attach it to its owner before touching the
-    // foreground spinner, partial answer or timeline.
-    if (event.type === 'tool_result' && event.workflow_tool_use_id && event.tool_use_id) {
-      const card = _findSubagentCard(chatId, event.tool_use_id)
-      if (card) settleSubagentCard(card, event)
-      return
-    }
-    if (event.type === 'tool_use' && event.workflow_tool_use_id && event.tool_use_id && isSubagentCallName(event.tool_name)) {
-      const known = _findSubagentCard(chatId, event.tool_use_id)
-      if (known) {
-        rememberSubagentCall(known, event.tool_input || '')
-        return
-      }
-      const workflowId = event.workflow_tool_use_id
-      const card = newSubagentCard(event.tool_use_id, event.tool_input || '')
-      const live = streamingTimeline.value[chatId] || []
-      const last = lastWorkflowRow(live, workflowId)
-      if (last >= 0) {
-        live.splice(last + 1, 0, { kind: 'subagent', card, started_at: Date.now(), workflow_tool_use_id: workflowId })
-        return
-      }
-      const owner = lastWorkflowRow(msgs, workflowId)
-      if (owner >= 0) {
-        msgs.splice(owner + 1, 0, {
-          role: 'system', tool_name: '_subagent', subagent: card, content: subagentTitle(card),
-          timestamp: msgs[owner].timestamp, workflow_tool_use_id: workflowId,
-        })
-      }
-      // A replay can arrive before the owning page of history is loaded.
-      return
-    }
-
-    // Any event that implies an in-flight stream flips the flag, so a resumed
-    // stream (WS reconnect with buffered-event replay from the server broker)
-    // renders as "streaming" without the client having called sendMessage.
-    // `user_echo` is included so a fresh subscribe that only has the echo
-    // buffered (turn just started, no deltas yet) still shows the indicator.
-    // `model_changed` is intentionally omitted: it is emitted after a
-    // successful capability fallback's terminal `result`, so including it
-    // here would flip streaming back on after the turn already ended.
-    // `status: stopped` is excluded too: it is the Stop request's ack, sent
-    // after the turn's terminal `result`, so counting it would put the
-    // spinner back on a finished turn until history reconciliation gave up.
-    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'wake_notice', 'token_usage'])
-    const impliesStreaming = streamingEventTypes.has(event.type)
-      // A background child can keep reporting after the foreground answer.
-      && !('parent_tool_use_id' in event && event.parent_tool_use_id)
-      && !(event.type === 'status' && event.message === 'stopped')
-      // A duplicate echo repeats a send the engine already owns; it must not
-      // put the spinner back on a finished turn.
-      && !(event.type === 'user_echo' && event.duplicate)
-    if (impliesStreaming) delete optimisticStreamOwner[chatId]
-    if (impliesStreaming && !streaming.value[chatId]) {
-      streaming.value[chatId] = true
-      if (streamingText.value[chatId] === undefined) streamingText.value[chatId] = ''
-      if (streamingThinking.value[chatId] === undefined) streamingThinking.value[chatId] = ''
-    }
-    // Anchor the live elapsed timer the first time we see this turn stream.
-    // On a WS reconnect mid-turn we don't know the true start, so this is a
-    // lower bound (timer resumes from now); the final duration on the result
-    // bubble remains authoritative.
-    if (impliesStreaming && !streamStartedAt.value[chatId]) {
-      streamStartedAt.value[chatId] = Date.now()
-      persistStreamStartedAt()
-    }
-
-    // Who spoke last in this turn: a subagent (its events carry the call they
-    // nest under) or the main agent. A status line is neither.
-    if (event.type === 'text_delta' || event.type === 'thinking' || event.type === 'tool_use' || event.type === 'tool_result') {
-      if (event.parent_tool_use_id) liveSubagentActivity.value[chatId] = event.parent_tool_use_id
-      else delete liveSubagentActivity.value[chatId]
-    }
-
-    switch (event.type) {
-      case 'user_echo': {
-        // Broker echoes the user prompt first, so a reconnecting client can
-        // render the user turn without depending on /messages being ready.
-        const trimmed = (event.text || '').trim()
-        // Queued follow-ups are drained as individual turns. Remove only the
-        // entry that just started so later messages remain visible/editable.
-        const frame = settleFrame(chatId, event.send_id, event.entry_id)
-        // The server received and started the send: drop the recovery copy.
-        acknowledgeSend(chatId, event.send_id)
-        if (!trimmed && !event.images?.length) break
-        // A duplicate without a turn index acknowledges an entry still in
-        // the server's queue. It hasn't started and owns no foreground state.
-        if (event.duplicate && event.turn_index == null && event.send_id) break
-        if (!event.duplicate) noteStreamStart(chatId)
-        removeEchoedQueued(chatId, event.entry_id || frame?.entry_id || event.send_id, trimmed)
-        if (event.duplicate) {
-          // A resent queue frame was already accepted. Its acknowledgement
-          // does not own the live transcript or the foreground stream.
-          if (frame) break
-          // The engine already owns this send id: the frame was a repeat of
-          // a turn that ran. Nothing to render — the transcript already holds
-          // the turn — but the client state has to settle: the send is
-          // delivered, and no turn is streaming.
-          // `streaming` is truthful here, so the last transcript user turn is the running one.
-          const runningTurn = streaming.value[chatId]
-            ? msgs.filter(m => m.role === 'user' && m.turn_index != null).at(-1)?.turn_index ?? null
-            : null
-          if (runningTurn != null && event.turn_index === runningTurn) {
-            // A recovery resend of the turn that is still running: the echo is a
-            // repeat, but this turn owns the live buffer. Only settle the send.
-            break
-          }
-          clearStreamingState(chatId)
-          void loadMessages(chatId, { background: true })
-          break
+        // Anchor the live elapsed timer the first time we see this turn stream.
+        // On a WS reconnect mid-turn we don't know the true start, so this is a
+        // lower bound (timer resumes from now); the final duration on the result
+        // bubble remains authoritative.
+        if (!streamStartedAt.value[chatId]) {
+          streamStartedAt.value[chatId] = Date.now()
+          persistStreamStartedAt()
         }
-        const turnIndex = event.turn_index
-        // Dedup by server-assigned turn_index when available. Covers the
-        // mid-stream reload case: /messages hydrates user bubbles with their
-        // turn_index, so the replayed user_echo for the same turn is a no-op
-        // regardless of what else is in the tail.
-        if (turnIndex != null) {
-          const existingWithTurn = msgs.find(
-            m => m.role === 'user' && m.turn_index === turnIndex,
-          )
-          if (existingWithTurn) {
-            // Already rendered (either from loadMessages on reload or from a
-            // previous receipt of the same echo). Don't push a duplicate, but
-            // do reflect the implied streaming state.
-            if (event.unattended) existingWithTurn.unattended = true
-            if (event.origin) existingWithTurn.origin = event.origin
-            if (!streaming.value[chatId]) streaming.value[chatId] = true
-            break
-          }
-          // Look for an optimistic user message with matching content but no
-          // assigned turn_index yet — reconcile it instead of pushing a
-          // duplicate. A hydrated or already-echoed bubble always carries a
-          // turn_index, so a user entry with turn_index == null is necessarily
-          // an un-reconciled optimistic bubble we rendered at send time; that
-          // invariant lets us scan the whole tail safely.
-          //
-          // Two shapes:
-          //  - Fast path: the optimistic bubble is still the last thing in the
-          //    tail (nothing streamed between send and echo). Upgrade it in
-          //    place.
-          //  - Stranded: the send was queued server-side behind a still-running
-          //    turn, so that turn's assistant/activity blocks rendered before
-          //    the echo arrived. The optimistic bubble now sits *above* those
-          //    blocks. Drop the stale copy and fall through to push a fresh
-          //    bubble at the tail, matching the server's turn order. The old
-          //    "stop at the first assistant message" scan bailed here and left
-          //    the bubble orphaned, rendering the turn twice.
-          let upgraded = false
-          let sawAssistant = false
-          for (let i = msgs.length - 1; i >= 0; i--) {
-            const m = msgs[i]
-            if (m.role === 'user' && m.turn_index == null && m.content === trimmed) {
-              // The send id names the exact bubble this echo belongs to. A
-              // repeated text has several optimistic bubbles, and only one
-              // of them is this send.
-              const isThisSend = !event.send_id || m.send_id === event.send_id
-              if (sawAssistant || !isThisSend) {
-                if (sawAssistant) {
-                  msgs.splice(i, 1)
-                  break
-                }
-                continue
-              }
-              m.turn_index = turnIndex
-              // The echo carries the send id the engine recorded for this
-              // turn: stamp it on the bubble we own, so the server's copy of
-              // the same turn is never mistaken for it.
-              if (event.send_id) m.send_id = event.send_id
-              if (event.unattended) m.unattended = true
-              if (event.origin) m.origin = event.origin
-              upgraded = true
-              break
-            }
-            if (m.role === 'assistant') sawAssistant = true
-          }
-          if (upgraded) {
-            if (!streaming.value[chatId]) streaming.value[chatId] = true
-            break
-          }
-        } else {
-          // Legacy path (older servers without turn_index): fall back to the
-          // last-message content check.
-          const last = msgs[msgs.length - 1]
-          if (last && last.role === 'user' && last.content === trimmed) break
-        }
-        msgs.push({
-          role: 'user',
-          content: trimmed,
-          timestamp: event.sent_at || new Date().toISOString(),
-          images: event.images?.length ? event.images : undefined,
-          turn_index: turnIndex,
-          // Loop/schedule tick: marked so the bubble reads as self-driven
-          // rather than something the user typed.
-          unattended: event.unattended || undefined,
-          origin: event.origin || undefined,
-        })
-        messages.value[chatId] = normalizeMessages([...msgs])
-        // Flushed turn = we're streaming again. Make sure the flag reflects it.
-        if (!streaming.value[chatId]) streaming.value[chatId] = true
-        break
-      }
-
-      case 'wake_notice': {
-        // The notice a provider's own continuation answers. History records it
-        // as a system row with this origin and no turn index, so it is drawn as
-        // that row: the post-result reconcile then pairs the two by content.
-        const text = (event.text || '').trim()
-        if (!text) break
-        // A reconnect replays the stream's buffer: the row is already drawn when
-        // the current turn (the rows after the last user bubble) holds it.
-        let lastUser = -1
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          if (msgs[i].role === 'user') { lastUser = i; break }
-        }
-        const drawn = msgs.slice(lastUser + 1).some(
-          m => m.role === 'system' && m.origin === event.origin && m.content === text,
-        )
-        if (drawn) break
-        msgs.push({ role: 'system', content: text, timestamp: '', origin: event.origin })
-        messages.value[chatId] = normalizeMessages([...msgs])
-        break
-      }
-
-      case 'queued': {
-        // A send made while the chat looked idle drew an optimistic bubble
-        // and a Thinking spinner. When the engine queues it instead (a turn
-        // raced it, or background work holds the chat), the message is a
-        // queue chip now: drop the bubble and the spinner it owns, or the
-        // chat shows a send stuck on Thinking until a reload.
-        let heldOptimistic = false
-        if (event.send_id) {
-          const before = (messages.value[chatId] || []).length
-          dropOptimisticTurn(chatId, event.send_id)
-          heldOptimistic = (messages.value[chatId] || []).length < before
-        }
-        const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
-        if (event.send_id) acknowledgeSend(chatId, event.send_id)
-        // Server confirms the message was buffered. If we already pushed it
-        // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
-        // another client queued it), add it so chips stay consistent. Older
-        // servers may omit id, so fall back to content matching.
-        const trimmed = (event.text || '').trim()
-        if (!trimmed && !event.images?.length) break
-        if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
-        const list = (queuedMessages.value[chatId] ||= [])
-        const entryId = event.id || null
-        if (!entryId && list.some(q => q.text === trimmed)) break
-        const entry = queueChip(event)
-        const index = list.findIndex(q => q.id === entry.id)
-        if (index === -1) list.push(entry)
-        else list[index] = entry
-        break
-      }
-
-      case 'queue_take_result': {
-        if (!event.ok) {
-          queueTakeFailures.value[chatId] = (queueTakeFailures.value[chatId] || 0) + 1
-          break
-        }
-        removeQueuedById(chatId, event.entry_id)
-        const takes = pendingQueueTakes.value[chatId] || []
-        if (!takes.some(t => t.entry_id === event.entry_id)) {
-          pendingQueueTakes.value[chatId] = [...takes, { entry_id: event.entry_id, text: event.text, images: event.images }]
-        }
-        break
-      }
-
-      case 'queue_send_error': {
-        reportQueueError(chatId, event.message, event.entry_ids)
-        break
-      }
-
-      case 'queue_state': {
-        // Authoritative queue order from the backend (e.g. after a reorder/edit
-        // from another client, or on reconnect). Rebuild local chips to match.
-        const incoming = event.queue || []
-        for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
-        replaceQueue(chatId, incoming.map(queueChip))
-        break
-      }
-
-      case 'prompt_cancelled': {
-        // The turn never started: drop its optimistic bubble and any partial.
-        // The prompt returns as a waiting chip through queue_state.
-        const kept = msgs.filter(m => !(m.role === 'user' && m.turn_index === event.turn_index))
-        if (kept.length !== msgs.length) {
-          messages.value[chatId] = normalizeMessages(kept)
-          persistMessages()
-        }
-        streamingText.value[chatId] = ''
-        streamingThinking.value[chatId] = ''
-        streamingTimeline.value[chatId] = []
-        delete streamingTextPhase.value[chatId]
-        break
-      }
-
-      case 'text_delta':
-        // A subagent's words stay out of the parent's reply, as the history
-        // renderer keeps them out: a reload must not show what the live view did not.
-        if (event.parent_tool_use_id) break
-        // Visible text starts: any pending thinking block has ended, lock it
-        // into the timeline so the Reasoning bubble renders it after the turn.
-        _commitStreamingThinkingToTimeline(chatId)
-        // Some providers start a new agent-message item when moving from progress
-        // commentary to the terminal answer. Preserve that boundary instead
-        // of concatenating both items into the final response buffer.
-        if (
-          event.phase
-          && streamingText.value[chatId]
-          && streamingTextPhase.value[chatId] !== event.phase
-        ) {
-          _commitStreamingTextToTimeline(chatId)
-        }
-        if (event.phase) streamingTextPhase.value[chatId] = event.phase
-        streamingText.value[chatId] = (streamingText.value[chatId] || '') + event.text
-        break
-
-      case 'tool_use': {
+      },
+      question(chatId, event) {
         // AskUserQuestion is rendered as an interactive picker above the
         // composer, not as a trace line. The headless CLI auto-cancels the
         // call with empty answers; the user's next message implicitly
@@ -7292,9 +6659,9 @@ export const useProjectStore = defineStore('projects', () => {
         // into tool_input and stash it for the picker. Falls through to the
         // generic path on parse failure so the call still shows up in the
         // trace as a regular tool entry.
-        if (event.tool_name === 'AskUserQuestion' && event.tool_input) {
+        if (event.toolCallName === 'AskUserQuestion' && event.input) {
           const qs = parseQuestions(
-            event.tool_input,
+            event.input,
             event.request_id || '',
             event.session_id || '',
           )
@@ -7317,7 +6684,7 @@ export const useProjectStore = defineStore('projects', () => {
               sameRequest
               || sameLegacyQuestion
               || resolvedQuestions.value[chatId]?.has(signature)
-            ) break
+            ) return true
 
             delete resolvedQuestions.value[chatId]
             const submission = questionSubmissions.value[chatId]
@@ -7330,7 +6697,7 @@ export const useProjectStore = defineStore('projects', () => {
             const askingChat = chats.value.find(c => c.chat_id === chatId)
             if (askingChat) {
               askingChat.pending_question = mirroredPendingQuestion(
-                event.tool_input,
+                event.input,
                 event.request_id || '',
                 event.session_id || '',
               )
@@ -7351,467 +6718,23 @@ export const useProjectStore = defineStore('projects', () => {
                 body: first?.question || first?.header || 'The model needs your input',
               })
             }
-            break
+            return true
           }
         }
-
-        // Only a foreground tool ends a block of the parent's reply. A
-        // nested tool can arrive in the middle of a word or Markdown link.
-        if (!event.parent_tool_use_id) {
-          _commitStreamingThinkingToTimeline(chatId)
-          _commitStreamingTextToTimeline(chatId)
-        }
-
-        // A subagent call is one card keyed by its tool_use_id. The events it
-        // launches (parent_tool_use_id set) nest under that card, not the trace.
-        if (event.tool_use_id && !event.parent_tool_use_id && isSubagentCallName(event.tool_name)) {
-          const known = _findSubagentCard(chatId, event.tool_use_id)
-          if (known) {
-            rememberSubagentCall(known, event.tool_input || '')
-          } else {
-            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-            streamingTimeline.value[chatId].push({
-              kind: 'subagent',
-              card: newSubagentCard(event.tool_use_id, event.tool_input || ''),
-              started_at: Date.now(),
-            })
-          }
-          break
-        }
-        // Workflow input is executable script. Its child Agent calls carry
-        // the display labels; the wrapper gets only its name in the trace.
-        const workflow = event.tool_name.toLowerCase() === 'workflow'
-        const detail = workflow ? '' : event.tool_input
-        const line = `${toolIcon(event.tool_name)} ${event.tool_name}${detail ? ` ${detail}` : ''}`
-        const parentCard = event.parent_tool_use_id
-          ? _findSubagentCard(chatId, event.parent_tool_use_id)
-          : undefined
-        if (parentCard) {
-          const touches = event.file_touches?.length
-            ? event.file_touches
-            : (event.file_touch?.file_path ? [event.file_touch] : [])
-          const files = touches.filter(touch => touch?.file_path)
-          if (files.length) {
-            for (const touch of files) {
-              addSubagentStep(parentCard, {
-                kind: 'file',
-                file_path: touch.file_path,
-                action: touch.action || 'touched',
-                tool: event.tool_name,
-                tool_use_id: event.tool_use_id,
-              })
-            }
-          } else {
-            addSubagentStep(parentCard, {
-              kind: 'activity',
-              line,
-              tool_use_id: event.tool_use_id,
-            })
-          }
-          break
-        }
-
-        // A shell call is one card keyed by its tool_use_id: its command and background flag now,
-        // its state and output tail on the result. Its file cards (below) still show.
-        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) {
-          const known = _findShellCard(chatId, event.tool_use_id)
-          if (known) {
-            rememberShellCall(known, event.tool_input || '', event.shell_background === true)
-          } else {
-            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-            streamingTimeline.value[chatId].push({
-              kind: 'shell',
-              card: newShellCard(event.tool_use_id, event.tool_input || '', event.shell_background === true),
-              started_at: Date.now(),
-            })
-          }
-        }
-
-        // File-mutating tool calls (Write/Edit/MultiEdit/NotebookEdit/Bash
-        // creates) get their own inline preview card. Backend tags these with
-        // `file_touch` / `file_touches` in chat_broker.event_to_json. Subagent
-        // file writes also get a card, with the dispatch label preserved in
-        // the `tool` field for context.
-        const touches = event.file_touches?.length
-          ? event.file_touches
-          : (event.file_touch?.file_path ? [event.file_touch] : [])
-        if (touches.length) {
-          for (const touch of touches) {
-            if (!touch?.file_path) continue
-            _pushFileCard(chatId, {
-              file_path: touch.file_path,
-              action: touch.action || 'touched',
-              tool: event.tool_name,
-              tool_use_id: event.tool_use_id,
-            })
-          }
-          break
-        }
-
-        // The shell card carries a shell call, so it gets no activity line.
-        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) break
-
-        // Tool calls that fire from inside a subagent arrive with
-        // parent_tool_use_id set. They nest under the parent's dispatch row as
-        // an indented turnstile line (`isSubagentLine` styles it).
-        _pushToolLine(chatId, event.parent_tool_use_id ? `↳ ${line}` : line, event.tool_use_id,
-          workflow ? event.tool_use_id : undefined)
-        break
-      }
-
-      case 'tool_result': {
-        // A saved schedule gets its own card after the call's trace line.
-        const schedule = scheduleCardFromResult(event)
-        if (schedule) {
-          if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-          streamingTimeline.value[chatId].push({ kind: 'schedule', card: schedule })
-        }
-        // A subagent call's result settles its card: a launch acknowledgement
-        // (background) leaves it running, a terminal child status or a plain
-        // completion closes it. Child results (parent_tool_use_id) are steps.
-        if (event.tool_use_id && !event.parent_tool_use_id) {
-          const subagent = _findSubagentCard(chatId, event.tool_use_id)
-          if (subagent) {
-            settleSubagentCard(subagent, event)
-            break
-          }
-        }
-        // A shell call's result settles its card: a background launch leaves it running, a
-        // foreground result sets its exit state and output tail.
-        if (event.tool_use_id && !event.parent_tool_use_id) {
-          const shell = _findShellCard(chatId, event.tool_use_id)
-          if (shell) {
-            settleShellCard(shell, event)
-            break
-          }
-        }
-        // A call's completion arrives as its own frame. Mark the line the call
-        // already painted; never push a second one (#1416). A success needs no
-        // mark, so only `is_error` does anything. Claude sends no such frame.
-        if (!event.is_error || !event.tool_use_id) break
-        const entries = streamingTimeline.value[chatId]
-        if (!entries) break
-        const wanted = event.tool_use_id
-        for (const entry of entries) {
-          if (entry.kind !== 'tool' || !entry.tool_use_ids || !entry.failed) continue
-          const ids = entry.tool_use_ids
-          const flags = entry.failed
-          for (let at = 0; at < ids.length; at++) {
-            if (ids[at] === wanted) flags[at] = true
-          }
-          if (ids.includes(wanted)) break
-        }
-        break
-      }
-
-      case 'tool_denied': {
-        if (event.tool_use_id) {
-          const denied = deniedToolUseIds.value[chatId] || []
-          if (!denied.includes(event.tool_use_id)) deniedToolUseIds.value[chatId] = [...denied, event.tool_use_id]
-        }
-        // The call was refused, so it never ran. Drop the file card it already
-        // painted: the chip is emitted on request, which made a denied Write
-        // look like a created file. Its activity line stays, so the attempt is
-        // still visible in the trace.
-        const timeline = streamingTimeline.value[chatId]
-        if (timeline?.length && event.tool_use_id) {
-          streamingTimeline.value[chatId] = timeline.filter(
-            e => !(e.kind === 'filecard' && e.tool_use_id === event.tool_use_id),
-          )
-        }
-        break
-      }
-
-      case 'question_response_result': {
-        const submission = questionSubmissions.value[chatId]
-        const matches = submission?.requestId === event.request_id
-          && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-        if (!matches || !submission) break
-        const responseSession = event.session_id || submission.sessionId
-        queuedQuestionResponses.delete(
-          responseKey(chatId, event.request_id, responseSession),
-        )
-        clearQuestionSubmissionTimer(
-          chatId,
-          event.request_id,
-          responseSession,
-        )
-        if (event.ok) {
-          clearQuestion(chatId, event.request_id, responseSession)
-          if (event.delivered_as_message) {
-            // The engine started a turn carrying the answer; its user_echo brings the bubble.
-            streaming.value[chatId] = true
-          }
-        } else {
-          questionSubmissions.value[chatId] = {
-            ...submission,
-            pending: false,
-            queued: false,
-            error: event.error || 'OpenCode rejected the answer; retry the form.',
-            retryable: event.retryable !== false,
-          }
-        }
-        break
-      }
-
-      case 'question_resolved': {
-        const question = activeQuestions.value[chatId]?.find(
-          candidate => candidate.requestId === event.request_id
-            && (!event.session_id || !candidate.sessionId || candidate.sessionId === event.session_id),
-        )
-        if (question) {
-          clearQuestion(chatId, event.request_id, question.sessionId || '')
-        }
-        break
-      }
-
-      case 'thinking':
-        // Thinking deltas fired from inside a Task subagent arrive with
-        // parent_tool_use_id set. Subagent reasoning is not shown: accumulating
-        // it into the parent's thinking buffer would leak it into the parent
-        // turn's trace.
-        if (event.parent_tool_use_id) break
-        // Accumulate into the thinking buffer. Committed to the timeline
-        // when the model switches to visible text or fires a tool_use
-        // (those signal the end of this thinking block). For Anthropic
-        // models thinking is usually short and the buffer flushes within
-        // the same turn; for some models the
-        // thinking block can be long and is the user's main view into
-        // the model's actual reasoning, so dropping it would hurt.
-        if (event.text) {
-          streamingThinking.value[chatId] =
-            (streamingThinking.value[chatId] || '') + event.text
-        }
-        break
-
-      case 'status': {
-        // Surface descriptive status notes (capability fallback "retrying
-        // on …") as system messages. Ephemeral control tokens stay silent
-        // so "thinking"/"stopped"/"requesting"/rate-limit markers do not
-        // pollute history. Claude emits "requesting" while tools are pending;
-        // those belong in the Activity trace via tool_use, not as chat lines.
-        const message = (event.message || '').trim()
-        if (message === 'stopped' && pendingTrace.value[chatId]) clearStreamingState(chatId)
-        const ephemeral = new Set(['thinking', 'stopped', 'requesting', 'rate_limit', 'model_rerouted'])
-        // Drop rate-limit telemetry — allowance pings, warnings, and rejected ticks alike.
-        // They are usage status for Settings, not conversation. A hard "Rate limit exceeded"
-        // still shows as an error. Shared predicate mirrors the backend (see rateLimit.ts).
-        const isTelemetry = isRateLimitTelemetry(message)
-        // Compaction ticks repeat several times per pass. Unlike the
-        // rate-limit pings they're useful operator signal, so fold them into
-        // the live Thinking/Working trace (one line, updated in place)
-        // instead of dropping them or stacking a chat bubble per tick.
-        const isCompacting = /compact/i.test(message)
-        if (isCompactedStatus(message)) {
-          compactState.value[chatId] = { running: false }
-          // The figure before the compaction no longer holds; the turn's result brings the new one.
-          contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
-        } else if (isCompacting) {
-          compactState.value[chatId] = { running: true }
-        }
-        if (isCompacting) {
-          _pushStatusLine(chatId, message)
-        } else if (message && !ephemeral.has(message) && !message.startsWith('error:') && !isTelemetry) {
-          msgs.push({
-            role: 'system',
-            content: message,
-            timestamp: new Date().toISOString(),
-          })
-          messages.value[chatId] = normalizeMessages([...msgs])
-          persistMessages()
-        }
-        break
-      }
-
-      case 'model_changed': {
-        const chat = chats.value.find(c => c.chat_id === chatId)
-        if (chat && event.model) {
-          chat.model = event.model
-        }
-        break
-      }
-
-      case 'token_usage':
-        // Cumulative, monotonic totals for the turn. Store the latest snapshot
-        // so the live trace meta can show a running token count.
-        liveUsage.value[chatId] = {
-          input: event.input_tokens || 0,
-          output: event.output_tokens || 0,
-        }
-        break
-
-      case 'result': {
+        return false
+      },
+      discard: clearStreamingState,
+      finish(chatId, event, entries, text, finishedAt) {
         delete pendingTrace.value[chatId]
-        const compacting = compactState.value[chatId]?.running || timelineFor(chatId).some(e => e.kind === 'status')
+        const compacting = compactState.value[chatId]?.running || entries.some(e => e.kind === 'status')
         settleCompactState(chatId)
-        // The broker replays its whole event buffer to every new subscriber,
-        // so a reconnect receives the terminal `result` of a turn the history
-        // reload already hydrated. Rendering it again appended a second
-        // identical answer bubble — the "one reply, two bubbles" report. The
-        // answer is already on screen: clear the live state and reconcile,
-        // but materialize nothing.
-        const replayed = hasRenderedFinalAnswer(messages.value[chatId] || [], event.text || '')
-        if (replayed) {
-          streaming.value[chatId] = false
-          streamingText.value[chatId] = ''
-          streamingThinking.value[chatId] = ''
-          delete streamingTextPhase.value[chatId]
-          delete liveUsage.value[chatId]
-          delete streamStartedAt.value[chatId]
-          persistStreamStartedAt()
-          persistMessages()
-          void reconcileAfterResult(chatId)
-          break
-        }
-        // Final flush before the result event is materialized: lock any
-        // trailing thinking/text deltas into the timeline so they render
-        // in the correct order.
-        _commitStreamingThinkingToTimeline(chatId)
-        // A completed/interrupted turn may legitimately end after a
-        // commentary item with no final answer. Keep that text in the trace;
-        // never promote it into the response bubble via the defensive merge.
-        //
-        // The one exception is `fallback_final`: the provider already decided
-        // this commentary IS the answer (a completed turn that emitted no
-        // final_answer at all) and sent it as the result text. Committing it
-        // to the trace too would render the same text twice, in Activity and
-        // in the response bubble, so leave it for the result to carry.
-        if (!event.fallback_final && streamingTextPhase.value[chatId] === 'commentary') {
-          _commitStreamingTextToTimeline(chatId)
-        }
-        // Flush accumulated timeline preserving order: tool runs → _activity
-        // system msgs, thinking → _thinking system msgs (rendered in the
-        // Reasoning trace, never as the final answer), intermediate text →
-        // assistant msgs. Matches how a reload from the server renders.
-        const entries = _flushTimeline(chatId)
-        // Defensive merge: the SDK's ResultEvent sometimes only captures the
-        // first assistant text block in a tool loop, while post-tool text
-        // deltas were already streamed into streamingText. Don't let a
-        // partial event.text discard the rest.
-        let text = (event.text || '').trim()
-        const st = (streamingText.value[chatId] || '').trim()
-        // Containment is checked whitespace-insensitively: the provider may
-        // re-join the same streamed parts with different separators (opencode
-        // joins text parts with a blank line, while the deltas were
-        // concatenated raw), and that must not read as new content — it would
-        // append both copies and render the answer twice.
-        const squash = (s: string) => s.replace(/\s+/g, '')
-        if (st && !squash(text).includes(squash(st))) {
-          if (squash(st).includes(squash(text))) {
-            text = st
-          } else {
-            text = text ? text + '\n\n' + st : st
-          }
-        }
-        const now = new Date().toISOString()
-        for (const entry of entries) {
-          if (entry.kind === 'tool') {
-            msgs.push({
-              role: 'system',
-              content: entry.content,
-              timestamp: now,
-              tool_name: '_activity',
-              ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
-            })
-          } else if (entry.kind === 'filecard') {
-            msgs.push({
-              role: 'system',
-              content: entry.file_path,
-              timestamp: now,
-              tool_name: '_filecard',
-              file_path: entry.file_path,
-              action: entry.action,
-              tool: entry.tool,
-            })
-          } else if (entry.kind === 'thinking') {
-            msgs.push({
-              role: 'system',
-              content: entry.content,
-              timestamp: now,
-              tool_name: '_thinking',
-            })
-          } else if (entry.kind === 'subagent') {
-            // The card keeps its bounded steps; step_count stays the full count.
-            msgs.push({
-              role: 'system',
-              content: subagentTitle(entry.card),
-              timestamp: now,
-              tool_name: '_subagent',
-              ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
-              subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
-            })
-          } else if (entry.kind === 'shell') {
-            msgs.push({
-              role: 'system',
-              content: shellTitle(entry.card),
-              timestamp: now,
-              tool_name: '_shell',
-              shell: { ...entry.card },
-            })
-          } else if (entry.kind === 'schedule') {
-            msgs.push({
-              role: 'system',
-              content: entry.card.title || 'Schedule',
-              timestamp: now,
-              tool_name: '_schedule',
-              schedule: { ...entry.card },
-            })
-          } else if (entry.kind === 'status') {
-            // Transient trace-only line (e.g. compaction ticks) — never
-            // persisted as a chat message, live view only.
-            continue
-          } else {
-            // Skip timeline text entries that are already represented in the
-            // final merged text so the trace doesn't duplicate the answer bubble.
-            const entryText = entry.content.trim()
-            if (
-              entry.phase !== 'commentary'
-              && text
-              && entryText
-              && text.indexOf(entryText) >= 0
-            ) continue
-            msgs.push({
-              role: 'assistant',
-              content: entry.content,
-              timestamp: now,
-              // A background-progress wake is a note as a whole, as history draws it.
-              ...(event.background_progress
-                ? { phase: 'commentary' as const, background_progress: true }
-                : { phase: entry.phase }),
-            })
-          }
-        }
         if (event.session_id) {
           const chat = chats.value.find(c => c.chat_id === chatId)
           if (chat) chat.session_id = event.session_id
         }
-        const finishedAt = event.completed_at || new Date().toISOString()
         // A compaction turn ends with no reply, so its usage would reach no message.
         if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
-        if (event.background_progress && text.trim() && !event.is_error) {
-          // A wake while the agent's background work still runs (a Monitor
-          // event, one of several shells ending): a progress note for the
-          // Activity trace, not a reply. No footer facts (the turn's own reply
-          // keeps them) and no unread badge (nothing here needs the person).
-          msgs.push({
-            role: 'assistant',
-            content: text.trim(),
-            timestamp: finishedAt,
-            phase: 'commentary',
-            background_progress: true,
-          })
-        } else if (text.trim() || event.is_error) {
-          msgs.push({
-            role: 'assistant',
-            content: text.trim(),
-            timestamp: finishedAt,
-            is_error: event.is_error,
-            effective_model: event.effective_model,
-            usage: event.usage,
-            quota: event.quota,
-            duration_ms: event.duration_ms,
-            phase: 'final_answer',
-          })
+        if ((text || event.is_error) && (!event.background_progress || event.is_error)) {
           const isActive = isViewedChat(chatId) &&
             (typeof document === 'undefined' || document.visibilityState === 'visible')
           // A turn the user stopped is not an answer. Its partial text still
@@ -7824,13 +6747,7 @@ export const useProjectStore = defineStore('projects', () => {
             persistUnread()
           }
         }
-        if (event.warning) {
-          msgs.push({
-            role: 'system',
-            content: event.warning,
-            timestamp: finishedAt,
-          })
-        }
+        const msgs = messages.value[chatId] || []
         messages.value[chatId] = normalizeMessages([...msgs])
         const last = messages.value[chatId].at(-1)
         const successful = !event.is_error && !event.stopped && !event.background_progress
@@ -7852,43 +6769,21 @@ export const useProjectStore = defineStore('projects', () => {
         // delivered. Keep the card until its response result or authoritative
         // resolution event arrives.
         persistMessages()
-        // Reconcile with the authoritative SDK session. Handles the reconnect
-        // case where /messages already had this turn (dedups) and the race
-        // where the SDK session file lags the result event (retries until the
-        // final bubble is visible).
+        // Pair the live rows with their durable positions once the log catches up.
         void reconcileAfterResult(chatId)
-        break
-      }
-
-      case 'chat_retry': {
-        const chat = chats.value.find(c => c.chat_id === chatId)
-        if (chat) {
-          chat.retry = event.status ? {
-            status: event.status,
-            next_at: event.next_at || '',
-            last_error: event.last_error || '',
-            attempts: event.attempts || 0,
-            interval_seconds: event.interval_seconds || 3600,
-            kind: event.kind,
-            mode: event.mode,
-            schedule_id: event.schedule_id,
-            manual_only: event.manual_only,
-          } : null
-        }
-        break
-      }
-
-      case 'error': {
+      },
+      error(chatId, event) {
+        const msgs = messages.value[chatId] || []
         if (event.send_id) {
           rejectSend(chatId, event.send_id, event.message)
           if (isRestartDrainMessage(event.message)) beginServerRestart(event.message)
-          break
+          return
         }
         settleCompactState(chatId)
         if (isRestartDrainMessage(event.message)) {
           undoOptimisticSend(chatId)
           beginServerRestart(event.message)
-          break
+          return
         }
         delete pendingTrace.value[chatId]
         _flushTimeline(chatId)
@@ -7906,133 +6801,371 @@ export const useProjectStore = defineStore('projects', () => {
         delete streamStartedAt.value[chatId]
         persistStreamStartedAt()
         persistMessages()
-        break
-      }
-
-      case 'server_restarting': {
-        if (event.send_id) rejectSend(chatId, event.send_id, event.message)
-        else undoOptimisticSend(chatId)
-        beginServerRestart(event.message)
-        break
-      }
-
-      case 'permission_response_result': {
-        const submission = permissionSubmissions.value[chatId]
-        const matches = submission?.requestId === event.request_id
-          && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-        if (!matches || !submission) break
-        const responseSession = event.session_id || submission.sessionId
-        queuedPermissionResponses.delete(
-          responseKey(chatId, event.request_id, responseSession),
-        )
-        clearResponseTimer(
-          permissionSubmissionTimers,
-          chatId,
-          event.request_id,
-          responseSession,
-        )
-        if (event.ok) {
-          clearPermission(chatId, event.request_id, responseSession)
-          if (event.expired && submission.approved) {
-            // The turn that asked is gone (engine restart): the approval could not be applied.
-            pushToast({
-              chat_id: chatId,
-              title: 'Approval not applied',
-              body: 'That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.',
-            })
+      },
+      control(chatId, frame) {
+        const msgs = messages.value[chatId] || []
+        if ((frame.name === 'ciao.status' && frame.value.message !== 'stopped')
+          || frame.name === 'ciao.token_usage') this.start(chatId)
+        switch (frame.name) {
+          case 'ciao.user_echo': {
+            const event = frame.value
+            // Broker echoes the user prompt first, so a reconnecting client can
+            // render the user turn without depending on /messages being ready.
+            const trimmed = (event.text || '').trim()
+            // Queued follow-ups are drained as individual turns. Remove only the
+            // entry that just started so later messages remain visible/editable.
+            const held = settleFrame(chatId, event.send_id, event.entry_id)
+            // The server received and started the send: drop the recovery copy.
+            acknowledgeSend(chatId, event.send_id)
+            if (!trimmed && !event.images?.length) break
+            // A duplicate without a turn index acknowledges an entry still in
+            // the server's queue. It hasn't started and owns no foreground state.
+            if (event.duplicate && event.turn_index == null && event.send_id) break
+            if (!event.duplicate) noteStreamStart(chatId)
+            removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            if (event.duplicate) {
+              // A resent queue frame was already accepted. Its acknowledgement
+              // does not own the live transcript or the foreground stream.
+              if (held) break
+              // The engine already owns this send id: the frame was a repeat of
+              // a turn that ran. Nothing to render — the transcript already holds
+              // the turn — but the client state has to settle: the send is
+              // delivered, and no turn is streaming.
+              // `streaming` is truthful here, so the last transcript user turn is the running one.
+              const runningTurn = streaming.value[chatId]
+                ? msgs.filter(m => m.role === 'user' && m.turn_index != null).at(-1)?.turn_index ?? null
+                : null
+              if (runningTurn != null && event.turn_index === runningTurn) {
+                // A recovery resend of the turn that is still running: the echo is a
+                // repeat, but this turn owns the live buffer. Only settle the send.
+                break
+              }
+              clearStreamingState(chatId)
+              void loadMessages(chatId, { background: true })
+              break
+            }
+            break
           }
-        } else {
-          permissionSubmissions.value[chatId] = {
-            ...submission,
-            pending: false,
-            queued: false,
-            error: event.error || 'The permission reply failed; retry the request.',
-            retryable: event.retryable !== false,
+
+          case 'ciao.queued': {
+            const event = frame.value
+            // A send made while the chat looked idle drew an optimistic bubble
+            // and a Thinking spinner. When the engine queues it instead (a turn
+            // raced it, or background work holds the chat), the message is a
+            // queue chip now: drop the bubble and the spinner it owns, or the
+            // chat shows a send stuck on Thinking until a reload.
+            let heldOptimistic = false
+            if (event.send_id) {
+              const before = (messages.value[chatId] || []).length
+              dropOptimisticTurn(chatId, event.send_id)
+              heldOptimistic = (messages.value[chatId] || []).length < before
+            }
+            const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
+            if (event.send_id) acknowledgeSend(chatId, event.send_id)
+            // Server confirms the message was buffered. If we already pushed it
+            // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
+            // another client queued it), add it so chips stay consistent. Older
+            // servers may omit id, so fall back to content matching.
+            const trimmed = (event.text || '').trim()
+            if (!trimmed && !event.images?.length) break
+            if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
+            const list = (queuedMessages.value[chatId] ||= [])
+            const entryId = event.id || null
+            if (!entryId && list.some(q => q.text === trimmed)) break
+            const entry = queueChip(event)
+            const index = list.findIndex(q => q.id === entry.id)
+            if (index === -1) list.push(entry)
+            else list[index] = entry
+            break
+          }
+
+          case 'ciao.queue_take_result': {
+            const event = frame.value
+            if (!event.ok) {
+              queueTakeFailures.value[chatId] = (queueTakeFailures.value[chatId] || 0) + 1
+              break
+            }
+            removeQueuedById(chatId, event.entry_id)
+            const takes = pendingQueueTakes.value[chatId] || []
+            if (!takes.some(t => t.entry_id === event.entry_id)) {
+              pendingQueueTakes.value[chatId] = [...takes, { entry_id: event.entry_id, text: event.text, images: event.images }]
+            }
+            break
+          }
+
+          case 'ciao.queue_send_error': {
+            const event = frame.value
+            reportQueueError(chatId, event.message, event.entry_ids)
+            break
+          }
+
+          case 'ciao.queue_state': {
+            const event = frame.value
+            // Authoritative queue order from the backend (e.g. after a reorder/edit
+            // from another client, or on reconnect). Rebuild local chips to match.
+            const incoming = event.queue || []
+            for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
+            replaceQueue(chatId, incoming.map(queueChip))
+            break
+          }
+
+          case 'ciao.question_response_result': {
+            const event = frame.value
+            const submission = questionSubmissions.value[chatId]
+            const matches = submission?.requestId === event.request_id
+              && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
+            if (!matches || !submission) break
+            const responseSession = event.session_id || submission.sessionId
+            queuedQuestionResponses.delete(
+              responseKey(chatId, event.request_id, responseSession),
+            )
+            clearQuestionSubmissionTimer(
+              chatId,
+              event.request_id,
+              responseSession,
+            )
+            if (event.ok) {
+              clearQuestion(chatId, event.request_id, responseSession)
+              if (event.delivered_as_message) {
+                // The engine started a turn carrying the answer; its user_echo brings the bubble.
+                streaming.value[chatId] = true
+              }
+            } else {
+              questionSubmissions.value[chatId] = {
+                ...submission,
+                pending: false,
+                queued: false,
+                error: event.error || 'OpenCode rejected the answer; retry the form.',
+                retryable: event.retryable !== false,
+              }
+            }
+            break
+          }
+
+          case 'ciao.question_resolved': {
+            const event = frame.value
+            const question = activeQuestions.value[chatId]?.find(
+              candidate => candidate.requestId === event.request_id
+                && (!event.session_id || !candidate.sessionId || candidate.sessionId === event.session_id),
+            )
+            if (question) {
+              clearQuestion(chatId, event.request_id, question.sessionId || '')
+            }
+            break
+          }
+
+          case 'ciao.status': {
+            const event = frame.value
+            // Surface descriptive status notes (capability fallback "retrying
+            // on …") as system messages. Ephemeral control tokens stay silent
+            // so "thinking"/"stopped"/"requesting"/rate-limit markers do not
+            // pollute history. Claude emits "requesting" while tools are pending;
+            // those belong in the Activity trace via tool_use, not as chat lines.
+            const message = (event.message || '').trim()
+            if (message === 'stopped' && pendingTrace.value[chatId]) clearStreamingState(chatId)
+            const ephemeral = new Set(['thinking', 'stopped', 'requesting', 'rate_limit', 'model_rerouted'])
+            // Drop rate-limit telemetry — allowance pings, warnings, and rejected ticks alike.
+            // They are usage status for Settings, not conversation. A hard "Rate limit exceeded"
+            // still shows as an error. Shared predicate mirrors the backend (see rateLimit.ts).
+            const isTelemetry = isRateLimitTelemetry(message)
+            // Compaction ticks repeat several times per pass. Unlike the
+            // rate-limit pings they're useful operator signal, so fold them into
+            // the live Thinking/Working trace (one line, updated in place)
+            // instead of dropping them or stacking a chat bubble per tick.
+            const isCompacting = /compact/i.test(message)
+            if (isCompactedStatus(message)) {
+              compactState.value[chatId] = { running: false }
+              // The figure before the compaction no longer holds; the turn's result brings the new one.
+              contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
+            } else if (isCompacting) {
+              compactState.value[chatId] = { running: true }
+            }
+            if (isCompacting) {
+              _pushStatusLine(chatId, message)
+            } else if (message && !ephemeral.has(message) && !message.startsWith('error:') && !isTelemetry) {
+              msgs.push({
+                role: 'system',
+                content: message,
+                timestamp: new Date().toISOString(),
+              })
+              messages.value[chatId] = normalizeMessages([...msgs])
+              persistMessages()
+            }
+            break
+          }
+
+          case 'ciao.model_changed': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === chatId)
+            if (chat && event.model) {
+              chat.model = event.model
+            }
+            break
+          }
+
+          case 'ciao.token_usage': {
+            const event = frame.value
+            // Cumulative, monotonic totals for the turn. Store the latest snapshot
+            // so the live trace meta can show a running token count.
+            liveUsage.value[chatId] = {
+              input: event.input_tokens || 0,
+              output: event.output_tokens || 0,
+            }
+            break
+
+          }
+          case 'ciao.chat_retry': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === chatId)
+            if (chat) {
+              chat.retry = event.status ? {
+                status: event.status,
+                next_at: event.next_at || '',
+                last_error: event.last_error || '',
+                attempts: event.attempts || 0,
+                interval_seconds: event.interval_seconds || 3600,
+                kind: event.kind,
+                mode: event.mode,
+                schedule_id: event.schedule_id,
+                manual_only: event.manual_only,
+              } : null
+            }
+            break
+          }
+
+          case 'ciao.server_restarting': {
+            const event = frame.value
+            if (event.send_id) rejectSend(chatId, event.send_id, event.message)
+            else undoOptimisticSend(chatId)
+            beginServerRestart(event.message)
+            break
+          }
+
+          case 'ciao.permission_response_result': {
+            const event = frame.value
+            const submission = permissionSubmissions.value[chatId]
+            const matches = submission?.requestId === event.request_id
+              && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
+            if (!matches || !submission) break
+            const responseSession = event.session_id || submission.sessionId
+            queuedPermissionResponses.delete(
+              responseKey(chatId, event.request_id, responseSession),
+            )
+            clearResponseTimer(
+              permissionSubmissionTimers,
+              chatId,
+              event.request_id,
+              responseSession,
+            )
+            if (event.ok) {
+              clearPermission(chatId, event.request_id, responseSession)
+              if (event.expired && submission.approved) {
+                // The turn that asked is gone (engine restart): the approval could not be applied.
+                pushToast({
+                  chat_id: chatId,
+                  title: 'Approval not applied',
+                  body: 'That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.',
+                })
+              }
+            } else {
+              permissionSubmissions.value[chatId] = {
+                ...submission,
+                pending: false,
+                queued: false,
+                error: event.error || 'The permission reply failed; retry the request.',
+                retryable: event.retryable !== false,
+              }
+            }
+            break
+          }
+
+          case 'ciao.permission_resolved': {
+            const event = frame.value
+            const request = pendingPermissions.value[chatId]?.find(
+              permission => permission.request_id === event.request_id
+                && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
+            )
+            if (request) {
+              clearPermission(
+                chatId,
+                event.request_id,
+                request.session_id || event.session_id || '',
+              )
+            }
+            break
+          }
+
+          case 'ciao.permission_request': {
+            const event = frame.value
+            const list = pendingPermissions.value[chatId] || []
+            const existing = list.find(permission =>
+              permission.request_id === event.request_id
+              && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
+            )
+            if (existing) break
+            // Auto mode classifier escalated: model wants to run a tool, pop the
+            // Approve/Deny bubble. Keep a visible timeline line too so the user
+            // sees the context even if they dismiss the buttons by scrolling.
+            _commitStreamingTextToTimeline(chatId)
+            _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
+            pendingPermissions.value[chatId] = [
+              ...list,
+              {
+                request_id: event.request_id,
+                session_id: event.session_id,
+                tool_name: event.tool_name,
+                tool_input: event.tool_input || '',
+                shell_command: event.shell_command === true,
+                shell_cwd: event.shell_cwd,
+                message: event.message,
+                received_at: Date.now(),
+              },
+            ]
+            // If the window is backgrounded, nudge the user via an in-app toast.
+            // The server ships a push notification too (routed separately through
+            // the service-worker); this toast covers the tab-visible case. A memory
+            // pass never nudges; its blocked card stays on the chat and the
+            // memory-insight row.
+            if (
+              !chatIsMemoryPass(chatId)
+              && typeof document !== 'undefined' && document.visibilityState !== 'visible'
+            ) {
+              pushToast({
+                chat_id: chatId,
+                title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
+                body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
+              })
+            }
+            break
+          }
+
+          case 'ciao.model_capability_question': {
+            const event = frame.value
+            // The selected model cannot see the attached images; the engine is
+            // holding the turn until the user picks a vision-capable model,
+            // opens the full picker, or cancels. Keep the card per request_id
+            // (a reconnect replay must not duplicate it).
+            const list = activeCapabilityQuestions.value[chatId] || []
+            if (!list.some(q => q.request_id === event.request_id)) {
+              activeCapabilityQuestions.value[chatId] = [
+                ...list,
+                parseCapabilityQuestion(event),
+              ]
+            }
+            break
+          }
+
+          case 'ciao.chat_title': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === event.chat_id)
+            if (chat) chat.title = event.title
+            break
           }
         }
-        break
-      }
-
-      case 'permission_resolved': {
-        const request = pendingPermissions.value[chatId]?.find(
-          permission => permission.request_id === event.request_id
-            && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
-        )
-        if (request) {
-          clearPermission(
-            chatId,
-            event.request_id,
-            request.session_id || event.session_id || '',
-          )
-        }
-        break
-      }
-
-      case 'permission_request': {
-        const list = pendingPermissions.value[chatId] || []
-        const existing = list.find(permission =>
-          permission.request_id === event.request_id
-          && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
-        )
-        if (existing) break
-        // Auto mode classifier escalated: model wants to run a tool, pop the
-        // Approve/Deny bubble. Keep a visible timeline line too so the user
-        // sees the context even if they dismiss the buttons by scrolling.
-        _commitStreamingTextToTimeline(chatId)
-        _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
-        pendingPermissions.value[chatId] = [
-          ...list,
-          {
-            request_id: event.request_id,
-            session_id: event.session_id,
-            tool_name: event.tool_name,
-            tool_input: event.tool_input || '',
-            shell_command: event.shell_command === true,
-            shell_cwd: event.shell_cwd,
-            message: event.message,
-            received_at: Date.now(),
-          },
-        ]
-        // If the window is backgrounded, nudge the user via an in-app toast.
-        // The server ships a push notification too (routed separately through
-        // the service-worker); this toast covers the tab-visible case. A memory
-        // pass never nudges; its blocked card stays on the chat and the
-        // memory-insight row.
-        if (
-          !chatIsMemoryPass(chatId)
-          && typeof document !== 'undefined' && document.visibilityState !== 'visible'
-        ) {
-          pushToast({
-            chat_id: chatId,
-            title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
-            body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
-          })
-        }
-        break
-      }
-
-      case 'model_capability_question': {
-        // The selected model cannot see the attached images; the engine is
-        // holding the turn until the user picks a vision-capable model,
-        // opens the full picker, or cancels. Keep the card per request_id
-        // (a reconnect replay must not duplicate it).
-        const list = activeCapabilityQuestions.value[chatId] || []
-        if (!list.some(q => q.request_id === event.request_id)) {
-          activeCapabilityQuestions.value[chatId] = [
-            ...list,
-            parseCapabilityQuestion(event),
-          ]
-        }
-        break
-      }
-
-      case 'chat_title': {
-        const chat = chats.value.find(c => c.chat_id === event.chat_id)
-        if (chat) chat.title = event.title
-        break
-      }
-    }
+      },
+    })
   }
+  const { _commitStreamingTextToTimeline, _pushToolLine, _pushStatusLine, _flushTimeline } = createConversation()
 
   restoreState()
   restoreUnread()

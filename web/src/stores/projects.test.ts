@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { toolCall, snapshot, sentRun } from '../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, test, vi, type Mock } from 'vitest'
 import { createPinia as newPinia, getActivePinia, setActivePinia } from 'pinia'
 import type { ProjectInfo, ChatInfo, ChatAction, ChatMessage } from '../lib/types'
@@ -1784,11 +1785,11 @@ describe('per-chat WS auto-reconnect', () => {
     const chatId = 'c-freeze'
     store.activeChatId = chatId
     store.connectWs(chatId)
+    toolCall('Read', '{}').forEach(part => fakeSockets[0].onmessage?.({
+      data: JSON.stringify(part),
+    }))
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'tool_use', tool_name: 'Read', tool_input: '{}' }),
-    })
-    fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'text_delta', text: 'partial answer' }),
+      data: JSON.stringify({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'partial answer' }),
     })
     expect(store.streaming[chatId]).toBe(true)
     expect(store.currentStreamingText).toBe('partial answer')
@@ -1809,9 +1810,9 @@ describe('per-chat WS auto-reconnect', () => {
     expect(fakeSockets.length).toBe(2)
     // First real frame after reconnect clears the frozen buffer, then applies
     // the replayed event (avoids duplicating the pre-drop timeline).
-    fakeSockets[1].onmessage?.({
-      data: JSON.stringify({ type: 'tool_use', tool_name: 'Bash', tool_input: '{}' }),
-    })
+    toolCall('Bash', '{}').forEach(part => fakeSockets[1].onmessage?.({
+      data: JSON.stringify(part),
+    }))
     expect(store.streaming[chatId]).toBe(true)
     expect(store.currentStreamingText).toBe('')
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Bash'))).toBe(true)
@@ -1823,15 +1824,15 @@ describe('per-chat WS auto-reconnect', () => {
     const id = 'live-voice'
     store.connectWs(id)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
-    send({ type: 'text_delta', text: 'Progress.', phase: 'commentary' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Progress.', ciao: { phase: 'commentary' } })
     expect(store.narrationFor(id)).toBe('')
-    send({ type: 'text_delta', text: 'Answer.', phase: 'final_answer' })
-    send({ type: 'text_delta', text: 'Other.', parent_tool_use_id: 'child' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Answer.', ciao: { phase: 'final_answer' } })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Other.', ciao: { parent_tool_use_id: 'child' } })
     expect(store.narrationFor(id)).toBe('Answer.')
-    send({ type: 'tool_use', tool_name: 'Read', tool_input: '{}' })
-    send({ type: 'thinking', text: 'Thinking.' })
+    toolCall('Read', '{}').forEach(part => send(part))
+    send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'Thinking.' })
     expect(store.narrationFor(id)).toBe('')
-    send({ type: 'text_delta', text: 'Untagged.' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Untagged.' })
     expect(store.narrationFor(id)).toBe('Untagged.')
   })
 
@@ -1841,12 +1842,12 @@ describe('per-chat WS auto-reconnect', () => {
     store.activeChatId = id
     store.connectWs(id)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
-    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'a', tool_input: 'Inspect' })
-    send({ type: 'text_delta', text: 'Read the notes (section 2' })
-    send({ type: 'tool_use', tool_name: 'Read', tool_use_id: 'child', parent_tool_use_id: 'a', tool_input: 'notes' })
-    send({ type: 'text_delta', text: '), then reply.' })
+    toolCall('Agent', 'Inspect', 'a').forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Read the notes (section 2' })
+    toolCall('Read', 'notes', 'child', { parent_tool_use_id: 'a' }).forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: '), then reply.' })
     expect(store.streamingTextFor(id)).toBe('Read the notes (section 2), then reply.')
-    send({ type: 'result', text: '), then reply.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '), then reply.' } })
     expect(store.messagesFor(id).filter(m => m.role === 'assistant').map(m => m.content))
       .toEqual(['Read the notes (section 2), then reply.'])
   })
@@ -1859,13 +1860,13 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'text_delta', text: 'Launching. ' })
-    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Sleep 5 then reply done', tool_use_id: 'sa1' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Launching. ' })
+    toolCall('subagent', '[general] Sleep 5 then reply done', 'sa1').forEach(part => send(part))
     // A re-announce of the call is the same card, not a second one.
-    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Sleep 5 then reply done', tool_use_id: 'sa1' })
-    send({ type: 'tool_result', tool_use_id: 'sa1', background: true })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'sleep 5', tool_use_id: 'k1', parent_tool_use_id: 'sa1' })
-    send({ type: 'text_delta', text: 'child words', parent_tool_use_id: 'sa1' })
+    toolCall('subagent', '[general] Sleep 5 then reply done', 'sa1').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sa1', content: '', ciao: { background: true } })
+    toolCall('shell', 'sleep 5', 'k1', { parent_tool_use_id: 'sa1' }).forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'child words', ciao: { parent_tool_use_id: 'sa1' } })
 
     const cards = store.currentTimeline.filter(e => e.kind === 'subagent')
     expect(cards).toHaveLength(1)
@@ -1884,10 +1885,10 @@ describe('per-chat WS auto-reconnect', () => {
     store.runningAgents = { [chatId]: 2 }
     expect(composerRunningWork(store, chatId).agents.map(row => row.tool_use_id)).toEqual(['sa1', 'live-agent-0'])
 
-    send({ type: 'tool_result', tool_use_id: 'sa1', subagent_status: 'completed' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sa1', content: '', ciao: { subagent_status: 'completed' } })
     expect(entry.card.state).toBe('done')
 
-    send({ type: 'result', text: 'Launching. The subagent replied done.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Launching. The subagent replied done.' } })
     const row = store.messagesFor(chatId).find(m => m.tool_name === '_subagent')
     expect(row?.content).toBe('Subagent: Sleep 5 then reply done')
     expect(row?.subagent).toMatchObject({ tool_use_id: 'sa1', state: 'done', step_count: 1 })
@@ -1900,18 +1901,18 @@ describe('per-chat WS auto-reconnect', () => {
     store.activeChatId = chatId
     store.connectWs(chatId)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
-    send({ type: 'tool_use', tool_name: 'Workflow', tool_use_id: 'wf', tool_input: 'parallel(privateScript)' })
+    toolCall('Workflow', 'parallel(privateScript)', 'wf').forEach(part => send(part))
     expect(store.currentTimeline).toMatchObject([{ kind: 'tool', content: '⚙️ Workflow' }])
-    send({ type: 'tool_result', tool_use_id: 'wf', background: true })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'wf', content: '', ciao: { background: true } })
     for (const id of ['a', 'b', 'c', 'd', 'b']) {
-      send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: id, workflow_tool_use_id: 'wf', tool_input: `[workflow] Review ${id}` })
+      toolCall('Agent', `[workflow] Review ${id}`, id, { workflow_tool_use_id: 'wf' }).forEach(part => send(part))
     }
     expect(composerRunningWork(store, chatId).agents.map(row => row.label))
       .toEqual(['Review a', 'Review b', 'Review c', 'Review d'])
-    send({ type: 'tool_result', tool_use_id: 'c', subagent_status: 'failed' })
-    send({ type: 'result', text: 'Started the reviews.' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c', content: '', ciao: { subagent_status: 'failed' } })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Started the reviews.' } })
     for (const id of ['d', 'a', 'b']) {
-      send({ type: 'tool_result', tool_use_id: id, subagent_status: 'completed' })
+      send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: id, content: '', ciao: { subagent_status: 'completed' } })
     }
     const rows = store.messagesFor(chatId)
     expect(rows.flatMap(row => row.subagent ? [row.subagent.state] : [])).toEqual(['done', 'done', 'failed', 'done'])
@@ -1924,19 +1925,17 @@ describe('per-chat WS auto-reconnect', () => {
     store.activeChatId = chatId
     store.connectWs(chatId)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
-    send({ type: 'tool_use', tool_name: 'Workflow', tool_use_id: 'wf' })
-    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'early', workflow_tool_use_id: 'wf' })
-    send({ type: 'result', text: 'Started.' })
-    const launch = (id: string) => send({
-      type: 'tool_use', tool_name: 'Agent', tool_use_id: id, workflow_tool_use_id: 'wf', tool_input: `[workflow] ${id}`,
-    })
+    toolCall('Workflow', '', 'wf').forEach(part => send(part))
+    toolCall('Agent', '', 'early', { workflow_tool_use_id: 'wf' }).forEach(part => send(part))
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Started.' } })
+    const launch = (id: string) => toolCall('Agent', `[workflow] ${id}`, id, { workflow_tool_use_id: 'wf' }).forEach(part => send(part))
     launch('first')
     expect(store.isChatStreaming(chatId)).toBe(false)
-    send({ type: 'text_delta', text: 'Next answer' })
-    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'unrelated', workflow_tool_use_id: 'older' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Next answer' })
+    toolCall('Agent', '', 'unrelated', { workflow_tool_use_id: 'older' }).forEach(part => send(part))
     launch('second')
     launch('first')
-    send({ type: 'tool_result', tool_use_id: 'first', workflow_tool_use_id: 'wf', subagent_status: 'completed' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'first', content: '', ciao: { workflow_tool_use_id: 'wf', subagent_status: 'completed' } })
     expect(store.streamingTextFor(chatId)).toBe('Next answer')
     expect(store.currentTimeline).toHaveLength(0)
     expect(store.messagesFor(chatId).map(m => m.subagent?.tool_use_id || m.content))
@@ -1957,10 +1956,7 @@ describe('per-chat WS auto-reconnect', () => {
       }),
       toChatMessage({ role: 'assistant', content: 'Started.' }),
     ]
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({
-      type: 'tool_use', tool_name: 'Agent', tool_use_id: 'workflow:w1:a2', workflow_tool_use_id: 'w1',
-      tool_input: '[Workflow] Second',
-    }) })
+    toolCall('Agent', '[Workflow] Second', 'workflow:w1:a2', { workflow_tool_use_id: 'w1' }).forEach(part => fakeSockets[0].onmessage?.({ data: JSON.stringify(part) }))
     expect(store.messagesFor(chatId).map(m => m.content))
       .toEqual(['⚙️ Workflow', 'Subagent: First', 'Subagent: Second', 'Started.'])
     expect(store.isChatStreaming(chatId)).toBe(false)
@@ -1974,16 +1970,16 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Sleep probe', tool_use_id: 'toolu_bg' })
-    send({ type: 'result', text: 'launched' })
+    toolCall('Agent', '[general-purpose] Sleep probe', 'toolu_bg').forEach(part => send(part))
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'launched' } })
     const row = store.messagesFor(chatId).find(m => m.subagent?.tool_use_id === 'toolu_bg')
     expect(row?.subagent?.state).toBe('running')
 
     // The child's later step and its end arrive after the turn: they land on that row's card.
-    send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'sleep 20', tool_use_id: 'k2', parent_tool_use_id: 'toolu_bg' })
-    send({ type: 'text_delta', text: 'child output', parent_tool_use_id: 'toolu_bg' })
+    toolCall('Bash', 'sleep 20', 'k2', { parent_tool_use_id: 'toolu_bg' }).forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'child output', ciao: { parent_tool_use_id: 'toolu_bg' } })
     expect(store.streaming[chatId]).toBeFalsy()
-    send({ type: 'tool_result', tool_use_id: 'toolu_bg', subagent_status: 'completed' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'toolu_bg', content: '', ciao: { subagent_status: 'completed' } })
     expect(row?.subagent).toMatchObject({ state: 'done', step_count: 1 })
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('sleep 20'))).toBe(false)
   })
@@ -1996,11 +1992,11 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: '', tool_use_id: 'sh1', shell: true })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ping 127.0.0.1', tool_use_id: 'sh1', shell: true, shell_background: true })
+    toolCall('shell', '', 'sh1', { shell: true }).forEach(part => send(part))
+    toolCall('shell', 'ping 127.0.0.1', 'sh1', { shell: true, shell_background: true }).forEach(part => send(part))
     // A re-announce of the call is the same card, not a second one.
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ping 127.0.0.1', tool_use_id: 'sh1', shell: true, shell_background: true })
-    send({ type: 'tool_result', tool_name: 'shell', tool_use_id: 'sh1', background: true, shell_id: 'sh_1' })
+    toolCall('shell', 'ping 127.0.0.1', 'sh1', { shell: true, shell_background: true }).forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sh1', content: '', ciao: { tool_name: 'shell', background: true, shell_id: 'sh_1' } })
 
     const [first] = store.currentTimeline.filter(e => e.kind === 'shell')
     if (first?.kind !== 'shell') throw new Error('Expected a shell card')
@@ -2009,13 +2005,13 @@ describe('per-chat WS auto-reconnect', () => {
     // A shell call has no activity line of its own.
     expect(store.currentTimeline.some(e => e.kind === 'tool')).toBe(false)
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'make', tool_use_id: 'sh2', shell: true })
-    send({ type: 'tool_result', tool_name: 'shell', tool_use_id: 'sh2', exit_code: 2, output_tail: 'boom' })
+    toolCall('shell', 'make', 'sh2', { shell: true }).forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sh2', content: '', ciao: { tool_name: 'shell', exit_code: 2, output_tail: 'boom' } })
     const second = store.currentTimeline.find(e => e.kind === 'shell' && e.card.tool_use_id === 'sh2')
     if (second?.kind !== 'shell') throw new Error('Expected a shell card')
     expect(second.card).toMatchObject({ state: 'failed', exit_code: 2, output_tail: 'boom' })
 
-    send({ type: 'result', text: 'Pinged and built.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Pinged and built.' } })
     const rows = store.messagesFor(chatId).filter(m => m.tool_name === '_shell')
     expect(rows.map(m => m.shell?.state)).toEqual(['running', 'failed'])
     expect(rows[0]?.shell).toMatchObject({ tool_use_id: 'sh1', background: true, command: 'ping 127.0.0.1' })
@@ -2036,8 +2032,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'text_delta', text: 'Second 8.7.2 run done. 3 runs left.' })
-    send({ type: 'result', text: 'Second 8.7.2 run done. 3 runs left.', duration_ms: 49000, usage: { output_tokens: '12' }, background_progress: true })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Second 8.7.2 run done. 3 runs left.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Second 8.7.2 run done. 3 runs left.', duration_ms: 49000, usage: { output_tokens: '12' }, background_progress: true } })
     let rows = store.messagesFor(chatId)
     expect(rows.at(-1)).toMatchObject({ role: 'assistant', phase: 'commentary', background_progress: true })
     // No footer facts on the note: the turn's own reply keeps them.
@@ -2046,12 +2042,12 @@ describe('per-chat WS auto-reconnect', () => {
     expect(rows.filter(m => m.role === 'assistant' && m.phase === 'final_answer').map(m => m.content)).toEqual(['Started the replay.'])
 
     // A reconnect replays the same frame: still one note.
-    send({ type: 'result', text: 'Second 8.7.2 run done. 3 runs left.', background_progress: true })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Second 8.7.2 run done. 3 runs left.', background_progress: true } })
     rows = store.messagesFor(chatId)
     expect(rows.filter(m => m.background_progress)).toHaveLength(1)
 
-    send({ type: 'text_delta', text: 'All six replays finished.' })
-    send({ type: 'result', text: 'All six replays finished.' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'All six replays finished.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'last-wake', result: { text: 'All six replays finished.' } })
     rows = store.messagesFor(chatId)
     expect(rows.at(-1)).toMatchObject({ role: 'assistant', content: 'All six replays finished.', phase: 'final_answer' })
   })
@@ -2064,12 +2060,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'text_delta', text: 'The complete answer.' })
-    send({
-      type: 'result',
-      text: 'The complete answer.',
-      warning: 'Warning: the agent reported an error after the answer had finished streaming. The answer is kept.',
-    })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'The complete answer.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'The complete answer.', warning: 'Warning: the agent reported an error after the answer had finished streaming. The answer is kept.' } })
     const rows = store.messagesFor(chatId)
     expect(rows.at(-2)).toMatchObject({ role: 'assistant', content: 'The complete answer.', phase: 'final_answer' })
     expect(rows.at(-2)?.is_error).toBeUndefined()
@@ -2087,14 +2079,14 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'mcp__ciaobot__schedule', tool_input: 'create', tool_use_id: 's1' })
-    send({ type: 'tool_result', tool_name: '', tool_use_id: 's1', schedule: { id: 'sch_1', action: 'create', title: 'Digest' } })
-    send({ type: 'tool_result', tool_name: '', tool_use_id: 's2', is_error: true, schedule: { id: 'sch_2', action: 'create', title: '' } })
-    send({ type: 'tool_result', tool_name: '', tool_use_id: 's3', parent_tool_use_id: 'p', schedule: { id: 'sch_3', action: 'update', title: '' } })
-    send({ type: 'tool_result', tool_name: '', tool_use_id: 's4' })
+    toolCall('mcp__ciaobot__schedule', 'create', 's1').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 's1', content: '', ciao: { tool_name: '', schedule: { id: 'sch_1', action: 'create', title: 'Digest' } } })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 's2', content: '', ciao: { tool_name: '', is_error: true, schedule: { id: 'sch_2', action: 'create', title: '' } } })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 's3', content: '', ciao: { tool_name: '', parent_tool_use_id: 'p', schedule: { id: 'sch_3', action: 'update', title: '' } } })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 's4', content: '', ciao: { tool_name: '' } })
     expect(store.currentTimeline.map(e => e.kind)).toEqual(['tool', 'schedule'])
 
-    send({ type: 'result', text: 'Scheduled.' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Scheduled.' } })
     const rows = store.messagesFor(chatId).filter(m => m.tool_name === '_schedule')
     expect(rows.map(m => m.schedule)).toEqual([{ id: 'sch_1', action: 'create', title: 'Digest' }])
     expect(rows[0]?.content).toBe('Digest')
@@ -2108,9 +2100,9 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general] Long job', tool_use_id: 'sa2' })
-    send({ type: 'tool_result', tool_use_id: 'sa2', background: true })
-    send({ type: 'result', text: '' })
+    toolCall('Agent', '[general] Long job', 'sa2').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sa2', content: '', ciao: { background: true } })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '' } })
 
     const row = store.messagesFor(chatId).find(m => m.tool_name === '_subagent')
     expect(row?.subagent?.state).toBe('running')
@@ -2124,8 +2116,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1', tool_use_id: 'c1' })
-    send({ type: 'tool_result', tool_name: 'shell', tool_use_id: 'c1', is_error: true })
+    toolCall('shell', 'exit 1', 'c1').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c1', content: '', ciao: { tool_name: 'shell', is_error: true } })
     let tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2134,8 +2126,8 @@ describe('per-chat WS auto-reconnect', () => {
     expect(tool.tool_use_ids).toEqual(['c1'])
     expect(tool.failed).toEqual([true])
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_use_id: 'c2' })
-    send({ type: 'tool_result', tool_use_id: 'c2' })
+    toolCall('shell', '', 'c2').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c2', content: '' })
     tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2152,9 +2144,9 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1', tool_use_id: 'c1' })
+    toolCall('shell', 'exit 1', 'c1').forEach(part => send(part))
     const before = JSON.stringify(store.currentTimeline)
-    send({ type: 'tool_result', tool_use_id: 'ghost', is_error: true })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'ghost', content: '', ciao: { is_error: true } })
     expect(JSON.stringify(store.currentTimeline)).toBe(before)
   })
 
@@ -2166,9 +2158,9 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1', tool_use_id: 'c1' })
-    send({ type: 'tool_result', tool_use_id: 'c1', is_error: true })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'echo a-much-longer-command', tool_use_id: 'c2' })
+    toolCall('shell', 'exit 1', 'c1').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c1', content: '', ciao: { is_error: true } })
+    toolCall('shell', 'echo a-much-longer-command', 'c2').forEach(part => send(part))
 
     const tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
@@ -2187,8 +2179,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c1' })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c2' })
+    toolCall('shell', 'ls', 'c1').forEach(part => send(part))
+    toolCall('shell', 'ls', 'c2').forEach(part => send(part))
 
     const tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
@@ -2206,7 +2198,7 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'bash', tool_input: 'printf x\nexit 1', tool_use_id: 'c1' })
+    toolCall('bash', 'printf x\nexit 1', 'c1').forEach(part => send(part))
     let tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2214,8 +2206,8 @@ describe('per-chat WS auto-reconnect', () => {
     expect(tool.tool_use_ids).toEqual(['c1', 'c1'])
     expect(tool.failed).toEqual([false, false])
 
-    send({ type: 'tool_use', tool_name: 'bash', tool_input: 'echo done', tool_use_id: 'c2' })
-    send({ type: 'tool_result', tool_use_id: 'c2', is_error: true })
+    toolCall('bash', 'echo done', 'c2').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c2', content: '', ciao: { is_error: true } })
     tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2232,9 +2224,9 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1', tool_use_id: 'c1' })
-    send({ type: 'tool_result', tool_use_id: 'c1', is_error: true })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1 --verbose', tool_use_id: 'c1' })
+    toolCall('shell', 'exit 1', 'c1').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c1', content: '', ciao: { is_error: true } })
+    toolCall('shell', 'exit 1 --verbose', 'c1').forEach(part => send(part))
 
     const tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
@@ -2252,8 +2244,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'permission_request', request_id: 'r1', tool_name: 'Bash', message: 'approval required' })
-    send({ type: 'permission_request', request_id: 'r2', tool_name: 'Bash', message: 'approval required' })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'r1', tool_name: 'Bash', message: 'approval required' } })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'r2', tool_name: 'Bash', message: 'approval required' } })
     let tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2261,13 +2253,13 @@ describe('per-chat WS auto-reconnect', () => {
     expect(tool.tool_use_ids).toEqual([undefined])
     expect(tool.failed).toEqual([false])
 
-    send({ type: 'permission_request', request_id: 'r3', tool_name: 'Bash', message: 'short' })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'r3', tool_name: 'Bash', message: 'short' } })
     tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
     expect(tool.content.split('\n')).toHaveLength(2)
 
-    send({ type: 'permission_request', request_id: 'r4', tool_name: 'Bash', message: 'a much longer approval required message' })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'r4', tool_name: 'Bash', message: 'a much longer approval required message' } })
     tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2285,11 +2277,11 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_denied', tool_use_id: 'c1' })
-    send({ type: 'tool_denied', tool_use_id: 'c1' })
+    send({ type: 'CUSTOM', name: 'ciao.tool_denied', value: { tool_use_id: 'c1' } })
+    send({ type: 'CUSTOM', name: 'ciao.tool_denied', value: { tool_use_id: 'c1' } })
     expect(store.currentDeniedToolUseIds).toEqual(['c1'])
 
-    send({ type: 'result', result: 'done' })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { result: 'done' } })
     expect(store.currentDeniedToolUseIds).toEqual([])
   })
 
@@ -2301,8 +2293,8 @@ describe('per-chat WS auto-reconnect', () => {
     const socket = fakeSockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls' })
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c2' })
+    toolCall('shell', 'ls', '').forEach(part => send(part))
+    toolCall('shell', 'ls', 'c2').forEach(part => send(part))
     let tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2310,7 +2302,7 @@ describe('per-chat WS auto-reconnect', () => {
     expect(tool.tool_use_ids).toEqual([undefined, 'c2'])
     expect(tool.failed).toEqual([false, false])
 
-    send({ type: 'tool_result', tool_use_id: 'c2', is_error: true })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c2', content: '', ciao: { is_error: true } })
     tool = store.currentTimeline.find(e => e.kind === 'tool')
     expect(tool?.kind).toBe('tool')
     if (!tool || tool.kind !== 'tool') throw new Error('Expected tool activity')
@@ -2399,7 +2391,7 @@ describe('unacknowledged send recovery', () => {
   function sentMessageFrames(): string[] {
     return fakeSockets
       .flatMap(s => (s.send as Mock).mock.calls.map((c: unknown[]) => String(c[0])))
-      .filter(raw => JSON.parse(raw).type === 'message')
+      .filter(raw => JSON.parse(raw).runId)
   }
 
   test('voice corrections accompany only the intended sends and stay out of local history', () => {
@@ -2414,7 +2406,7 @@ describe('unacknowledged send recovery', () => {
     ])
     store.sendMessage(chatId, 'Check Moonbeam', undefined, undefined, hints)
     store.sendMessage(chatId, 'Later')
-    const frames = sentMessageFrames().map(raw => JSON.parse(raw))
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
     expect(frames[0]).toMatchObject({ text: 'Ask Moonbeam', voice_corrections: hints })
     expect(frames[1]).toMatchObject({ text: 'Check Moonbeam', mode: 'queue', voice_corrections: hints })
     expect(frames[2]).not.toHaveProperty('voice_corrections')
@@ -2433,7 +2425,7 @@ describe('unacknowledged send recovery', () => {
 
     // Server proof of receipt: the broker-replayed user_echo.
     const ws = fakeSockets[fakeSockets.length - 1]
-    ws.onmessage?.({ data: JSON.stringify({ type: 'user_echo', text: 'hold my place', send_id: JSON.parse(sentMessageFrames()[0]).send_id }) })
+    ws.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'hold my place', send_id: sentRun(JSON.parse(sentMessageFrames()[0])).send_id } }) })
     expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
   })
 
@@ -2446,14 +2438,14 @@ describe('unacknowledged send recovery', () => {
       store.connectWs(chatId)
       const text = 'Review this image.'
       store.sendMessage(chatId, text, { composed: text, imageRefs: ['second.png'], fileComments: [], chatComments: [] })
-      const { send_id } = JSON.parse(sentMessageFrames()[0])
+      const { send_id } = sentRun(JSON.parse(sentMessageFrames()[0]))
       const requests: string[][] = []
       apiGet.mockImplementation(async (path: string) => {
         if (!path.includes('/messages?')) return []
         const ids = new URL(path, 'https://test.invalid').searchParams.getAll('send_id')
         requests.push(ids)
         return {
-          items: [{ role: 'user', content: text, images: ['first.png'], i: 0, turn_index: 0 }],
+          events: snapshot([{ role: 'user', content: text, images: ['first.png'], i: 0, turn_index: 0 }]),
           total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
           send_receipts: status === 'missing' ? {} : { [send_id]: status === 'pending' ? { pending: true } : { turn_index: 1 } },
         }
@@ -2467,7 +2459,7 @@ describe('unacknowledged send recovery', () => {
         fakeSockets[0].close()
         await vi.advanceTimersByTimeAsync(2000)
         expect(store.unsentFor(chatId)).toEqual(status === 'missing'
-          ? [{ type: 'message', send_id, text, images: ['second.png'] }]
+          ? [{ send_id, text, images: ['second.png'] }]
           : [])
         store.retryUnsent(chatId, send_id)
         expect(sentMessageFrames()).toHaveLength(1)
@@ -2485,7 +2477,7 @@ describe('unacknowledged send recovery', () => {
     apiPost.mockResolvedValue({})
     store.connectWs(chatId)
     store.sendMessage(chatId, 'twice unlucky')
-    const original = JSON.parse(sentMessageFrames()[0])
+    const original = sentRun(JSON.parse(sentMessageFrames()[0]))
     vi.useFakeTimers()
     try {
       for (let i = 0; i < 2; i++) {
@@ -2533,27 +2525,19 @@ describe('unacknowledged send recovery', () => {
     store.connectWs(chatId)
 
     store.sendMessage(chatId, 'same words')
-    const sendId = JSON.parse(sentMessageFrames()[0]).send_id
+    const sendId = sentRun(JSON.parse(sentMessageFrames()[0])).send_id
     expect(sendId).toBeTruthy()
     expect(JSON.parse(localStorageData['ciao-unacked-sends'])[chatId]?.id).toBe(sendId)
 
     // Another send's echo, with the same text and another id: not our proof.
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'same words',
-        send_id: 's-other',
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'same words', send_id: 's-other' } }),
     })
     expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeDefined()
 
     // The echo that names OUR id is the proof.
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'same words',
-        send_id: sendId,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'same words', send_id: sendId } }),
     })
     expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
   })
@@ -2571,9 +2555,9 @@ describe('duplicate send suppression', () => {
     apiGet.mockImplementation((path: string) => {
       if (path.includes('/messages')) {
         return Promise.resolve({
-          items: [
+          events: snapshot([
             { role: 'user', content: 'already there', sent_at: '2026-10-20T12:20:40Z', turn_index: 0 },
-          ],
+          ]),
           total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
         })
       }
@@ -2585,8 +2569,8 @@ describe('duplicate send suppression', () => {
     store.sendMessage(chatId, 'already there')
     const sendId = JSON.parse(
       fakeSockets[0].send.mock.calls.map((c: unknown[]) => String(c[0]))
-        .find(raw => JSON.parse(raw).type === 'message') as string,
-    ).send_id
+        .find(raw => JSON.parse(raw).runId) as string,
+    ).forwardedProps.ciao.send_id
     expect(sendId).toBeTruthy()
     // The optimistic bubble carries the id: it is the client's own copy.
     const optimistic = (store.messages[chatId] || []).find(m => m.role === 'user')
@@ -2595,13 +2579,7 @@ describe('duplicate send suppression', () => {
     apiGet.mockClear()
     store.streaming[chatId] = true
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'already there',
-        send_id: sendId,
-        duplicate: true,
-        turn_index: 0,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'already there', send_id: sendId, duplicate: true, turn_index: 0 } }),
     })
     await nextTick()
 
@@ -2627,9 +2605,9 @@ describe('duplicate send suppression', () => {
     apiGet.mockImplementation((path: string) => {
       if (path.includes('/messages')) {
         return Promise.resolve({
-          items: [
+          events: snapshot([
             { role: 'user', content: 'run it', sent_at: '2026-10-20T12:20:40Z', turn_index: 4 },
-          ],
+          ]),
           total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
         })
       }
@@ -2644,24 +2622,18 @@ describe('duplicate send suppression', () => {
       { role: 'user', content: 'run it', timestamp: '2026-10-20T12:20:40Z', turn_index: 4 },
     ]
     store.streaming[chatId] = true
+    toolCall('Bash', 'ls').forEach(part => fakeSockets[0].onmessage?.({
+      data: JSON.stringify(part),
+    }))
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'tool_use', tool_name: 'Bash', tool_input: 'ls' }),
-    })
-    fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'text_delta', text: 'partial answer' }),
+      data: JSON.stringify({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'partial answer' }),
     })
     expect(store.currentTimeline).toHaveLength(1)
 
     apiGet.mockClear()
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'run it',
-        send_id: 's-running',
-        duplicate: true,
-        turn_index: 4,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'run it', send_id: 's-running', duplicate: true, turn_index: 4 } }),
     })
     await nextTick()
 
@@ -2685,9 +2657,9 @@ describe('duplicate send suppression', () => {
     apiGet.mockImplementation((path: string) => {
       if (path.includes('/messages')) {
         return Promise.resolve({
-          items: [
+          events: snapshot([
             { role: 'user', content: 'finished turn', sent_at: '2026-10-20T12:20:40Z', turn_index: 4 },
-          ],
+          ]),
           total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
         })
       }
@@ -2705,13 +2677,7 @@ describe('duplicate send suppression', () => {
     apiGet.mockClear()
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'finished turn',
-        send_id: 's-finished',
-        duplicate: true,
-        turn_index: 4,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'finished turn', send_id: 's-finished', duplicate: true, turn_index: 4 } }),
     })
     await nextTick()
 
@@ -2738,10 +2704,10 @@ describe('deferred message sends', () => {
 
     const sent = (fakeSockets[0].send as Mock).mock.calls
       .map(([raw]) => JSON.parse(String(raw)))
-      .find(payload => payload.type === 'message' && payload.text === 'continue')
+      .filter(payload => payload.runId).map(sentRun).find(payload => payload.text === 'continue')
 
-    expect(sent).toMatchObject({ type: 'message', text: 'continue' })
-    expect(sent.images).toBeUndefined()
+    expect(sent).toMatchObject({ text: 'continue' })
+    expect(sent).not.toHaveProperty('images')
   })
 
   // Previously this asserted the opposite (false, no bubble). That contract was
@@ -2876,7 +2842,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
   function messageFrames(socket: LateWebSocket) {
     return (socket.send as Mock).mock.calls
       .map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>)
-      .filter(p => p.type === 'message')
+      .filter(p => p.runId).map(sentRun)
   }
 
   function userBubbles(store: ReturnType<typeof useProjectStore>, chatId: string, text: string) {
@@ -2909,7 +2875,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
 
       const frames = messageFrames(socket)
       expect(frames).toHaveLength(1)
-      expect(frames[0]).toMatchObject({ type: 'message', text: 'ship it' })
+      expect(frames[0]).toMatchObject({ text: 'ship it' })
       // Nothing stacked up in the queue, and the optimistic bubble was promoted
       // in place rather than duplicated.
       expect(store.queuedMessages[chatId] || []).toHaveLength(0)
@@ -2961,7 +2927,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
 
       // The broker echoes the turn back with its server-assigned index.
       socket.onmessage?.({
-        data: JSON.stringify({ type: 'user_echo', text: 'echo me', turn_index: 0 }),
+        data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'echo me', turn_index: 0 } }),
       })
 
       const bubbles = userBubbles(store, chatId, 'echo me')
@@ -2999,9 +2965,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
       // send id, so a promoted bubble that never learned the id cannot be
       // recognised and the echo pushes a second copy of the same turn.
       socket.onmessage?.({
-        data: JSON.stringify({
-          type: 'user_echo', text: 'one turn only', turn_index: 0, send_id: sendId,
-        }),
+        data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'one turn only', turn_index: 0, send_id: sendId } }),
       })
 
       const bubbles = userBubbles(store, chatId, 'one turn only')
@@ -3044,9 +3008,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
       expect(bubbles[0].send_id).toBe(sendId)
 
       socket.onmessage?.({
-        data: JSON.stringify({
-          type: 'user_echo', text: 'wiped pending', turn_index: 0, send_id: sendId,
-        }),
+        data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'wiped pending', turn_index: 0, send_id: sendId } }),
       })
 
       const settled = userBubbles(store, chatId, 'wiped pending')
@@ -3142,7 +3104,7 @@ describe('stopped turns', () => {
       store.messages[chatId] = [{ role: 'user', content: 'do the thing', timestamp: '' }]
       apiGet.mockImplementation(async (url: string) => {
         if (url.includes('/messages')) {
-          return [{ role: 'user', content: 'do the thing', timestamp: '' }]
+          return snapshot([{ role: 'user', content: 'do the thing', timestamp: '' }])
         }
         return []
       })
@@ -3191,7 +3153,7 @@ describe('stopped turns', () => {
       apiGet.mockImplementation(async (url: string) => {
         if (!url.includes('/messages')) return []
         calls += 1
-        return calls <= 7 ? [ASK] : [ASK, ANSWER]
+        return calls <= 7 ? snapshot([ASK]) : snapshot([ASK, ANSWER])
       })
 
       finishTurn(store, chatId)
@@ -3219,7 +3181,7 @@ describe('stopped turns', () => {
         if (!url.includes('/messages')) return []
         calls += 1
         if (calls <= 6) throw new TypeError('Load failed')
-        return [ASK, ANSWER]
+        return snapshot([ASK, ANSWER])
       })
 
       finishTurn(store, chatId)
@@ -3242,7 +3204,7 @@ describe('stopped turns', () => {
       apiGet.mockImplementation(async (url: string) => {
         if (!url.includes('/messages')) return []
         calls += 1
-        return [ASK]
+        return snapshot([ASK])
       })
 
       finishTurn(store, chatId)
@@ -3268,7 +3230,7 @@ describe('stopped turns', () => {
       apiGet.mockImplementation(async (url: string) => {
         if (!url.includes('/messages')) return []
         calls += 1
-        return [ASK]
+        return snapshot([ASK])
       })
 
       finishTurn(store, chatId)
@@ -3286,7 +3248,7 @@ describe('stopped turns', () => {
     const chatId = 'c-online'
     store.activeChatId = chatId
     store.messages[chatId] = [{ ...ASK }]
-    apiGet.mockImplementation(async (url: string) => (url.includes('/messages') ? [ASK, ANSWER] : []))
+    apiGet.mockImplementation(async (url: string) => (url.includes('/messages') ? snapshot([ASK, ANSWER]) : []))
 
     window.dispatchEvent(new Event('online'))
     await vi.waitFor(() => expect(store.messages[chatId]?.at(-1)?.content).toBe(ANSWER.content))
@@ -3305,7 +3267,7 @@ describe('stopped turns', () => {
       store.messages[chatId] = [{ role: 'user', content: 'still working', timestamp: '' }]
       apiGet.mockImplementation(async (url: string) => {
         if (url.includes('/messages')) {
-          return [{ role: 'user', content: 'still working', timestamp: '' }]
+          return snapshot([{ role: 'user', content: 'still working', timestamp: '' }])
         }
         return []
       })
@@ -3349,7 +3311,7 @@ describe('trace-only history tails', () => {
       if (!path.includes('/messages')) return Promise.resolve([])
       const payload = payloads[Math.min(calls, payloads.length - 1)]
       calls += 1
-      return Promise.resolve(payload)
+      return Promise.resolve(Array.isArray(payload) ? snapshot(payload) : payload)
     })
     return () => calls
   }
@@ -3377,8 +3339,8 @@ describe('trace-only history tails', () => {
       store.connectWs(chatId)
       const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
       historyEndpoint([[USER, COMMENTARY], [USER, COMMENTARY, FINAL]])
-      send({ type: 'text_delta', phase: 'commentary', text: COMMENTARY.content })
-      send({ type: 'result', text: '', is_error: false })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: COMMENTARY.content, ciao: { phase: 'commentary' } })
+      send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', is_error: false } })
       await vi.advanceTimersByTimeAsync(0)
       expect(store.isStreaming).toBe(true)
       expect(store.timelineFor(chatId)).toContainEqual({ kind: 'text', phase: 'commentary', content: COMMENTARY.content })
@@ -3402,11 +3364,11 @@ describe('trace-only history tails', () => {
         store.connectWs(chatId)
         const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
         const page = (rows: object[]) => shape === 'flat' ? rows : {
-          items: rows.map((row, i) => ({ ...row, i })), total: rows.length, limit: 50, hasMore: false,
+          events: snapshot(rows.map((row, i) => ({ ...row, i }))), total: rows.length, limit: 50, hasMore: false,
         }
         historyEndpoint([page([USER]), page([USER, COMMENTARY, FINAL])])
-        send({ type: 'text_delta', phase: 'final_answer', text: FINAL.content })
-        send({ type: 'result', text: FINAL.content, is_error: false })
+        send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FINAL.content, ciao: { phase: 'final_answer' } })
+        send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: FINAL.content, is_error: false } })
         expect(store.currentStreamingText).toBe(FINAL.content)
         streamingDone(store, chatId)
         await vi.advanceTimersByTimeAsync(0)
@@ -3431,8 +3393,8 @@ describe('trace-only history tails', () => {
       store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
       store.connectWs(chatId)
       historyEndpoint([[USER, { ...FINAL, sent_at: '' }]])
-      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'text_delta', text: FINAL.content }) })
-      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'result', text: FINAL.content }) })
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FINAL.content }) })
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: FINAL.content } }) })
       await vi.advanceTimersByTimeAsync(0)
       expect(store.currentStreamingText).toBe(FINAL.content)
       streamingDone(store, chatId)
@@ -3450,10 +3412,10 @@ describe('trace-only history tails', () => {
     store.connectWs(chatId)
     const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
     historyEndpoint([[USER]])
-    send({ type: 'user_echo', text: USER.content, turn_index: 0 })
-    send({ type: 'text_delta', phase: 'commentary', text: COMMENTARY.content })
-    send({ type: 'result', text: '' })
-    send({ type: 'user_echo', text: 'And the next one?', turn_index: 1 })
+    send({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: USER.content, turn_index: 0 } })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: COMMENTARY.content, ciao: { phase: 'commentary' } })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '' } })
+    send({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'And the next one?', turn_index: 1 } })
     expect(store.timelineFor(chatId)).toEqual([])
     expect(store.isStreaming).toBe(true)
   })
@@ -3465,8 +3427,8 @@ describe('trace-only history tails', () => {
     store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
     store.connectWs(chatId)
     historyEndpoint([[USER]])
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'thinking', text: 'checking' }) })
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'result', text: '', ...flags }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'checking' }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', ...flags } }) })
     expect(store.isStreaming).toBe(false)
   })
 
@@ -3525,7 +3487,7 @@ describe('trace-only history tails', () => {
             const base = [USER, { role: 'system', ...trace }, ...(n > 1 ? [FINAL] : [])]
             return shape === 'flat'
               ? base
-              : { items: base.map((r, i) => ({ ...r, i })), total: base.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
+              : { events: snapshot(base.map((r, i) => ({ ...r, i }))), total: base.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
           }
           const calls = historyEndpoint([rows(1), rows(2)])
 
@@ -3612,14 +3574,14 @@ describe('trace-only history tails', () => {
     apiGet.mockImplementation((path: string) => {
       if (!path.includes('/messages')) return Promise.resolve([])
       calls += 1
-      return calls === 1 ? stale : Promise.resolve([USER, FINAL])
+      return calls === 1 ? stale : Promise.resolve(snapshot([USER, FINAL]))
     })
 
     const older = store.loadMessages(chatId, { background: true })
     await store.loadMessages(chatId, { background: true })
     expect(store.messages[chatId].at(-1)?.content).toBe(FINAL.content)
 
-    releaseStale([USER])
+    releaseStale(snapshot([USER]))
     await older
     expect(store.messages[chatId].at(-1)?.content).toBe(FINAL.content)
   })
@@ -3645,7 +3607,7 @@ describe('trace-only history tails', () => {
       apiGet.mockImplementation((path: string) => {
         if (!path.includes('/messages')) return Promise.resolve([])
         calls += 1
-        return calls === 1 ? firstResponse : Promise.resolve([USER, FINAL])
+        return calls === 1 ? firstResponse : Promise.resolve(snapshot([USER, FINAL]))
       })
 
       store.connectEventsWs()
@@ -3675,7 +3637,7 @@ describe('trace-only history tails', () => {
       store.streamingText[chatId] = 'partial text of the new turn'
 
       // The old turn's history finally resolves: settled, and now stale.
-      releaseFirst([USER, { role: 'assistant', content: 'answer of the older turn', sent_at: '2026-09-27T09:00:12Z' }])
+      releaseFirst(snapshot([USER, { role: 'assistant', content: 'answer of the older turn', sent_at: '2026-09-27T09:00:12Z' }]))
       await vi.advanceTimersByTimeAsync(12000)
 
       // The live turn keeps its own streaming state.
@@ -3703,8 +3665,8 @@ describe('trace-only history tails', () => {
       const rows = [USER, { ...COMMENTARY, sent_at: '2026-09-27T09:00:05Z' }]
       apiGet.mockResolvedValue(
         shape === 'flat'
-          ? rows
-          : { items: rows.map((r, i) => ({ ...r, i })), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
+          ? snapshot(rows)
+          : { events: snapshot(rows.map((r, i) => ({ ...r, i }))), total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
       )
 
       await store.loadMessages(chatId)
@@ -3726,15 +3688,7 @@ describe('result frames and unread state', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'Let me check the',
-        is_error: false,
-        stopped: true,
-        effective_model: 'opus',
-        usage: {},
-        session_id: 's1',
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Let me check the', is_error: false, stopped: true, effective_model: 'opus', usage: {}, session_id: 's1' } }),
     })
 
     expect(store.messages[chatId].at(-1)?.content).toBe('Let me check the')
@@ -3749,14 +3703,7 @@ describe('result frames and unread state', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'Here is the answer.',
-        is_error: false,
-        effective_model: 'opus',
-        usage: {},
-        session_id: 's1',
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Here is the answer.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1' } }),
     })
 
     expect(store.unread[chatId]).toBe(1)
@@ -3775,15 +3722,7 @@ describe('result frames and unread state', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'Let me check the',
-        is_error: false,
-        stopped: true,
-        effective_model: 'opus',
-        usage: {},
-        session_id: 's1',
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Let me check the', is_error: false, stopped: true, effective_model: 'opus', usage: {}, session_id: 's1' } }),
     })
 
     const last = store.messages[chatId].at(-1)
@@ -3814,15 +3753,7 @@ describe('result frames and unread state', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'Here is the summary.',
-        is_error: false,
-        effective_model: 'opus',
-        usage: {},
-        session_id: 's1',
-        duration_ms: 179000,
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Here is the summary.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1', duration_ms: 179000 } }),
     })
 
     const answers = store.messages[chatId].filter(
@@ -3840,25 +3771,17 @@ describe('result frames and unread state', () => {
     const store = useProjectStore()
     const chatId = 'c-replayed-cold'
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'summarise the offer', sent_at: '2026-10-20T12:20:40Z', turn_index: 0 },
         { i: 1, role: 'assistant', content: 'Here is the summary.', sent_at: '2026-10-20T12:21:14Z', duration_ms: 179000 },
-      ],
+      ]),
       total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
     store.connectWs(chatId)
     await store.loadMessages(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'Here is the summary.',
-        is_error: false,
-        effective_model: 'opus',
-        usage: {},
-        session_id: 's1',
-        duration_ms: 179000,
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Here is the summary.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1', duration_ms: 179000 } }),
     })
 
     const answers = store.messages[chatId].filter(m => m.role === 'assistant')
@@ -3880,13 +3803,13 @@ describe('ephemeral status events', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'requesting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'requesting' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'requesting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'requesting' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'retrying on sonnet' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'retrying on sonnet' } }),
     })
 
     const msgsFinal = store.messages[chatId] || []
@@ -3905,13 +3828,13 @@ describe('ephemeral status events', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'Rate limit: allowed (five_hour)' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'Rate limit: allowed (five_hour)' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'Rate limit: allowed_warning (five_hour) 90.0% used' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'Rate limit: allowed_warning (five_hour) 90.0% used' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'Rate limit: rejected (five_hour)' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'Rate limit: rejected (five_hour)' } }),
     })
 
     const msgs = store.messages[chatId] || []
@@ -3934,13 +3857,13 @@ describe('ephemeral status events', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'compacting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'compacting' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'compacting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'compacting' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'compacting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'compacting' } }),
     })
 
     const msgs = store.messages[chatId] || []
@@ -3960,12 +3883,12 @@ describe('ephemeral status events', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'compacting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'compacting' } }),
     })
     expect(store.compactState[chatId]).toEqual({ running: true })
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'Compacted context' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }),
     })
     expect(store.compactState[chatId]).toEqual({ running: false })
     // The figure before the compaction no longer holds until the turn reports a new one.
@@ -3982,7 +3905,7 @@ describe('ephemeral status events', () => {
     const future = new Date(Date.now() + 3_600_000).toISOString()
     store.messages[chatId] = [{ role: 'assistant', content: 'a', timestamp: future, usage: { context_pct: '40%' } }]
     store.connectWs(chatId)
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'status', message: 'Compacted context' }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }) })
     expect(Date.parse(store.contextReports[chatId]!.at)).toBeGreaterThan(Date.parse(future))
   })
 
@@ -3996,11 +3919,11 @@ describe('ephemeral status events', () => {
 
     // The engine's frames for a Claude /compact over ACP: progress, completion, then the result with the new usage.
     for (const message of ['Compacting context', 'Compacted context']) {
-      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'status', message }) })
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message } }) })
     }
     const usage = { input_tokens: '0', output_tokens: '0', context_used: '10714', context_size: '1000000', context_pct: '1.1%' }
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'result', text: '', is_error: false, usage, session_id: 's1', completed_at: '2026-11-28T10:05:00Z' }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', is_error: false, usage, session_id: 's1', completed_at: '2026-11-28T10:05:00Z' } }),
     })
     expect(store.contextReports[chatId]).toEqual({ usage, at: '2026-11-28T10:05:00Z' })
     expect((store.messages[chatId] || []).some(m => m.role === 'assistant')).toBe(false)
@@ -4015,10 +3938,10 @@ describe('ephemeral status events', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'compacting' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'compacting' } }),
     })
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'result', text: '', is_error: false, stopped: false, usage: {}, session_id: 's1' }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', is_error: false, stopped: false, usage: {}, session_id: 's1' } }),
     })
     expect(store.compactState[chatId]?.running).toBe(false)
   })
@@ -4032,8 +3955,8 @@ describe('subagent trace lines', () => {
     store.connectWs(chatId)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general] Explore the repo', tool_use_id: 'p1' })
-    send({ type: 'tool_use', tool_name: 'Read', tool_input: 'a.py', tool_use_id: 'c1', parent_tool_use_id: 'p1' })
+    toolCall('Agent', '[general] Explore the repo', 'p1').forEach(part => send(part))
+    toolCall('Read', 'a.py', 'c1', { parent_tool_use_id: 'p1' }).forEach(part => send(part))
 
     expect(store.currentTimeline.some(e => e.kind === 'tool')).toBe(false)
     const card = store.currentTimeline.find(e => e.kind === 'subagent')
@@ -4065,18 +3988,11 @@ describe('subagent thinking deltas', () => {
 
     // Subagent-emitted thinking delta: must be dropped, not appended.
     socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'thinking',
-        text: 'subagent reasoning that should not appear in the parent trace',
-        parent_tool_use_id: 'task-1',
-      }),
+      data: JSON.stringify({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'subagent reasoning that should not appear in the parent trace', ciao: { parent_tool_use_id: 'task-1' } }),
     })
     // Top-level thinking delta on the same chat: must accumulate as before.
     socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'thinking',
-        text: 'parent reasoning stays in the trace',
-      }),
+      data: JSON.stringify({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'parent reasoning stays in the trace' }),
     })
     // Mid-stream: the parent's thinking buffer holds only the parent text;
     // the subagent delta was discarded.
@@ -4085,14 +4001,7 @@ describe('subagent thinking deltas', () => {
     // End-of-turn flush: the parent thinking is persisted as a _thinking
     // system message; the subagent text must not appear anywhere in messages.
     socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'result',
-        text: 'done',
-        is_error: false,
-        effective_model: 'claude-test',
-        usage: {},
-        session_id: 'sess-1',
-      }),
+      data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'done', is_error: false, effective_model: 'claude-test', usage: {}, session_id: 'sess-1' } }),
     })
 
     const thinkingMsgs = (store.messages[chatId] || []).filter(m => m.tool_name === '_thinking')
@@ -4136,14 +4045,9 @@ describe('server-owned chat pins', () => {
     // A replayed `file_surface` tool call still renders an inline card, but it
     // must not become the chat's pin: the engine's durable event is the only
     // surface-intent writer.
-    fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'tool_use',
-        tool_name: 'file_surface',
-        tool_use_id: 'surface-1',
-        file_touch: { file_path: '/workspace/report.md', action: 'surfaced' },
-      }),
-    })
+    toolCall('file_surface', '', 'surface-1', { file_touch: { file_path: '/workspace/report.md', action: 'surfaced' } }).forEach(part => fakeSockets[0].onmessage?.({
+      data: JSON.stringify(part),
+    }))
     expect(store.pinnedFileFor(chatId)).toBeUndefined()
     expect(apiPatch).not.toHaveBeenCalled()
   })
@@ -4972,7 +4876,7 @@ describe('provider continuation wake notice', () => {
   const REPLY = 'The background sleep finished, so `bg-done-marker` was printed.'
   const envelope = (items: Array<Record<string, unknown>>) => (path: string) =>
     path.includes('/messages')
-      ? Promise.resolve({ items, total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+      ? Promise.resolve({ events: snapshot(items), total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
       : Promise.resolve([])
   const firstTurn = [
     { role: 'user', content: 'run it in the background', turn_index: 0, sent_at: '2026-12-08T15:33:59Z', i: 0 },
@@ -4993,9 +4897,9 @@ describe('provider continuation wake notice', () => {
   test('draws the notice as the system row history serves, so the reconcile keeps one copy', async () => {
     const chatId = 'chat-wake-notice'
     const { store, send } = await liveWake(chatId)
-    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
-    send({ type: 'text_delta', text: REPLY })
-    send({ type: 'result', text: REPLY, is_error: false })
+    send({ type: 'CUSTOM', name: 'ciao.wake_notice', value: { text: NOTICE, origin: 'background_run' } })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: REPLY })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: REPLY, is_error: false } })
 
     const live = store.messages[chatId]
     expect(live.filter(m => m.content === NOTICE)).toEqual([
@@ -5020,8 +4924,8 @@ describe('provider continuation wake notice', () => {
   test('a reconnect replaying the buffered notice does not draw it again', async () => {
     const chatId = 'chat-wake-notice-replay'
     const { store, send } = await liveWake(chatId)
-    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
-    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
+    send({ type: 'CUSTOM', name: 'ciao.wake_notice', value: { text: NOTICE, origin: 'background_run' } })
+    send({ type: 'CUSTOM', name: 'ciao.wake_notice', value: { text: NOTICE, origin: 'background_run' } })
     expect(store.messages[chatId].filter(m => m.content === NOTICE)).toHaveLength(1)
   })
 })
@@ -5033,12 +4937,7 @@ describe('queued message replay handling', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: '[Ciaobot] 1 background run finished.',
-        turn_index: 0,
-        origin: 'background_run',
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: '[Ciaobot] 1 background run finished.', turn_index: 0, origin: 'background_run' } }),
     })
 
     const user = (store.messages[chatId] || []).find(m => m.role === 'user')
@@ -5055,12 +4954,7 @@ describe('queued message replay handling', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        entry_id: 'q-1',
-        text: 'msg A',
-        turn_index: 1,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { entry_id: 'q-1', text: 'msg A', turn_index: 1 } }),
     })
 
     expect(store.queuedMessages[chatId]).toEqual([
@@ -5078,11 +4972,7 @@ describe('queued message replay handling', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'same prompt',
-        turn_index: 1,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'same prompt', turn_index: 1 } }),
     })
 
     expect(store.queuedMessages[chatId]).toEqual([
@@ -5100,11 +4990,7 @@ describe('queued message replay handling', () => {
     store.connectWs(chatId)
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'original turn',
-        turn_index: 0,
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'original turn', turn_index: 0 } }),
     })
 
     expect(store.queuedMessages[chatId]).toEqual([
@@ -5117,11 +5003,11 @@ describe('queued message replay handling', () => {
     const store = useProjectStore()
     const chatId = 'chat-queue'
     store.queuedMessages[chatId] = [{ id: 'q-1', text: 'msg A' }]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'initial', sent_at: '', turn_index: 0 },
       { role: 'assistant', content: 'reply', sent_at: '' },
       { role: 'user', content: 'msg A', sent_at: '', turn_index: 1 },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5139,7 +5025,7 @@ describe('queued message replay handling', () => {
 
     store.connectWs(chatId)
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'queued', id: 'q-1', text: 'msg A' }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queued', value: { id: 'q-1', text: 'msg A' } }),
     })
 
     expect(store.queuedMessages[chatId]).toBeUndefined()
@@ -5163,12 +5049,7 @@ describe('optimistic user bubble reconciliation', () => {
 
     store.connectWs(chatId)
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'queued question',
-        turn_index: 1,
-        sent_at: '2026-07-16T13:07:59Z',
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'queued question', turn_index: 1, sent_at: '2026-07-16T13:07:59Z' } }),
     })
 
     const userMsgs = store.messages[chatId].filter(
@@ -5189,7 +5070,7 @@ describe('optimistic user bubble reconciliation', () => {
 
     store.connectWs(chatId)
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'user_echo', text: 'hello', turn_index: 2 }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'hello', turn_index: 2 } }),
     })
 
     const userMsgs = store.messages[chatId].filter(
@@ -5200,9 +5081,7 @@ describe('optimistic user bubble reconciliation', () => {
   })
 
   test('loadMessages heals an orphaned optimistic bubble the live echo missed', async () => {
-    // Existing chats already carrying the duplicate must self-heal on reload:
-    // the server session holds the turn exactly once, so the shorter server
-    // history would otherwise be blocked by the never-shrink guard.
+    // Existing chats already carrying the duplicate must self-heal on reload.
     const store = useProjectStore()
     const chatId = 'chat-heal'
     store.messages[chatId] = [
@@ -5211,11 +5090,11 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'dup question', timestamp: '2026-07-16T13:07:59Z', turn_index: 1 },
       { role: 'assistant', content: 'answer', timestamp: '' },
     ]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'assistant', content: 'prior reply', sent_at: '' },
       { role: 'user', content: 'dup question', sent_at: '2026-07-16T13:07:59Z', turn_index: 1 },
       { role: 'assistant', content: 'answer', sent_at: '' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5228,10 +5107,8 @@ describe('optimistic user bubble reconciliation', () => {
 
   // #1663: a transcript-fallback history serves the user row with no
   // turn_index, so the optimistic bubble cannot pair by index. The reload must
-  // still leave exactly one bubble. The flat shape takes the replace path; the
-  // envelope rows carry real absolute indexes (`i`) so the index-addressed
-  // merge and its text pairing run, not the wholesale window adoption.
-  test('loadMessages keeps one bubble when a flat fallback row has no turn_index', async () => {
+  // still leave exactly one bubble for both bare and paginated event logs.
+  test('loadMessages keeps one bubble when a snapshot row has no turn_index', async () => {
     const store = useProjectStore()
     const chatId = 'chat-fallback-dup-flat'
     store.messages[chatId] = [
@@ -5239,11 +5116,11 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'assistant', content: 'earlier reply', timestamp: '' },
       { role: 'user', content: 'Still working?', timestamp: '', turn_index: undefined },
     ]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'earlier', sent_at: '2026-10-20T11:00:00Z' },
       { role: 'assistant', content: 'earlier reply', sent_at: '' },
       { role: 'user', content: 'Still working?', sent_at: '2026-10-20T12:08:41Z' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5262,11 +5139,11 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'Still working?', timestamp: '', turn_index: undefined },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'earlier', sent_at: '2026-10-20T11:00:00Z' },
         { i: 1, role: 'assistant', content: 'earlier reply', sent_at: '' },
         { i: 2, role: 'user', content: 'Still working?', sent_at: '2026-10-20T12:08:41Z' },
-      ],
+      ]),
       total: 3, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5290,7 +5167,7 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'first message', timestamp: '', turn_index: undefined },
     ]
     apiGet.mockResolvedValue({
-      items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+      events: snapshot([]), total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
     await store.loadMessages(chatId, { background: true })
@@ -5308,10 +5185,10 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'assistant', content: 'prior reply', timestamp: '' },
       { role: 'user', content: 'unsent question', timestamp: '', turn_index: undefined },
     ]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'prior question', sent_at: '2026-07-16T13:07:59Z', turn_index: 1 },
       { role: 'assistant', content: 'prior reply', sent_at: '' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5340,12 +5217,12 @@ describe('optimistic user bubble reconciliation', () => {
       },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'rewrite the speech', sent_at: '2026-08-30T13:23:00Z', turn_index: 0 },
         { i: 1, role: 'assistant', content: 'part one' },
         { i: 2, role: 'system', content: '· read wedding-speech.md · edit wedding-speech.md', tool_name: '_activity' },
         { i: 3, role: 'assistant', content: 'part two', sent_at: '2026-08-30T13:23:23Z', duration_ms: 23000 },
-      ],
+      ]),
       total: 4, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5374,7 +5251,7 @@ describe('optimistic user bubble reconciliation', () => {
     const store = useProjectStore()
     const chatId = 'chat-cold-hydrate'
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'why are links missing?', sent_at: '2026-09-03T09:33:00Z', turn_index: 0 },
         {
           i: 1,
@@ -5385,7 +5262,7 @@ describe('optimistic user bubble reconciliation', () => {
           effective_model: 'claude-opus-5',
           usage: { input_tokens: '10007', output_tokens: '92', context_pct: '13.2%' },
         },
-      ],
+      ]),
       total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5406,10 +5283,10 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'assistant', content: 'part one\n\npart two', timestamp: '2026-08-30T13:23:23Z' },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'rewrite the speech', sent_at: '2026-08-30T13:23:00Z', turn_index: 0 },
         { i: 1, role: 'assistant', content: 'part one' },
-      ],
+      ]),
       total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5420,7 +5297,7 @@ describe('optimistic user bubble reconciliation', () => {
     ).toBe(true)
   })
 
-  test('loadMessages keeps local history to avoid data loss if server has fewer completed user turns', async () => {
+  test('a complete AG-UI log replaces stale cached turns even when the log is shorter', async () => {
     const store = useProjectStore()
     const chatId = 'chat-dataloss'
     store.messages[chatId] = [
@@ -5429,16 +5306,16 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'question 2', timestamp: '', turn_index: 2 },
       { role: 'assistant', content: 'reply 2', timestamp: '' },
     ]
-    // Server session reset, only has question 2
-    apiGet.mockResolvedValue([
+    // The conversation log is authoritative even after a provider switch.
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'question 2', sent_at: '', turn_index: 1 },
       { role: 'assistant', content: 'reply 2', sent_at: '' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
     const msgs = store.messages[chatId]
-    expect(msgs.length).toBe(4) // Keeps local to avoid data loss
+    expect(msgs.map(row => row.content)).toEqual(['question 2', 'reply 2'])
   })
 
   test('loadMessages skips mid-turn assistant progress while the server is streaming', async () => {
@@ -5454,14 +5331,14 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'check first', timestamp: '', turn_index: 1 },
     ]
     store.projectStreaming[chatId] = true
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'prior question', sent_at: '', turn_index: 0 },
       { role: 'assistant', content: 'prior reply', sent_at: '' },
       { role: 'user', content: 'check first', sent_at: '', turn_index: 1 },
       // Mid-turn progress that must not land in the historical timeline yet.
       { role: 'system', content: 'Read file.md', tool_name: '_activity', sent_at: '' },
       { role: 'system', content: 'thinking...', tool_name: '_thinking', sent_at: '' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5484,11 +5361,11 @@ describe('optimistic user bubble reconciliation', () => {
     ]
     // Stale local view of the events WS — the real bug scenario.
     store.projectStreaming[chatId] = true
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'make it robust', sent_at: '2026-07-18T08:00:00Z', turn_index: 0 },
       // Completed reply: orchestration layer overlaid a completion sent_at.
       { role: 'assistant', content: 'Done — hardened the parser.', sent_at: '2026-07-18T08:00:05Z' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5510,11 +5387,11 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'assistant', content: 'reply', timestamp: '2026-10-20T12:00:30Z', i: 1 },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'prior', sent_at: '2026-10-20T12:00:00Z' },
         { i: 1, role: 'assistant', content: 'reply', sent_at: '2026-10-20T12:00:30Z' },
         { i: 2, role: 'user', content: 'say hi', sent_at: '2026-10-20T12:20:40Z' },
-      ],
+      ]),
       total: 3, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5535,10 +5412,10 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'again', timestamp: '', turn_index: undefined },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'again', sent_at: '2026-10-20T12:20:40Z' },
         { i: 1, role: 'user', content: 'again', sent_at: '2026-10-20T12:25:19Z' },
-      ],
+      ]),
       total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5559,9 +5436,9 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'same words', timestamp: '', turn_index: undefined },
       { role: 'user', content: 'same words', timestamp: '2026-10-20T12:20:40Z', turn_index: 0 },
     ]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'same words', sent_at: '2026-10-20T12:20:40Z', turn_index: 0 },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5586,11 +5463,11 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'again?', timestamp: '2026-10-22T12:00:00Z', turn_index: 2 },
     ]
     apiGet.mockResolvedValue({
-      items: [
+      events: snapshot([
         { i: 0, role: 'user', content: 'why?', sent_at: '2026-10-22T11:52:58Z', turn_index: 1 },
         { i: 1, role: 'assistant', content: 'Nothing is stuck.', sent_at: '2026-10-22T11:54:18Z' },
         { i: 2, role: 'user', content: 'again?', sent_at: '2026-10-22T12:00:00Z', turn_index: 2 },
-      ],
+      ]),
       total: 3, offset: 0, limit: 50, hasMore: false, nextOffset: null,
     })
 
@@ -5618,10 +5495,10 @@ describe('optimistic user bubble reconciliation', () => {
       { role: 'user', content: 'same words', timestamp: '', turn_index: undefined },
       { role: 'user', content: 'same words', timestamp: '2026-10-20T12:20:40Z', turn_index: 0 },
     ]
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'same words', sent_at: '2026-10-20T12:20:40Z', turn_index: 0 },
       { role: 'user', content: 'same words', sent_at: '2026-10-20T12:25:19Z', turn_index: 1 },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -5704,11 +5581,7 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[fakeSockets.length - 1]
-    socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'tool_use',
-        tool_name: 'AskUserQuestion',
-        tool_input: JSON.stringify({
+    toolCall('AskUserQuestion', JSON.stringify({
           questions: [
             {
               text: 'How do you want to handle the booking form?',
@@ -5724,9 +5597,9 @@ describe('provider-neutral input state', () => {
               options: [{ label: 'All Yes', value: 'all_yes' }],
             },
           ],
-        }),
-      }),
-    })
+        })).forEach(part => socket.onmessage?.({
+      data: JSON.stringify(part),
+    }))
 
     expect(store.activeQuestions[chatId]).toHaveLength(2)
     expect(store.activeQuestions[chatId][0]).toMatchObject({
@@ -5764,15 +5637,11 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[fakeSockets.length - 1]
-    socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'tool_use',
-        tool_name: 'AskUserQuestion',
-        tool_input: JSON.stringify({
+    toolCall('AskUserQuestion', JSON.stringify({
           questions: [{ question: 'Pick a color', header: 'Color', options: [{ label: 'Red' }, { label: 'Blue' }] }],
-        }),
-      }),
-    })
+        })).forEach(part => socket.onmessage?.({
+      data: JSON.stringify(part),
+    }))
     expect(store.activeQuestions[chatId]).toHaveLength(1)
 
     apiGet.mockResolvedValue([])
@@ -5811,17 +5680,11 @@ describe('provider-neutral input state', () => {
       return Promise.resolve([])
     })
     const sync = store.syncLatest()
-    socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'tool_use',
-        tool_name: 'AskUserQuestion',
-        request_id: 'req-1',
-        session_id: 's1',
-        tool_input: JSON.stringify({
+    toolCall('AskUserQuestion', JSON.stringify({
           questions: [{ question: 'Pick a color', header: 'Color', options: [{ label: 'Red' }, { label: 'Blue' }] }],
-        }),
-      }),
-    })
+        }), undefined, { request_id: 'req-1', session_id: 's1' }).forEach(part => socket.onmessage?.({
+      data: JSON.stringify(part),
+    }))
     releaseList([{ ...row }])
     await sync
 
@@ -5849,14 +5712,9 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[fakeSockets.length - 1]
-    socket.onmessage?.({
-      data: JSON.stringify({
-        type: 'tool_use',
-        tool_name: 'AskUserQuestion',
-         request_id: 'question-empty-1',
-        tool_input: JSON.stringify({ questions: [] }),
-      }),
-    })
+    toolCall('AskUserQuestion', JSON.stringify({ questions: [] }), undefined, { request_id: 'question-empty-1' }).forEach(part => socket.onmessage?.({
+      data: JSON.stringify(part),
+    }))
 
     expect(store.activeQuestions[chatId]).toHaveLength(1)
     expect(store.activeQuestions[chatId][0]).toMatchObject({
@@ -5883,13 +5741,7 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'permission_request',
-      request_id: 'approval-1',
-      tool_name: 'Bash',
-      tool_input: 'touch safe.txt',
-      message: 'Approve?',
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'approval-1', tool_name: 'Bash', tool_input: 'touch safe.txt', message: 'Approve?' } }) })
 
     expect(store.pendingPermissions[chatId][0].request_id).toBe('approval-1')
     store.respondPermission(chatId, 'approval-1', true)
@@ -5900,15 +5752,7 @@ describe('provider-neutral input state', () => {
       reason: '',
     }))
 
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'result',
-      text: 'done',
-      is_error: false,
-      effective_model: 'gpt-test',
-      usage: { input_tokens: '10' },
-      quota: { planType: 'plus', utilization: '0.2' },
-      session_id: 'thread-1',
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'done', is_error: false, effective_model: 'gpt-test', usage: { input_tokens: '10' }, quota: { planType: 'plus', utilization: '0.2' }, session_id: 'thread-1' } }) })
     expect(store.messages[chatId].at(-1)?.quota).toEqual({
       planType: 'plus',
       utilization: '0.2',
@@ -5932,23 +5776,13 @@ describe('provider-neutral input state', () => {
     store.activeChatId = chatId
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'tool_use',
-      tool_name: 'shell',
-      tool_input: 'ls',
-      tool_use_id: 'tool-1',
-    }) })
+    toolCall('shell', 'ls', 'tool-1').forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
     expect(store.isStreaming).toBe(true)
 
     // A turn stopped before any text: the result is empty, and the server
     // acknowledges the Stop request only after it.
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'result',
-      text: '',
-      is_error: false,
-      session_id: 'session-1',
-    }) })
-    socket.onmessage?.({ data: JSON.stringify({ type: 'status', message: 'stopped' }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', is_error: false, session_id: 'session-1' } }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.status', value: { message: 'stopped' } }) })
 
     expect(store.isStreaming).toBe(false)
   })
@@ -5974,23 +5808,8 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'permission_request',
-      request_id: 'permission-live',
-      session_id: 'session-1',
-      tool_name: 'Shell',
-      tool_input: 'printf "{\\"x\\":1}"\n' + '# ' + 'x'.repeat(300) + ' unique-tail',
-      shell_command: true,
-      message: 'Shell command needs approval',
-    }) })
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'result',
-      text: '',
-      is_error: false,
-      effective_model: 'gpt-test',
-      usage: {},
-      session_id: 'session-1',
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'permission-live', session_id: 'session-1', tool_name: 'Shell', tool_input: 'printf "{\\"x\\":1}"\n' + '# ' + 'x'.repeat(300) + ' unique-tail', shell_command: true, message: 'Shell command needs approval' } }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: '', is_error: false, effective_model: 'gpt-test', usage: {}, session_id: 'session-1' } }) })
 
     expect(store.pendingPermissions[chatId]?.[0]?.request_id).toBe('permission-live')
     expect(store.pendingPermissions[chatId]?.[0]).toMatchObject({
@@ -6041,12 +5860,7 @@ describe('provider-neutral input state', () => {
     })
     expect(store.permissionSubmissions[chatId]?.queued).toBe(false)
 
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({
-      type: 'permission_response_result',
-      request_id: 'permission-1',
-      session_id: 'session-1',
-      ok: true,
-    }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.permission_response_result', value: { request_id: 'permission-1', session_id: 'session-1', ok: true } }) })
     expect(store.pendingPermissions[chatId]).toBeUndefined()
   })
 
@@ -6121,20 +5935,14 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    const event = {
-      type: 'tool_use',
-      tool_name: 'AskUserQuestion',
-      request_id: 'form-1',
-      session_id: 'session-1',
-      tool_input: JSON.stringify({
+    const event = toolCall('AskUserQuestion', JSON.stringify({
         questions: [{ id: 'choice', question: 'Choose?', header: 'Choice' }],
-      }),
-    }
-    socket.onmessage?.({ data: JSON.stringify(event) })
+      }), undefined, { request_id: 'form-1', session_id: 'session-1' })
+    event.forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
     const firstReference = store.activeQuestions[chatId]
     expect(store.respondQuestion(chatId, 'form-1', { choice: ['yes'] })).toBe(true)
 
-    socket.onmessage?.({ data: JSON.stringify(event) })
+    event.forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
 
     expect(store.activeQuestions[chatId]).toBe(firstReference)
     expect(store.questionSubmissions[chatId]?.requestId).toBe('form-1')
@@ -6150,10 +5958,7 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'form-1', session_id: 'session-1',
-      tool_input: JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
-    }) })
+    toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }), undefined, { request_id: 'form-1', session_id: 'session-1' }).forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
 
     expect(store.respondQuestion(chatId, 'form-1', { choice: ['yes'] }, 'reply', 'session-1')).toBe(true)
     expect(store.respondQuestion(chatId, 'form-1', { choice: ['yes'] }, 'reply', 'session-1')).toBe(true)
@@ -6164,7 +5969,7 @@ describe('provider-neutral input state', () => {
       type: 'question_response', request_id: 'form-1', session_id: 'session-1', action: 'reply', answers: { choice: ['yes'] },
     }])
 
-    socket.onmessage?.({ data: JSON.stringify({ type: 'question_response_result', request_id: 'form-1', session_id: 'session-1', ok: true }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'form-1', session_id: 'session-1', ok: true } }) })
     expect(store.activeQuestions[chatId]).toBeUndefined()
     expect(store.questionSubmissions[chatId]).toBeUndefined()
   })
@@ -6227,12 +6032,8 @@ describe('provider-neutral input state', () => {
       retryable: true,
     }
 
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'permission_response_result', request_id: 'reused', session_id: 'ses_old', ok: true,
-    }) })
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'question_response_result', request_id: 'reused', session_id: 'ses_old', ok: true,
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.permission_response_result', value: { request_id: 'reused', session_id: 'ses_old', ok: true } }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'reused', session_id: 'ses_old', ok: true } }) })
 
     expect(store.pendingPermissions[chatId]?.[0]?.session_id).toBe('ses_new')
     expect(store.activeQuestions[chatId]?.[0]?.sessionId).toBe('ses_new')
@@ -6254,17 +6055,11 @@ describe('provider-neutral input state', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    const event = (sessionId: string) => ({
-      type: 'tool_use',
-      tool_name: 'AskUserQuestion',
-      request_id: 'reused',
-      session_id: sessionId,
-      tool_input: JSON.stringify({
+    const event = (sessionId: string) => (toolCall('AskUserQuestion', JSON.stringify({
         questions: [{ id: 'choice', question: 'Continue?' }],
-      }),
-    })
+      }), undefined, { request_id: 'reused', session_id: sessionId }))
 
-    socket.onmessage?.({ data: JSON.stringify(event('ses_old')) })
+    event('ses_old').forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
     store.questionSubmissions[chatId] = {
       requestId: 'reused',
       sessionId: 'ses_old',
@@ -6275,13 +6070,8 @@ describe('provider-neutral input state', () => {
       error: '',
       retryable: true,
     }
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'question_response_result',
-      request_id: 'reused',
-      session_id: 'ses_old',
-      ok: true,
-    }) })
-    socket.onmessage?.({ data: JSON.stringify(event('ses_new')) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'reused', session_id: 'ses_old', ok: true } }) })
+    event('ses_new').forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
 
     expect(store.activeQuestions[chatId]?.[0]?.sessionId).toBe('ses_new')
   })
@@ -6327,11 +6117,7 @@ describe('provider-neutral input state', () => {
     }))
     expect(store.questionSubmissions[chatId]?.queued).toBe(false)
 
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'question_response_result',
-      request_id: 'form-1',
-      ok: true,
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'form-1', ok: true } }) })
     expect(store.activeQuestions[chatId]).toBeUndefined()
     expect(store.questionSubmissions[chatId]).toBeUndefined()
   })
@@ -6372,7 +6158,7 @@ describe('dead native forms', () => {
 
   const sentMessages = (socket: FakeWebSocket) => socket.send.mock.calls
     .map(([raw]) => JSON.parse(raw as string))
-    .filter(frame => frame.type === 'message')
+    .filter(frame => frame.runId).map(sentRun)
 
   test('blocks a send while a live native form is open and toasts once', () => {
     const { store, socket } = setup()
@@ -6422,13 +6208,7 @@ describe('dead native forms', () => {
   test('answer delivered as a message closes the card and shows the spinner', () => {
     const { store, socket } = setup()
     store.respondQuestion(chatId, 'form-1', { choice: ['yes'] }, 'reply')
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'question_response_result',
-      request_id: 'form-1',
-      ok: true,
-      state: 'answered',
-      delivered_as_message: true,
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'form-1', ok: true, state: 'answered', delivered_as_message: true } }) })
     expect(store.activeQuestions[chatId]).toBeUndefined()
     expect(store.streaming[chatId]).toBe(true)
   })
@@ -6436,12 +6216,7 @@ describe('dead native forms', () => {
   test('cancel acknowledged by the engine clears the card', () => {
     const { store, socket } = setup()
     store.respondQuestion(chatId, 'form-1', {}, 'cancel')
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'question_response_result',
-      request_id: 'form-1',
-      ok: true,
-      state: 'cancelled',
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result', value: { request_id: 'form-1', ok: true, state: 'cancelled' } }) })
     expect(store.activeQuestions[chatId]).toBeUndefined()
   })
 
@@ -6486,13 +6261,7 @@ describe('dead native forms', () => {
     }]
     store.respondPermission(chatId, 'permission-1', approved, '')
     store.connectWs(chatId)
-    fakeSockets[0].onmessage?.({ data: JSON.stringify({
-      type: 'permission_response_result',
-      request_id: 'permission-1',
-      session_id: 'session-1',
-      ok: true,
-      expired: true,
-    }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.permission_response_result', value: { request_id: 'permission-1', session_id: 'session-1', ok: true, expired: true } }) })
     return store
   }
 
@@ -6527,17 +6296,10 @@ describe('image-capability questions', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'model_capability_question',
-      request_id: 'cap-abc',
-      missing: 'image_input',
-      current_model: 'deepseek-v4-flash:cloud',
-      candidates: [
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.model_capability_question', value: { request_id: 'cap-abc', missing: 'image_input', current_model: 'deepseek-v4-flash:cloud', candidates: [
         { id: 'deepseek-v4-flash:cloud', label: 'deepseek-v4-flash:cloud', disabled: true },
         { id: 'minimax-m3:cloud', label: 'minimax-m3:cloud', supports_vision: true },
-      ],
-      timeout_s: 30,
-    }) })
+      ], timeout_s: 30 } }) })
 
     const q = store.activeCapabilityQuestions[chatId]?.[0]
     expect(q).toMatchObject({
@@ -6567,14 +6329,7 @@ describe('image-capability questions', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    const payload = JSON.stringify({
-      type: 'model_capability_question',
-      request_id: 'cap-abc',
-      missing: 'image_input',
-      current_model: 'deepseek-v4-flash:cloud',
-      candidates: [],
-      timeout_s: 30,
-    })
+    const payload = JSON.stringify({ type: 'CUSTOM', name: 'ciao.model_capability_question', value: { request_id: 'cap-abc', missing: 'image_input', current_model: 'deepseek-v4-flash:cloud', candidates: [], timeout_s: 30 } })
     socket.onmessage?.({ data: payload })
     socket.onmessage?.({ data: payload })
     expect(store.activeCapabilityQuestions[chatId]).toHaveLength(1)
@@ -6596,14 +6351,7 @@ describe('image-capability questions', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'model_capability_question',
-      request_id: 'cap-abc',
-      missing: 'image_input',
-      current_model: 'deepseek-v4-flash:cloud',
-      candidates: [{ id: 'minimax-m3:cloud', label: 'minimax-m3:cloud', supports_vision: true }],
-      timeout_s: 30,
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.model_capability_question', value: { request_id: 'cap-abc', missing: 'image_input', current_model: 'deepseek-v4-flash:cloud', candidates: [{ id: 'minimax-m3:cloud', label: 'minimax-m3:cloud', supports_vision: true }], timeout_s: 30 } }) })
     expect(store.activeCapabilityQuestions[chatId]).toHaveLength(1)
 
     store.respondCapability(chatId, 'cap-abc', 'switch', 'minimax-m3:cloud')
@@ -6633,14 +6381,7 @@ describe('image-capability questions', () => {
     }]
     store.connectWs(chatId)
     const socket = fakeSockets[0]
-    socket.onmessage?.({ data: JSON.stringify({
-      type: 'model_capability_question',
-      request_id: 'cap-abc',
-      missing: 'image_input',
-      current_model: 'deepseek-v4-flash:cloud',
-      candidates: [],
-      timeout_s: 30,
-    }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.model_capability_question', value: { request_id: 'cap-abc', missing: 'image_input', current_model: 'deepseek-v4-flash:cloud', candidates: [], timeout_s: 30 } }) })
     expect(store.activeCapabilityQuestions[chatId]).toHaveLength(1)
 
     store.sendMessage(chatId, 'hello')
@@ -6673,10 +6414,10 @@ describe('latest status sync', () => {
       // Prefix match: loadMessages now requests the paginated envelope
       // (?limit=50), so exact equality silently misses and falls through.
       if (path.startsWith(`/api/chats/${chatId}/messages`)) {
-        return Promise.resolve([
+        return Promise.resolve(snapshot([
           { role: 'user', content: 'status?', sent_at: '2026-07-06T09:59:00Z', turn_index: 0 },
           { role: 'assistant', content: 'done', sent_at: '2026-07-06T10:00:00Z' },
-        ])
+        ]))
       }
       return Promise.resolve([])
     })
@@ -6713,11 +6454,11 @@ describe('latest status sync', () => {
       }
       if (path.startsWith(`/api/chats/${chatId}/messages`)) {
         // Claude session files already contain progress notes mid-turn.
-        return Promise.resolve([
+        return Promise.resolve(snapshot([
           { role: 'user', content: 'yes make it more robust', sent_at: '2026-07-18T08:00:00Z', turn_index: 0 },
           { role: 'assistant', content: 'Interesting — mismatch found.' },
           { role: 'assistant', content: 'I\'m in the ciao repo, not ciaobot. Let me cd:' },
-        ])
+        ]))
       }
       return Promise.resolve([])
     })
@@ -6862,7 +6603,7 @@ describe('store disposal', () => {
       store.messages[chatId] = [unsettled]
       apiGet.mockImplementation((path: string) => {
         if (!String(path).includes('/messages')) return Promise.resolve([])
-        return Promise.resolve([unsettled])
+        return Promise.resolve(snapshot([unsettled]))
       })
 
       void store.loadMessages(chatId, { waitForSettledReply: true })
@@ -7244,27 +6985,17 @@ describe('memoryInsightRows', () => {
       const sock = fakeSockets[fakeSockets.length - 1]
       sock.onmessage?.({ data: JSON.stringify(event) })
     }
-    const question = {
-      type: 'tool_use',
-      tool_name: 'AskUserQuestion',
-      request_id: 'q1',
-      tool_input: JSON.stringify({ questions: [{ question: 'Which project?' }] }),
-    }
-    const permission = {
-      type: 'permission_request',
-      request_id: 'req-1',
-      tool_name: 'Bash',
-      message: 'Approve use of Bash?',
-    }
+    const question = toolCall('AskUserQuestion', JSON.stringify({ questions: [{ question: 'Which project?' }] }), undefined, { request_id: 'q1' })
+    const permission = { type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'req-1', tool_name: 'Bash', message: 'Approve use of Bash?' } }
 
-    send('declared', question)
+    question.forEach(part => send('declared', part))
     send('declared', permission)
-    send('fallback', question)
+    question.forEach(part => send('fallback', part))
     send('fallback', permission)
     expect(store.toasts).toHaveLength(0)
 
     // The ordinary controls still nudge, so the guard only hides passes.
-    send('plain', question)
+    question.forEach(part => send('plain', part))
     send('plain', permission)
     expect(store.toasts.map(t => t.title)).toEqual([
       'ciaobot has a question',
@@ -7466,10 +7197,7 @@ describe('server restart overlay', () => {
     store.connectWs(chatId)
     const sock = fakeSockets[fakeSockets.length - 1]
     sock.onmessage?.({
-      data: JSON.stringify({
-        type: 'server_restarting',
-        message: 'Ciaobot is waiting for active chats to finish before restarting',
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.server_restarting', value: { message: 'Ciaobot is waiting for active chats to finish before restarting' } }),
     })
     expect(store.serverRestarting).toBe(true)
     expect(store.messages[chatId]).toEqual([])
@@ -7486,10 +7214,7 @@ describe('server restart overlay', () => {
     store.connectWs(chatId)
     const sock = fakeSockets[fakeSockets.length - 1]
     sock.onmessage?.({
-      data: JSON.stringify({
-        type: 'error',
-        message: 'Ciaobot is waiting for active chats to finish before restarting',
-      }),
+      data: JSON.stringify({ type: 'RUN_ERROR', message: 'Ciaobot is waiting for active chats to finish before restarting' }),
     })
     expect(store.serverRestarting).toBe(true)
     expect(store.messages[chatId]).toEqual([])
@@ -7544,10 +7269,10 @@ describe('deep-link chat navigation', () => {
 
     apiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/chats/c1/messages')) {
-        return Promise.resolve([
+        return Promise.resolve(snapshot([
           { role: 'user', content: 'hi', sent_at: '2026-01-01T00:00:00Z' },
           { role: 'assistant', content: 'the answer', sent_at: '2026-01-01T00:00:05Z' },
-        ])
+        ]))
       }
       return Promise.resolve([])
     })
@@ -8190,7 +7915,7 @@ describe('chat creation', () => {
     const chat = { chat_id: 'chat-seed', project_id: 'p1', title: 'Settle', created_at: '2026-12-01',
       archived: false, user_turn_count: 0, session_id: '', last_activity_at: '', pending_queue: [] }
     apiGet.mockImplementation(async (url: string) => {
-      if (url.includes('/messages?')) return state === 'history' ? { items: [{}], total: 1 } : { items: [], total: 0 }
+      if (url.includes('/messages?')) return state === 'history' ? { events: snapshot([{}]), total: 1 } : { events: snapshot([]), total: 0 }
       if (state === 'draft arrived') localStorage.setItem('ciao-chat-drafts', JSON.stringify({ 'chat-seed': 'Typed while loading' }))
       return { ...chat, user_turn_count: state === 'started' ? 1 : 0 }
     })
@@ -9350,6 +9075,218 @@ describe('attentionChatCount', () => {
 })
 
 describe('envelope history window', () => {
+  test('reattaching during B ignores completed A and rebuilds B from its first delta', () => {
+    const store = useProjectStore()
+    const emit = (frame: object) => fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify(frame) })
+    const a = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'a' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'first', turn_index: 0 } },
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'a', result: { text: 'same' } },
+    ]
+    const b = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'b' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'second', turn_index: 1 } },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'sa' },
+    ]
+    store.connectWs('chat')
+    ;[...a, ...b].forEach(emit)
+    store.disconnectWs('chat')
+    store.connectWs('chat')
+    a.forEach(emit)
+    expect(store.streamingTextFor('chat')).toBe('sa')
+    b.forEach(emit)
+    emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'me' })
+    expect(store.streamingTextFor('chat')).toBe('same')
+    emit({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'b', result: { text: 'same' } })
+    expect(store.messages.chat.map(row => row.content)).toEqual(['first', 'same', 'second', 'same'])
+  })
+
+  test('an error arriving after an unfinished history page inherits the hydrated run ID', async () => {
+    const store = useProjectStore()
+    const start = { type: 'RUN_STARTED', threadId: 'chat', runId: 'in-flight' }
+    const error = { type: 'RUN_ERROR', message: 'offline' }
+    apiGet.mockResolvedValue({ events: [start, { type: 'CUSTOM', name: 'ciao.user_echo',
+      value: { text: 'go', turn_index: 0 } }], total: 1, limit: 50, offset: 0 })
+    store.connectWs('chat')
+    await store.loadMessages('chat')
+    const emit = (frame: object) => fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify(frame) })
+    emit(error)
+    store.disconnectWs('chat')
+    store.connectWs('chat')
+    emit(start)
+    emit(error)
+    expect(store.messages.chat.map(row => row.content)).toEqual(['go', 'Error: offline'])
+  })
+
+  test('live completion survives socket replacement, including an error with no runId', () => {
+    const store = useProjectStore()
+    const events = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'failed' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'first', turn_index: 0 } },
+      { type: 'RUN_ERROR', message: 'failed' },
+    ]
+    const emit = (frame: object) => fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify(frame) })
+    store.connectWs('chat')
+    events.forEach(emit)
+    store.disconnectWs('chat')
+    store.connectWs('chat')
+    events.forEach(emit)
+    expect(store.messages.chat.map(row => row.content)).toEqual(['first', 'Error: failed'])
+    expect(store.streaming.chat).toBe(false)
+  })
+
+  test('refresh inserts late workflow cards before the already indexed answer', async () => {
+    const store = useProjectStore()
+    const events: object[] = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },
+      ...toolCall('Workflow', '', 'wf'),
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'r', result: { text: 'answer' } },
+    ]
+    apiGet.mockResolvedValue({ events, total: 1, offset: 0, limit: 50 })
+    await store.loadMessages('chat')
+    events.push(...toolCall('Agent', 'late', 'child', { workflow_tool_use_id: 'wf' }))
+    await store.loadMessages('chat')
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(row => [row.content, row.run_row])).toEqual([
+      ['⚙️ Workflow', 0], ['Subagent: late', 2], ['answer', 1],
+    ])
+  })
+
+  test.each(['answer', 'empty', 'error'])('replayed completed run (%s) cannot touch the next turn', async kind => {
+    const store = useProjectStore()
+    const start = (runId: string) => ({ type: 'RUN_STARTED', threadId: 'chat', runId })
+    const echo = (text: string, turn_index: number) => ({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text, turn_index } })
+    const a = [start('a'), echo('first', 0), ...toolCall('Read', 'one', 't'),
+      kind === 'error' ? { type: 'RUN_ERROR', message: 'failed', ciao: { is_error: true } }
+        : { type: 'RUN_FINISHED', threadId: 'chat', runId: 'a', result: { text: kind === 'empty' ? '' : 'ok' } }]
+    const b = [start('b'), echo('second', 1)]
+    apiGet.mockResolvedValue({ events: [...a, ...b], total: 2, offset: 0, limit: 50 })
+    await store.loadMessages('chat')
+    const before = store.messages.chat.map(row => row.content)
+    store.connectWs('chat')
+    const emit = (frame: object) => fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify(frame) })
+    const reads = apiGet.mock.calls.length
+    a.forEach(emit)
+    expect(store.messages.chat.map(row => row.content)).toEqual(before)
+    expect(store.unread.chat).toBeFalsy()
+    expect(apiGet.mock.calls).toHaveLength(reads)
+    b.forEach(emit)
+    emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'next' })
+    emit({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'a', result: { text: 'old' } })
+    expect(store.streamingTextFor('chat')).toBe('next')
+    emit({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'b', result: { text: 'next' } })
+    expect(store.messages.chat.map(row => row.content)).toEqual([...before, 'next'])
+  })
+
+  test('a later page settles a suspended agent when its launch is paged in', async () => {
+    const store = useProjectStore()
+    const page = (offset: number, events: object[]) => ({ events, total: 2, offset, limit: 1, hasMore: !offset, nextOffset: offset ? null : 1 })
+    const later = page(0, [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'two' },
+      { type: 'SUBAGENT_ERROR', subagentRunId: 'agent', message: 'oops' },
+      { type: 'TOOL_CALL_RESULT', messageId: 'm', toolCallId: 'agent', content: 'oops', ciao: { subagent_status: 'failed' } },
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'two', result: { text: 'later' } },
+    ])
+    apiGet.mockResolvedValueOnce(later).mockResolvedValueOnce(page(1, [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'one' },
+      ...toolCall('Agent', 'check', 'agent'),
+      { type: 'SUBAGENT_FINISHED', subagentRunId: 'agent', outcome: { type: 'suspended' } },
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'one', result: { text: 'sent' } },
+    ])).mockResolvedValue(later)
+    await store.loadMessages('chat')
+    await store.loadOlderMessages('chat')
+    expect(store.messages.chat[0].subagent?.state).toBe('failed')
+    await store.loadMessages('chat')
+    expect(store.messages.chat[0].subagent?.state).toBe('failed')
+  })
+
+  test('Stop releases the turn index for a new prompt, including after a missed cancellation and reload', async () => {
+    const store = useProjectStore()
+    const start = (runId: string) => ({ type: 'RUN_STARTED', threadId: 'chat', runId })
+    const echo = (text: string) => ({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text, turn_index: 3 } })
+    const events: object[] = [start('old'), echo('cancel this')]
+    apiGet.mockResolvedValueOnce({ events, offset: 0, limit: 50, total: 1 })
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(m => m.content)).toEqual(['cancel this'])
+    events.push(
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'old', delta: 'partial' },
+      { type: 'CUSTOM', name: 'ciao.prompt_cancelled', value: { turn_index: 3 } },
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'old', result: { stopped: true } },
+      start('new'), echo('replacement'),
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: 'new', result: { text: 'ready' } },
+    )
+    apiGet.mockResolvedValue({ events, offset: 0, limit: 50, total: 2 })
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(m => m.content)).toEqual(['replacement', 'ready'])
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(m => m.content)).toEqual(['replacement', 'ready'])
+    store.messages.chat = []
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(m => m.content)).toEqual(['replacement', 'ready'])
+  })
+
+  test('a failed provider run retains its trace, error card and footer on the socket and after reload', async () => {
+    const store = useProjectStore()
+    store.connectWs('chat')
+    const events: object[] = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'failed' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'try', turn_index: 0 } },
+      ...toolCall('Read', 'notes', 'tool'),
+      { type: 'RUN_ERROR', message: 'quota exceeded', usage: [{ model: 'opus', inputTokens: 3 }], ciao: {
+        is_error: true, text: 'quota exceeded', effective_model: 'opus', usage: { inputTokens: '3' }, duration_ms: 90,
+      } },
+    ]
+    apiGet.mockResolvedValue({ events, offset: 0, limit: 50, total: 1 })
+    for (const event of events) fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    const expected = [
+      { role: 'user', content: 'try' }, { tool_name: '_activity', content: expect.stringContaining('Read notes') },
+      { role: 'assistant', is_error: true, content: 'quota exceeded', effective_model: 'opus', usage: { input_tokens: '3' }, duration_ms: 90 },
+    ]
+    expect(store.streaming.chat).toBe(false)
+    expect(store.messages.chat).toMatchObject(expected)
+    store.messages.chat = []
+    // The persisted log keeps usage on the standard event and strips ciao.text.
+    events.splice(-1, 1, { type: 'RUN_ERROR', message: 'quota exceeded', usage: [{ model: 'opus', inputTokens: 3 }],
+      ciao: { is_error: true, effective_model: 'opus', duration_ms: 90 } })
+    await store.loadMessages('chat')
+    expect(store.messages.chat).toMatchObject(expected)
+  })
+
+  test('paging past a cancelled run still reaches the previous reply', async () => {
+    const store = useProjectStore()
+    apiGet.mockResolvedValueOnce({ events: snapshot([{ role: 'assistant', content: 'recent', i: 2 }]),
+      total: 3, offset: 0, limit: 1, hasMore: true, nextOffset: 1 })
+      .mockResolvedValueOnce({ events: [
+        { type: 'RUN_STARTED', threadId: 'chat', runId: 'cancelled' },
+        { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'stop', turn_index: 1 } },
+        { type: 'CUSTOM', name: 'ciao.prompt_cancelled', value: { turn_index: 1 } },
+      ], total: 3, offset: 1, limit: 1, hasMore: true, nextOffset: 2 })
+      .mockResolvedValueOnce({ events: snapshot([{ role: 'assistant', content: 'older', i: 0 }]),
+        total: 3, offset: 2, limit: 1, hasMore: false, nextOffset: null })
+    await store.loadMessages('chat')
+    await store.loadOlderMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(['older', 'recent'])
+  })
+
+  test('whole runs occupy one page slot each and retain every row across refresh and prepend', async () => {
+    const store = useProjectStore()
+    const run = (id: number) => [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: String(id) },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: `ask ${id}`, turn_index: id } },
+      ...toolCall('Read', 'notes', `tool-${id}`),
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: String(id), result: { text: `reply ${id}` } },
+    ]
+    apiGet.mockImplementation(async (path: string) => path.includes('offset=1')
+      ? { events: run(0), total: 2, offset: 1, limit: 1, hasMore: false, nextOffset: null }
+      : { events: run(1), total: 2, offset: 0, limit: 1, hasMore: true, nextOffset: 1 })
+    await store.loadMessages('chat')
+    await store.loadMessages('chat')
+    await store.loadOlderMessages('chat')
+    expect(store.messages.chat.map(m => [m.i, m.content])).toEqual([
+      [0, 'ask 0'], [0, expect.stringContaining('Read notes')], [0, 'reply 0'],
+      [1, 'ask 1'], [1, expect.stringContaining('Read notes')], [1, 'reply 1'],
+    ])
+  })
   test('adopts the server window when the assembled history shrinks', async () => {
     const store = useProjectStore()
     const chatId = 'chat-history-shrank'
@@ -9364,7 +9301,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: items.length,
             offset: 0,
             limit: 50,
@@ -9406,7 +9343,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: items.length,
             offset: 0,
             limit: 50,
@@ -9442,7 +9379,7 @@ describe('envelope history window', () => {
       const offset = Number(params.get('offset'))
       const end = rows.length - offset
       const start = Math.max(0, end - limit)
-      return { items: rows.slice(start, end), total: rows.length, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null }
+      return { events: snapshot(rows.slice(start, end)), total: rows.length, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null }
     })
     await store.loadMessages(chatId)
     const prompt = { role: 'user' as const, content: 'review these', turn_index: 1, images: ['one', 'two', 'three'] }
@@ -9473,7 +9410,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: items.length,
             offset: 0,
             limit: 50,
@@ -9521,7 +9458,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: items.length,
             offset: 0,
             limit: 50,
@@ -9570,7 +9507,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: 4,
             offset: 0,
             limit: 50,
@@ -9593,12 +9530,7 @@ describe('envelope history window', () => {
     })
     store.connectWs(chatId)
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: 'user_echo',
-        text: 'follow up',
-        turn_index: 1,
-        sent_at: '2026-08-25T09:23:00Z',
-      }),
+      data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'follow up', turn_index: 1, sent_at: '2026-08-25T09:23:00Z' } }),
     })
     expect(store.messages[chatId].filter(m => m.content === 'follow up').length).toBe(1)
 
@@ -9645,7 +9577,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: 5,
             offset: 0,
             limit: 50,
@@ -9719,7 +9651,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: 4,
             offset: 0,
             limit: 50,
@@ -9785,7 +9717,7 @@ describe('envelope history window', () => {
     const envelope = (items: ReturnType<typeof row>[]) => (path: string) =>
       path.includes('/messages')
         ? Promise.resolve({
-            items,
+            events: snapshot(items),
             total: 3,
             offset: 0,
             limit: 50,
@@ -9829,10 +9761,10 @@ describe('envelope history window', () => {
     // reload.
     const store = useProjectStore()
     const chatId = 'chat-unattended-hydrate'
-    apiGet.mockResolvedValue([
+    apiGet.mockResolvedValue(snapshot([
       { role: 'user', content: 'nightly check', sent_at: '2026-08-25T09:30:00Z', turn_index: 0, unattended: true },
       { role: 'assistant', content: 'done', sent_at: '2026-08-25T09:31:00Z' },
-    ])
+    ]))
 
     await store.loadMessages(chatId)
 
@@ -9861,7 +9793,7 @@ describe('envelope history window', () => {
     ]
     const envelopeOf = (items: ServerRow[]) => (path: string) =>
       path.includes('/messages')
-        ? Promise.resolve({ items, total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+        ? Promise.resolve({ events: snapshot(items), total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
         : Promise.resolve([])
     const liveTurn = (ask: string, turnIndex: number, trace: string, answer: string): ChatMessage[] => [
       { role: 'user', content: ask, turn_index: turnIndex, timestamp: T },
@@ -10024,7 +9956,7 @@ describe('older history pages', () => {
       const items = []
       for (let i = start; i <= end; i++) items.push(row(i))
       return Promise.resolve({
-        items,
+        events: snapshot(items),
         total: now,
         offset,
         limit,
@@ -10087,12 +10019,12 @@ describe('older history pages', () => {
       path.includes('offset=')
         ? pagedHistory(() => 8)(path)
         : Promise.resolve({
-            items: [3, 4, 5, 6, 7].map(i => ({
+            events: snapshot([3, 4, 5, 6, 7].map(i => ({
               role: i % 2 === 0 ? 'user' : 'assistant',
               content: `m${i}`,
               i,
               sent_at: '2026-08-24T10:00:00Z',
-            })),
+            }))),
             total: 8,
             offset: 3,
             limit: 5,
@@ -10121,12 +10053,12 @@ describe('older history pages', () => {
       path.includes('offset=')
         ? pagedHistory(() => serverTotal)(path)
         : Promise.resolve({
-            items: [3, 4, 5, 6, 7].map(i => ({
+            events: snapshot([3, 4, 5, 6, 7].map(i => ({
               role: i % 2 === 0 ? 'user' : 'assistant',
               content: `m${i}`,
               i,
               sent_at: '2026-08-24T10:00:00Z',
-            })),
+            }))),
             total: 8,
             offset: 3,
             limit: 5,
@@ -10156,7 +10088,7 @@ describe('older history pages', () => {
     const storeA = useProjectStore(piniaA)
     const chatId = 'chat-older-pinia'
     apiGet.mockResolvedValue({
-      items: [{ role: 'user', content: 'old', i: 1, sent_at: '2026-08-24T10:00:00Z' }],
+      events: snapshot([{ role: 'user', content: 'old', i: 1, sent_at: '2026-08-24T10:00:00Z' }]),
       total: 2,
       offset: 1,
       limit: 1,
@@ -10181,7 +10113,7 @@ describe('older history pages', () => {
     apiGet.mockImplementation((path: string) => path.includes('offset=')
       ? new Promise(resolve => { resolvePage = resolve })
       : Promise.resolve({
-          items: [{ role: 'user', content: 'new', i: 1, sent_at: '2026-08-24T10:00:00Z' }],
+          events: snapshot([{ role: 'user', content: 'new', i: 1, sent_at: '2026-08-24T10:00:00Z' }]),
           total: 2,
           offset: 1,
           limit: 1,
@@ -10195,7 +10127,7 @@ describe('older history pages', () => {
     const loading = store.loadOlderMessages(chatId)
     await nextTick()
     expect(store.isLoadingOlderByChat[chatId]).toBe(true)
-    resolvePage({ items: [], total: 2, offset: 0, limit: 1, hasMore: false, nextOffset: null })
+    resolvePage({ events: snapshot([]), total: 2, offset: 0, limit: 1, hasMore: false, nextOffset: null })
     await loading
     expect(store.isLoadingOlderByChat[chatId]).toBe(false)
   })
@@ -10655,10 +10587,11 @@ describe('failed chats count as needs you', () => {
 describe('queue entries and settings events', () => {
   const chatId = 'chat-queue'
 
-  function frames(socket: FakeWebSocket, type: string) {
+  function frames(socket: FakeWebSocket, type: string): Record<string, unknown>[] {
     return socket.send.mock.calls
       .map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>)
-      .filter(p => p.type === type)
+      .filter(p => type === 'run' ? p.runId : p.type === type)
+      .map(p => type === 'run' ? sentRun(p) : p)
   }
 
   function emit(socket: FakeWebSocket, event: Record<string, unknown>) {
@@ -10675,14 +10608,14 @@ describe('queue entries and settings events', () => {
 
   it('requests a take without changing the queue and applies only successful results', async () => {
     const { store, socket } = await setup()
-    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one' }] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'a', text: 'one' }] } })
     expect(store.requestQueuedEdit(chatId, 'a')).toBe(true)
     const request = frames(socket, 'queue_take')[0]
     expect(request).toMatchObject({ entry_id: 'a', request_id: expect.any(String) })
     expect(store.queuedMessages[chatId]).toHaveLength(1)
-    emit(socket, { type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: false, text: '', images: [] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: false, text: '', images: [] } })
     expect(store.queuedMessages[chatId]).toHaveLength(1)
-    emit(socket, { type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: true, text: 'one', images: ['x'] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text: 'one', images: ['x'] } })
     expect(store.queuedMessages[chatId]).toBeUndefined()
     expect(store.pendingQueueTakes[chatId]).toEqual([{ entry_id: 'a', text: 'one', images: ['x'] }])
     store.ackQueuedEdit(chatId, 'a')
@@ -10692,7 +10625,7 @@ describe('queue entries and settings events', () => {
   it('a mid-turn message is queued with no delivery field', async () => {
     const { store, socket } = await setup()
     expect(store.sendMessage(chatId, 'change course')).toBe(true)
-    const frame = frames(socket, 'message')[0]
+    const frame = frames(socket, 'run')[0]
     expect(frame).toMatchObject({ text: 'change course', mode: 'queue' })
     expect(Object.keys(frame)).not.toContain('delivery')
     expect(store.queuedMessages[chatId]).toHaveLength(1)
@@ -10701,11 +10634,11 @@ describe('queue entries and settings events', () => {
 
   it('sendQueuedNow sends queue_send_now while a turn runs and while idle', async () => {
     const { store, socket } = await setup()
-    emit(socket, { type: 'queue_state', queue: [
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [
       { id: 'a', text: 'one', waiting: true },
       { id: 'b', text: 'two', waiting: true },
       { id: 'c', text: 'three', waiting: true },
-    ] })
+    ] } })
     socket.send.mockClear()
     store.sendQueuedNow(chatId, ['b', 'a'])
     expect(frames(socket, 'queue_send_now')).toEqual([
@@ -10725,38 +10658,38 @@ describe('queue entries and settings events', () => {
     const { store, socket } = await setup()
     const a = { id: 'a', text: 'one', waiting: true }
     const b = { id: 'b', text: 'two', waiting: true }
-    const failure = { type: 'queue_send_error', entry_ids: ['a'], message: 'Retry A' }
-    emit(socket, { type: 'queue_state', queue: [a, b] })
+    const failure = { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { entry_ids: ['a'], message: 'Retry A' } }
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [a, b] } })
     store.sendQueuedNow(chatId, ['a'])
     emit(socket, failure)
-    emit(socket, { type: 'queue_state', queue: [b, a] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [b, a] } })
     expect(store.toasts.map(t => t.body)).toEqual(['Retry A'])
     store.sendQueuedNow(chatId, ['a'])
     emit(socket, confirmation === 'user_echo'
-      ? { type: 'user_echo', entry_id: 'a', text: 'one', turn_index: 1 }
-      : { type: 'queue_state', queue: [b] })
+      ? { type: 'CUSTOM', name: 'ciao.user_echo', value: { entry_id: 'a', text: 'one', turn_index: 1 } }
+      : { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [b] } })
     expect(store.queuedFor(chatId).map(q => q.id)).toEqual(['b'])
     expect(store.toasts).toHaveLength(0)
-    emit(socket, { ...failure, entry_ids: ['b'], message: 'Retry B' })
+    emit(socket, { ...failure, value: { entry_ids: ['b'], message: 'Retry B' } })
     emit(socket, failure)
     expect(store.toasts.map(t => t.body)).toEqual(['Retry B'])
   })
 
   it('ignores late rejections after a double click emptied the queue', async () => {
     const { store, socket } = await setup()
-    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'a', text: 'one', waiting: true }] } })
     store.sendQueuedNow(chatId, ['a'])
     store.sendQueuedNow(chatId, ['a'])
-    emit(socket, { type: 'queue_state', queue: [] })
-    emit(socket, { type: 'queue_send_error', entry_ids: ['a'], message: 'Already gone' })
-    emit(socket, { type: 'queue_send_error', message: 'Already gone' })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { entry_ids: ['a'], message: 'Already gone' } })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'Already gone' } })
     expect(store.toasts).toHaveLength(0)
   })
 
   it('reports a disconnected queue send and keeps the entries available to retry', async () => {
     const { store, socket } = await setup()
     const other = { id: 'b', text: 'two', waiting: true }
-    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }, other] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'a', text: 'one', waiting: true }, other] } })
     socket.readyState = WebSocket.CONNECTING
 
     store.sendQueuedNow(chatId, ['a'])
@@ -10768,16 +10701,16 @@ describe('queue entries and settings events', () => {
     expect(store.queuedMessages[chatId]).toHaveLength(2)
     socket.readyState = WebSocket.OPEN
     store.sendQueuedNow(chatId, ['a'])
-    emit(socket, { type: 'queue_state', queue: [other] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [other] } })
     expect(store.toasts).toHaveLength(0)
   })
 
   it('reports a declined queue send without ending the current reply', async () => {
     const { store, socket } = await setup()
-    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'a', text: 'one', waiting: true }] } })
     store.sendQueuedNow(chatId, ['a'])
-    emit(socket, { type: 'queue_send_error', message: 'The chat is still finishing a reply.' })
-    emit(socket, { type: 'queue_send_error', message: 'The chat is still finishing a reply.' })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'The chat is still finishing a reply.' } })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'The chat is still finishing a reply.' } })
 
     expect(store.toasts).toHaveLength(1)
     expect(store.toasts.at(-1)).toMatchObject({
@@ -10787,9 +10720,9 @@ describe('queue entries and settings events', () => {
     })
     expect(store.streaming[chatId]).toBe(true)
     expect(store.queuedMessages[chatId]).toHaveLength(1)
-    emit(socket, { type: 'queue_send_error', message: 'Reattach the image.' })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'Reattach the image.' } })
     expect(store.toasts.map(t => t.body)).toEqual(['Reattach the image.'])
-    emit(socket, { type: 'queue_state', queue: [] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } })
     expect(store.toasts).toHaveLength(0)
   })
 
@@ -10799,22 +10732,22 @@ describe('queue entries and settings events', () => {
       { chat_id: chatId, project_id: 'p1', title: 'T', model: '', provider: 'claude', mode: '', session_id: '', created_at: '', archived: false, pending_queue: [{ id: 'w', text: 'held' }] } as never,
     ])
     expect(store.queuedMessages[chatId][0].waiting).toBe(true)
-    emit(socket, { type: 'queue_state', queue: [
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [
       { id: 'w', text: 'held', waiting: true },
       { id: 'l', text: 'live', waiting: false },
-    ] })
+    ] } })
     expect(store.queuedMessages[chatId].map(q => !!q.waiting)).toEqual([true, false])
     // The server says it is live now (adopted into the turn).
-    emit(socket, { type: 'queue_state', queue: [
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [
       { id: 'w', text: 'held', waiting: false },
-    ] })
+    ] } })
     expect(store.queuedMessages[chatId][0].waiting).toBe(false)
   })
 
   it('an entry that arrives only via queue_state after a reload is waiting', async () => {
     const { store, socket } = await setup()
     expect(store.queuedMessages[chatId]).toBeUndefined()
-    emit(socket, { type: 'queue_state', queue: [{ id: 'w', text: 'held', waiting: true }] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'w', text: 'held', waiting: true }] } })
     expect(store.queuedMessages[chatId][0]).toMatchObject({ id: 'w', waiting: true })
   })
 
@@ -10823,12 +10756,12 @@ describe('queue entries and settings events', () => {
     store.streaming[chatId] = false
     store.messages[chatId] = []
     expect(store.sendMessage(chatId, 'run the build')).toBe(true)
-    const [sent] = frames(socket, 'message')
+    const [sent] = frames(socket, 'run')
     expect(sent.mode).toBeUndefined()
     expect(store.isChatStreaming(chatId)).toBe(true)
     expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(1)
     // Background work holds the chat: the engine acknowledges with a waiting entry.
-    emit(socket, { type: 'queued', id: 'q-held', text: 'run the build', send_id: sent.send_id, waiting: true })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queued', value: { id: 'q-held', text: 'run the build', send_id: sent.send_id, waiting: true } })
     expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(0)
     expect(store.isChatStreaming(chatId)).toBe(false)
     expect(store.queuedFor(chatId)).toEqual([
@@ -10838,10 +10771,10 @@ describe('queue entries and settings events', () => {
 
   it('a queued event is live, and a queue_state entry can be waiting', async () => {
     const { store, socket } = await setup()
-    emit(socket, { type: 'queued', id: 'n', text: 'new', waiting: false })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queued', value: { id: 'n', text: 'new', waiting: false } })
     expect(store.queuedMessages[chatId][0]).toMatchObject({ id: 'n', waiting: false })
     expect(Object.keys(store.queuedMessages[chatId][0])).not.toContain('delivery')
-    emit(socket, { type: 'queue_state', queue: [{ id: 'w', text: 'held', waiting: true }] })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'w', text: 'held', waiting: true }] } })
     expect(store.queuedMessages[chatId][0].waiting).toBe(true)
   })
 
@@ -10849,13 +10782,13 @@ describe('queue entries and settings events', () => {
     const { store, socket } = await setup()
     store.messages[chatId] = []
     const bubbles = () => (store.messages[chatId] || []).filter(m => m.role === 'user' && m.turn_index === 4)
-    emit(socket, { type: 'user_echo', text: 'do it', turn_index: 4, sent_at: '2026-10-15T10:00:00Z' })
-    emit(socket, { type: 'text_delta', text: 'partial' })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'do it', turn_index: 4, sent_at: '2026-10-15T10:00:00Z' } })
+    emit(socket, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'partial' })
     expect(bubbles()).toHaveLength(1)
-    emit(socket, { type: 'prompt_cancelled', turn_index: 4 })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.prompt_cancelled', value: { turn_index: 4 } })
     expect(bubbles()).toHaveLength(0)
     expect(store.streamingText[chatId]).toBe('')
-    emit(socket, { type: 'user_echo', text: 'do it', turn_index: 4, sent_at: '2026-10-15T10:01:00Z' })
+    emit(socket, { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'do it', turn_index: 4, sent_at: '2026-10-15T10:01:00Z' } })
     expect(bubbles()).toHaveLength(1)
   })
 
@@ -10910,7 +10843,7 @@ describe('retry origin on the wire', () => {
     return fakeSockets
       .flatMap(s => (s.send as Mock).mock.calls.map((c: unknown[]) => String(c[0])))
       .map(raw => JSON.parse(raw) as Record<string, unknown>)
-      .filter(p => p.type === 'message')
+      .filter(p => p.runId).map(sentRun)
   }
 
   // The prepared message a deliberate retry builds: the original text and
@@ -10939,16 +10872,16 @@ describe('retry origin on the wire', () => {
     const old = fakeSockets.at(-1)!
     const emit = (socket: FakeWebSocket, frame: object) =>
       socket.onmessage?.({ data: JSON.stringify(frame) })
-    emit(old, { type: 'text_delta', text: 'foreground' })
+    emit(old, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'foreground' })
     const text = 'read @notes.md'
     for (const image of ['a.png', 'b.png']) {
       store.sendMessage(chatId, text, { ...retryPayload(text), imageRefs: [image] })
     }
     const [a, b] = sentFrames()
-    emit(old, { type: 'queue_state', queue: [] })
-    const rejection = { type: 'error', retryable: true, message: 'Turn closing' }
-    emit(old, { ...rejection, send_id: b.send_id })
-    emit(old, { ...rejection, send_id: a.send_id })
+    emit(old, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } })
+    const rejection = { type: 'RUN_ERROR', message: 'Turn closing', ciao: { retryable: true } }
+    emit(old, { ...rejection, ciao: { ...rejection.ciao, send_id: b.send_id } })
+    emit(old, { ...rejection, ciao: { ...rejection.ciao, send_id: a.send_id } })
     expect(store.streamingText[chatId]).toBe('foreground')
     expect(store.isChatStreaming(chatId)).toBe(true)
     expect(store.queuedFor(chatId)).toEqual([])
@@ -10956,29 +10889,29 @@ describe('retry origin on the wire', () => {
     store.retryUnsent(chatId, String(b.send_id))
     store.retryUnsent(chatId, String(b.send_id))
     expect(sentFrames().slice(2)).toEqual([b])
-    emit(old, { type: 'error', message: 'Image unavailable.', send_id: b.send_id })
+    emit(old, { type: 'RUN_ERROR', message: 'Image unavailable.', ciao: { send_id: b.send_id } })
     expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id, b.send_id])
     expect(store.streamingText[chatId]).toBe('foreground')
     store.retryUnsent(chatId, String(b.send_id))
     expect(sentFrames().at(-1)).toEqual(b)
     store.disconnectWs(chatId)
     store.connectWs(chatId)
-    emit(old, { type: 'queued', id: b.entry_id, text, send_id: b.send_id })
+    emit(old, { type: 'CUSTOM', name: 'ciao.queued', value: { id: b.entry_id, text, send_id: b.send_id } })
     expect(store.unsentFor(chatId)).toHaveLength(2)
     // No rejection was observed for the latest write: replay is unsafe.
     store.retryUnsent(chatId, String(b.send_id))
     expect(sentFrames()).toHaveLength(4)
     const current = fakeSockets.at(-1)!
-    emit(current, { type: 'queue_state', queue: [{ id: b.entry_id, text }] })
+    emit(current, { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: b.entry_id, text }] } })
     expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id])
-    emit(current, { type: 'user_echo', text, send_id: b.send_id, duplicate: true })
+    emit(current, { type: 'CUSTOM', name: 'ciao.user_echo', value: { text, send_id: b.send_id, duplicate: true } })
     expect(store.streamingText[chatId]).toBe('foreground')
     store.retryUnsent(chatId, String(a.send_id))
     expect(sentFrames().slice(4)).toEqual([a])
-    emit(current, { type: 'user_echo', text, send_id: a.send_id, turn_index: 1 })
+    emit(current, { type: 'CUSTOM', name: 'ciao.user_echo', value: { text, send_id: a.send_id, turn_index: 1 } })
     expect(store.unsentFor(chatId)).toEqual([])
     expect(store.queuedFor(chatId).map(q => q.id)).toEqual([b.entry_id])
-    emit(current, { type: 'user_echo', text, send_id: b.send_id, turn_index: 2 })
+    emit(current, { type: 'CUSTOM', name: 'ciao.user_echo', value: { text, send_id: b.send_id, turn_index: 2 } })
     expect(store.queuedFor(chatId)).toEqual([])
   })
 
@@ -10990,9 +10923,7 @@ describe('retry origin on the wire', () => {
       composed: 'read @notes.md', imageRefs: ['scan.png'], fileComments: [], chatComments: [],
     })
     const [original] = sentFrames()
-    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({
-      type: 'error', retryable: true, send_id: original.send_id, message: 'Turn closing',
-    }) })
+    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({ type: 'RUN_ERROR', message: 'Turn closing', ciao: { retryable: true, send_id: original.send_id } }) })
     expect(store.isChatStreaming(chatId)).toBe(false)
     expect(store.messages[chatId]).toEqual([])
     expect(JSON.parse(localStorageData['ciao-unacked-sends'])).not.toHaveProperty(chatId)
@@ -11003,9 +10934,7 @@ describe('retry origin on the wire', () => {
     expect(store.unsentFor(chatId)).toEqual([{...original, rejection: 'Turn closing'}])
     store.retryUnsent(chatId, String(original.send_id))
     expect(sentFrames()).toEqual([original, original])
-    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({
-      type: 'user_echo', send_id: original.send_id, text: original.text, turn_index: 1,
-    }) })
+    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { send_id: original.send_id, text: original.text, turn_index: 1 } }) })
     expect(store.unsentFor(chatId)).toEqual([])
     expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(1)
   })
@@ -11016,7 +10945,7 @@ describe('retry origin on the wire', () => {
     store.activeChatId = chatId
     store.connectWs(chatId)
     const socket = fakeSockets.at(-1)!
-    socket.onmessage?.({ data: JSON.stringify({ type: 'text_delta', text: 'current work' }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'current work' }) })
     for (let i = 0; i < 3; i++) store.sendMessage(chatId, 'identical words')
     const ids = sentFrames().map(f => String(f.send_id))
     apiPost.mockResolvedValue({})
@@ -11027,7 +10956,7 @@ describe('retry origin on the wire', () => {
       if (requested.includes(ids[0])) receipts[ids[0]] = { turn_index: 0 }
       if (requested.includes(ids[1])) receipts[ids[1]] = { pending: true }
       return {
-        items: [{ role: 'user', content: 'identical words', i: 0, turn_index: 0 }],
+        events: snapshot([{ role: 'user', content: 'identical words', i: 0, turn_index: 0 }]),
         offset: 0, total: 1, limit: 50, nextOffset: null, hasMore: false,
         send_receipts: receipts,
       }
@@ -11057,7 +10986,7 @@ describe('retry origin on the wire', () => {
 
     const frames = sentFrames()
     expect(frames).toHaveLength(1)
-    expect(frames[0]).toMatchObject({ type: 'message', text: 'try again', origin: 'retry' })
+    expect(frames[0]).toMatchObject({ text: 'try again', origin: 'retry' })
     expect(frames[0].send_id).toBeTruthy()
     // The bubble the user sees carries the tag too, so the renderer and the
     // transcript agree on what this turn is.
@@ -11114,7 +11043,7 @@ describe('retry origin on the wire', () => {
     const frames = sentFrames()
     expect(frames).toHaveLength(1)
     expect(frames[0]).toMatchObject({
-      type: 'message', mode: 'queue', text: 'queued retry', origin: 'retry',
+      mode: 'queue', text: 'queued retry', origin: 'retry',
     })
   })
 
@@ -11157,7 +11086,7 @@ describe('retry origin on the wire', () => {
 
       const frames = (socket.send as Mock).mock.calls
         .map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>)
-        .filter(p => p.type === 'message')
+        .filter(p => p.runId).map(sentRun)
       expect(frames).toHaveLength(1)
       expect(frames[0]).toMatchObject({ text: 'deferred retry', origin: 'retry' })
       // The pending bubble was promoted in place, not duplicated.
@@ -11251,7 +11180,7 @@ describe('retry origin on the wire', () => {
 
     const frames = sentFrames()
     expect(frames).toHaveLength(0)
-    expect(store.unsentFor(chatId)).toEqual([{ type: 'message', text: 'forged origin', send_id: 'send-forged' }])
+    expect(store.unsentFor(chatId)).toEqual([{ text: 'forged origin', send_id: 'send-forged' }])
   })
 })
 

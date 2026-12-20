@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { isolate } from '../support/app'
 
@@ -17,7 +18,7 @@ test('recovery uses the captured failure identity without the request or images'
     const chats = await response.json()
     await route.fulfill({ response, json: chats.map((chat: { chat_id: string }) => chat.chat_id === 'alpha-chat-1' ? { ...chat, ...failure } : chat) })
   })
-  await page.route('**/api/chats/alpha-chat-1/messages?*', route => route.fulfill({ json: { items: rows, total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null } }))
+  await page.route('**/api/chats/alpha-chat-1/messages?*', route => route.fulfill({ json: { events: snapshot(rows), total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null } }))
   await page.route('**/api/chats/alpha-chat-1', async route => {
     const response = await route.fetch()
     const chat = await response.json()

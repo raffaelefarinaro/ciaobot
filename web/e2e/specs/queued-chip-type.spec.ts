@@ -1,3 +1,4 @@
+import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 
@@ -113,20 +114,18 @@ test('Send now targets one message and Send all now targets the whole queue', as
   await isolate(page, `queued-send-${testInfo.workerIndex}`)
   const requests: string[][] = []
   await page.routeWebSocket(`**/ws/chat/${CHAT_ID}`, socket => {
-    socket.send(JSON.stringify({
-      type: 'queue_state', queue: [
+    socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [
         { id: 'first', text: 'First queued message', waiting: true },
         { id: 'second', text: 'Second queued message', waiting: true },
-      ],
-    }))
+      ] } }))
     socket.onMessage(raw => {
       const frame = JSON.parse(String(raw))
       if (frame.type !== 'queue_send_now') return
       requests.push(frame.entry_ids)
       if (frame.entry_ids.length === 1) {
-        socket.send(JSON.stringify({ type: 'queue_send_error', message: 'Try again once the chat is ready.' }))
+        socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'Try again once the chat is ready.' } }))
       } else {
-        socket.send(JSON.stringify({ type: 'queue_state', queue: [] }))
+        socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } }))
       }
     })
   })
@@ -149,13 +148,9 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
     socket.on('framesent', ({ payload }) => sentFrames.push(JSON.parse(String(payload))))
   })
   await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
-  await page.evaluate(async (chatId) => {
-    await fetch('/__fixture__/chat-frame', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, frames: [{ type: 'tool_use', tool_use_id: 't1', tool_name: 'shell', tool_input: 'sleep 300' }] }),
-    })
-  }, CHAT_ID)
+  await page.request.post('/__fixture__/chat-frame', {
+    data: { chat_id: CHAT_ID, frames: toolCall('shell', 'sleep 300', 't1') },
+  })
   await expect(page.locator('.send-btn.is-stop')).toBeVisible({ timeout: 8_000 })
 
   await page.locator('textarea.chat-input').fill('second thing that has to wait')
@@ -207,7 +202,7 @@ for (const width of [320, 1280]) {
       await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
       const entries = ['First', 'Second'].map((text, index) => ({ id: `q${index}`, text, waiting: true }))
       await page.request.post('/__fixture__/chat-frame', { data: {
-        chat_id: CHAT_ID, frames: [{ type: 'queue_state', queue: entries }],
+        chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: entries } }],
       } })
       const rows = page.locator('.queued-chip')
       const trigger = rows.first().getByRole('button', { name: 'More queued message actions' })

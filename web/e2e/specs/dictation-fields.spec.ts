@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, settled } from '../support/app'
 
@@ -30,10 +31,10 @@ const fields = {
     prefix: 'Could we ',
     speech: 'add a short example here?',
     async open(page: Page) {
-      await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+      await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
         { role: 'user', content: 'How does the preview work?', turn_index: 0 },
         { role: 'assistant', content: 'The preview updates as you type.', turn_index: 0 },
-      ] }))
+      ]) }))
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
       const message = page.locator('.message .message-content').first()
       await message.click()

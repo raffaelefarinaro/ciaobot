@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, fixtureWrites, isolate, seedInbox } from '../support/app'
 
@@ -6,10 +7,10 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.setViewportSize(viewport)
     await isolate(page, `schedule-peek-${testInfo.testId}`)
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       ...Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: `Earlier conversation ${i}`, turn_index: i })),
       { role: 'assistant', content: '[Open saved automation](/schedules/alpha-daily-brief)', turn_index: 20 },
-    ] }))
+    ]) }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     const composer = page.locator(COMPOSER)
     await composer.fill('Unsent chat draft')
@@ -67,9 +68,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.setViewportSize(viewport)
     await isolate(page, `schedule-conflict-${testInfo.testId}`)
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'assistant', content: '[Open saved automation](/schedules/alpha-daily-brief)', turn_index: 0 },
-    ] }))
+    ]) }))
     const writes: Record<string, unknown>[] = []
     await page.route('**/api/schedules/alpha-daily-brief', async route => {
       if (route.request().method() !== 'PATCH') return route.continue()
@@ -114,9 +115,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.setViewportSize(viewport)
     await isolate(page, `schedule-save-${testInfo.testId}`)
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'assistant', content: '[Open saved automation](/schedules/alpha-daily-brief)', turn_index: 0 },
-    ] }))
+    ]) }))
     const writes: Record<string, unknown>[] = []
     await page.route('**/api/schedules/alpha-daily-brief', async route => {
       if (route.request().method() !== 'PATCH') return route.continue()
@@ -160,9 +161,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.setViewportSize(viewport)
     await isolate(page, `schedule-foreign-${testInfo.testId}`)
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { workspace: 'beta', title: 'Foreign private routine' } } })
-    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
       { role: 'assistant', content: '[Open saved automation](/schedules/alpha-daily-brief)', turn_index: 0 },
-    ] }))
+    ]) }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('link', { name: 'Open saved automation' }).click()
     const dialog = page.getByRole('dialog', { name: 'Automation', exact: true })

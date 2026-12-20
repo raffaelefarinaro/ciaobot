@@ -2583,7 +2583,7 @@ export default {
   "This exact earlier proposal could not be found safely. It may be settled, removed, migrated without its original record, or in a different workspace. No approval or rejection was made.": "Bu eski öneri güvenle bulunamadı. Sonuçlandırılmış, kaldırılmış, özgün kaydı olmadan taşınmış veya başka bir çalışma alanında olabilir. Onay ya da ret işlemi yapılmadı.",
   "This folder is missing or is no longer a git repository. Change or unlink it.": "Bu klasör yok veya artık bir Git deposu değil. Değiştir ya da bağlantısını kaldır.",
   "This folder is outside the folders Ciaobot can browse.": "Bu klasör Ciaobot’un erişebildiği klasörlerin dışında.",
-  "This handover recorded no copy of what was sent.": "Bu devir sırasında gönderilenlerin kopyası kaydedilmedi.",
+  "For privacy, chat history omits the context sent to the new agent.": "Gizlilik nedeniyle yeni ajana gönderilen bağlam sohbet geçmişinde gösterilmez.",
   "This host": "Bu bilgisayar",
   "This install": "Bu kurulum",
   "This installation": "Bu kurulum",

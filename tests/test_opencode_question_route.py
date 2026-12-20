@@ -41,6 +41,13 @@ def _app(manager: _Manager) -> Starlette:
     return app
 
 
+def _response(ws):
+    event = ws.receive_json()
+    assert event["type"] == "CUSTOM"
+    assert event["name"] in {"ciao.question_response_result", "ciao.permission_response_result"}
+    return {"type": event["name"].removeprefix("ciao."), **event["value"]}
+
+
 def test_question_response_forwards_the_v2_reply_shape() -> None:
     manager = _Manager()
     with signed_in(TestClient(_app(manager))).websocket_connect("/ws/chat/chat-1") as ws:
@@ -50,7 +57,7 @@ def test_question_response_forwards_the_v2_reply_shape() -> None:
             "action": "reply",
             "answers": {"choice": ["yes"], "count": [3]},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result == {
         "type": "question_response_result",
@@ -76,7 +83,7 @@ def test_question_response_forwards_the_v2_cancel_shape() -> None:
             "action": "cancel",
             "answers": {},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["ok"] is True
     assert result["state"] == "cancelled"
@@ -95,7 +102,7 @@ def test_question_response_rejects_a_missing_or_unknown_action() -> None:
             "request_id": "form-1",
             "answers": {"choice": ["yes"]},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["ok"] is False
     assert result["state"] == "rejected"
@@ -111,7 +118,7 @@ def test_permission_response_requires_a_json_boolean() -> None:
             "request_id": "permission-1",
             "approved": "false",
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["ok"] is False
     assert result["retryable"] is False
@@ -129,7 +136,7 @@ def test_permission_response_forwards_a_boolean_verdict_and_session() -> None:
             "approved": False,
             "reason": "User denied",
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["ok"] is True
     assert result["session_id"] == "ses_1"
@@ -163,7 +170,7 @@ def test_answering_a_native_card_asks_the_control_plane_to_resettle() -> None:
             "action": "reply",
             "answers": {"choice": ["yes"]},
         })
-        ws.receive_json()
+        _response(ws)
 
     assert resettled == ["chat-1"]
 
@@ -178,7 +185,7 @@ def test_question_response_still_answers_when_no_control_plane_is_bound() -> Non
             "action": "reply",
             "answers": {"choice": ["yes"]},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["ok"] is True
 
@@ -197,7 +204,7 @@ def test_question_response_reports_delivered_as_message() -> None:
             "action": "reply",
             "answers": {"choice": ["yes"]},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["delivered_as_message"] is True
     assert result["ok"] is True
@@ -217,7 +224,7 @@ def test_question_response_reports_already_resolved() -> None:
             "action": "reply",
             "answers": {"choice": ["yes"]},
         })
-        result = ws.receive_json()
+        result = _response(ws)
 
     assert result["already_resolved"] is True
     assert result["ok"] is True
@@ -248,6 +255,6 @@ def test_delivered_as_message_does_not_resettle_the_attempt() -> None:
                 "action": "reply",
                 "answers": {"choice": ["yes"]},
             })
-            assert ws.receive_json()["delivered_as_message"] is True
+            assert _response(ws)["delivered_as_message"] is True
 
     assert resettled == []

@@ -451,11 +451,12 @@ describe('InjectedPromptCard handover', () => {
     expect(region.attributes('aria-label')).toBe('What the agent received')
   })
 
-  it('says so and shows no disclosure when no pack was recorded', async () => {
-    const wrapper = mountCard({ prompt: { ...handover, sent: '' }, raw: '' })
+  it('explains why replay omits the handover context and offers no disclosure', async () => {
+    const wrapper = mountCard({ prompt: { ...handover, sent: '' }, raw: 'Handed over from opencode to Claude.' })
     await wrapper.get('.injected-card-toggle').trigger('click')
-    expect(wrapper.get('.injected-card-note').text()).toBe('This handover recorded no copy of what was sent.')
+    expect(wrapper.get('.injected-card-note').text()).toBe('For privacy, chat history omits the context sent to the new agent.')
     expect(wrapper.find('details.injected-card-original').exists()).toBe(false)
+    expect(wrapper.find('.injected-card-raw-toggle').exists()).toBe(false)
   })
 
   it('draws no full-prompt toggle', async () => {

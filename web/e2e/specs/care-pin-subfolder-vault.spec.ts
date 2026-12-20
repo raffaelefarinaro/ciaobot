@@ -42,7 +42,7 @@ async function engine(page: Page): Promise<Engine> {
     if (!socket.url().endsWith('/ws/chat/care-fix')) return
     socket.on('framesent', ({ payload }) => {
       const frame = JSON.parse(String(payload))
-      if (frame.type === 'message') seen.messages.push(frame.text)
+      if (frame.runId) seen.messages.push(frame.messages[0].content)
     })
   })
   await page.route(/\/api\/care-report\?/, route => route.fulfill({

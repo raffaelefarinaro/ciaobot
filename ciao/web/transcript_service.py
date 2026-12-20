@@ -59,7 +59,7 @@ CHAT_SEARCH_MAX_CANDIDATES = 100
 CHAT_SEARCH_PAGE_SIZE = 30
 
 
-def _read_search_file(path: Path, limit: int) -> bytes | None:
+def _read_search_file(path: Path, limit: int | None) -> bytes | None:
     """Read one regular file without following any path component symlink."""
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         return None
@@ -77,7 +77,7 @@ def _read_search_file(path: Path, limit: int) -> bytes | None:
         if not stat.S_ISREG(os.fstat(file_fd).st_mode):
             return None
         with os.fdopen(os.dup(file_fd), "rb") as stream:
-            return stream.read(limit + 1)
+            return stream.read() if limit is None else stream.read(limit + 1)
     except OSError:
         return None
     finally:
@@ -1823,16 +1823,29 @@ def _messages_from_archived_transcript(
     archive_path = Path(chat.archive_path)
     if not archive_path.is_absolute():
         archive_path = config.workspace_root / archive_path
-    try:
-        text = archive_path.read_text(encoding="utf-8")
-    except OSError:
+    # Old installations also wrote shared archives below memory-vault.
+    # Never turn an arbitrary registry path into permanent replay data.
+    project = pcm.get_project(chat.project_id)
+    if project is None:
+        return None
+    roots = (
+        config.chats_root(project.workspace),
+        config.logs_root / "Chats",
+        config.workspace_root / "memory-vault" / "Logs" / "Chats",
+        pcm._transcripts.archive_dir(ChatContext.for_web(chat.chat_id), chat.provider).parent.parent,
+    )
+    if (archive_path.suffix != ".md" or ".." in archive_path.parts
+            or not any(archive_path.parent.parent == root / chat.chat_id for root in roots)):
+        return None
+    raw = _read_search_file(archive_path, None)
+    if raw is None:
         logger.warning(
             "Failed to read archived transcript for %s at %s",
             getattr(chat, "chat_id", ""),
             archive_path,
         )
         return None
-    parsed: list[dict] = pcm._parse_transcript_messages(text)
+    parsed: list[dict] = pcm._parse_transcript_messages(raw.decode("utf-8"))
     # Map transcript timestamp field to the frontend's sent_at key.
     for parsed_entry in parsed:
         if "timestamp" in parsed_entry and "sent_at" not in parsed_entry:
@@ -1906,9 +1919,8 @@ async def _assemble_chat_messages(
 ) -> list[dict]:
     """Build the full chronological history row list for one chat.
 
-    This is the expensive part of ``GET /api/chats/{id}/messages`` — provider
-    session reads plus rendering — split out so the pagination envelope and
-    the per-part endpoint can share one assembly path.
+    Used by one-time AG-UI migration. Once published, the snapshot and native
+    events own history, including lazy part reads.
     """
     chat_id = chat.chat_id
     handover_messages = list(getattr(chat, "handover_messages", []) or [])

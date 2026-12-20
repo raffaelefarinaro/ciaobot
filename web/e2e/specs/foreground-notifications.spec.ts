@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { test, expect, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
@@ -36,9 +37,9 @@ test('different kinds with identical text get distinct visible notices', async (
 test('a visible assistant reply cannot acknowledge an approval or question with identical text', async ({ page }) => {
   await isolate(page, 'foreground-notification-reply')
   const body = 'Which branch?'
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'assistant', content: body, sent_at: '2026-01-01T09:50:00Z', turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await expect(page.locator('.message.assistant .message-content')).toHaveText(body)
   expect(await handoff(page, 'result', 'alpha-chat-1', body, 'previous', true)).toBe(true)

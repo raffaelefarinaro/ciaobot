@@ -233,7 +233,7 @@ edited text or sends mail.
 | PATCH | `/api/service/login` | Turn that start-at-sign-in state on or off for this engine's own service (`{"enabled": bool}`) |
 | GET | `/api/admin/skills` | List skills labelled as custom or stock; merged across every agent root, or one workspace's root with `?workspace=<name>` |
 | POST | `/api/skills/import` | Import a skill from a validated zip (multipart `file`; validates zip-slip, one SKILL.md, frontmatter). A SKILL.md over the 15KB context budget imports with a note on `warnings`/`message` |
-| WS | `/ws/chat/{chat_id}` | Per-chat streaming socket |
+| WS | `/ws/chat/{chat_id}` | Per-chat AG-UI 1.0 events and Ciaobot controls over a signed, same-origin socket |
 | WS | `/ws/events` | Global event socket |
 | WS | `/ws/terminal/{session_id}` | The browser terminal's byte stream: cookies only, the terminal policy + signed session + live grant before the socket is accepted, then `attach` → `ready` → replay → live `output` frames |
 
@@ -1587,6 +1587,54 @@ Global `/ws/events` payloads the PWA reacts to:
 - `workspaces_changed`: the workspace registry changed (any tab or device). Clients refetch `GET /api/workspaces` and `GET /api/projects`. A rename includes `from` and `to`; shared-brain registration changes include `workspace` so the affected Memory Map can invalidate its scan immediately.
 - `schedules_changed`: an automation was created, edited, paused, resumed, or deleted (REST route, Automations page, or the `schedule` or `loop` MCP tool mid-turn), or a chat-owned loop ended with its chat. No payload; the client refetches `GET /api/schedules`, which is where the computed `next_run` / `missed` / `context_available` fields are assembled. Without it an automation created by the model stayed invisible (no chat banner, no sidebar `↻` marker) until a manual reload. The deprecated `loops_changed` alias was removed with the old standalone loops (#441); existing clients listen for `schedules_changed`.
 - `server_restarting`: restart drain began (`{message}`). The connect `snapshot` also carries `restarting: true` when drain is already in progress so late clients show the overlay without waiting for a turn rejection.
+
+### Chat wire format (AG-UI 1.0)
+
+Update the PWA and engine together. Ciaobot uses its own WebSocket transport
+for [AG-UI](https://docs.ag-ui.com/spec/1.0) JSON events. `/ws/events` remains
+the installation-wide notification channel.
+
+`GET /api/chats/{chat_id}/messages` returns a chronological array of events.
+With `offset` or `limit` it returns `{events, total, offset, limit, hasMore,
+nextOffset}` plus `send_receipts` when requested. Count back from the newest
+end by **snapshot messages and runs**, not by the length of `events`. A run
+occupies one position even if it spans many deltas. A `MESSAGES_SNAPSHOT`
+contains migrated messages for that page, with extra row fields in `ciao`.
+`/messages/part` expands a lazy migrated row by its absolute index. Replay
+is for display only: never execute tools or answer permission prompts from
+history.
+
+Replay retains the handover marker (`CUSTOM` with `name: "ciao.handover"`)
+and omits the context sent to the next agent. Tool arguments and display
+text can be redacted. Do not use the replay log as a source of raw provider
+input, authorization decisions, or credentials.
+
+To send a prompt, write a `RunAgentInput` object **without** a `type` field:
+
+```json
+{
+  "protocolVersion": "1.0",
+  "threadId": "<chat_id>",
+  "runId": "<unique-send-id>",
+  "messages": [{"id": "<message-id>", "role": "user", "content": "Hello"}],
+  "state": {}, "tools": [], "context": [],
+  "forwardedProps": {"ciao": {}}
+}
+```
+
+The engine takes the last user text and owns the conversation context.
+`threadId` must match the socket path. `runId` defaults the send ID.
+Below, `message` means this input and its options under `forwardedProps.ciao`.
+Commands such as `stop` and `permission_response` still use `type`.
+
+The following descriptions use logical names. On the wire, `text_delta` and
+`thinking` are `TEXT_MESSAGE_CONTENT` and `REASONING_MESSAGE_CONTENT` with
+`delta`, bracketed by their start and end events. `tool_use` is a
+`TOOL_CALL_START` / `TOOL_CALL_ARGS` / `TOOL_CALL_END` sequence;
+`tool_result` uses `TOOL_CALL_RESULT.content`. Correlate with `toolCallId`
+and nested activity with `subagentRunId`. Additional display metadata is
+under `ciao`. `result` is `RUN_FINISHED.result`, `error` is `RUN_ERROR`.
+Other Ciaobot notifications use `{"type":"CUSTOM","name":"ciao.<name>","value":{...}}`.
 
 Per-chat `/ws/chat/{chat_id}` events include text/thinking deltas, `tool_use` (with optional `file_touch` and provider-native `request_id`), `tool_result`, `permission_request`, `model_capability_question`, `tool_denied`, `result`, `user_echo`, `wake_notice`, `queued`, `queue_state`, `prompt_cancelled`, `status`, `error`, and `server_restarting`. Permission and native-form cards stay visible until the provider acknowledges the reply: the server emits `permission_response_result` / `question_response_result` for the requesting client and ephemeral `permission_resolved` / `question_resolved` controls to other attached subscribers. `question_response_result` carries `delivered_as_message: true` when the form was dead (see `ChatInfo.pending_question`) and the reply was sent as an ordinary turn. It carries `already_resolved: true` when another reply or cancel (another tab, or a V2 409) had already settled the form; this reply changed nothing, `state` still names this reply's own action, and the client just clears its card. `permission_response_result` carries `expired: true` when the permission was dead (see `ChatInfo.pending_permission`) and the reply only cleared it. It carries `already_resolved: true` when another reply (another tab, or a V2 409) had already settled the request; the reply changed nothing and the client just clears its card. Results are correlated by `request_id` and optional `session_id`; the PWA keeps the complete response frame in memory and retries it after a closed socket, while the persisted `pending_permission` / `pending_question` snapshot reconciles tabs that missed the live control.
 
