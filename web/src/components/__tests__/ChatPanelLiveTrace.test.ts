@@ -1133,6 +1133,9 @@ describe('ChatPanel live trace', () => {
     await summary.trigger('click')
     const toggle = wrapper.get('.thinking-toggle')
     if (toggle.attributes('aria-expanded') === 'true') await toggle.trigger('click')
+    // Let disclosure work settle before measuring timers and scroll for the hidden delta.
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('false')
     const body = wrapper.get('.trace-block.live .trace-body').element
     stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
     stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })

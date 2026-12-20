@@ -2287,7 +2287,9 @@ async def _start_blocked_turn(tmp_path: Path, provider: _SteerProvider, *, event
 
     stream = pcm.start_stream(chat.chat_id, "initial")
     consumer = asyncio.create_task(consume(stream))
-    await _wait_for(lambda: any(e.get("type") == "user_echo" for e in captured))
+    # The echo can precede provider dispatch. Stop and queue operations here
+    # exercise a turn already blocked inside fake_stream_chat.
+    await _wait_for(lambda: bool(turn_calls) and any(e.get("type") == "user_echo" for e in captured))
     return pcm, chat, stream, release, turn_calls, captured, consumer
 
 
