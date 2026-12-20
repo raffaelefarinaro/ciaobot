@@ -167,9 +167,12 @@ final class AppleRecording: VoiceRecording {
         self.engine = engine
         rearm(after: nil)
         if shared { input.isVoiceProcessingInputMuted = false }
-        Self.installTap(input, audio: audio, result: result)
+        Self.installTap(input, append: { [audio] in audio.append($0) }, result: result)
         do {
-            if !shared { try engine.start() }
+            if !shared {
+                try engine.start()
+                result(.recording)
+            }
         } catch {
             result(.error("Could not start the microphone."))
             return
@@ -198,7 +201,8 @@ final class AppleRecording: VoiceRecording {
     }
 
     // The audio thread must not inherit main-actor isolation.
-    nonisolated static func installTap(_ input: AVAudioInputNode, audio: RecognitionInput,
+    nonisolated static func installTap(_ input: AVAudioInputNode,
+                                       append: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                                        result: @escaping NativeVoice.RecognitionCallback) {
         // VoiceProcessingIO can advertise the mic plus two playback reference
         // channels. Ask the voice processor for just its near-end speech.
@@ -206,7 +210,7 @@ final class AppleRecording: VoiceRecording {
         let mono = input.isVoiceProcessingEnabled && format.channelCount > 1
             ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) : nil
         input.installTap(onBus: 0, bufferSize: 1024, format: mono) { buffer, _ in
-            audio.append(buffer)
+            append(buffer)
             let level = VoiceMeter.level(buffer)
             let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
             DispatchQueue.main.async { result(.level(level, seconds)) }

@@ -1143,7 +1143,8 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
+          <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+          <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1212,7 +1213,7 @@
             v-model="inputText"
             v-live-ink="liveInk"
             class="chat-input"
-            :placeholder="voice.inline ? t('Dictating…') : inputPlaceholder"
+            :placeholder="voice.inline && !voice.preparing ? t('Dictating…') : inputPlaceholder"
             rows="1"
             @compositionstart="startComposition"
             @compositionend.capture="finishComposition"
@@ -1340,6 +1341,7 @@
                 :has-draft="hasMessageText || view.isStreaming"
                 :secondary="hasComposerContent"
                 :dictating="voice.inline"
+                :cancel-only="voice.preparing"
                 :available="!voiceState.loading && !voice.micBusy"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
                 @cancel="voice.requestEnd"
@@ -1568,7 +1570,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
-import { nativeHaptic } from '../lib/pwaPlatform'
+import { isDesktopClient, nativeHaptic } from '../lib/pwaPlatform'
 import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -1912,10 +1914,12 @@ const hasComposerContent = computed(() =>
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
-const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
+// A Mac take can supply the entire message only after Send asks for its final.
+const hasMessageOrRecording = computed(() => hasComposerContent.value || (isDesktopClient() && voice.inline))
+const canSend = computed(() => !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
-const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
+const showStopAction = computed(() => view.isStreaming && !hasMessageOrRecording.value)
 const composerBarEl = ref<HTMLElement | null>(null)
 const voiceTextTarget = ref<HTMLElement | null>(null)
 const voiceActionsTarget = ref<HTMLElement | null>(null)

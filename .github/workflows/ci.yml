@@ -406,6 +406,9 @@ jobs:
     needs: mac-scope
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.mac-scope.outputs.mac_changed == 'true' && 'macos-15' || 'ubuntu-24.04' }}
+    env:
+      # FluidAudio references Core ML int8, absent from the runner's default SDK.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
     steps:
     - name: Require successful mac scope detection
@@ -416,9 +419,9 @@ jobs:
       if: needs.mac-scope.outputs.mac_changed == 'true'
       with:
         persist-credentials: false
-    - name: Require an Apple silicon runner
+    - name: Require an Apple silicon runner and report toolchain
       if: needs.mac-scope.outputs.mac_changed == 'true'
-      run: test "$(uname -m)" = arm64
+      run: test "$(uname -m)" = arm64 && xcodebuild -version && swift --version
     - uses: actions/setup-python@v7
       if: needs.mac-scope.outputs.mac_changed == 'true'
       with:
@@ -433,12 +436,12 @@ jobs:
       with:
         path: mac/.build/engine-cache
         key: mac-engine-wheelhouse-${{ hashFiles('pyproject.toml', 'uv.lock', 'mac/engine-runtime.json', 'mac/engine-build-inputs.json') }}
-    - name: Toolchain
+    - name: Restore pinned Fluid Speech Pro files (verified again at packaging)
       if: needs.mac-scope.outputs.mac_changed == 'true'
-      working-directory: mac
-      run: |
-        xcodebuild -version
-        swift --version
+      uses: actions/cache@v6
+      with:
+        path: mac/.build/fluid-speech-3b9d38a93d606f84011e5a0a669b7ea146375a22
+        key: mac-fluid-speech-${{ hashFiles('mac/Sources/CiaobotMac/Resources/fluid-speech.sha256') }}
     - name: Swift tests
       if: needs.mac-scope.outputs.mac_changed == 'true'
       working-directory: mac

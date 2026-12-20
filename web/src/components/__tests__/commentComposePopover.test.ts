@@ -92,6 +92,12 @@ describe('CommentComposePopover', () => {
     composeEl()!.querySelector<HTMLButtonElement>('[aria-label="Dictate"]')!.click()
     const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
     const speech = (type: string, text: string) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+    speech('preparing', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.dictation-preparing')?.textContent).toBe('Preparing dictation…')
+    expect(composeEl()!.querySelector<HTMLButtonElement>('.primary')!.disabled).toBe(true)
+    expect(composeEl()!.querySelector('.waves, .speech-caret')).toBeNull()
+    speech('recording', '')
     speech('partial', 'why')
     await nextTick()
     expect(input.value).toBe('Explain why')

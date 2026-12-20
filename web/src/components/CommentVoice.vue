@@ -1,8 +1,9 @@
 <template>
-  <DictationWave v-if="voice.inline" :levels="voice.levels.mic" />
+  <DictationWave v-if="voice.inline && !voice.preparing" :levels="voice.levels.mic" />
   <ChatVoiceButtons
     :dictation-only="!voice.inline"
     :dictating="voice.inline"
+    :cancel-only="voice.preparing"
     :available="!blocked && !voice.micBusy"
     @dictate="toggleDictation"
     @cancel="voice.requestEnd"
@@ -51,7 +52,8 @@ const voice = dictation.connect({
   submit: () => emit('submit'),
 })
 function toggleDictation() {
-  if (voice.inline) voice.submit()
+  if (voice.preparing) voice.requestEnd()
+  else if (voice.inline) voice.submit()
   else dictation.startDictation()
 }
 
@@ -64,6 +66,7 @@ onBeforeUnmount(() => { if (input.value) removeLiveInk(input.value) })
 defineExpose({
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  preparing: computed(() => voice.preparing),
   toggleDictation,
   startComposition: dictation.startComposition,
   finishComposition: dictation.finishComposition,

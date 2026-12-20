@@ -791,7 +791,7 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     wrapper.unmount()
   })
 
-  async function dictateInstructions() {
+  async function dictateInstructions(partial = 'Check') {
     const { postMessage, speech } = mockSpeech()
     answerWith(BOARD, 'Body.')
     apiPost.mockResolvedValue(delegationAnswer('c9'))
@@ -802,10 +802,10 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     await vi.waitFor(() => expect(sheet.find('.dictation-field button').exists()).toBe(true))
     await sheet.get('.dictation-field button').trigger('click')
     await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ op: 'listen' })))
-    speech('partial', 'Check')
+    if (partial) speech('partial', partial)
     await nextTick()
     const field = sheet.get<HTMLTextAreaElement>('#task-delegate-instructions')
-    expect(field.element.value).toBe('Check')
+    expect(field.element.value).toBe(partial)
     await field.trigger('focusout')
     const send = sheet.get('.btn-primary')
     await send.trigger('click')
@@ -815,6 +815,47 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     expect(postMessage.mock.calls.filter(([m]) => m.op === 'finish')).toHaveLength(1)
     return { wrapper, sheet, speech, send }
   }
+
+  it('keeps merged IME instructions for an explicit second Delegate click', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const { wrapper, sheet, speech, send } = await dictateInstructions('')
+    const field = sheet.get<HTMLTextAreaElement>('#task-delegate-instructions')
+    field.element.focus()
+    await field.trigger('compositionstart')
+    field.element.value = '明日'
+    await field.trigger('input')
+    speech('final', 'Check the build')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    await field.trigger('compositionend')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(field.element.value).toBe('明日Check the build')
+    expect(send.attributes('disabled')).toBeUndefined()
+    await send.trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/delegate', expect.objectContaining({ instructions: '明日Check the build' }))
+    wrapper.unmount()
+  })
+
+  it('never delegates without instructions when hiding the Mac window interrupts inference', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const { wrapper, speech, send } = await dictateInstructions('')
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    speech('final', 'Late instructions')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(send.attributes('disabled')).toBeUndefined()
+    await send.trigger('click')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 
   it('sends Delegate once with the final instructions after blur', async () => {
     const { wrapper, speech } = await dictateInstructions()

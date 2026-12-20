@@ -1081,6 +1081,15 @@ def _rehearsal() -> dict:
     return yaml.safe_load(_rehearsal_text())
 
 
+def test_mac_builds_select_the_same_fluid_audio_sdk() -> None:
+    import yaml
+
+    workflow = Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["mac-app"]
+    for job in (ci, _rehearsal()["jobs"]["mac-adhoc"]):
+        assert job.get("env", {}).get("DEVELOPER_DIR") == "/Applications/Xcode_26.3.app/Contents/Developer"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash")
 @pytest.mark.parametrize(
     ("version", "legacy"),

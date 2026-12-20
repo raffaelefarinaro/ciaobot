@@ -125,6 +125,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
          makeVoice: (@MainActor (@escaping ([String: String]) -> Void) -> NativeVoice)? = nil) {
         self.coordinator = coordinator
         self.ownership = ownership ?? .shared
+        // NativeVoice itself is lazy. Start verification before the first click.
+        FluidSpeech.prewarm()
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")

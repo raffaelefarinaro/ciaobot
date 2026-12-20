@@ -1841,6 +1841,7 @@ export default {
   "Position": "Konum",
   "Post this to Ciaobot to record an event for": "Ciaobot’a bu isteği göndererek şu tetikleyici için etkinlik kaydedin:",
   "Preparing": "Hazırlanıyor",
+  "Preparing dictation…": "Dikte hazırlanıyor…",
   "Preparing skills": "Beceriler hazırlanıyor",
   "Preparing your notes": "Notların hazırlanıyor",
   "Press a shortcut…": "Kısayola basın…",

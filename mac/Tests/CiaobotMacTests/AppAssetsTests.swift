@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import CryptoKit
+import struct FluidAudio.AsrModels
 @testable import CiaobotMac
 
 final class AppAssetsTests: XCTestCase {
@@ -97,6 +98,50 @@ final class AppAssetsTests: XCTestCase {
             XCTAssertEqual(resolved?.standardizedFileURL, flat.standardizedFileURL)
             XCTAssertNotNil(NSImage(contentsOf: flat))
         }
+    }
+
+    func testBuiltAppIncludesDependencyNoticesAndOfflineFluidSpeech() async throws {
+        let contents = packageRoot.appendingPathComponent(".build/Ciaobot.app/Contents")
+        guard FileManager.default.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/CiaobotMac").path)
+        else { throw XCTSkip("Run scripts/build-app.sh first to verify the release .app layout.") }
+
+        let resources = contents.appendingPathComponent("Resources")
+        let notices = resources.appendingPathComponent("ThirdPartyLicenses")
+        let checkouts = packageRoot.appendingPathComponent(".build/checkouts")
+        for name in [
+            "FluidAudio/LICENSE", "FluidAudio/Sources/CohereV2Metal/LICENSE",
+            "FluidAudio/Sources/CohereV2Metal/PROVENANCE.md",
+            "FluidAudio/ThirdPartyLicenses/fastcluster-LICENSE.md",
+            "FluidAudio/ThirdPartyLicenses/vbx-LICENSE.md",
+            "EventSource/LICENSE.md", "swift-asn1/LICENSE.txt", "swift-asn1/NOTICE.txt",
+            "swift-crypto/LICENSE.txt", "swift-crypto/NOTICE.txt", "swift-collections/LICENSE.txt",
+            "swift-huggingface/LICENSE", "swift-jinja/LICENSE", "swift-transformers/LICENSE",
+            "yyjson/LICENSE", "Sparkle/LICENSE", "Sparkle/Vendor/ed25519-sparkle/license.txt",
+        ] {
+            XCTAssertEqual(try sha256(of: notices.appendingPathComponent(name)),
+                           try sha256(of: checkouts.appendingPathComponent(name)), name)
+        }
+        #if arch(arm64)
+        let attribution = "FluidSpeechPro-Attribution.txt"
+        let module = resources.appendingPathComponent(AppAssets.resourceBundleName)
+        let bundle = try XCTUnwrap(Bundle(url: module))
+        let credits = try XCTUnwrap(bundle.url(forResource: "FluidSpeechPro-Attribution", withExtension: "txt"))
+        XCTAssertEqual(try sha256(of: credits),
+                       try sha256(of: packageRoot.appendingPathComponent("Sources/CiaobotMac/Resources/\(attribution)")))
+        let manifestURL = try XCTUnwrap(bundle.url(forResource: "fluid-speech", withExtension: "sha256"))
+        let manifest = try String(contentsOf: manifestURL, encoding: .utf8)
+        XCTAssertEqual(manifest, try XCTUnwrap(FluidSpeechAssets.manifest))
+        let root = resources.appendingPathComponent("FluidSpeechPro")
+        guard FluidSpeechAssets.verify(root, manifest: manifest) else {
+            return XCTFail("Packaged Fluid Speech Pro files, LICENSE or NOTICE failed verification")
+        }
+        if #available(macOS 15, *) {
+            // Never consult Application Support or a repository download helper here.
+            let models = try await AsrModels.loadLocalOnly(from: root, version: .fluidParakeetPro)
+            XCTAssertNotNil(models.encoder)
+            XCTAssertFalse(models.vocabulary.isEmpty)
+        }
+        #endif
     }
 
     func testAppIconSourceIsTheExactBrandArtwork() throws {
