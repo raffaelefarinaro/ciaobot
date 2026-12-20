@@ -86,7 +86,7 @@ describe('ProjectView archived chats', () => {
     })
     await flush()
 
-    await wrapper.get('.archive-toggle').trigger('click')
+    await wrapper.get('[data-tab="chats"]').trigger('click')
     await flush()
     await wrapper.get('.chat-row.archived').trigger('click')
     await flush()
@@ -113,7 +113,7 @@ describe('ProjectView archived chats', () => {
     })
     await flush()
 
-    await wrapper.get('.archive-toggle').trigger('click')
+    await wrapper.get('[data-tab="chats"]').trigger('click')
     await flush()
 
     // The template reads `archiveData.items.length`, so an unguarded payload
@@ -123,6 +123,57 @@ describe('ProjectView archived chats', () => {
     // instead (#1710).
     expect(wrapper.find('[aria-label="Loading archived chats"]').exists()).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('Could not load archived chats.')
+    wrapper.unmount()
+  })
+
+  it('keeps page two when the catalog replaces the project record', async () => {
+    const store = seed()
+    apiGet.mockImplementation(async (url: string) => ({
+      total: 11, items: [{ chat_id: 'old', title: url.endsWith('offset=10') ? 'Page two' : 'Page one' }],
+    }))
+    const { default: ProjectView } = await import('../ProjectView.vue')
+    const wrapper = mount(ProjectView, { props: { projectId: 'project-1' }, global: { stubs: { PaneHeader: true } } })
+    await wrapper.get('[data-tab="chats"]').trigger('click')
+    await flush()
+    await wrapper.get('.pagination button:last-child').trigger('click')
+    await flush()
+    store.projects = store.projects.map(project => ({ ...project }))
+    await flush()
+    expect(wrapper.get('.page-info').text()).toBe('2 / 2')
+    expect(wrapper.get('.archived').text()).toContain('Page two')
+    expect(apiGet).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('searches active titles and the entire project archive, reusing loaded pages while typing', async () => {
+    const store = seed()
+    store.chats = [{ chat_id: 'active', title: 'Another plan', project_id: 'project-1', created_at: '2026-12-01' }] as typeof store.chats
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      chat_id: `old-${i}`, title: i === 100 ? 'Previous plan' : `Report ${i}`, created_at: '2026-10-01',
+    }))
+    apiGet.mockImplementation(async (path: string) => {
+      const url = new URL(path, 'https://example.test')
+      const offset = Number(url.searchParams.get('offset'))
+      const limit = Number(url.searchParams.get('limit'))
+      return { items: items.slice(offset, offset + limit), total: items.length, offset, limit }
+    })
+    const { default: ProjectView } = await import('../ProjectView.vue')
+    const wrapper = mount(ProjectView, { props: { projectId: 'project-1' }, global: { stubs: { PaneHeader: true } } })
+    expect(apiGet).not.toHaveBeenCalled()
+    await wrapper.get('[data-tab="chats"]').trigger('click')
+    await flush()
+    expect(wrapper.findAll('.archived')).toHaveLength(10)
+    const input = wrapper.get('input[type="search"]')
+    await input.setValue(' PLAN ')
+    await flush()
+    expect(wrapper.findAll('.chat-name').map(row => row.text())).toEqual(['Another plan', 'Previous plan'])
+    expect(apiGet).toHaveBeenLastCalledWith('/api/projects/project-1/chats?archived=1&limit=100&offset=100')
+    await input.setValue('previous')
+    expect(apiGet).toHaveBeenCalledTimes(3)
+    expect(wrapper.findAll('.chat-name').map(row => row.text())).toEqual(['Previous plan'])
+    await input.setValue('')
+    await flush()
+    expect(wrapper.findAll('.archived')).toHaveLength(10)
     wrapper.unmount()
   })
 })

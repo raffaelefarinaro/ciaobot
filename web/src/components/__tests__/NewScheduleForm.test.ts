@@ -10,12 +10,15 @@ import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import NewScheduleForm from '../NewScheduleForm.vue'
+import { askConfirm } from '../../lib/confirm'
+
+vi.mock('../../lib/confirm', () => ({ askConfirm: vi.fn() }))
 
 const Stub = defineComponent({ render: () => h('div') })
 
 const mounted: VueWrapper[] = []
 
-async function mountForm(artifactId?: string): Promise<VueWrapper> {
+async function mountForm(props: { artifactId?: string; initialProjectId?: string } = {}): Promise<VueWrapper> {
   const tasks = useTaskStore()
   tasks.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
   tasks.createSchedule = vi.fn(async () => {}) as unknown as typeof tasks.createSchedule
@@ -23,9 +26,10 @@ async function mountForm(artifactId?: string): Promise<VueWrapper> {
   projects.activeWorkspace = 'work'
   projects.projects = [
     { project_id: 'proj-1', name: 'General', workspace: 'work', is_auto: true } as ProjectInfo,
+    { project_id: 'proj-2', name: 'Research', workspace: 'work' } as ProjectInfo,
   ]
   const wrapper = mount(NewScheduleForm, {
-    props: { artifactId },
+    props,
     attachTo: document.body,
     global: { plugins: [installI18n], stubs: { ModelSelector: Stub } },
   })
@@ -53,7 +57,7 @@ describe('NewScheduleForm', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ artifacts: [{ id: 'brief', title: 'Brief', archived: false }] })
       .mockResolvedValueOnce({ artifacts: [] })
-    const wrapper = await mountForm('brief')
+    const wrapper = await mountForm({ artifactId: 'brief' })
     await wrapper.get('#nsf-frequency').setValue('manual')
     const create = wrapper.get<HTMLButtonElement>('button[type=submit]')
     expect(create.element.disabled).toBe(true)
@@ -94,6 +98,28 @@ describe('NewScheduleForm', () => {
     await flushPromises()
     expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
     expect(document.activeElement).toBe(prompt)
+  })
+
+  it('starts in the originating project and allows the user to change it', async () => {
+    const wrapper = await mountForm({ initialProjectId: 'proj-2' })
+    const target = wrapper.get<HTMLSelectElement>('#nsf-target')
+    expect(target.element.value).toBe('proj:proj-2')
+    await target.setValue('proj:proj-1')
+    expect(target.element.value).toBe('proj:proj-1')
+  })
+
+  it('asks before cancelling a changed project automation and skips confirmation after reverting', async () => {
+    const wrapper = await mountForm({ initialProjectId: 'proj-2' })
+    vi.mocked(askConfirm).mockResolvedValueOnce(false)
+    await wrapper.get('#nsf-target').setValue('proj:proj-1')
+    await wrapper.get('.nsf-cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    await wrapper.get('#nsf-target').setValue('proj:proj-2')
+    await wrapper.get('.nsf-cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    expect(askConfirm).toHaveBeenCalledTimes(1)
   })
 
   it('uses the detail page sections, prompt first, with no uppercase field labels', async () => {

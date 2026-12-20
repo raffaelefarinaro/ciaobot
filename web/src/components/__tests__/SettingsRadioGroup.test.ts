@@ -17,6 +17,17 @@ function render(modelValue: string | null = 'light') {
 afterEach(() => { wrappers.splice(0).forEach((wrapper) => wrapper.unmount()) })
 
 describe('SettingsRadioGroup', () => {
+  it('keeps theme previews decorative and the system choice keyboard accessible', async () => {
+    const wrapper = render()
+    expect(wrapper.find('.theme-preview').exists()).toBe(false)
+    await wrapper.setProps({ variant: 'theme' })
+    const radios = wrapper.findAll('[role="radio"]')
+    expect(radios.map(radio => radio.findAll('.theme-window').length)).toEqual([1, 1, 2])
+    expect(radios[2].get('.theme-preview').attributes('aria-hidden')).toBe('true')
+    await radios[1].trigger('keydown', { key: 'End' })
+    expect(document.activeElement).toBe(radios[2].element)
+    expect(wrapper.emitted('update:modelValue')).toEqual([['system']])
+  })
   it('labels the group and radios, with only the checked option in the tab order', () => {
     const wrapper = render()
     expect(wrapper.get('[role="radiogroup"]').attributes('aria-label')).toBe('Theme')

@@ -39,6 +39,7 @@ function seed(count = 3) {
   const taskStore = useTaskStore()
   taskStore.schedules = [] as unknown as typeof taskStore.schedules
   vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+  vi.spyOn(taskStore, 'fetchModels').mockResolvedValue({ status: 'success', workspace: 'personal', generation: 0 })
   return store
 }
 
@@ -153,6 +154,7 @@ describe('ProjectView header', () => {
 
     const wrapper = await mountView('general')
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     expect(wrapper.get('.context-hint').text()).toContain('Folder linked; add a note there')
     expect(wrapper.get('.rail-note').text()).toContain('no project note has been found yet')
   })
@@ -200,6 +202,7 @@ describe('ProjectView header', () => {
     const wrapper = await mountView()
     const vm = wrapper.vm as unknown as { selectAdjacent: (d: -1 | 1) => boolean }
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
     expect(vm.selectAdjacent(1)).toBe(false)
     await wrapper.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
@@ -219,6 +222,7 @@ describe('ProjectView header', () => {
     expect(await guards.leave[0]({ params: {} })).toBe(true)
     expect(askConfirm).not.toHaveBeenCalled()
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
     await wrapper.get('textarea').setValue('a draft to keep')
     // Pull to close, × and Escape go Home (a leave); the rail and the sidebar
@@ -237,6 +241,87 @@ describe('ProjectView header', () => {
     expect(await guards.update[0]({ params: { projectId: 'garden' } })).toBe(true)
     await flush()
     expect(wrapper.find('.project-context textarea').exists()).toBe(false)
+  })
+
+  it('keeps a hidden automation draft across refused navigation and blocks the rail shortcut', async () => {
+    seed()
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    await wrapper.get('#nsf-prompt').setValue('Keep this prompt')
+    await wrapper.get('[data-tab="overview"]').trigger('click')
+    expect(wrapper.vm.selectAdjacent(1)).toBe(false)
+    askConfirm.mockResolvedValue(false)
+    expect(await guards.leave[0]({ params: {} })).toBe(false)
+    expect(await guards.update[0]({ params: { projectId: 'garden' } })).toBe(false)
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('#nsf-prompt').element.value).toBe('Keep this prompt')
+    askConfirm.mockResolvedValueOnce(true)
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('asks once before changing workspace and retains the target, model and context on refusal', async () => {
+    const store = seed()
+    store.workspaceRegistryStatus = 'ready'
+    store.projects.push({ ...store.projects[0], project_id: 'work-general', workspace: 'work' })
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="details"]').trigger('click')
+    await wrapper.get('.project-context button').trigger('click')
+    await wrapper.get('.project-context textarea').setValue('Keep this context')
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    const picker = wrapper.getComponent({ name: 'ModelSelector' })
+    picker.vm.$emit('select', 'chosen-model', 'opencode')
+    await nextTick()
+    expect(picker.props('modelValue')).toBe('chosen-model')
+    askConfirm.mockResolvedValueOnce(false)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(false)
+    expect(store.activeWorkspace).toBe('personal')
+    expect(wrapper.get<HTMLSelectElement>('#nsf-target').element.value).toBe('proj:kitchen')
+    expect(picker.props('modelValue')).toBe('chosen-model')
+    expect(wrapper.get<HTMLTextAreaElement>('.project-context textarea').element.value).toBe('Keep this context')
+    askConfirm.mockResolvedValueOnce(true)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(true)
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('blocks navigation and workspace changes until automation creation finishes', async () => {
+    const store = seed()
+    let finish!: () => void
+    const create = vi.spyOn(useTaskStore(), 'createSchedule').mockImplementation(() =>
+      new Promise(resolve => { finish = () => resolve(undefined as never) }))
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    await wrapper.get('#nsf-prompt').setValue('Check supplies')
+    await wrapper.get('#nsf-frequency').setValue('manual')
+    await wrapper.get('.new-form').trigger('submit')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ webProjectId: 'kitchen' }))
+    expect(await guards.leave[0]({ params: {} })).toBe(false)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(false)
+    finish()
+    await flush()
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the local context when a catalog refresh replaces the project record', async () => {
+    const store = seed()
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="details"]').trigger('click')
+    await wrapper.get('.project-context button').trigger('click')
+    await wrapper.get('.project-context textarea').setValue('Local draft')
+    for (const context of ['old context', 'Updated elsewhere']) {
+      store.projects[1] = { ...store.projects[1], context }
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('.project-context textarea').element.value).toBe('Local draft')
+    }
+    wrapper.unmount()
   })
 
   it('completes the project the sheet was opened on, and a project switch closes the sheet', async () => {

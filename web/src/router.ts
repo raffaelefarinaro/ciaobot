@@ -159,8 +159,7 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/providers', query: to.query, hash: to.hash }),
   },
   {
-    // Settings went from eleven pages to six. Old links and bookmarks land on
-    // the page, and the section, that holds what they used to show.
+    // Preserve bookmarks to the original per-section pages.
     path: '/settings/appearance',
     redirect: to => ({ path: '/settings', query: to.query, hash: '#appearance' }),
   },
@@ -170,7 +169,7 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/settings/workspaces',
-    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash }),
+    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash || '#settings-all-workspaces' }),
   },
   {
     path: '/settings/:section(skills|subagents|commands|mcp)',

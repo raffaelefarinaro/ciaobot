@@ -260,7 +260,12 @@ type DraftFields = {
 }
 type DraftSeed = { draftId: string; workspace: string; fields: DraftFields }
 type DraftReceipt = { schedule: Schedule; href: string }
-const props = defineProps<{ artifactId?: string; draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string; approveCommand?: boolean }) => Promise<DraftReceipt> }>()
+const props = defineProps<{
+  artifactId?: string
+  initialProjectId?: string
+  draft?: DraftSeed
+  commitDraft?: (draftId: string, input: CreateInput & { workspace: string; approveCommand?: boolean }) => Promise<DraftReceipt>
+}>()
 const emit = defineEmits<{ created: [receipt?: DraftReceipt]; cancel: [] }>()
 const store = useTaskStore()
 const projectStore = useProjectStore()
@@ -273,7 +278,8 @@ const prompt = ref(seed?.prompt ?? '')
 const approveCommand = ref(false)
 const timezone = ref(seed?.timezone ?? (props.draft ? '' : 'Europe/Zurich'))
 const knownTimezones = ['Europe/Zurich', 'Europe/Rome', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']
-const contextKey = ref(props.artifactId ? `artifact:${props.artifactId}` : seed?.chat_id ? `web:${seed.chat_id}` : seed?.project_id ? `proj:${seed.project_id}` : '')
+const initialProject = props.draft ? seed?.project_id : props.initialProjectId
+const contextKey = ref(props.artifactId ? `artifact:${props.artifactId}` : seed?.chat_id ? `web:${seed.chat_id}` : initialProject ? `proj:${initialProject}` : '')
 const selectedArtifact = computed(() => contextKey.value.startsWith('artifact:') ? contextKey.value.slice(9) : '')
 const { group: artifactGroup, loading: loadingArtifacts, failed: artifactError, retry: retryArtifacts } =
   useScheduleArtifacts(() => props.draft ? '' : projectStore.activeWorkspace)
@@ -642,18 +648,24 @@ function snapshot() {
     destinationWorkspace.value, contextKey.value, model.value, modelChoice.value, selectedProvider.value, archivePolicy.value])
 }
 const initialSnapshot = snapshot()
+const dirty = computed(() => snapshot() !== initialSnapshot)
 async function requestClose(): Promise<boolean> {
   if (submitting.value) return false
-  if (props.draft && snapshot() !== initialSnapshot
+  if (props.draft && dirty.value
     && !await askConfirm(t('Discard your local edits? The original draft will remain available to reopen.'), {
       title: t('Discard local edits'), confirmLabel: t('Discard edits'), destructive: true,
     })) return false
+  if (!props.draft && props.initialProjectId && dirty.value) {
+    return askConfirm(t('Discard your unsaved changes?'), {
+      title: t('Unsaved changes'), confirmLabel: t('Discard changes'), destructive: true,
+    })
+  }
   return true
 }
 async function cancel() {
   if (await requestClose()) emit('cancel')
 }
-defineExpose({ requestClose })
+defineExpose({ requestClose, dirty, submitting })
 </script>
 
 <style scoped>

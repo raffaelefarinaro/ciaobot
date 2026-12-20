@@ -174,7 +174,7 @@ test.describe('sidebar shell navigation', () => {
       const trigger = page.locator('.workspace-scope-trigger')
       for (const [path, ready] of [
         ['/', '.project-header'],
-        ['/settings/general', '.settings-nav-list'],
+        ...(viewport.width >= 768 ? [['/settings', '.settings-nav-list']] : []),
         ['/memory/map', '.mm-sidebar-scroll .mm-chip'],
       ]) {
         if (path !== '/') {
@@ -197,7 +197,7 @@ test.describe('sidebar shell navigation', () => {
         if (path.includes('settings')) {
           // Help and resources follow the workspace links in the Settings index.
           await expect(context.locator('.settings-nav-list a').last()).toBeInViewport()
-          const last = context.locator('.settings-nav-item').last()
+          const last = context.locator('.settings-nav-item[href^="/settings"]').last()
           await last.scrollIntoViewIfNeeded()
           await expect(last).toBeInViewport()
           const href = await last.getAttribute('href')
@@ -832,7 +832,7 @@ test.describe('expanded-sidebar page chrome', () => {
   const taskId = '8'.repeat(32)
   const pages = [
     { path: '/', ready: '.home-intake-form', name: 'Home' },
-    { path: '/settings', ready: '.settings-main', name: 'General' },
+    { path: '/settings', ready: '.settings-main', name: 'Settings › Preferences' },
     { path: '/stats', ready: '.usage-view', name: 'Usage' },
     { path: '/memory/categories', ready: '.memory-map', name: 'Memory · Categories' },
     { path: '/schedules', ready: '.overview-body .ov-item', name: 'Automations' },
@@ -840,7 +840,7 @@ test.describe('expanded-sidebar page chrome', () => {
   ]
 
   test.beforeEach(async ({ page }, ti) => {
-    await isolate(page, `page-chrome-${ti.workerIndex}-${ti.title}`)
+    await isolate(page, `page-chrome-${ti.workerIndex}-${ti.testId}`)
     await seedInbox(page, { tasks: { alpha: [{
       id: taskId, title: 'Prepare the offsite', status: 'backlog', project_id: '',
       due: '', assignee: 'user', chat_id: '', attempt_id: '', linked_chats: [],

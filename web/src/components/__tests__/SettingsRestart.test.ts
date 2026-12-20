@@ -65,7 +65,7 @@ it('installer mode shows re-run guidance and no update button', async () => {
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab', component: stub }] })
-  await router.push('/settings')
+  await router.push('/settings#updates')
   await router.isReady()
   // An engine installed by the 1.x installer no longer updates itself, and the
   // card offers no in-app update button for it: the copy names the move to the

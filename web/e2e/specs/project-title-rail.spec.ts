@@ -12,6 +12,20 @@ import { boot, isolate } from '../support/app'
 const CURRENT = '.project-view .title-rail-item[aria-current="page"]'
 const NOTES = 'alpha-notes'
 
+test('project automations keep the project selected until opening workspace Automations', async ({ page }) => {
+  await isolate(page, 'project-automations-scope')
+  await boot(page, '/project/alpha-general', '.project-tabs')
+  const project = page.locator('.project-name[aria-current="page"]')
+  const workspace = page.locator('.nav-links a[href="/schedules"]')
+  await page.getByRole('tab', { name: 'Project automations' }).click()
+  await expect(page.getByRole('heading', { name: 'Automations for General' })).toBeVisible()
+  await expect(project).toContainText('General')
+  await expect(page.locator('.nav-links .nav-item--active')).toHaveCount(0)
+  await workspace.click()
+  await expect(workspace).toHaveClass(/nav-item--active/)
+  await expect(project).toHaveCount(0)
+})
+
 async function touchDrag(page: Page, from: { x: number; y: number }, d: { x: number; y: number }, hold?: () => Promise<void>) {
   const cdp = await page.context().newCDPSession(page)
   const point = (i: number) => ({ x: from.x + d.x * i / 10, y: from.y + d.y * i / 10, id: 1 })
@@ -65,6 +79,7 @@ test.describe('project title rail, phone', () => {
 
   test('a pull with an unsaved context draft asks first; refused, the page and the draft stay', async ({ page }) => {
     await boot(page, '/project/alpha-general', CURRENT)
+    await page.getByRole('tab', { name: 'Details' }).click()
     await page.locator('.project-context').getByRole('button', { name: 'Edit' }).click()
     const field = page.locator('.project-context textarea')
     await field.fill('A draft to keep')
@@ -184,6 +199,7 @@ test.describe('project title rail, desktop', () => {
     await expect(confirm).toHaveCount(0)
 
     // The context editor: the draft survives, from the field and from outside it.
+    await page.getByRole('tab', { name: 'Details' }).click()
     await page.locator('.project-context').getByRole('button', { name: 'Edit' }).click()
     const field = page.locator('.project-context textarea')
     await field.fill('A draft to keep')

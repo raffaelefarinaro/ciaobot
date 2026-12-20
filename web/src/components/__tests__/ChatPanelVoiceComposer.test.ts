@@ -134,7 +134,7 @@ async function dropWhileListening() {
   } })
   expect(xhr.open).toHaveBeenCalledWith('POST', `/api/chats/${CHAT_ID}/images`)
   expect(xhr.send.mock.calls[0][0].get('shot.png')).toBe(file)
-  expect(wrapper.get('.composer-uploads').text()).toContain('shot.png')
+  expect(wrapper.get('.pending-attachments .is-uploading').text()).toContain('shot.png')
   await speech('partial', 'Look at this')
   const stillListening = () => {
     expect(wrapper.get('.voice-dock .transcript').text()).toContain('Look at this')
@@ -431,7 +431,7 @@ describe('ChatPanel voice composer', () => {
     input.dispatchEvent(new Event('change'))
     await nextTick()
     await Promise.resolve()
-    expect(wrapper.find('.composer-uploads').exists()).toBe(true)
+    expect(wrapper.find('.pending-attachments .file-chip progress').exists()).toBe(true)
     expect(wrapper.find('.voice-dock').exists()).toBe(true)
     expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('kept.pdf')
 
@@ -444,7 +444,7 @@ describe('ChatPanel voice composer', () => {
     expect(wrapper.find('.voice-dock').exists()).toBe(false)
     expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('Hold this until the upload finishes')
     expect(wrapper.get('.pending-attachments').text()).toContain('kept.pdf')
-    expect(wrapper.find('.composer-uploads').exists()).toBe(true)
+    expect(wrapper.find('.pending-attachments .file-chip progress').exists()).toBe(true)
     wrapper.unmount()
   })
 })

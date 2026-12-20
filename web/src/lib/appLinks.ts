@@ -41,6 +41,8 @@ const PAGE_HREFS = [
 // leave this list behind. `/settings/home` is the General tab by name; the shipped app links to `/settings#install-app`
 // and both spellings land there.
 const SETTINGS_HREFS = [
+  '/settings',
+  '/settings/extensions',
   ...SETTINGS_NAV.map(item => item.to),
   '/settings/home',
   '/settings/keyboard',

@@ -2,16 +2,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 const pages = [
-  ['/settings', 'This install'],
-  ['/settings/devices', 'Access'],
-  ['/settings/providers', 'Provider status'],
-  ['/settings/advanced', 'System status'],
-  ['/settings/workspace', 'Workspaces'],
-  ['/settings/extensions', 'Where they live'],
   ['/schedules/alpha-daily-brief', 'Status'],
 ] as const
 
-const pane = (page: Page) => page.locator('.page-grid').filter({ has: page.locator('.settings-rail, .schedule-status-rail') })
+const pane = (page: Page) => page.locator('.page-grid').filter({ has: page.locator('.schedule-status-rail') })
 
 async function expectReflow(grid: Locator, layout: 'docked' | 'stacked') {
   await expect.poll(async () => grid.evaluate(el => {
@@ -26,13 +20,13 @@ test.beforeEach(async ({ page }, testInfo) => {
   await isolate(page, `settings-rail-${testInfo.workerIndex}`)
 })
 
-test('every Settings page and Schedule detail dock at desktop and reflow at 200% zoom', async ({ page }) => {
+test('Schedule detail docks at desktop and reflow at 200% zoom', async ({ page }) => {
   // Resizing an already-open desktop page to half its CSS viewport exercises
   // the reflow that Chromium page zoom triggers (see browser-zoom.spec.ts).
   for (const [route, title] of pages) {
     await test.step(route, async () => {
       await page.setViewportSize({ width: 1440, height: 900 })
-      await boot(page, route, '.settings-rail .docked-window, .schedule-status-rail .docked-window')
+      await boot(page, route, '.schedule-status-rail .docked-window')
       const grid = pane(page)
       const rail = grid.locator('aside')
       await expect(rail.getByRole('region', { name: title, exact: true })).toBeVisible()
@@ -47,30 +41,32 @@ test('every Settings page and Schedule detail dock at desktop and reflow at 200%
   }
 })
 
-test('the table of contents is keyboard operable and follows pane width', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('ciao:sidebar-width', '500'))
-  await page.setViewportSize({ width: 1540, height: 900 })
+test('search finds a control and keyboard activation opens just its section', async ({ page }) => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/auth/settings', async route => {
+    await held
+    await route.fulfill({ json: { on_host: false, password_configured: true } })
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await boot(page, '/settings', '.settings-main')
-  const grid = pane(page)
-  const nav = grid.getByRole('navigation', { name: 'Sections on this page' })
-  await expect(nav).toBeVisible()
-  const first = nav.getByRole('button').first()
-  const second = nav.getByRole('button').nth(1)
-  await expect(first).toHaveAttribute('aria-current', 'location')
-  await expect(first.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'underline')
-  await expect(second.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'none')
-  await first.focus()
+  await expect(page.locator('h1')).toHaveText('Appearance')
+  await expect(page.locator('.settings-rail')).toHaveCount(0)
+  const search = page.getByRole('searchbox', { name: 'Search settings' })
+  await search.fill('password')
   await page.keyboard.press('Tab')
-  await expect(second).toBeFocused()
-  expect(await second.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+  const link = page.getByRole('link', { name: /Password.*Devices & access/ })
+  await expect(link).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(grid.locator('.settings-main .card:focus')).toContainText(await second.innerText())
-
-  // Only the pane crosses the breakpoint; the viewport stays desktop-sized.
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await expectReflow(grid, 'stacked')
-  await expect(nav).toBeHidden()
-  await expect(grid.getByRole('region', { name: 'This install' })).toBeVisible()
+  await expect(page.locator('#password')).toBeVisible()
+  await expect(page.locator('.settings-heading h1')).toBeFocused()
+  release()
+  await expect(page.locator('#auth-current-password')).toBeFocused()
+  await expect(page.locator('#auth-current-password')).toBeInViewport()
+  await expect(page.locator('#appearance')).toHaveCount(0)
+  await page.setViewportSize({ width: 720, height: 450 })
+  await expect(page.locator('.settings-back')).toBeVisible()
+  expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 })
 
 test('the workspace health signal opens and focuses the shared report', async ({ page }) => {
@@ -82,7 +78,7 @@ test('the workspace health signal opens and focuses the shared report', async ({
     },
   }))
   await boot(page, '/settings', '.settings-main')
-  const healthLink = page.getByRole('link', { name: '1 health issue' })
+  const healthLink = page.getByRole('link', { name: /1 health issue/ })
   await healthLink.focus()
   await page.keyboard.press('Enter')
   const health = page.getByRole('region', { name: 'Workspace health' })
@@ -130,7 +126,7 @@ test('a keyboard-activated provider link focuses the card after it loads', async
     await held
     await route.continue()
   })
-  await boot(page, '/settings/extensions', '.settings-rail-extensions')
+  await boot(page, '/settings/extensions', '#skills')
   const link = page.getByRole('link', { name: /Review provider status/ })
   await link.focus()
   await page.keyboard.press('Enter')
@@ -146,18 +142,18 @@ test('a keyboard-activated provider link focuses the card after it loads', async
 test.describe('touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
-  test('keeps contextual links and the last result reachable below the main content', async ({ page }) => {
-    await boot(page, '/settings/workspace', '.settings-rail')
-    await expectReflow(pane(page), 'stacked')
-    const rail = page.locator('.settings-rail')
-    await expect(rail.getByRole('navigation', { name: 'Sections on this page' })).toBeHidden()
-    const extensions = rail.getByRole('region', { name: 'Workspaces' }).getByRole('link', { name: /^Extensions/ })
-    await expect(extensions).toBeVisible()
-    const box = await extensions.boundingBox()
-    expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-    expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-    await extensions.tap()
-    await expect(page).toHaveURL(/\/settings\/extensions$/)
+  test('returns to filtered Settings and keeps the schedule result reachable', async ({ page }) => {
+    await boot(page, '/settings', '.settings-nav-list.mobile')
+    const search = page.getByRole('searchbox', { name: 'Search settings' })
+    await search.fill('font')
+    const entry = page.getByRole('link', { name: /Font size.*Appearance/ })
+    expect((await entry.boundingBox())?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    await entry.tap()
+    await expect(page.locator('#appearance')).toBeVisible()
+    await page.locator('.settings-back').tap()
+    await expect(search).toHaveValue('font')
+    await expect(entry).toBeFocused()
+    expect(await page.evaluate(() => history.state.back)).not.toBe('/settings')
 
     await page.route('**/api/schedules', async route => {
       const response = await route.fetch()
