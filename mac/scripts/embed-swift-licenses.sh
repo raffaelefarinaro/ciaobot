@@ -29,5 +29,5 @@ do
     [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ -s "$source_file" ] \
         || { echo "Missing or invalid Swift dependency notice: $source_file" >&2; exit 1; }
     mkdir -p "$destination/${name%/*}"
-    cp "$source_file" "$destination/$name"
+    /usr/bin/install -m 644 "$source_file" "$destination/$name"
 done

@@ -28,6 +28,11 @@ final class WebViewPool: NSObject {
         voices.values.forEach { $0.stop() }
     }
 
+    func backgroundVoice() {
+        cancelQuickAction()
+        voices.values.forEach { $0.background() }
+    }
+
     func interruptQuickAction() {
         cancelQuickAction()
         voices.values.forEach { $0.interruptQuickAction() }
@@ -83,6 +88,15 @@ final class WebViewPool: NSObject {
         view.backgroundColor = UIColor(named: "CanvasColor")
         view.underPageBackgroundColor = UIColor(named: "CanvasColor")
         let delegate = NavigationDelegate(origin: server.origin, serverID: server.id)
+        delegate.dictationModel = DictationModelBridge.install(in: controller) { [weak self] page, origin in
+            let model = AppModel.shared
+            return self?.loadedView(for: server.id) === page && model.selected?.id == server.id
+                && model.selected?.origin == server.origin && model.pageState[server.id] == .ready
+                && !model.showingAddServer && !model.showingServers
+                && page.window?.windowScene?.activationState == .foregroundActive
+                && page.url.map(server.origin.matches) == true
+                && server.origin.allowsBridge(mainFrame: true, scheme: origin.protocol, host: origin.host, port: origin.port)
+        }
         delegate.voice = voice
         objc_setAssociatedObject(view, &NavigationDelegate.key, delegate, .OBJC_ASSOCIATION_RETAIN)
         view.navigationDelegate = delegate
@@ -137,6 +151,7 @@ final class WebViewPool: NSObject {
         voices.removeValue(forKey: serverID)?.stop()
         if let view = views.removeValue(forKey: serverID) {
             let controller = view.configuration.userContentController
+            DictationModelBridge.uninstall(from: controller)
             controller.removeScriptMessageHandler(forName: "ciaoVoice")
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
                                                   contentWorld: .world(name: VoiceBridge.intentWorldName))
@@ -359,6 +374,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     let serverID: UUID
     var onFinish: (() -> Void)?
     weak var voice: VoiceBridge?
+    weak var dictationModel: DictationModelBridge?
     weak var launch: QuickActionLaunch?
     init(origin: ServerOrigin, serverID: UUID) {
         self.origin = origin
@@ -395,6 +411,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         launch?.started(navigation)
+        dictationModel?.reset()
         voice?.stop()
     }
 

@@ -263,7 +263,7 @@ final class AppModel: ObservableObject {
                 }
             }
         case .background:
-            webViews.stopVoice()
+            webViews.backgroundVoice()
             isActive = false
             // Keep the sockets for the short grace iOS gives, so a turn that
             // finishes right after you leave still reaches its notification

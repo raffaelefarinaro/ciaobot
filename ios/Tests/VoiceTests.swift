@@ -5,6 +5,174 @@ import WebKit
 
 final class VoiceTests: XCTestCase {
     @MainActor
+    func testBackgroundStopsUnfinishedCaptureAndRevokesActivation() {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        let page = WKWebView()
+        bridge.recordActivation()
+        bridge.handle(["op": "listen", "id": "take", "continuous": true], from: page, foreground: true)
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.recordActivation()
+        bridge.background()
+        XCTAssertFalse(bridge.isRequestActive)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        bridge.handle(["op": "listen", "id": "later", "continuous": true], from: page, foreground: true)
+        XCTAssertFalse(bridge.isRequestActive)
+    }
+
+    @MainActor
+    func testFinishedTakeWaitsForVisibilityAndDeliversOnce() async {
+        let begun = expectation(description: "inference started")
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        var results = [FluidFinalization.Output]()
+        let pending = FluidFinalization { results.append($0) }
+        pending.start(input: FluidInput()) { _ in
+            begun.fulfill()
+            for await value in stream {
+                return value
+            }
+            throw CancellationError()
+        }
+        await fulfillment(of: [begun], timeout: 2)
+        pending.background()
+        continuation.yield("Ciao")
+        continuation.finish()
+        await pending.work?.value
+        XCTAssertTrue(results.isEmpty)
+        pending.resume()
+        pending.resume()
+        XCTAssertEqual(results, [.transcript("Ciao")])
+        // WebKit reported hidden before a pending activation was processed.
+        pending.deferred()
+        XCTAssertEqual(results, [.transcript("Ciao"), .transcript("Ciao")])
+        pending.cancel()
+        pending.resume()
+        XCTAssertEqual(results.count, 2)
+    }
+
+    @MainActor
+    func testCancelledSuspendedTakeCannotResumeOnAnotherPage() async {
+        let pending = FluidFinalization { _ in XCTFail("Delivered a cancelled take") }
+        pending.start(input: FluidInput()) { _ in
+            XCTFail("Decoded after cancellation")
+            return ""
+        }
+        pending.background()
+        await pending.work?.value
+        pending.cancel()
+        pending.resume()
+        await pending.work?.value
+    }
+
+    @MainActor
+    func testInterruptedInferenceRetriesOnForegroundWithSameAudio() async throws {
+        let begun = expectation(description: "first attempt")
+        let delivered = expectation(description: "retried")
+        let (stream, continuation) = AsyncStream<Int>.makeStream()
+        let input = FluidInput()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        buffer.frameLength = 1
+        buffer.floatChannelData?[0][0] = 0.25
+        input.append(buffer)
+        let pending = FluidFinalization {
+            XCTAssertEqual($0, .transcript("retried"))
+            delivered.fulfill()
+        }
+        pending.start(input: input) { samples in
+            XCTAssertEqual(samples, [0.25])
+            for await step in stream {
+                if step == 0 { begun.fulfill(); continue }
+                if step == 1 { throw CocoaError(.fileReadUnknown) }
+                return "retried"
+            }
+            throw CancellationError()
+        }
+        // Synchronize the first suspension with the decoder, before failing it.
+        continuation.yield(0)
+        await fulfillment(of: [begun], timeout: 2)
+        pending.background()
+        continuation.yield(1)
+        await pending.work?.value
+        continuation.yield(2)
+        continuation.finish()
+        pending.resume()
+        await fulfillment(of: [delivered], timeout: 2)
+    }
+
+    @MainActor
+    func testStandaloneFluidUsesOnlyMicrophonePermission() async throws {
+        for language in ["auto", "it-IT"] {
+            let source = try await VoiceRecognition.prepare(
+                locale: .current, monitoring: false, modern: false, dictationLanguage: language,
+                decoder: { { _ in "Ciao" } },
+                microphone: { prompt in XCTAssertTrue(prompt); return true },
+                speech: { _ in XCTFail("Unexpected speech access"); return false },
+                start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
+            guard case .fluid(let decode) = source else { return XCTFail("Expected Fluid") }
+            let text = try await decode([])
+            XCTAssertEqual(text, "Ciao")
+        }
+    }
+
+    @MainActor
+    func testAppleHandlesConversationMonitoringUnsupportedAndUnavailableFluid() async {
+        for (language, monitoring, loads) in [(nil as String?, false, false), ("en", true, false),
+                                              ("tr-TR", false, false), ("auto", false, true), ("it", false, true)] {
+            var attempted = false
+            var apple = false
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: .current, monitoring: monitoring, modern: true, dictationLanguage: language,
+                    decoder: {
+                        attempted = true
+                        if language == "it" { throw CocoaError(.fileReadCorruptFile) }
+                        return nil
+                    },
+                    microphone: { prompt in XCTAssertEqual(prompt, !monitoring); return true },
+                    speech: { _ in XCTFail("Unexpected speech access"); return false },
+                    start: { _, _ in apple = true; return nil }, result: { _ in })
+                XCTFail("Expected unavailable Apple model")
+            } catch {
+                XCTAssertEqual(attempted, loads)
+                XCTAssertTrue(apple)
+            }
+        }
+    }
+
+    @MainActor
+    func testCancelledFluidPreparationDoesNotStartAppleRecognition() async {
+        let preparation = Task { @MainActor in
+            try await VoiceRecognition.prepare(
+                locale: .current, monitoring: false, modern: false, dictationLanguage: "auto",
+                decoder: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return nil
+                },
+                microphone: { _ in true },
+                speech: { _ in XCTFail("Unexpected speech permission prompt"); return false },
+                result: { _ in })
+        }
+        do {
+            _ = try await preparation.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    @MainActor
+    func testFluidResourcesAndSimulatorFallback() async throws {
+        XCTAssertNotNil(FluidSpeechAssets.manifest)
+        XCTAssertNotNil(Bundle.main.url(forResource: "FluidSpeechPro-Attribution", withExtension: "txt"))
+        XCTAssertNotNil(Bundle.main.url(forResource: "LICENSE", withExtension: nil,
+                                        subdirectory: "ThirdPartyLicenses/FluidAudio"))
+        #if targetEnvironment(simulator)
+        let decoder = try await FluidSpeech.decoder()
+        XCTAssertNil(decoder)
+        #endif
+    }
+
+    @MainActor
     func testMissingModernModelNeverRequestsSpeechOrFallsBack() async {
         for monitoring in [false, true] {
             var attempted = false
