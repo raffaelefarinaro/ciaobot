@@ -1326,7 +1326,6 @@
               @copy="openAttachPicker"
               @in-place="pickInPlace"
             />
-            <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
               :chat-id="chatId"
               :agents="runningWork.agents"
@@ -7514,8 +7513,11 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
 }
-.composer-bar--voice {
+/* Allow a second line when activity, loops or voice exhaust the bar.
+   ComposerActivity grows into the space before the trailing actions. */
+.input-actions {
   flex-wrap: wrap;
+  justify-content: flex-end;
   row-gap: 2px;
 }
 .composer-bar--voice .composer-kbd { display: none; }
@@ -8104,7 +8106,8 @@ onMounted(() => {
 .btn-deny:active { transform: scale(0.96); }
 
 .model-picker-wrap {
-  position: relative;
+  flex: 1 0 7em;
+  max-width: max-content;
   display: inline-flex;
   align-items: center;
 }
@@ -8344,7 +8347,6 @@ onMounted(() => {
     flex-shrink: 0;
     gap: var(--space-2);
   }
-  .model-picker-wrap { min-width: 0; }
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }

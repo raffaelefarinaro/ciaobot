@@ -194,16 +194,13 @@ onBeforeUnmount(() => {
 .composer-activity {
   position: relative;
   display: flex;
-  flex: 1 1 0;
+  /* Reserve the buttons' width before the bar wraps, then take up spare
+     space to keep the trailing actions against the right edge. */
+  flex: auto;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
 }
-
-/* Compact parts claim their width; the model chip shrinks instead. The cluster
-   still grows: it is the bar's spacer, which keeps Send against the right edge. */
-.composer-activity--compact { flex: 1 0 auto; }
-.composer-activity--compact .composer-activity-segs { overflow: visible; }
 
 .composer-activity-segs {
   display: flex;
@@ -211,7 +208,6 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
-  overflow: hidden;
 }
 
 .composer-activity-seg {
