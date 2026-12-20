@@ -719,8 +719,11 @@ final class NativeVoiceTests: XCTestCase {
         let recording = Recording()
         var callbacks = [NativeVoice.RecognitionCallback]()
         var updates = [String]()
+        let coalesced = expectation(description: "Coalesced silence update")
         let voice = NativeVoice(emit: {
-            if $0["type"] == "silence" { updates.append($0["text"] ?? "") }
+            guard $0["type"] == "silence" else { return }
+            updates.append($0["text"] ?? "")
+            if updates.count == 2 { coalesced.fulfill() }
         }, listen: { _, callback in
             callbacks.append(callback)
             return recording
@@ -739,7 +742,7 @@ final class NativeVoiceTests: XCTestCase {
         voice.receive(["op": "extend", "id": "a", "language": "auto"], activated: true)
         for _ in 0..<20 { callback(.level(0.7, 0.01)) }
         XCTAssertEqual(updates, ["3350"])
-        try await Task.sleep(for: .milliseconds(200))
+        await fulfillment(of: [coalesced], timeout: 2)
         XCTAssertEqual(updates.count, 2)
         XCTAssertTrue((1..<3350).contains(Int(updates.last ?? "") ?? 0))
         callback(.level(0.1, 0.1))

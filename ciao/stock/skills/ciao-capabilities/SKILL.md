@@ -71,7 +71,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 ## Companion tools
 
-In Ciaobot for Mac, Settings → General → This Mac → Keep this Mac awake prevents idle sleep while the app runs, including on battery. It defaults off and affects only this Mac. The display can turn off, and lid closure and manual Sleep still work.
+Mac app: Settings → General → This Mac → Keep this Mac awake prevents idle sleep while running. Off by default.
 
 The maintainer's open-source picks, each installable by asking the agent: system-wide dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); timed awake sessions, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → What can Ciaobot do?.
 
