@@ -846,6 +846,17 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
+@media (hover: hover) {
+  .home-chat-item:hover:not(:disabled):not(:active) {
+    background: var(--bg3);
+    opacity: 1;
+  }
+}
+.home-chat-item:focus-visible {
+  background: var(--bg3);
+  opacity: 1;
+}
+
 /* Needs-you rows keep one quiet accent: a short rail on the left edge, so
    the tier stays findable when it is scrolled past its label. */
 .home-chat-item.home-chat-item--needsYou {

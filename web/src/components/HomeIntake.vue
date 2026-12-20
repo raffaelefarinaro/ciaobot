@@ -36,13 +36,13 @@
         :hover="hoverZone"
       />
       <!-- Uploads belong to the draft until Send hands their references to the chat. -->
-      <ComposerUploadProgress v-if="uploads.length" :uploads="uploads" />
       <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
         <ComposerImageChip
           v-for="(item, index) in stagedImages"
           :key="item.id"
           class="home-intake-attachment"
           :source="item.file"
+          :upload="uploadFor(item.id)"
           :label="`Image ${index + 1}`"
           :title="item.name"
           :removing-disabled="starting"
@@ -53,6 +53,7 @@
           :key="item.id"
           class="home-intake-attachment"
           :name="item.name"
+          :upload="uploadFor(item.id)"
           :removing-disabled="starting"
           @remove="removeStaged(item.id)"
         />
@@ -190,7 +191,12 @@ interface HomeDraft {
   selectedModel: NewChatRuntime | null
   starting: boolean
   preparing?: Promise<void>
+  progress: ReturnType<typeof draftProgress>
   quickRetry: QuickRetry | null
+}
+
+function draftProgress() {
+  return reactive(useComposerUploads())
 }
 
 // Home unmounts when a chat opens. Keep drafts for the lifetime of the
@@ -205,7 +211,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   }
   let draft = drafts.get(workspace)
   if (!draft) {
-    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null })
+    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
     drafts.set(workspace, draft)
   }
   return draft
@@ -242,7 +248,6 @@ const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPick
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
-const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
 // Dictate and Start voice mode exist only with the native voice bridge
 // (Ciaobot for Mac and iPhone), so only there is their code fetched.
 const HomeIntakeVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
@@ -283,7 +288,9 @@ const composer = useComposerFileInputs({
   error: store.pushErrorToast,
 })
 const { dragOver, hoverZone, inPlacePending } = composer
-const { uploads, trackUpload } = useComposerUploads()
+function uploadFor(id: number) {
+  return draft.value.progress.uploads.find(upload => upload.itemId === id)
+}
 const promptEl = ref<HTMLTextAreaElement>()
 // Native dictation types into the textarea; only its final result becomes the draft.
 const voiceControls = ref<InstanceType<typeof HomeIntakeVoice> | null>(null)
@@ -629,7 +636,7 @@ function prepareAttachments(projectId = defaultProject.value?.project_id): void 
     }
     const { prepareDraftItems } = await import('../lib/quickSend')
     if (target.quickRetry !== retry) return
-    const result = await prepareDraftItems({ store, projectId, trackUpload }, target, retry)
+    const result = await prepareDraftItems({ store, projectId, trackUpload: target.progress.trackUpload }, target, retry)
     if (target !== draft.value || target.quickRetry !== retry) return
     if (quick.value) {
       if (result.notices.length) quickNotice.value = result.notices.join(' ')
@@ -787,7 +794,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         items,
         message,
         text,
-        trackUpload,
+        trackUpload: submitted.progress.trackUpload,
         setNotice: notice => { quickNotice.value = notice },
         fail: failure => { quickError.value = failure; emit('sendFailed') },
         discardRetry: discardQuickRetry,
