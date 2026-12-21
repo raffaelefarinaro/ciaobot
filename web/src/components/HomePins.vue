@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import { useResizeObserver, useStorage } from '@vueuse/core'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
@@ -46,7 +47,6 @@ watch(items, (artifacts, _, cleanup) => {
   pinOrder.index = { workspace: props.workspace, artifacts }
   cleanup(() => { pinOrder.index = undefined })
 })
-const options = ref('')
 const picker = ref<HTMLDialogElement>()
 const add = ref<HTMLButtonElement>()
 const picking = ref<symbol>()
@@ -112,7 +112,6 @@ async function showMore() {
 
 function openPicker() {
   actionError.value = ''
-  options.value = ''
   picking.value = Symbol()
   picker.value?.showModal()
 }
@@ -129,10 +128,12 @@ function onPickerKeydown(event: KeyboardEvent) {
   event.preventDefault()
   dismiss()
 }
-async function change(row: HomePin) {
+async function change(row: HomePin, index = -1) {
   if ((row.artifact && busy.value) || projects.activeWorkspace !== props.workspace) return
   const session = picking.value
   const removing = pinned(row)
+  const trigger = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[index]
+  trigger?.focus({ preventScroll: true })
   actionError.value = ''
   try {
     if (row.artifact && !await toggle(row.artifact)) return
@@ -142,10 +143,12 @@ async function change(row: HomePin) {
     setPinned(row.key, !removing, pins.value.map(p => p.key))
     if (session !== picking.value) return
     if (session) dismiss()
-    else {
-      options.value = ''
-      if (!strip.value?.contains(document.activeElement) && document.activeElement !== document.body) return
-      add.value.focus()
+    else if (trigger) {
+      await nextTick()
+      // An artifact save can finish after the user has moved elsewhere.
+      if (document.activeElement !== trigger && document.activeElement !== document.body) return
+      const dots = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')
+      ;(dots?.[index] ?? dots?.[index - 1] ?? add.value)?.focus()
     }
   } catch (e) {
     if (session === picking.value) actionError.value = apiErrorMessage(e)
@@ -160,7 +163,6 @@ function move(key: string, to: number) {
   const present = new Set(sorted)
   let i = 0
   order.value = [...all].map(k => present.has(k) ? sorted[i++] : k)
-  options.value = ''
   dragging.value = ''
   void nextTick(() => strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[to]?.focus())
 }
@@ -182,11 +184,11 @@ defineExpose({ pinChat })
        and blurs the search field. Only move the pin controls across the pane. -->
   <Teleport :to="rail" :disabled="!wide || !rail">
     <DockedWindow class="home-pins" :class="{ bar: compact && pins.length && !loadError && !taskError && items }"
-      :title="t('Pinned')" collapsible :inline="!wide" @keydown.esc="options = ''">
+      :title="t('Pinned')" collapsible :inline="!wide">
       <template #head="{ closed }">
         <button v-if="pins.length && !closed" class="btn-icon"
           :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
-          :aria-expanded="expanded" @click="expanded = !expanded; options = ''">
+          :aria-expanded="expanded" @click="expanded = !expanded">
           <AppIcon :name="expanded ? 'list' : 'grid'" />
         </button>
         <button ref="add" class="btn-small" :aria-label="t('Add')" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ t('Add') }}</span></button>
@@ -217,17 +219,33 @@ defineExpose({ pinChat })
             <span v-if="expanded && row.detail" class="detail">{{ row.detail }}</span>
             <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
           </RouterLink>
-          <button v-if="!compact" class="btn-icon dots" :aria-expanded="options === row.key"
-            :aria-label="t('More actions for {title}').replace('{title}', () => row.title)"
-            @click="options = options === row.key ? '' : row.key">•••</button>
+          <DropdownMenuRoot v-if="!compact" :modal="false">
+            <DropdownMenuTrigger as-child>
+              <button type="button" class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
+                </svg>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent class="context-menu pin-menu" align="end" :side-offset="4" :collision-padding="8">
+                <DropdownMenuItem v-if="row.artifact" as-child>
+                  <RouterLink :to="row.path">{{ t('Open chat') }}</RouterLink>
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="i" as-child @select="move(row.key, i - 1)">
+                  <button type="button">{{ t('Move up') }}</button>
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="i < pins.length - 1" as-child @select="move(row.key, i + 1)">
+                  <button type="button">{{ t('Move down') }}</button>
+                </DropdownMenuItem>
+                <DropdownMenuItem as-child :disabled="!!row.artifact && (!!busy || loading)" @select="change(row, i)">
+                  <button type="button">{{ t('Remove from Home') }}</button>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
           <RouterLink v-if="expanded && row.artifact && projectName(row.artifact)" class="project-link"
             :to="`/project/${row.artifact.project_id}`">{{ projectName(row.artifact) }}</RouterLink>
-          <div v-if="!compact && options === row.key" class="tools" @keydown.esc="options = ''; strip?.querySelectorAll<HTMLButtonElement>('.dots')[i]?.focus()">
-            <button class="btn-small" :disabled="!i" @click="move(row.key, i - 1)">{{ t('Move up') }}</button>
-            <button class="btn-small" :disabled="i === pins.length - 1" @click="move(row.key, i + 1)">{{ t('Move down') }}</button>
-            <button class="btn-small" :disabled="!!row.artifact && (!!busy || loading)" @click="change(row)">{{ t('Remove from Home') }}</button>
-            <RouterLink v-if="row.artifact" :to="row.path">{{ t('Open chat') }}</RouterLink>
-          </div>
         </article>
         <button v-if="visible.length < pins.length" class="btn-small more" @click="showMore">
           {{ t('+{n} more').replace('{n}', String(pins.length - visible.length)) }}
@@ -252,18 +270,20 @@ defineExpose({ pinChat })
 .home-pins { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
 .home-pins.docked-window { padding-bottom: 0; }
 .home-pins.docked-window .expanded { padding-bottom: var(--space-3); }
-header, .tools, .type, .compact { display: flex; gap: var(--space-2); align-items: center; }
-header, .tools { flex-wrap: wrap; }
+header, .type, .compact { display: flex; gap: var(--space-2); align-items: center; }
+header { flex-wrap: wrap; }
 h2 { margin: 0 auto 0 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-pins :deep(.docked-window-head-end) { gap: 0; font-family: inherit; }
 .home-pins :deep(.inline-head) { display: flex; align-items: center; justify-content: space-between; }
 .home-pins :deep(.inline-head h2) { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
 .home-pins .btn-small[aria-haspopup], .more { background: transparent; border: 0; color: var(--fg2); padding-inline: var(--space-1); }
 .home-pins button[aria-haspopup]:hover, .more:hover { color: var(--accent); }
-button, .project-link, .tools a { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
-.project-link, .tools a { display: flex; align-items: center; color: var(--accent); font-size: var(--text-sm); }
+button, .project-link { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
+.project-link { grid-column: 1 / -1; display: flex; align-items: center; color: var(--accent); font-size: var(--text-sm); }
 article { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--border); }
-.tools, .project-link { grid-column: 1 / -1; }
+.pin-menu { max-height: var(--reka-popper-available-height); overflow-wrap: anywhere; }
+.pin-menu a { display: flex; align-items: center; min-height: var(--touch); padding-inline: var(--space-4); color: var(--fg); text-decoration: none; }
+.pin-menu [data-disabled] { color: var(--fg3); cursor: default; }
 .dots { align-self: start; }
 .open { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: var(--space-1); padding: var(--space-2) 0; color: inherit; text-decoration: none; }
 .open:hover strong { color: var(--accent); }

@@ -221,7 +221,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   At 940px of pane width or less, show one row with an overflow count before
   ordinary recents. Only expanded previews load inert artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
-  Offer move buttons alongside drag and keep removal separate from deletion.
+  Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
+  possible moves alongside drag. **Remove from Home** keeps the item itself.
   Keep the picker modal, its search focused and the filter intact when the pane
   resizes. Escape closes it even with a query. Return focus to the visible
   Add button after saving or dismissing the picker.
