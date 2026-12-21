@@ -1601,6 +1601,15 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                if (chat_meta.last_response_status == "success" and completed_execution is not None
+                        and current_turn_index is not None):
+                    key = str(current_turn_index)
+                    sent = chat_meta.user_turn_timings.get(key, {}).get("sent_at")
+                    loop_turn = chat_meta.user_turn_origin.get(key) == "loop"
+                    if sent and (not loop_turn or stream.loop_dispatch):
+                        chat_meta.last_successful_turn = {"sent_at": sent}
+                        if loop_turn and stream.loop_dispatch:
+                            chat_meta.last_successful_turn["loop_dispatch_id"] = stream.loop_dispatch[1]
                 chat_meta.failure_resend = (
                     failed_request if had_error and failed_request
                     and ("prompt" in failed_request or not chat_meta.session_id) else {}

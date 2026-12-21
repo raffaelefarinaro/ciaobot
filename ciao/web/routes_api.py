@@ -5974,6 +5974,22 @@ async def workspace_file_write(request: Request) -> Response:
 
 # ── Schedules ───────────────────────────────────────────────────────────
 
+def _loop_error_superseded(entry: ScheduleEntry, chat: ChatInfo) -> bool:
+    """A later successful turn retires the warning, never the failed dispatch."""
+    if (entry.frequency != "interval" or entry.last_status != "error" or chat.archived
+            or entry.owner_chat_id != chat.chat_id or entry.last_run_chat_id != chat.chat_id):
+        return False
+    dispatched = _parse_iso(entry.last_dispatched_at or "")
+    if dispatched is None:
+        return False
+    success = chat.successful_turn()
+    sent = _parse_iso(success.get("sent_at") or "")
+    loop_dispatch = success.get("loop_dispatch_id")
+    return bool(sent and sent > dispatched and (
+        not loop_dispatch or (entry.last_dispatch_id and loop_dispatch != entry.last_dispatch_id)
+    ))
+
+
 def _enrich_schedule(
     entry: ScheduleEntry, pcm=None, *, now: datetime | None = None
 ) -> dict:
@@ -6030,6 +6046,8 @@ def _enrich_schedule(
             # A chat-owned loop is never re-homed: it is available only while its
             # own chat is live.
             entry_dict["context_available"] = chat is not None and not chat.archived
+            if chat is not None and _loop_error_superseded(entry, chat):
+                entry_dict["loop_error_superseded"] = True
         else:
             entry_dict["context_available"] = chat is not None or (
                 pcm.resolve_automation_project(entry) is not None

@@ -1039,6 +1039,16 @@ describe('SchedulePanel property cards', () => {
     expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1')
   })
 
+  it('keeps a superseded loop failure in history without flagging the current status', async () => {
+    const wrapper = await mountPanel(loopSchedule({
+      last_status: 'error', last_run_chat_id: 'chat-a', loop_error_superseded: true,
+    }))
+    expect(wrapper.text()).toContain('last run failed')
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.find('.docked-attention').exists()).toBe(false)
+    expect(rail.text()).toContain('Scheduled')
+  })
+
   it('does not delete a loop when the Stop confirm is declined', async () => {
     confirmMock.mockResolvedValue(false)
     const wrapper = await mountPanel(loopSchedule())

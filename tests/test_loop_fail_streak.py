@@ -170,9 +170,11 @@ async def test_busy_skips_do_not_count_toward_the_stop(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path)
     loop = _loop(store)
     busy = [False]
+    changes: list[int] = []
     stops: list[str] = []
     manager = _manager(
         store, [ERROR, ERROR], busy=busy,
+        on_change=lambda: changes.append(1),
         on_loop_stopped=lambda entry, tool: stops.append(tool),
     )
 
@@ -186,6 +188,7 @@ async def test_busy_skips_do_not_count_toward_the_stop(tmp_path: Path) -> None:
     assert latest is not None
     assert latest.fail_streak == 1
     assert latest.last_status == "busy"
+    assert changes == [1]
     assert stops == []
 
     busy[0] = False
@@ -288,6 +291,87 @@ def test_the_payload_does_not_carry_fail_streak(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path)
     loop = _loop(store)
     assert "fail_streak" not in _enrich_schedule(loop)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_later_success_survives_another_turn_and_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool,
+) -> None:
+    from tests.test_chat_messages_interrupted import _make_manager
+
+    pcm, chat, _ = _quiet_setup(tmp_path)
+    loop = pcm.schedule_store.list_entries()[0]
+    loop.last_run_chat_id = chat.chat_id
+    loop.last_status = "error"
+    loop.last_dispatched_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    replies = iter((False, True))
+
+    async def stream_chat(*args: Any, **kwargs: Any):
+        yield ResultEvent(type="result", result="reply", is_error=next(replies))
+
+    monkeypatch.setattr(pcm, "stream_chat", stream_chat)
+    for prompt in ("Try again", "Another request"):
+        if legacy and prompt == "Another request":
+            path = tmp_path / ".runtime" / "web_projects.json"
+            payload = json.loads(path.read_text())
+            del payload["chats"][chat.chat_id]["last_successful_turn"]
+            path.write_text(json.dumps(payload))
+            pcm = _make_manager(tmp_path)
+            chat = pcm.get_chat(chat.chat_id)
+            assert chat is not None
+            monkeypatch.setattr(pcm, "stream_chat", stream_chat)
+        pcm.start_stream(chat.chat_id, prompt)
+        drive = pcm._streaming.drive_task(chat.chat_id)
+        assert drive is not None
+        await asyncio.wait_for(drive, 2)
+        assert _enrich_schedule(loop, pcm)["loop_error_superseded"]
+    assert chat.last_error
+    assert _enrich_schedule(loop, _make_manager(tmp_path))["loop_error_superseded"]
+
+
+def test_only_a_later_success_in_the_owner_chat_retires_the_warning(tmp_path: Path) -> None:
+    pcm, chat, _ = _quiet_setup(tmp_path)
+    loop = pcm.schedule_store.list_entries()[0]
+    loop.last_run_chat_id = chat.chat_id
+    loop.last_status = "error"
+    loop.last_dispatched_at = T0.isoformat()
+    loop.fail_streak = 1
+
+    def retired() -> bool:
+        row = _enrich_schedule(loop, pcm)
+        assert row["last_status"] == "error" and loop.fail_streak == 1
+        return row.get("loop_error_superseded") is True
+
+    assert not retired()  # No timing evidence.
+    timing = chat.user_turn_timings["0"] = {
+        "sent_at": T0.isoformat(), "completed_at": (T0 + timedelta(minutes=2)).isoformat(),
+    }
+    assert not retired()
+    timing["sent_at"] = (T0 + timedelta(minutes=1)).isoformat()
+    chat.user_turn_origin["0"] = "loop"
+    assert not retired()  # The failed wake itself can return text after a denial.
+    chat.user_turn_origin["0"] = "retry"
+    for status in ("error", "running", "permission", "question", "empty"):
+        chat.last_response_status = status
+        assert not retired()
+    chat.last_response_status = "success"
+    assert retired()
+    loop.last_dispatch_id = "own"
+    chat.last_successful_turn = {"sent_at": timing["sent_at"], "loop_dispatch_id": "own"}
+    chat.last_response_status = "running"
+    assert not retired()
+    chat.last_successful_turn["loop_dispatch_id"] = "sibling"
+    assert retired()
+    loop.last_dispatched_at = "invalid"
+    assert not retired()
+    loop.last_dispatched_at = T0.isoformat()
+    loop.last_run_chat_id = "other"
+    assert not retired()
+    loop.last_run_chat_id = chat.chat_id
+    loop.owner_chat_id = ""
+    assert not retired()
+    loop.owner_chat_id = loop.web_chat_id = "gone"
+    assert not retired()
 
 
 async def test_the_stop_is_one_notification_when_the_model_reply_is_empty(
