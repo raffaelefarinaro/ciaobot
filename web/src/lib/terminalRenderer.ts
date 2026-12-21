@@ -225,6 +225,8 @@ export function readTheme(element: HTMLElement): XtermTheme | null {
  * session would be a screen whose bytes are two histories at once.
  */
 export class TerminalRenderer {
+  /** Settles after xterm opens its input, or startup fails or is cancelled. */
+  readonly ready: Promise<void>
   /** The session this screen shows. It never changes. */
   get sessionId(): string {
     return this.#sessionId
@@ -267,7 +269,7 @@ export class TerminalRenderer {
     // A screen that nobody has claimed sends nothing. The pane turns input
     // on when the session is controlling, unlocked and live.
     this.setInputEnabled(false)
-    void this.#create()
+    this.ready = this.#create()
   }
 
   /**

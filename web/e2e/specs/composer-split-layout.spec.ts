@@ -1,6 +1,6 @@
 import { toolCall } from '../../src/test/agUiFixtures'
-import { expect, test, type Locator } from '@playwright/test'
-import { COMPOSER, attachComposerFile, boot, isolate, spillingComposerChips } from '../support/app'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { COMPOSER, attachComposerFile, boot, isolate, settled, spillingComposerChips } from '../support/app'
 
 async function composerGeometry(bar: Locator) {
   return bar.evaluate(el => {
@@ -22,15 +22,110 @@ async function composerGeometry(bar: Locator) {
   })
 }
 
-test('a pinned note and sidebar leave room for the provider, Attach and Send', async ({ page }, info) => {
-  await isolate(page, `composer-split-${info.project.name}-${info.workerIndex}`)
-  await page.setViewportSize({ width: 990, height: 686 })
+async function installMacBridge(page: Page) {
   await page.addInitScript(() => {
     // The installed Mac app has this bridge when connected to its local engine.
     Object.defineProperty(window, 'webkit', { value: {
       messageHandlers: { ciaobotNativeDrop: { postMessage: async () => null } },
     } })
   })
+}
+
+async function openSuggestedCommand(page: Page) {
+  await page.setViewportSize({ width: 1078, height: 1835 })
+  await installMacBridge(page)
+  const command = 'echo ciao-terminal'
+  const action = await page.request.post('/__fixture__/chat-action', { data: {
+    chat_id: 'alpha-chat-1', kind: 'command', params: { command },
+  } })
+  expect(action.ok()).toBe(true)
+  // Count the actual bytes sent to the fixture, including any duplicate Enter.
+  const input: string[] = []
+  page.on('websocket', socket => {
+    if (!socket.url().includes('/ws/terminal/')) return
+    socket.on('framesent', frame => {
+      const event = JSON.parse(String(frame.payload))
+      if (event.type === 'input') input.push(Buffer.from(event.data, 'base64').toString())
+    })
+  })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const sidebar = page.getByRole('button', { name: 'Collapse sidebar' })
+  await expect(sidebar).toBeVisible()
+  const card = page.locator('.needs-you-card')
+  await card.getByRole('button', { name: 'Type it in a terminal', exact: true }).click()
+  const pane = page.locator('.terminal-pane')
+  const field = pane.locator('.tp-surface textarea')
+  await expect(field).toBeEditable()
+  await expect(card.getByText('I ran it', { exact: true })).toBeVisible()
+  await settled(pane)
+  expect(input.join('')).toBe(command)
+  return { pane, field, input, command, sidebar }
+}
+
+test('a suggested command opens beside chat and the first Enter reaches the shell once', async ({ page }, info) => {
+  await isolate(page, `command-split-${info.project.name}-${info.workerIndex}`)
+  const { pane, field, input, command, sidebar } = await openSuggestedCommand(page)
+  await page.screenshot({ path: info.outputPath('suggested-command.png'), animations: 'disabled' })
+  const chat = (await page.locator('.chat-column').boundingBox())!
+  const terminal = (await pane.boundingBox())!
+  expect.soft(chat.x + chat.width).toBeLessThanOrEqual(terminal.x + 1)
+  expect.soft(await field.evaluate(el => el === document.activeElement)).toBe(true)
+
+  // A locator.press would focus the field and mask WebKit activating Close.
+  await page.keyboard.press('Enter')
+  await expect(pane).toBeVisible()
+  await expect(pane.locator('.tp-surface')).toContainText('ciao-terminal')
+  await page.screenshot({ path: info.outputPath('suggested-enter.png'), animations: 'disabled' })
+  expect(input.join('')).toBe(`${command}\r`)
+  await expect(sidebar).toBeVisible()
+  await expect(page.locator('.chat-split-side .terminal-pane')).toBeVisible()
+})
+
+test('terminal focus follows the shell across the drawer threshold and back', async ({ page }, info) => {
+  await isolate(page, `terminal-resize-${info.project.name}-${info.workerIndex}`)
+  const { pane, field, input, command, sidebar } = await openSuggestedCommand(page)
+  await expect(pane).toHaveClass(/terminal-pane--tile/)
+  await expect(field).toBeFocused()
+
+  // The expanded sidebar leaves 560px, then 738px, crossing the 704px dock threshold.
+  await page.setViewportSize({ width: 900, height: 1835 })
+  await expect(pane).toHaveClass(/terminal-pane--drawer/)
+  await expect(field).toBeEditable()
+  await expect(field).toBeFocused()
+  await page.keyboard.type('-drawer')
+  await expect.poll(() => input.join('')).toBe(`${command}-drawer`)
+
+  await page.setViewportSize({ width: 1078, height: 1835 })
+  await expect(pane).toHaveClass(/terminal-pane--tile/)
+  await expect(field).toBeEditable()
+  await expect(field).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(pane.locator('.tp-surface')).toContainText('ciao-terminal-drawer')
+  expect(input.join('')).toBe(`${command}-drawer\r`)
+
+  // At exactly 768px the expanded sidebar takes space; collapsing it frees a tile.
+  await page.setViewportSize({ width: 768, height: 1000 })
+  await expect(pane).toHaveClass(/terminal-pane--drawer/)
+  const aside = page.locator('aside.sidebar')
+  const expanded = (await aside.boundingBox())!
+  expect((await pane.boundingBox())!.x).toBeGreaterThanOrEqual(expanded.x + expanded.width - 1)
+  await sidebar.click()
+  await expect(pane).toHaveClass(/terminal-pane--tile/)
+  await settled(page.locator('.chat-layout'))
+  const rail = (await aside.boundingBox())!
+  const chat = (await page.locator('.chat-main > .chat-body').boundingBox())!
+  const tile = (await page.locator('.chat-split-side').boundingBox())!
+  expect(rail.width).toBe(48)
+  expect(chat.x).toBeGreaterThanOrEqual(rail.x + rail.width - 1)
+  expect(tile.x).toBeGreaterThanOrEqual(chat.x + chat.width - 1)
+  expect(tile.x + tile.width).toBeLessThanOrEqual(768)
+  expect(input.join('')).toBe(`${command}-drawer\r`)
+})
+
+test('a pinned note and sidebar leave room for the provider, Attach and Send', async ({ page }, info) => {
+  await isolate(page, `composer-split-${info.project.name}-${info.workerIndex}`)
+  await page.setViewportSize({ width: 990, height: 686 })
+  await installMacBridge(page)
   // Match a draft whose provider has not reported a concrete default model.
   await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
     if (route.request().method() !== 'GET') return route.fallback()

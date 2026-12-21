@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
   color: var(--on-accent);
   font-weight: 600;
 }
-.needs-you-card :deep(.needs-you-btn--primary:hover:not(:disabled)) {
+.needs-you-card :deep(.needs-you-btn--primary:hover:not(:disabled, [aria-disabled="true"])) {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
 }
@@ -348,7 +348,7 @@ onBeforeUnmount(() => {
 .needs-you-card :deep(.needs-you-btn--quiet:hover:not(:disabled)) {
   background: color-mix(in srgb, var(--fg) 8%, transparent);
 }
-.needs-you-card :deep(.needs-you-btn:disabled) {
+.needs-you-card :deep(.needs-you-btn:is(:disabled, [aria-disabled="true"])) {
   opacity: 0.5;
   cursor: not-allowed;
 }
