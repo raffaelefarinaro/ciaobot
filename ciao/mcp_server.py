@@ -17,7 +17,7 @@ import logging
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Awaitable, Callable, Iterator, Literal
@@ -292,6 +292,9 @@ class AgentSessionRegistry:
             item.discovered = True
             item.execution_started = item.execution_active = True
             item.unattended = unattended
+            # Token verification conveys this restriction to the control plane
+            # even when no user-turn row exists for the native execution.
+            item.principal = replace(item.principal, native_unattended=unattended)
             return True
 
     def finish_late_execution(self, credential: str, token: str) -> None:

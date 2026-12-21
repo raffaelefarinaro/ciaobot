@@ -8015,11 +8015,13 @@ class ProjectChatManager:
             or expected != self._background_followup_scope(chat, opening=stream.opening_scope is not None)
         ):
             return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
+        # Hand the grant to an open native reply first. The FIFO re-resolves
+        # every attachment before admitting its head again after settlement.
+        if self._native_followups_unsettled(chat.chat_id):
+            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         entry = stream.followup_entry
         if entry is not None and any(self.resolve_image_ref(ref) is None for ref in entry.get("images", [])):
             return PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
-        if self._native_followups_unsettled(chat.chat_id):
-            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         return None
 
     def _native_followups_unsettled(self, chat_id: str) -> bool:
