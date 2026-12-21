@@ -800,7 +800,7 @@ main h2 { font-weight: 800; letter-spacing: -0.03em; }
 .releases .toc { margin-bottom: 24px; }
 .release-nav { border-top: 1px solid var(--border); padding-top: 24px; }
 .release-nav [data-newer] { margin-left: auto; }
-.releases :is(section, article) { scroll-margin-top: 96px; }
+.releases :is(section, article), .releases #artifacts { scroll-margin-top: 96px; }
 .releases p:not(.eyebrow) { color: var(--muted); max-width: 68ch; }
 .releases strong { color: var(--text); }
 .demo {
