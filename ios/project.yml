@@ -14,7 +14,7 @@ settings:
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "10"
+    CURRENT_PROJECT_VERSION: "11"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
@@ -31,6 +31,7 @@ targets:
       - path: ../mac/Sources/CiaobotMac/FluidInput.swift
       - path: ../mac/Sources/CiaobotMac/FluidSpeechAssets.swift
       - path: ../mac/Sources/CiaobotMac/DictationModelBridge.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceModel.swift
       - path: ../mac/Sources/CiaobotMac/Resources/fluid-speech.sha256
         buildPhase: resources
       - path: ../mac/Sources/CiaobotMac/Resources/FluidSpeechPro-Attribution.txt

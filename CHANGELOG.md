@@ -3,7 +3,7 @@
 ## v2.3.0 - 2026-12-20
 
 **Heads up:**
-- **Mac:** Update to Ciaobot for Mac 2.3.0 for the shortcut and voice controls. Apple handles dictation by default. On supported Macs, iPhones and iPads, you can download Fluid Speech Pro (about 652 MB) in Settings → Voice. Remove it there to free up space. On iPhone and iPad, this option requires companion 1.2.0 build 10 or later and a 2.3.0 server.
+- **Voice:** Apple handles dictation by default. Install Fluid Speech Pro (about 652 MB) or optional Phonon voices in Settings → Voice on your Mac first. On iPhone and iPad, use companion 1.2.0 build 11 or later and connect over HTTPS to your Mac running 2.3.0. Open Settings → Voice to copy compatible models. Speech processing stays on the device. You can remove each copy independently.
 - **Claude Code:** If you use `/claude-api` or `/plugin-authoring`, turn them back on in Settings → Providers → Claude Code → Advanced → Bundled skills.
 - **Email drafts:** Agents can no longer open a new email draft card. Ask for the draft in chat and copy it into your mail app.
 - **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
@@ -24,6 +24,8 @@
 - Confirm individual facts in Memory and return to the discussion behind an unsure answer.
 
 ### Bug fixes
+- Suggested commands open beside the chat when there’s room. Press Enter to run the command. Closing the terminal brings back your pinned file.
+- A successful reply clears an earlier loop failure warning for that chat. The failure stays in run history.
 - A late provider error no longer replaces an answer you already saw stream into the chat ([#4108](https://github.com/raffaelefarinaro/ciaobot/issues/4108)).
 - Failed first messages keep their retry context, and Automations links back to the relevant run chat ([#4109](https://github.com/raffaelefarinaro/ciaobot/issues/4109)).
 - Reading older messages no longer causes periodic jumps in the conversation ([#4003](https://github.com/raffaelefarinaro/ciaobot/issues/4003)).

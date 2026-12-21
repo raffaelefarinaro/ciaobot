@@ -21,6 +21,10 @@ enum Assets {
         if let bundled, files.allSatisfy({ verified(bundled.appendingPathComponent($0.key), digest: $0.value) }) {
             return bundled
         }
+        #if os(iOS)
+        // The iOS app ships Toby. Never contact a model host during playback.
+        throw CocoaError(.fileReadCorruptFile)
+        #else
         let fm = FileManager.default
         let folder = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("Ciaobot/Phonon-0a160415-Q8-Toby")
@@ -43,6 +47,7 @@ enum Assets {
             }
         }
         return folder
+        #endif
     }
 }
 

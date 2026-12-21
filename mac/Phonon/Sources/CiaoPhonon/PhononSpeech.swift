@@ -15,10 +15,9 @@ public actor PhononSpeech {
     }
     private var model: (checkpoint: Checkpoint, decoder: OpaquePointer)?
 
-    public static func supports(language: String) -> Bool {
+    public static var isAvailable: Bool {
         #if arch(arm64) && !targetEnvironment(simulator)
-        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        return locale.language.languageCode?.identifier == "en"
+        return true
         #else
         return false
         #endif

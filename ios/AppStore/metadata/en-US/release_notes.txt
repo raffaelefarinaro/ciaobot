@@ -1,1 +1,3 @@
 Dictate a message and edit it before sending, or start voice mode for a spoken conversation. Tap Listen to hear an individual reply. The new Quick Actions widget lets you start a chat from your Home Screen.
+
+Copy optional dictation and playback models from your Mac in Settings → Voice. Install them on Ciaobot for Mac 2.3.0 first, then connect over HTTPS. Your iPhone or iPad processes speech locally.
