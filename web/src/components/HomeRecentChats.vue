@@ -905,8 +905,9 @@ defineExpose({ onArrow })
 }
 .home-chat-item.home-chat-item--quiet {
   --row-highlight: color-mix(in srgb, var(--bg3) 60%, transparent);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 0;
+  /* Preserve ListRow's vertical padding and rule height, as on Schedules. */
+  padding-inline: var(--space-3);
+  border-bottom-color: transparent;
   border-radius: var(--radius);
 }
 @media (hover: hover) {
