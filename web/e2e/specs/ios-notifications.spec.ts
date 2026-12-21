@@ -46,7 +46,7 @@ test('Settings menu, Back and notifications have independent phone targets', asy
   }
   await bell.tap({ position: { x: 42, y: 22 } })
   await page.getByRole('button', { name: 'Close notifications' }).tap()
-  await page.getByRole('link', { name: 'Appearance', exact: true }).tap()
+  await page.getByRole('link', { name: 'Appearance & language', exact: true }).tap()
   const index = page.locator('.settings-back')
   await expect(index).toBeVisible()
   await page.screenshot({ path: info.outputPath('settings-detail.png'), animations: 'disabled' })

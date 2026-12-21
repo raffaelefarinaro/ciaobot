@@ -83,12 +83,12 @@ function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']
 
 describe('Settings > Workspace Overview', () => {
   it('keeps the shared brain picker for a section visit and clears it on a workspace switch', async () => {
-    const { wrapper, router, store } = await mountOverview()
+    const { wrapper, router, store } = await mountOverview('work', '/settings/workspace#settings-shared-brains')
     try {
       await wrapper.get('#settings-shared-brains button').trigger('click')
       await wrapper.get('.shared-brain-direct input').setValue('/pending')
       await router.push('/settings/workspace#settings-memory-backup')
-      await router.push('/settings/workspace')
+      await router.push('/settings/workspace#settings-shared-brains')
       expect((wrapper.get('.shared-brain-direct input').element as HTMLInputElement).value).toBe('/pending')
       store.activeWorkspace = 'personal'
       await flushPromises()
@@ -114,8 +114,6 @@ describe('Settings > Workspace Overview', () => {
       const titles = wrapper.findAll('.section-title').map(el => el.text())
       expect(titles).toEqual([
         'Workspace',
-        'Chats and models',
-        'Shared brains',
         'Archive this workspace',
       ])
       expect(nameValue(wrapper)).toBe('work')
@@ -244,8 +242,8 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
-  it('Save sits in the Chats and models card', async () => {
-    const { wrapper } = await mountOverview('work')
+  it('shares save and discard across workspace pages', async () => {
+    const { wrapper, router } = await mountOverview('work')
     try {
       const cards = wrapper.findAll('.card')
       const card = (title: string) => cards.find(c => c.find('.section-title').text() === title)!
@@ -258,7 +256,14 @@ describe('Settings > Workspace Overview', () => {
       await nextTick()
       expect(wrapper.findAll('.workspace-save')).toHaveLength(1)
       expect(card('Workspace').find('.workspace-save').exists()).toBe(false)
-      expect(card('Chats and models').find('.workspace-save').exists()).toBe(true)
+      await router.push('/settings/workspace#settings-chats-and-models')
+      expect(wrapper.find('#settings-chats-and-models').exists()).toBe(true)
+      expect(wrapper.find('#settings-workspace').exists()).toBe(false)
+      expect(wrapper.findAll('.workspace-save')).toHaveLength(1)
+      await router.push('/settings/workspace#settings-shared-brains')
+      await wrapper.get('.workspace-discard').trigger('click')
+      await router.push('/settings/workspace')
+      expect(wrapper.find('.workspace-save').exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }

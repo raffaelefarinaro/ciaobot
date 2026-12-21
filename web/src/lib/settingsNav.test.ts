@@ -17,7 +17,7 @@ describe('settingsTabLabel', () => {
       languagePreference.value = 'it'
       await vi.dynamicImportSettled()
       expect(heading.value).toBe('Generale')
-      expect(SETTINGS_NAV.find(item => item.id === 'commands')?.label).toBe('Comandi')
+      expect(SETTINGS_NAV.find(item => item.id === 'commands')?.label).toBe('Comandi con barra')
       expect(EXTENSION_SECTIONS[2].label).toBe('Comandi')
     } finally {
       languagePreference.value = previous
@@ -29,7 +29,7 @@ describe('settingsTabLabel', () => {
     for (const item of SETTINGS_NAV) {
       expect(settingsTabLabel(item.to)).toBe(item.label)
     }
-    expect(settingsTabLabel('/settings')).toBe('Appearance')
+    expect(settingsTabLabel('/settings')).toBe('Appearance & language')
     expect(settingsTabLabel('/settings/providers')).toBe('Providers')
     expect(settingsTabLabel('/settings/workspace')).toBe('General')
   })
@@ -42,7 +42,7 @@ describe('settingsTabLabel', () => {
 
 describe('SETTINGS_NAV_GROUPS', () => {
   it('resolves every destination and legacy parent path to its focused section', () => {
-    expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['preferences', 'tools', 'workspace', 'system'])
+    expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['preferences', 'tools', 'workspace', 'system', 'help'])
     for (const entry of SETTINGS_NAV) {
       const url = new URL(entry.to, 'https://example.test')
       expect(settingsSection(url.pathname, url.hash)).toBe(entry)

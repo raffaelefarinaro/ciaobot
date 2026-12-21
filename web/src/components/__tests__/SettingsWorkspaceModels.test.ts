@@ -343,7 +343,7 @@ describe('SettingsWorkspaceModels', () => {
   it('the overview mounts the card only while its active form exists', async () => {
     const { api } = await import('../../lib/api')
     store.activeWorkspace = 'missing'
-    const view = mount(SettingsWorkspaceOverview, { global: {
+    const view = mount(SettingsWorkspaceOverview, { props: { page: 'models' }, global: {
       provide: { [WORKSPACE_ADMIN_KEY as symbol]: admin },
       stubs: ['SettingsClaudeTrim', 'SettingsAllWorkspaces', 'WorkspaceTile', 'WorkspaceColorPicker'],
     } })

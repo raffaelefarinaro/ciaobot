@@ -113,22 +113,6 @@
       <p class="hint hint--compact models-hint">
         {{ t("Switching the provider shows that provider's overrides; each provider keeps its own.") }}
       </p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">{{ t('Save changes applies to the workspace draft, including edits made in Providers.') }}</p>
-      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">{{ t('The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.') }}</p>
-      <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
-        <button
-          type="button"
-          class="btn-primary btn-small workspace-save"
-          :disabled="workspaceRegistryStale || workspacesSaving === form.name || archivingWorkspace === form.name"
-          @click="saveWorkspace(form.name)"
-        >{{ workspacesSaving === form.name ? t('Saving...') : t('Save changes') }}</button>
-        <button
-          type="button"
-          class="btn-small workspace-discard"
-          :disabled="workspacesSaving === form.name"
-          @click="discardWorkspace(form.name)"
-        >{{ t('Discard') }}</button>
-      </div>
     </div>
   </div>
   <p v-else role="status" class="hint">{{ t('Workspace unavailable; model options cannot be loaded.') }}</p>
@@ -146,11 +130,6 @@ import { DEFAULT_MODE_SELECTION, PROVIDER_MODE_OPTIONS, useProviderChoices } fro
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 import type { ModelsResponse, ProviderOverrideField, RoutineSettings, WorkspaceProvider } from '../../lib/types'
 
-// Workspace > "Chats and models": this workspace's overrides of the
-// Settings > Providers defaults. It edits the same form object as the rest of
-// the page. This is the last form card, so it carries the page's one Save
-// changes / Discard row; the unsaved-draft confirm needs no code here. Empty always means "engine default"; the first option of every
-// field names that engine value.
 const admin = inject(WORKSPACE_ADMIN_KEY)
 if (!admin) throw new Error('SettingsWorkspaceModels needs the workspace admin SettingsView provides')
 
@@ -158,11 +137,6 @@ const {
   activeWorkspaceForm: form,
   workspaceProviderOptions,
   workspacesSaving,
-  workspaceRegistryStale,
-  archivingWorkspace,
-  workspaceDirty,
-  saveWorkspace,
-  discardWorkspace,
 } = admin
 
 const WS_DEFAULT = '__ciao_ws_default__'

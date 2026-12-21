@@ -1,9 +1,6 @@
 <template>
-  <!-- Workspace page's first-load cards: the workspace card (tile, name,
-       hint, the Name field and the Accent swatches) and the two model cards
-       under it, in the same .card boxes the loaded page uses. -->
   <SkeletonLoader label="Loading workspace" variant="custom">
-    <div class="card">
+    <div v-if="page === 'workspace'" class="card">
       <div class="settings-card-header">
         <div class="overview-title">
           <span class="sk-tile"></span>
@@ -22,7 +19,7 @@
         </div>
       </div>
     </div>
-    <div v-for="n in 2" :key="n" class="card">
+    <div v-else class="card">
       <div class="settings-card-header">
         <p class="section-title"><span class="sk-line" style="width: 132px"></span></p>
         <p class="hint"><span class="sk-line sk-line--sub" style="width: 58%"></span></p>
@@ -37,6 +34,7 @@
 
 <script setup lang="ts">
 import SkeletonLoader from '../SkeletonLoader.vue'
+withDefaults(defineProps<{ page?: string }>(), { page: 'workspace' })
 </script>
 
 

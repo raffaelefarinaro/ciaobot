@@ -63,7 +63,7 @@ it('groups all bindings on General', async () => {
     await flushPromises()
     expect(wrapper.findAll('.shortcut-setting-row')).toHaveLength(22)
     expect(wrapper.get('.shortcut-send-setting').text()).toContain('Send a message with')
-    expect(wrapper.findAll('.shortcut-disclosure').map(group => group.attributes('open'))).toEqual(Array(4).fill(undefined))
+    expect(wrapper.findAll('.shortcut-disclosure').map(group => group.attributes('open'))).toEqual(['', undefined, undefined, undefined])
     expect(wrapper.findAll('button').map(button => button.text())).toContain('Restore all defaults')
   } finally {
     wrapper.unmount()

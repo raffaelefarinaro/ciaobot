@@ -157,12 +157,27 @@ version and offers **See what’s possible now** in a new tab. **Dismiss** has
 initial focus. Setup and active dialogs take priority; the notice appears at
 most once per release in each browser.
 
-Settings uses one searchable list of destinations and one detail pane. Keep the
-active workspace visible for workspace controls. Search should find individual
-controls by name, even when their page has a different name. On narrow panes,
-keep the path back to the list visible. Old section links still reach their controls.
-Appearance applies across devices. The dark, light and system previews are one
+Settings uses one searchable list and one detail pane. Preferences, AI & tools,
+the named workspace, System and Help & resources appear in that order. Show
+each resource once. Search results name each matching control and its path.
+Open enclosing disclosures, focus the match and highlight it briefly. On narrow
+panes keep the path back to the filtered list visible. Preserve old section links.
+
+Appearance & language distinguishes shared display preferences from the
+device's interface language. The dark, light and system previews are one
 keyboard-operated radio group. The type sample follows the applied settings.
+
+Keyboard shortcuts leads with **New chat from anywhere** when offered by the
+Mac app. The system-wide shortcut stays local to this Mac. Keep the shared
+in-app New chat binding and platform previews separate. This Mac contains the
+remaining device preferences. Updates identifies the Mac app and connected
+server separately. Use the connected server's display name when available;
+otherwise say **Connected server**.
+
+Workspace separates General, Chats & models and Shared brains. Keep drafts
+when changing pages. System contains Manage workspaces, Devices & access,
+Backup, Workspace health, Updates and Server. Keep source checkout and
+program sync or snapshot inside the closed Developer disclosure.
 
 Devices leads with what a phone needs: with an HTTPS address, one pairing card (QR code with the Ciaobot mark, the encoded address with Copy, the App Store link), and other browser routes behind it with same-Wi-Fi addresses in a closed disclosure. Without one, a three-step setup card with the guide and Check again. The password has its own card. Where a native app serves the device better, install guidance points to it: the iPhone app on iPhone or iPad, Ciaobot for Mac in a Mac browser; other platforms keep the web-app install steps.
 
@@ -246,7 +261,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- In Ciaobot for Mac, **Settings…** opens **Advanced → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
+- In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
 
 - Offer **Interface language** before the first password, in the onboarding header and in Settings. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
 - During automatic setup handoff, show the iPhone connecting C, still under reduced motion. Keep setup recovery available if startup is slow. The Mac app owns its engine and never asks for terminal service commands.

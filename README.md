@@ -30,7 +30,7 @@ curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/
 
 Your notes stay yours, in plain Markdown, usable with any other tool. Keep the notes and workspace folders out of iCloud Drive, Dropbox, Google Drive and OneDrive: sync conflicts damage files and Git history. Use Ciaobot's [private Git backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup) instead.
 
-The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the active workspace's default AI tool and manage workspaces in **Settings → Workspace**, and change the password in **Settings → Devices → Password**.
+The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Choose the active workspace's default AI tool in **Settings → Chats & models**. Add or restore workspaces in **Settings → Manage workspaces** and change the password in **Settings → Devices & access → Password**.
 
 Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the computer running Ciaobot. Your login and model choices come from that CLI. For Gemini, [install Antigravity CLI and sign in](INTEGRATIONS.md#antigravity-cli). MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 

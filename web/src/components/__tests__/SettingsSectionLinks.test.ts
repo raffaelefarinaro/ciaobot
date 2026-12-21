@@ -71,18 +71,12 @@ it('keeps the same deep links when Settings opens in a different language', asyn
   }
 })
 
-it('links to the feature guide and suggests asking in a chat', async () => {
+it('leaves the guides in Help and suggests asking in a chat', async () => {
   const { wrapper } = await mountSettings(undefined, '#settings-open-source')
   try {
     const section = wrapper.find('#settings-what-can-ciaobot-do')
     expect(section.text()).toContain('Ask Ciaobot “What can you do?” in any chat')
-    const link = section.find('a')
-    expect(link.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/features.html')
-    expect(link.attributes('target')).toBe('_blank')
-    expect(link.attributes('rel')).toContain('noopener')
-    const companions = section.findAll('a')[1]
-    expect(companions.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/companions.html')
-    expect(companions.attributes('target')).toBe('_blank')
+    expect(section.findAll('a')).toHaveLength(0)
   } finally {
     wrapper.unmount()
   }
@@ -102,10 +96,11 @@ it('gives Keyboard shortcuts the same labelled section heading as its neighbours
   }
 })
 
-it('starts shortcut bindings collapsed and lets the user expand them', async () => {
+it('shows chat bindings and lets the user expand other shortcut groups', async () => {
   const { wrapper } = await mountSettings(undefined, '#settings-keyboard-shortcuts')
   try {
-    const disclosure = wrapper.get('.shortcut-disclosure')
+    const [chats, disclosure] = wrapper.findAll('.shortcut-disclosure')
+    expect((chats.element as HTMLDetailsElement).open).toBe(true)
     expect((disclosure.element as HTMLDetailsElement).open).toBe(false)
     await disclosure.get('summary').trigger('click')
     expect((disclosure.element as HTMLDetailsElement).open).toBe(true)
@@ -129,7 +124,7 @@ it('leaves computer-only sections off General on a phone', async () => {
       expect(wrapper.text()).not.toContain('Start at sign-in')
       const entries = wrapper.findAll('.settings-nav-item > span:first-of-type').map(item => item.text())
       expect(entries).not.toContain('Keyboard shortcuts')
-      expect(entries).toContain('Appearance')
+      expect(entries).toContain('Appearance & language')
     } finally {
       wrapper.unmount()
     }

@@ -246,7 +246,7 @@ export const MacAppNoCliService: Story = {
   },
   play: async ({ canvas }) => {
     try {
-      expect(await canvas.findByText('Ciaobot for Mac: Settings → Advanced → This Mac → Start at sign-in')).toBeTruthy()
+      expect(await canvas.findByText('Ciaobot for Mac: Settings → Preferences → This Mac → Start at sign-in')).toBeTruthy()
       expect(canvas.queryByText('This host')).toBeNull()
       expect(canvas.queryByText('storybook-alpha service setup')).toBeNull()
       expect(canvas.queryByRole('button', { name: 'Copy' })).toBeNull()

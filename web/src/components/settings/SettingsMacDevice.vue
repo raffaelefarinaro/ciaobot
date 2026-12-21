@@ -1,5 +1,5 @@
 <template>
-  <div class="device-row">
+  <div v-if="!shortcutOnly" class="device-row">
     <div>
       <h3 class="section-title">{{ t('Start at sign-in') }}</h3>
       <p id="mac-login-detail" class="hint">{{ loginDetail }}</p>
@@ -16,7 +16,7 @@
       {{ login.retry ? t('Set up sign-in') : t('Try turning off again') }}
     </button>
   </div>
-  <div class="device-row">
+  <div v-if="!shortcutOnly" class="device-row">
     <div>
       <h3 class="section-title">{{ t('Show in menu bar') }}</h3>
       <p id="mac-menu-bar-detail" class="hint">{{ menuBarDetail }}</p>
@@ -29,7 +29,7 @@
       @toggle="write('setShowInMenuBar', !showInMenuBar)"
     />
   </div>
-  <div v-if="hideDockIcon !== null" class="device-row">
+  <div v-if="!shortcutOnly && hideDockIcon !== null" class="device-row">
     <div>
       <h3 class="section-title">{{ t('Hide Dock icon') }}</h3>
       <p id="mac-dock-detail" class="hint">{{ t('Hides the icon only when the window is closed and Ciaobot is in the menu bar.') }}</p>
@@ -40,7 +40,7 @@
       @toggle="write('setHideDockIcon', !hideDockIcon)"
     />
   </div>
-  <div v-if="keepAwake !== null" class="device-row">
+  <div v-if="!shortcutOnly && keepAwake !== null" class="device-row">
     <div>
       <h3 class="section-title">{{ t('Keep this Mac awake') }}</h3>
       <p id="mac-awake-detail" class="hint">{{ t('Prevents idle sleep while Ciaobot runs, even on battery. The display can still turn off. Closing the lid or choosing Sleep still works as usual.') }}</p>
@@ -51,14 +51,15 @@
       @toggle="write('setKeepAwake', !keepAwake)"
     />
   </div>
-  <div v-if="shortcut" class="device-row">
+  <div v-if="shortcutOnly && shortcut" id="mac-global-shortcut" class="device-row">
     <div>
-      <h3 class="section-title">{{ t('New chat shortcut') }}</h3>
+      <p class="hint">{{ t('System-wide · This Mac') }}</p>
+      <h3 class="section-title">{{ t('New chat from anywhere') }}</h3>
       <p id="mac-new-chat-shortcut-detail" class="hint">{{ shortcutDetail }}</p>
     </div>
     <!-- Plain buttons, not SettingsRadioGroup: its arrow keys select without a
          click, and the Mac app refuses an action without a trusted click. -->
-    <div class="device-choices" role="group" :aria-label="t('New chat shortcut')" aria-describedby="mac-new-chat-shortcut-detail">
+    <div class="device-choices" role="group" :aria-label="t('New chat from anywhere')" aria-describedby="mac-new-chat-shortcut-detail">
       <button
         v-for="choice in shortcut.choices" :key="choice.id"
         type="button" class="btn-small"
@@ -67,7 +68,7 @@
       >{{ choice.title }}</button>
     </div>
   </div>
-  <div v-if="widget" class="device-row widget-row">
+  <div v-if="!shortcutOnly && widget" class="device-row widget-row">
     <div>
       <h3 id="mac-widget-title" class="section-title">{{ t('Widget workspace') }}</h3>
       <p v-if="widget.selected !== null && !widget.choices.includes(widget.selected)" class="hint">
@@ -93,6 +94,7 @@ import {
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
 
+defineProps<{ shortcutOnly?: boolean }>()
 const emit = defineEmits<{ summary: [value: { login: string; menuBar: string }] }>()
 const snapshot = ref<MacAppSettings | null>(null)
 type DeviceAction = MacDevicePreference | 'setNewChatShortcut' | 'setWidgetWorkspace'
@@ -107,7 +109,7 @@ const hideDockIcon = computed(() => snapshot.value?.hideDockIcon ?? null)
 const widget = computed(() => snapshot.value?.widgetWorkspace ?? null)
 const shortcut = computed(() => snapshot.value?.newChatShortcut ?? null)
 const shortcutDetail = computed(() => {
-  if (!shortcut.value?.available) return 'macOS refused this shortcut; another app has registered it.'
+  if (!shortcut.value?.available) return t('macOS refused this shortcut; another app has registered it.')
   if (shortcut.value.selected === 'off') return t('Off. Use New Chat… in the Ciaobot menu.')
   return t('Opens a new chat over any app.')
 })
@@ -200,7 +202,10 @@ onBeforeUnmount(() => {
 .device-row :deep(.settings-switch) { margin-inline-start: auto; }
 .device-row .section-title { margin-bottom: var(--space-1); }
 .device-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.widget-row { flex-wrap: wrap; }
+.widget-row, #mac-global-shortcut { flex-wrap: wrap; }
+#mac-global-shortcut { padding-top: 0; margin-bottom: var(--space-4); }
+#mac-global-shortcut > div:first-child { flex: 1 1 14rem; }
+#mac-global-shortcut .hint:first-child { margin: 0 0 var(--space-2); }
 .widget-row .btn-small { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .device-choices .btn-small { min-height: var(--touch); }
 .device-choices .btn-small[aria-pressed='true'] {
