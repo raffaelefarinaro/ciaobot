@@ -7267,6 +7267,10 @@ onMounted(() => {
   display: block;
   margin: 6px 0 10px;
 }
+.message.user .message-content :deep(user-comment-reference:last-of-type:not(:last-child)) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
+}
 .message-content :deep(reference-source) {
   display: block;
   font-size: 11px;
