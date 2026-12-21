@@ -5443,6 +5443,16 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_streaming_done': {
         markServerStreamEnded(msg.chat_id)
+        // A successful turn can retire a loop warning without a schedule write.
+        // Recheck on the server, including when a prior read is still in flight.
+        if (!msg.is_error) {
+          void import('./tasks').then(({ useTaskStore }) => {
+            const tasks = useTaskStore()
+            if (tasks.scheduleLoading || tasks.schedules.some(s =>
+              s.owner_chat_id === msg.chat_id && s.last_status === 'error' && !s.loop_error_superseded,
+            )) scheduleSchedulesRefetch()
+          }).catch(() => {})
+        }
         const doneChat = chats.value.find(c => c.chat_id === msg.chat_id)
         if (doneChat) {
           doneChat.last_error = msg.last_error || ''

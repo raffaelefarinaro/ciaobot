@@ -749,6 +749,7 @@ export interface Schedule {
   // network retry in the run chat; the retried turn writes 'ok' or 'error'
   // (schedules.RUN_STATUS_RETRYING).
   last_status?: '' | 'running' | 'ok' | 'error' | 'busy' | 'missing-chat' | 'skipped' | 'retrying'
+  loop_error_superseded?: boolean
   day_of_month: number | null
   run_at_date: string | null
   web_chat_id: string | null

@@ -2181,10 +2181,10 @@ class ScheduleStore:
                 self._save(data)
         return changed
 
-    def _release_loop_reservation(self, before: ScheduleEntry, dispatch_id: str) -> None:
+    def _release_loop_reservation(self, before: ScheduleEntry, dispatch_id: str) -> bool:
         """Undo only the current unstarted wake. Ordinary edits can never lower the cap counter."""
         if not dispatch_id or not is_owned_loop(before):
-            return
+            return False
         with self._txn():
             data = self._load_for_write()
             for row in data.get("schedules", []):
@@ -2196,7 +2196,7 @@ class ScheduleStore:
                     or row.get("last_status") != "running"
                     or row.get("run_count") != before.run_count + 1
                 ):
-                    return
+                    return False
                 row.update(
                     last_status="busy", run_count=before.run_count,
                     last_dispatched_at=before.last_dispatched_at,
@@ -2204,7 +2204,8 @@ class ScheduleStore:
                     last_run_chat_id=before.last_run_chat_id,
                 )
                 self._save(data)
-                return
+                return True
+        return False
 
     def delete_owned_by(self, owner_chat_id: str) -> list[str]:
         """Remove every chat-owned loop of one chat in a single write.
@@ -3863,7 +3864,8 @@ class ScheduleManager:
             return
         base = dataclasses.replace(entry)
         entry.last_status = status
-        self._persist(entry, base)
+        if self._persist(entry, base) and is_owned_loop(entry) and self._on_change:
+            self._on_change()
 
     def _end_loop(self, entry: ScheduleEntry, reason: str) -> bool:
         """End a chat-owned loop by deleting its row, the one terminal state.
@@ -4029,7 +4031,8 @@ class ScheduleManager:
             self._inflight.discard(entry.schedule_id)
             self._claimed_chats.discard(chat_id)
         if status == "busy" and is_owned_loop(before_dispatch):
-            self._store._release_loop_reservation(before_dispatch, dispatch_id)
+            if self._store._release_loop_reservation(before_dispatch, dispatch_id) and self._on_change:
+                self._on_change()
             return
         # Re-read before stamping: the user may have edited the entry while the
         # run was streaming. Only the dispatcher's own re-homing is carried over
