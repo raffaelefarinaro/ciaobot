@@ -1,9 +1,7 @@
 /*
  * Chat details' one section and row grammar (DESIGN.md, Chat details).
- * Shared by ChatPanel's rail and the section components it renders; each
- * pulls it in with `<style scoped src="./chatDetails.css"></style>`, so the
- * rules compile per component and reach nothing outside Chat details.
- * The `cd-` prefix is used nowhere else in web/src or web/e2e.
+ * Import this stylesheet directly so the rail and its sections share one
+ * copy. Keep selectors under the `cd-` prefix reserved for Chat details.
  */
 .cd-section { min-width: 0; }
 .cd-head { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; margin-bottom: var(--space-1); }

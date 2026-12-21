@@ -51,6 +51,10 @@
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               >
                 <template #recent="{ close, headingId }">
+                  <div class="current-chat-name">
+                    <strong>{{ chat.title }}</strong>
+                    <div>{{ project?.name }}</div>
+                  </div>
                   <RecentChatList
                     :chat-id="chat.chat_id"
                     :workspace="project?.workspace ?? ''"
@@ -94,12 +98,12 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           <span class="chat-archive-label">{{ t('Archive') }}</span>
         </button>
-        <!-- On phones ⋯ also carries the sidebar's chat actions. -->
+        <!-- Phones and narrow desktop panes share the same action menu. -->
         <ChatHeaderMoreMenu
           ref="moreMenu"
           class="chat-more"
           :chat="chat"
-          @details="showDetailsFromMenu"
+          @details="toggleWorkDetails"
           @archive="doArchive"
           @rename="id => { if (id === chat.chat_id) startEditTitle() }"
         />
@@ -1284,6 +1288,7 @@
               @select="selectModel"
               @refresh="refreshModels"
             >
+              <template #compact><AppIcon class="compact-model" name="model" :size="18" /></template>
               <template v-if="isRecoveryPicker" #header>
                 <div class="model-picker-recovery">
                   <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">{{ t('Continue with the current model') }}</p>
@@ -1644,7 +1649,9 @@ import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
+// Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import './chatDetails.css'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
@@ -2355,14 +2362,7 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 /** Chat details opened as a drawer, on a pane too narrow to show it in place. */
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
-// On a phone the header's Chat details trigger is hidden and its ⋯ menu opens
-// the drawer instead, so closing the drawer returns focus to ⋯.
 const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
-let detailsFromMenu = false
-function showDetailsFromMenu() {
-  detailsFromMenu = true
-  toggleWorkDetails()
-}
 // One row per file name: the same note shows up under several spellings
 // (relative, workspace-prefixed, before and after a move), and the reader
 // thinks of it as one file.
@@ -2569,8 +2569,8 @@ function showDetails(target: DetailsTarget = 'close') {
 function closeDetails() {
   if (isWidePane.value) { railOpen.value = false; rememberChatDetails(false) }
   else inspectorOpen.value = false
-  // Opened from ⋯: the drawerShown watch below returns focus there instead.
-  if (!detailsFromMenu) void nextTick(() => inspectorTrigger.value?.focus())
+  // The drawer watcher handles both header openers, including Escape.
+  if (isWidePane.value || detailsTarget.value !== 'close') void nextTick(() => inspectorTrigger.value?.focus())
 }
 function toggleWorkDetails() {
   showDetails('close')
@@ -2582,13 +2582,17 @@ useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
   onEscape: () => { inspectorOpen.value = false },
 })
-// Chat details opened from the ⋯ menu return focus to ⋯ however they close (the
-// close button or Escape). Registered after useModalFocus, so this runs after
-// its restore of the opener, which is the menu item that has already gone.
+// Resizing can swap the info button and ⋯ in either direction. After the
+// modal releases the background, focus the current header control. Leave
+// section-specific openers to their own focus restoration.
 watch(drawerShown, (open) => {
-  if (open || !detailsFromMenu) return
-  detailsFromMenu = false
-  void nextTick(() => moreMenu.value?.focusTrigger())
+  if (open || detailsTarget.value !== 'close') return
+  void nextTick(() => {
+    const trigger = inspectorTrigger.value
+    if (railShown.value) railHideButton.value?.focus()
+    else if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus()
+    else moreMenu.value?.focusTrigger()
+  })
 })
 
 // The browser terminal takes the screen on a narrow pane, and the chat
@@ -6459,18 +6463,6 @@ onMounted(() => {
 }
 
 /* Header */
-/* Doubled class = specificity (0,2,0), so these beat a plain single-class
-   `display` on the same element regardless of source order. Written as one
-   class they lost to .model-picker-btn / .model-picker-summary further down the
-   stylesheet (equal specificity, later wins), which showed the brain button on
-   desktop and the summary pill on mobile — both at once. */
-.desktop-only.desktop-only { display: inline-flex; }
-.mobile-only.mobile-only { display: none; }
-@media (max-width: 768px) {
-  .desktop-only.desktop-only { display: none; }
-  .mobile-only.mobile-only { display: inline-flex; }
-}
-
 .header-left {
   display: flex;
   /* One child now: the breadcrumb, which is a one- or two-line block of text.
@@ -7614,12 +7606,59 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
 }
-/* Allow a second line when activity, loops or voice exhaust the bar.
-   ComposerActivity grows into the space before the trailing actions. */
-.input-actions {
+/* Extra actions (recording, background work, attachments with secondary
+   voice) can require another row. Let the normal toolbar shrink its labels. */
+.composer-surface .input-actions {
+  --bar-button: 36px;
+  row-gap: 2px;
+}
+.input-actions:is(.composer-bar--voice, :has(.composer-activity-segs, .recording, .voice-start.image-btn)) {
   flex-wrap: wrap;
   justify-content: flex-end;
-  row-gap: 2px;
+}
+.compact-model { display: none; }
+.input-actions :deep(.chat-loop-chip) {
+  max-width: 34%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .input-actions.composer-bar { --bar-button: var(--touch); }
+}
+@container chat-composer (width < 560px) {
+  .input-actions:has(.chat-loop-chip) .composer-kbd { display: none; }
+}
+@container chat-composer (width < 356px) {
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary) {
+    justify-content: center;
+    width: var(--bar-button);
+    height: var(--bar-button);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary > :not(.compact-model)) { display: none; }
+  .input-actions:has(.chat-loop-chip) .compact-model { display: block; }
+}
+@container chat-composer (width < 298px) {
+  .input-actions :deep(.chat-loop-chip) {
+    width: var(--bar-button);
+    height: var(--bar-button);
+    justify-content: center;
+    padding: 0;
+  }
+  .input-actions :deep(.chat-loop-chip__label) { display: none; }
+  .input-actions :deep(.chat-loop-chip svg) { width: 18px; height: 18px; }
+  .input-actions:has(.chat-loop-chip) :deep(.composer-activity:not(:has(button))) { display: none; }
+}
+@container chat-pane (width < 390px) {
+  .composer-surface .input-actions:has(.chat-loop-chip) {
+    column-gap: 2px;
+    justify-content: space-between;
+  }
+}
+@container chat-pane (width < 256px) {
+  .input-actions { flex-wrap: wrap; }
 }
 .composer-bar--voice .composer-kbd { display: none; }
 
@@ -8206,7 +8245,7 @@ onMounted(() => {
 .btn-deny:active { transform: scale(0.96); }
 
 .model-picker-wrap {
-  flex: 1 0 7em;
+  flex: 1 1 7em;
   max-width: max-content;
   display: inline-flex;
   align-items: center;
@@ -8388,10 +8427,45 @@ onMounted(() => {
   .chat-archive-btn { min-height: var(--touch); }
   .chat-archive-btn.btn-icon.chat-archive-btn--icon { min-width: var(--touch); }
 }
-/* Phones give the title the space between the sidebar and the two actions.
-   The rail normally balances around the reading column; here that would
-   consume the extra title space on the left. */
+/* Keep the project and unclamped name available in the title popover.
+   Phones retain their sidebar trigger, project line and direct Archive. */
 .chat-more { display: none; }
+.current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
+.current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (min-width: 768px) {
+  @container chat-pane (width < 386px) {
+    .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }
+    .chat-title-row :deep(.title-rail-item) { padding-inline: var(--space-1); }
+    .chat-more { display: inline-flex; }
+    .chat-panel .work-inspector-trigger--header,
+    .chat-panel .chat-archive-btn,
+    .chat-title-row :deep(.title-rail-project) { display: none; }
+    .chat-title-row :deep(.title-rail-title) {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      text-align: left;
+      overflow-wrap: anywhere;
+      font-size: calc(13px * var(--font-scale));
+      line-height: min(1.25em, 22px);
+    }
+  }
+}
+@container chat-pane (width < 386px) {
+  .chat-title-row .title-rail {
+    --title-rail-pad-left: 0px;
+    --title-rail-pad-right: 0px;
+    --title-rail-item-align: flex-start;
+  }
+}
+/* Reclaim only the gutter needed for five buttons and the surface insets. */
+@container chat-pane (width < 316px) {
+  .chat-panel { --page-gutter: clamp(6px, 50cqw - 108px, 32px); }
+  @media (pointer: coarse), (max-width: 700px) {
+    .chat-panel { --page-gutter: clamp(4px, 50cqw - 126px, 16px); }
+  }
+}
 @media (max-width: 767px) {
   .chat-more { display: inline-flex; }
   .chat-panel .work-inspector-trigger--header { display: none; }
@@ -8625,4 +8699,3 @@ onMounted(() => {
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
 <style scoped src="./railMotion.css"></style>
-<style scoped src="./chatDetails.css"></style>

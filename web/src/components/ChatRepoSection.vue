@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import './chatDetails.css'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { writeClipboard } from '../lib/codeCopy'
 import { branchLabel } from '../lib/repo'
@@ -105,4 +106,3 @@ onBeforeUnmount(() => { clearTimeout(copyTimer) })
 .cd-row.chat-repo-changes-control { display: flex; align-items: center; min-width: 0; }
 .chat-repo-changes-button { min-height: 44px; }
 </style>
-<style scoped src="./chatDetails.css"></style>

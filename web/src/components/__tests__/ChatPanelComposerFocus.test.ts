@@ -230,6 +230,7 @@ describe('native composer dictation', () => {
     const send = vi.spyOn(store, 'sendMessage')
     const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
     expect(ready()).toBe(true)
+    expect(wrapper.get('.composer-bar [aria-label="Dictate"]').isVisible()).toBe(true)
     activate('unknown')
     activate(action)
     expect(ready()).toBeUndefined()
@@ -244,6 +245,7 @@ describe('native composer dictation', () => {
       expect(!!listens[0].continuous).toBe(action === 'dictate')
       await nextTick()
       if (action === 'dictate') {
+        expect(wrapper.get('.composer-bar [aria-label="Cancel"]').isVisible()).toBe(true)
         await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
         window.dispatchEvent(new CustomEvent('ciao-voice', {
           detail: { type: 'final', id: listens[0].id, text: 'Draft only' },
