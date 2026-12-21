@@ -978,6 +978,8 @@ class AcpProvider(BaseProvider):
                     registry.revoke(attachment.bearer)
                     managed_started = False
                     raise
+                if request.on_prompt_written is not None:
+                    request.on_prompt_written()
 
             if attachment is None:
                 register_handle(handle)

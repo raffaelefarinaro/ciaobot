@@ -74,7 +74,6 @@ from ciao.web.chat_broker import (
     apply_file_touches_to_payload,
     entry_hops,
     queued_prompt_text,
-    CONTINUATION_ORIGINS,
     event_to_json,
     excludes_queue_evidence,
     transcript_input_origin,
@@ -1498,10 +1497,10 @@ class ChatStreaming:
                             chat_meta2.user_turn_unattended[str(turn_index2)] = True
                         if turn_hops:
                             chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
-                        elif not (turn_origin or turn_unattended):
-                            chat_meta2.agent_retries = 0  # a queued message the person typed
-                        if turn_origin not in CONTINUATION_ORIGINS:
-                            chat_meta2.agent_turn_starts = chat_meta2.agent_creates = 0  # a new run
+                        stream.stage_run_budget(
+                            chat_meta2.turn_reference(turn_index2), origin=turn_origin,
+                            hops=turn_hops, unattended=turn_unattended,
+                        )
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
@@ -1780,6 +1779,35 @@ class ChatStreaming:
             if refresh_cancelled:
                 raise asyncio.CancelledError
 
+    def commit_run_budget(self, chat: ChatInfo, stream: ChatStream) -> None:
+        """Commit a fresh run once, after the guarded prompt write.
+
+        A refused prompt never reaches here. Never restore an admission
+        snapshot: an earlier execution could have spent budget during setup.
+        """
+        reset = stream.pending_budget_reset
+        if reset is None:
+            return
+        turn, typed = reset
+        if (
+            self._host._chats.get(chat.chat_id) is not chat or self._host._broker.get(chat.chat_id) is not stream
+            or stream.execution is None or stream.execution.turn != turn
+            or chat.turn_reference(chat.user_turn_count - 1) != turn
+        ):
+            return
+        stream.pending_budget_reset = None
+        if not (chat.agent_turn_starts or chat.agent_creates or (typed and chat.agent_retries)):
+            return
+        chat.agent_turn_starts = chat.agent_creates = 0
+        if typed:
+            chat.agent_retries = 0
+        try:
+            self._host._save()
+        except Exception:
+            # The prompt is already written. The next save persists the
+            # in-memory reset; never turn a storage failure into a replay.
+            logger.exception("Could not persist run budgets for chat %s", chat.chat_id)
+
     async def drive_stream(
         self,
         *,
@@ -1808,6 +1836,17 @@ class ChatStreaming:
                 return check()
 
             request.prompt_entry_check = check_opening_provider
+        if stream is not None and stream.pending_budget_reset is not None:
+            execution = stream.execution
+
+            def commit_run_budget() -> None:
+                if (
+                    self._host._providers.get(chat_id) is provider and stream.execution is execution
+                    and stream.managed_mcp is request.managed_mcp
+                ):
+                    self.commit_run_budget(chat, stream)
+
+            request.on_prompt_written = commit_run_budget
         # Top-level (non-subagent) text seen so far, so an explicit stop that
         # ends on an empty provider terminal still persists what the user saw.
         # Steps are joined with a paragraph break where a tool call or thinking

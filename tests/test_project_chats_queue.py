@@ -328,18 +328,26 @@ async def test_managed_opening_session_defers_before_prompt(
         assert pcm._streaming.drive_task(chat.chat_id) is None
 
 
-@pytest.mark.parametrize("queued_image", [False, True])
-async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queued_image):
+@pytest.mark.parametrize("queued_image,remaining", [(False, 0), (True, 0), (False, 1)])
+async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queued_image, remaining):
     from ciao.agent_surface import AgentDispatcher
-    from ciao.control_plane import MAX_CREATES_PER_RUN, CiaoControlPlane
+    from ciao.control_plane import MAX_CREATES_PER_RUN, MAX_TURN_STARTS_PER_RUN, CiaoControlPlane
 
     apply = AcpSession.apply
+    setup = []
 
     async def inject(session, **kwargs):
         events = await apply(session, **kwargs)
         if queued_image:
             image.unlink()
         _native_reply(session)
+        setup.append((chat.agent_creates, chat.agent_turn_starts, chat.agent_retries))
+        for op, args in [
+            ("chat_create", {"title": "early"}),
+            ("chat_send", {"chat_id": target.chat_id, "prompt": "early"}),
+        ]:
+            status, result = await dispatcher.dispatch(h.grants[0], op, args)
+            setup.append((status, result.get("error", {}).get("code")))
         return events
 
     async with _opening_chat(tmp_path, monkeypatch, "native") as h:
@@ -347,6 +355,10 @@ async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queu
         plane = CiaoControlPlane(pcm._config, project_chat_manager=pcm, schedule_manager=None)
         pcm._mcp_service.bind(plane)
         dispatcher = AgentDispatcher(pcm._mcp_service)
+        target = pcm.create_chat(chat.project_id, title="recipient", mode=chat.mode)
+        spent = (MAX_CREATES_PER_RUN, MAX_TURN_STARTS_PER_RUN - remaining, 3)
+        chat.agent_creates, chat.agent_turn_starts, chat.agent_retries = spent
+        pcm._save()
         with monkeypatch.context() as patch:
             patch.setattr(AcpSession, "apply", inject)
             if queued_image:
@@ -361,6 +373,8 @@ async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queu
                 _admit_message(pcm, chat.chat_id, {"text": "first"}, "mine")
             await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 5)
 
+        assert setup == [spent, (422, "execution_unverified"), (422, "execution_unverified")]
+        assert (chat.agent_creates, chat.agent_turn_starts, chat.agent_retries) == spent
         assert chat.user_turn_count == 0 and not h.prompts() and not h.activations
         late = h.service.late_managed_attachment
         assert late is not None
@@ -373,7 +387,6 @@ async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queu
 
         # Exercise token verification, the create budget and downstream
         # provenance with no remaining user turn to supply attendance.
-        chat.agent_creates = MAX_CREATES_PER_RUN
         status, result = await dispatcher.dispatch(late.bearer, "chat_create", {"title": "over limit"})
         assert status == 422 and result["error"]["code"] == "create_limit", result
         assert not plane._person_typed_turn(principal) and plane._automation_hops(principal) == 1
@@ -381,19 +394,22 @@ async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queu
         other = pcm.create_chat(foreign.project_id, title="out of scope")
         status, result = await dispatcher.dispatch(late.bearer, "chat_get", {"chat_id": other.chat_id})
         assert status == 422 and result["error"]["code"] == "chat_not_found", result
-        target = pcm.create_chat(chat.project_id, title="recipient", mode=chat.mode)
         stream = ChatStream("in progress")
         pcm._broker.register(target.chat_id, stream)
         try:
             args = {"chat_id": target.chat_id, "prompt": "check"}
+            if remaining:
+                status, result = await dispatcher.dispatch(late.bearer, "chat_send", args)
+                assert status == 200 and result["data"]["status"] == "queued", result
+                entry, = stream.pending
+                assert entry["unattended"] and entry["hops"] == 1 and entry["origin"] == "agent_send"
             status, result = await dispatcher.dispatch(late.bearer, "chat_send", args)
-            assert status == 200 and result["data"]["status"] == "queued", result
-            entry, = stream.pending
-            assert entry["unattended"] and entry["hops"] == 1 and entry["origin"] == "agent_send"
+            assert status == 422 and result["error"]["code"] == "turn_start_limit", result
+            assert chat.agent_turn_starts == MAX_TURN_STARTS_PER_RUN
             h.service.provider._session._close_late()
             assert not h.registry.resolve(credential)
             assert (await dispatcher.dispatch(late.bearer, "chat_send", args))[0] == 401
-            assert len(stream.pending) == 1
+            assert len(stream.pending) == remaining
         finally:
             stream.finish()
             pcm._broker.clear(target.chat_id, stream)
@@ -406,9 +422,73 @@ async def test_native_reply_authority_after_rollback(tmp_path, monkeypatch, queu
         await _wait_for(lambda: len(h.prompts()) == (2 if queued_image else 1))
         await _wait_for(lambda: pcm._streaming.drive_task(chat.chat_id) is None)
         assert not chat.pending_queue and "first" in h.prompts()[0]["prompt"][0]["text"]
+        assert (chat.agent_creates, chat.agent_turn_starts, chat.agent_retries) == (0, 0, 0)
         if queued_image:
             head, tail = h.prompts()
             assert head["prompt"][1]["type"] == "image" and "second" in tail["prompt"][0]["text"]
+
+
+async def test_live_queue_refusal_preserves_run_charges_until_actual_write(tmp_path, monkeypatch):
+    apply, prompt = AcpSession.apply, AcpSession.prompt
+    setups, accepted = [], []
+
+    def counters():
+        return chat.agent_creates, chat.agent_turn_starts, chat.agent_retries
+
+    async def configure(session, **kwargs):
+        events = await apply(session, **kwargs)
+        setups.append(counters())
+        if len(setups) == 2:
+            # A legitimate charge while the queued admission is provisional
+            # must survive refusal. Restoring an admission snapshot loses it.
+            assert pcm.claim_agent_run_budget(chat.chat_id, "creates", 20)
+            assert pcm.claim_agent_run_budget(chat.chat_id, "turn_starts", 10)
+            _native_reply(session)
+        return events
+
+    async def observe(session, *args, **kwargs):
+        async for event in prompt(session, *args, **kwargs):
+            if isinstance(event, ResultEvent):
+                accepted.append(counters())
+                if len(accepted) == 1:
+                    chat.agent_creates, chat.agent_turn_starts, chat.agent_retries = 4, 5, 2
+                    assert _admit_message(pcm, chat.chat_id, {"text": "queued"}, "two") is None
+                else:
+                    assert pcm.claim_agent_run_budget(chat.chat_id, "creates", 20)
+            yield event
+
+    monkeypatch.setattr(AcpSession, "apply", configure)
+    monkeypatch.setattr(AcpSession, "prompt", observe)
+    async with _opening_chat(tmp_path, monkeypatch, "live") as h:
+        pcm, chat = h.pcm, h.chat
+        chat.agent_creates, chat.agent_turn_starts, chat.agent_retries = 9, 8, 3
+        _admit_message(pcm, chat.chat_id, {"text": "first"}, "one")
+        await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 5)
+        assert setups == [(9, 8, 3), (4, 5, 2)]
+        assert accepted == [(0, 0, 0)] and counters() == (5, 6, 2)
+        assert pcm.has_pending_send(chat.chat_id, "two") and len(h.prompts()) == 1
+        h.service.provider._session._close_late()
+        await _wait_for(lambda: len(accepted) == 2 and pcm._streaming.drive_task(chat.chat_id) is None)
+        assert setups[-1] == (5, 6, 2) and accepted[-1] == (0, 0, 0)
+        assert counters() == (1, 0, 0) and len(h.prompts()) == 2
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({"origin": "retry", "is_retry": True}, (0, 0, 3)),
+    ({"origin": "retry", "is_retry": True, "unattended": True}, (4, 5, 3)),
+    ({"origin": "agent_send", "is_retry": True, "hops": 1}, (4, 5, 3)),
+    ({"origin": "background_run"}, (4, 5, 3)),
+    ({"origin": "restart_resume"}, (4, 5, 3)),
+    ({"origin": "schedule", "unattended": True}, (0, 0, 3)),
+])
+async def test_accepted_run_budget_policy(tmp_path, monkeypatch, options, expected):
+    async with _opening_chat(tmp_path, monkeypatch, "policy") as h:
+        chat = h.chat
+        chat.agent_creates, chat.agent_turn_starts, chat.agent_retries = 4, 5, 3
+        h.pcm.start_stream(chat.chat_id, "run", **options)
+        await asyncio.wait_for(h.pcm._streaming.drive_task(chat.chat_id), 5)
+        assert len(h.prompts()) == 1
+        assert (chat.agent_creates, chat.agent_turn_starts, chat.agent_retries) == expected
 
 
 @pytest.mark.parametrize("phase", ["setup", "sender"])
@@ -477,8 +557,10 @@ async def test_initial_managed_prompt_write_failure_is_not_replayed(tmp_path, mo
 
     monkeypatch.setattr(_StdioSender, "send", fail_write)
     async with _opening_chat(tmp_path, monkeypatch, "write") as h:
+        h.chat.agent_creates, h.chat.agent_turn_starts, h.chat.agent_retries = 4, 5, 3
         stream = h.pcm.start_stream(h.chat.chat_id, "once", send_id="mine")
         await asyncio.wait_for(h.pcm._streaming.drive_task(h.chat.chat_id), 5)
+        assert (h.chat.agent_creates, h.chat.agent_turn_starts, h.chat.agent_retries) == (4, 5, 3)
         assert writes == [True] and h.activations == h.grants and not h.prompts()
         assert h.registry.principal_for_token(h.grants[0]) is None
         assert any(e["type"] == "RUN_ERROR" for e in stream._events)

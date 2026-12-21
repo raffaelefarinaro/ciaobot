@@ -163,8 +163,7 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "agent_retries",
-        "agent_turn_starts", "agent_creates",
+        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -394,7 +393,6 @@ from ciao.web.chat_broker import (
     reorder_pending_list,
     shared_origin,
     entry_hops,
-    CONTINUATION_ORIGINS,
     over_mode_ceiling,
 )
 from ciao.execution_modes import MODE_RANK
@@ -10327,14 +10325,6 @@ class ProjectChatManager:
                             chat_meta.user_turn_origin[str(turn_index)] = origin
                         if hops > 0:
                             chat_meta.user_turn_hops[str(turn_index)] = hops
-                        elif not (unattended or origin or is_retry):
-                            # The person typed this turn: agent retries start over.
-                            chat_meta.agent_retries = 0
-                        if not (origin in CONTINUATION_ORIGINS or (is_retry and (hops > 0 or unattended))):
-                            # A new run: its turn-start budget starts over. A wake,
-                            # a restart resume or an agent's or unattended retry
-                            # carries on the run it continues.
-                            chat_meta.agent_turn_starts = chat_meta.agent_creates = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if queue_entries:
@@ -10371,6 +10361,9 @@ class ProjectChatManager:
         if chat_meta is not None and turn_index is not None:
             stream.admitted_turn = chat_meta.turn_reference(turn_index)
             stream.admitted_chat_identity = id(chat_meta)
+            stream.stage_run_budget(
+                stream.admitted_turn, origin=origin, hops=hops, unattended=unattended, is_retry=is_retry,
+            )
         if self._retry_generations.get(chat_id, 0) != generation:
             stream.retry_generation = self._retry_generations[chat_id]
         if existing is not None and existing.background:
