@@ -519,6 +519,22 @@
             :known-paths="knownFilePaths"
           />
         </div>
+        <details
+          v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
+          class="message reply-warning"
+          :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`"
+          :data-msg-index="i" data-msg-role="system"
+        >
+          <summary>
+            <AppIcon name="warning" :size="16" />
+            <span>
+              <strong>{{ t('Reply kept') }}</strong>
+              <span>{{ replyWarningText(item.msg.content) }}</span>
+            </span>
+            <AppIcon name="chevron" :size="14" />
+          </summary>
+          <p class="message-content">{{ item.msg.content }}</p>
+        </details>
         <div v-else-if="item.kind === 'system'" class="message system" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`" :data-msg-index="i" data-msg-role="system">
           <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
         </div>
@@ -734,7 +750,16 @@
       </div>
       </ChatLiveTurn>
       <!-- Share Working's row so a wake changes the status in place. -->
-      <div v-else-if="hasRunningWork" class="background-activity" role="status">{{ t('Background work running') }}</div>
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">
+        <span v-if="runningWork.agents.length">
+          <ActivityGlyph kind="working" />
+          {{ runningWork.agents.length === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(runningWork.agents.length)) }}
+        </span>
+        <span v-if="backgroundShells">
+          <ActivityGlyph kind="run" />
+          {{ runningShellsLabel(backgroundShells) }}
+        </span>
+      </div>
 
       <div ref="scrollAnchor"></div>
 
@@ -1594,6 +1619,7 @@ import ScheduleCard from './ScheduleCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
 import { composerRunningWork } from '../lib/composerRunningWork'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
@@ -2441,7 +2467,8 @@ function compactContext() {
 // What the chat is running now (its agents and background shells). Shown beside Send
 // whenever something runs, streaming or not, so a background shell keeps its place.
 const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
-const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0)
+const backgroundShells = computed(() => props.chatId ? store.chatRunningShells(props.chatId) : 0)
+const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || backgroundShells.value > 0)
 
 watch(
   () => view.isStreaming || hasRunningWork.value,
@@ -5259,6 +5286,17 @@ function send() {
 function isErrorMsg(content: string): boolean {
   return typeof content === 'string' && content.startsWith('Error:')
 }
+
+// Match the engine's _after_answer_warning on live and stored system rows.
+// A generic warning doesn't guarantee that the answer was retained.
+const keptReply = /^Warning: ([\w.-]+|the agent) reported an error after the answer had finished streaming\. The answer is kept\.(?: |$)/
+function replyWarningText(content: string): string {
+  const id = keptReply.exec(content)![1]
+  if (id === 'the agent') return t('The agent reported an error')
+  const name = BUCKET_DEFS.value.find(item => item.key === id)?.label
+    ?? (id === 'opencode' ? 'OpenCode' : id[0].toUpperCase() + id.slice(1))
+  return t('Error from {provider}').replace('{provider}', () => name)
+}
 function lastUserBefore(errorIdx: number): { text: string; images: string[] } | null {
   const items = renderItems.value
   for (let k = errorIdx - 1; k >= 0; k--) {
@@ -6135,10 +6173,17 @@ onMounted(() => {
 
 .background-activity {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
   align-items: center;
   color: var(--fg2);
   font-size: var(--text-sm);
-  padding-inline: var(--space-3);
+  line-height: 1.4;
+}
+.background-activity > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 .chat-panel {
   flex: 1;
@@ -6966,6 +7011,44 @@ onMounted(() => {
   font-size: var(--text-sm);
   width: 98%;
   max-width: 98%;
+}
+
+.reply-warning {
+  align-self: flex-start;
+  max-width: min(100%, 65ch);
+  min-width: 0;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warning) 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--warning) 22%, var(--bg));
+}
+.reply-warning summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+.reply-warning summary::-webkit-details-marker { display: none; }
+.reply-warning summary:hover { background: color-mix(in srgb, var(--warning) 5%, transparent); }
+.reply-warning:has(summary:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-warning:has(summary:focus-visible) summary { outline: none; }
+.reply-warning summary > span { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); user-select: none; }
+.reply-warning strong { font-weight: 600; color: var(--fg); }
+.reply-warning summary > svg:first-child { color: var(--warning); }
+.reply-warning[open] summary > svg:last-child { transform: rotate(90deg); }
+.reply-warning p {
+  margin: 0 var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+  border-top: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  white-space: pre-wrap;
 }
 
 .retry-btn {

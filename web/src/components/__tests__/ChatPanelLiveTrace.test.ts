@@ -187,7 +187,7 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.find('.background-activity').exists()).toBe(false)
     store.streaming['chat-1'] = false
     await flushPromises()
-    expect(wrapper.get('.background-activity').text()).toBe('Background work running')
+    expect(wrapper.get('.background-activity').text()).toBe('1 subagent running')
     await wrapper.get('textarea').setValue('hello')
     expect(wrapper.get('.send-btn').attributes('aria-label')).toBe('Send message')
     expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined()
@@ -201,6 +201,19 @@ describe('ChatPanel live trace', () => {
     store.runningAgents = { other: 2 }
     await flushPromises()
     expect(wrapper.find('.background-activity').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows live counts even before shell cards load', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.runningAgents = { 'chat-1': 2 }
+    store.runningShells = { 'chat-1': 1, other: 3 }
+    await flushPromises()
+    expect(wrapper.findAll('.background-activity > span').map(row => row.text())).toEqual(['2 subagents running', '1 shell running'])
+    store.runningAgents = {}
+    store.runningShells['chat-1'] = 2
+    await flushPromises()
+    expect(wrapper.get('.background-activity').text()).toBe('2 shells running')
     wrapper.unmount()
   })
 

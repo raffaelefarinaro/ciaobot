@@ -1,4 +1,7 @@
 export default {
+  "Reply kept": "Yanıt korundu",
+  "Error from {provider}": "{provider} hatası",
+  "The agent reported an error": "Ajan bir hata bildirdi",
   "Ciaobot for Mac did not change notifications. Try again.": "Mac için Ciaobot bildirimleri değiştirmedi. Tekrar deneyin.",
   "Ciaobot for Mac did not start a check. Try again.": "Mac için Ciaobot güncelleme denetimini başlatmadı. Tekrar deneyin.",
   "Follow Ciaobot": "Ciaobot’u takip et",
