@@ -1187,25 +1187,21 @@
             class="pending-attachments"
           >
             <ComposerImageChip
-              v-for="(ref, i) in view.pendingImages"
-              :key="`img-${ref}`"
-              :source="`/api/images/${ref}`"
-              :download-name="ref"
-              uploaded
-              :label="`Image ${i + 1}`"
+              v-for="(image, i) in composer.imageChips.value"
+              :key="image.key"
+              :source="image.source"
+              :download-name="image.ref"
+              :uploaded="!!image.ref"
+              :upload="image.upload"
+              :label="image.label"
               :chat-id="chat.chat_id"
               @remove="removePendingImage(i)"
             />
-            <template v-for="upload in uploads" :key="`${upload.image !== undefined ? 'image' : 'file'}-upload-${upload.id}`">
-              <ComposerImageChip
-                v-if="upload.image !== undefined"
-                :source="upload.image"
-                :label="upload.label"
-                :chat-id="chat.chat_id"
-                :upload="upload"
-              />
-              <ComposerAttachmentChip v-else :name="upload.label" :upload="upload" />
-            </template>
+            <ComposerAttachmentChip
+              v-for="upload in uploads.filter(u => u.image === undefined)"
+              :key="`file-upload-${upload.id}`"
+              :name="upload.label" :upload="upload"
+            />
             <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
@@ -7629,6 +7625,20 @@ onMounted(() => {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+  flex-wrap: nowrap;
+}
+/* Keep the six controls on one row while shrinking the two labelled chips.
+   Reserve one target for Model first, then let Loop take its clamped width. */
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) .composer-model {
+  flex: 1 1 var(--bar-button);
+  min-width: var(--bar-button);
+  max-width: max-content;
+}
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) :deep(.composer-activity) {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
 .compact-model { display: none; }
 .input-actions :deep(.chat-loop-chip) {
   max-width: 34%;
@@ -7668,6 +7678,32 @@ onMounted(() => {
   .composer-surface .input-actions:has(.chat-loop-chip) {
     column-gap: 2px;
     justify-content: space-between;
+  }
+}
+@container chat-pane (width < 460px) {
+  .composer-surface .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    --six-gap: 2px;
+    column-gap: var(--six-gap);
+  }
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) :deep(.chat-loop-chip) {
+    flex: 0 1 auto;
+    min-width: var(--bar-button);
+    max-width: clamp(var(--bar-button), 100% - 5 * (var(--bar-button) + var(--six-gap)), 34%);
+  }
+}
+@container chat-pane (width < 350px) {
+  .composer-surface .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    --six-gap: 0px;
+  }
+}
+@container chat-pane (width < 300px) {
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    flex-wrap: wrap;
+  }
+}
+@container chat-split (width < 350px) {
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    flex-wrap: wrap;
   }
 }
 @container chat-pane (width < 256px) {

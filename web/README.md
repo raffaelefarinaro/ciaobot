@@ -628,12 +628,15 @@ For chats, replace the events socket without waiting for the old socket to close
 
 Chat, Home and quick entry show a provider logo beside the model, falling back to provider text for an unknown logo or unnamed model. Their tooltips, accessible names and the task hand-over chip read `<provider> · <model>` with the registry's `short_label` (`Claude Code`, `Codex`, `OpenCode`, `Antigravity`) and the model's readable name. `lib/modelSections.ts` matches Claude Code's `default` entry to the one concrete row it runs (`modelAliases` then maps a stored `default` to that row in every `ModelSelector`; ambiguous or unreadable descriptions keep a "Claude Code's pick" row) and names it by its `description` in `provider_catalog_evidence` (the concrete model it runs) and shows the provider alone until that is known; provider defaults are no longer badged. `lib/newChatModel.ts` resolves the workspace default for Home and task hand-overs (the workspace's model override for its provider, else the catalog's provider default): the list highlights it, picking it while following the default stores nothing, and after a pin a *Use workspace default (…)* row clears the pin. Home reads the model catalog when it mounts and after every workspace switch (the switch clears the store's catalog), so the chip names the model before the picker opens and keeps its width; on a cold engine each read starts each provider's catalog probe once (up to 25 s, cached afterwards), which is the accepted cost. Task hand-overs resolve the default against the active workspace, the only catalog the task store holds; the hand-over sheet closes on a switch. Home and the chat composer use the same `ComposerModelPicker.vue` chip and `ModelSelector` picker; both offer **Refresh**, which forces `/api/models?refresh=1` in a chat and `/api/models?workspace=<name>&refresh=1` on Home; provider catalogs are cached for one hour and stale entries are refreshed in the background hourly. `ModelSelector` ignores outside presses that come from a footer menu marked `data-model-picker-menu`. `model-chip-stable.spec.ts` checks the chip's box is identical open and closed and the popover's width at 1280×800, 1280×900 and 390px.
 
-The chat toolbar responds to `chat-composer` width. It drops the send hint,
-then reduces Model and an active Loop to icons as space runs out. Both keep
-their full accessible names and tooltips. The normal five controls share one
-row; extra controls for recording, files or background work may wrap.
-Chat imports `ChatVoiceButtons` eagerly so native quick actions have recording
-controls mounted as soon as the empty composer advertises readiness.
+The chat toolbar responds to `chat-composer` and `chat-pane` widths. It drops
+the send hint, then shrinks and reduces Model and an active Loop to icons as
+space runs out; both keep their full accessible names and tooltips. When a
+Loop, running-work count and Dictate are all present with the model, Attach and
+voice/Send, the six controls stay on one row down to a 320px phone viewport
+with 44px touch targets. Wrap only when the pane itself is too narrow for the
+six icon buttons (phones below 300px and splits below 350px). Chat imports
+`ChatVoiceButtons` eagerly so native quick actions have recording controls
+mounted as soon as the empty composer advertises readiness.
 `composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
 
 ### Native chat voice
@@ -1015,7 +1018,7 @@ heading bars and project indentation as the loaded sidebar.
   component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
-  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. Image batches transfer concurrently and stage in selection order per chat. Each thumbnail shows its own `Image N` label and the batch's measured progress. `ChatTurnActivity.vue` owns the rendering of one completed turn's
+  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. Image batches transfer concurrently and stage in selection order per chat. `imageChips` keeps each selection's key through confirmation, independent of its `Image N` label and server reference. Each thumbnail shows the batch's measured progress from right to left. `ChatTurnActivity.vue` owns the rendering of one completed turn's
   `Activity` disclosure and owns no state — open/closed, the thinking
   preference and the markdown renderer are props, and every action is an emit.
   `ChatPanel` keeps the send path, the @-mention picker, the trace
