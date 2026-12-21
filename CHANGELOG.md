@@ -15,7 +15,7 @@
 - **New Chat shortcut (macOS):** Press Option–Command–K in any app to open New Chat. Press it again to hide the panel and keep your draft. [Watch the shortcut](https://www.raffaelefarinaro.com/ciaobot/releases.html#shortcut)
 - **Dictation (macOS):** Click the microphone, speak and stop to edit your words before sending. Your Mac transcribes the recording locally. [Watch dictation](https://www.raffaelefarinaro.com/ciaobot/releases.html#dictation)
 - **Voice mode (macOS):** Choose Start voice mode in an empty composer to talk with Ciaobot, or use Listen on an individual reply. [Watch voice mode](https://www.raffaelefarinaro.com/ciaobot/releases.html#voice)
-- **Interface language:** Choose English, French, German, Italian, Spanish or Turkish in Settings.
+- **Interface language:** Choose English, French, German, Italian, Spanish or Turkish in Settings → Appearance & language.
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
@@ -26,7 +26,8 @@
 - Watch the upload percentage on each attachment. A checkmark means the file is ready.
 - Open images from replies in the file viewer and use the link in chat to reopen them.
 - Preview HTML files up to 10 MB. For larger files, choose **Download Anyway** to save the original.
-- Search Settings and jump directly to the matching section.
+- Search Settings to jump to an individual control. On Mac, search for “new chat” to find the global shortcut and the in-app shortcut under Keyboard shortcuts.
+- **This Mac** contains local app preferences. **Server** contains restart and folder controls for the connected server. Set workspace defaults under **Chats & models**.
 - Open recently used chats from the keyboard and move through them with the arrow keys.
 - Follow Claude workflow agents in live activity and chat history.
 - Confirm individual facts in Memory and return to the discussion behind an unsure answer.
