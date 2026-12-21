@@ -1,6 +1,7 @@
 """Deterministic acceptance evidence checks; no providers are started here."""
 
 import importlib.util
+import json
 import sys
 import types
 import socket
@@ -181,13 +182,342 @@ def test_normal_provider_routing_rejects_cross_provider_and_untrusted_paths(tmp_
         acceptance.normal_provider_environment(base, "opencode", [str(tmp_path)], opencode_db=str(tmp_path))
 
 
+def smoke_events(provider, **result):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    return [
+        *run.publish(dict(type="user_echo", text=acceptance.normal_smoke_prompt(provider, "mcp"), turn_index=0)),
+        *run.publish(dict(type="text_delta", text="chat1 ")),
+        *run.publish(dict(type="text_delta", text=provider)),
+        *run.publish(dict(type="result", text=f"chat1 {provider}", **result)),
+    ]
+
+
+@pytest.mark.parametrize("terminal", ["success", "stopped", "error", "recovered_with_pending"])
+async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
+    from starlette.requests import Request
+    from ciao.config import CiaoConfig
+    from ciao.sessions import StateStore
+    from ciao.transcripts import TranscriptStore
+    from ciao.providers.acp.agents import OPENCODE
+    from ciao.providers.acp.normalize import UpdateNormalizer
+    from ciao.providers.acp.session import journal_file
+    from ciao.web.chat_broker import ChatStream, event_to_json
+    from ciao.web.project_chats import ProjectChatManager
+    from ciao.web.routes_api import chat_messages
+
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    config = CiaoConfig(pwa_auth_token="test", workspace_root=tmp_path,
+                        state_path=runtime / "state.json", media_root=runtime / "media")
+    pcm = ProjectChatManager(config, state_store=StateStore(config.state_path, tmp_path, config.media_root),
+                             transcript_store=TranscriptStore(runtime, tmp_path / "transcripts"),
+                             path=runtime / "web_projects.json")
+    chat = pcm.create_chat(pcm.create_project("QA", workspace="personal").project_id,
+                           title="Smoke", provider="opencode")
+    cid = chat.chat_id
+    model = "openai/test-model"
+    stream = ChatStream()
+    pcm._broker.register(cid, stream)
+    stream.publish(dict(type="user_echo", text=acceptance.normal_smoke_prompt("opencode", "mcp"), turn_index=0))
+    stream.publish(dict(type="thinking", text="Checking"))
+    normalizer = UpdateNormalizer(OPENCODE, "session1")
+    journal = journal_file(runtime, "opencode", "session1")
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    for update in (
+        dict(sessionUpdate="tool_call", name="ciaobot_context", kind="other", status="pending"),
+        dict(sessionUpdate="tool_call_update", status="in_progress", rawInput={"action": "get"}),
+        dict(sessionUpdate="tool_call_update", status="completed"),
+    ):
+        for event in normalizer.feed(dict(update, toolCallId="call1")):
+            payload = event_to_json(event)
+            with journal.open("a") as f:
+                f.write(json.dumps(payload) + "\n")
+            stream.publish(payload)
+    stream.publish(dict(type="text_delta", text=cid))
+    stream.publish(dict(type="token_usage", input_tokens=10))
+    stream.publish(dict(type="text_delta", text=" opencode"))
+    stream.publish(dict(type="result", text=f"{cid} opencode", effective_model=model,
+                        session_id="session1", is_error=terminal == "error", stopped=terminal == "stopped",
+                        recovered_with_pending=terminal == "recovered_with_pending"))
+    stream.finish()
+    request = Request({"type": "http", "method": "GET", "path": f"/api/chats/{cid}/messages",
+                       "path_params": {"chat_id": cid}, "query_string": b"",
+                       "app": types.SimpleNamespace(state=types.SimpleNamespace(project_chat_manager=pcm))})
+    events = json.loads((await chat_messages(request)).body)
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id=cid, token_id="t1")
+    detail = dict(chat_id=cid, provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[], model=model)
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response=f"{cid} opencode")
+    uses = acceptance.normal_smoke_tool_uses(runtime, "opencode", "session1")
+    args = ([row], "opencode", cid, "mcp", detail, events, saved, model, uses)
+    if terminal == "success":
+        acceptance.normal_provider_smoke_evidence(*args)
+        assert all("tool_input" not in e["ciao"] for e in events if e["type"] == "TOOL_CALL_START")
+        for invalid in (None, [], uses[:1], uses[::-1], uses + uses,
+                        [uses[0], dict(uses[1], tool_input="set")],
+                        [uses[0], dict(uses[1], tool_use_id="different")],
+                        [uses[0], dict(uses[1], tool_name="bash")]):
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(*args[:-1], invalid)
+        assert [json.loads(e["delta"]) for e in events if e["type"] == "TOOL_CALL_ARGS"] == [
+            {}, {"input": "get"}]
+        call = next(i for i, e in enumerate(events) if e["type"] == "TOOL_CALL_START")
+        for i in (call, call + 3):
+            conflicting = events.copy()
+            conflicting[i] = dict(events[i], toolCallName="bash")
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(
+                    [row], "opencode", cid, "mcp", detail, conflicting, saved, model, uses)
+        duplicate = events[:call] + events[call:call + 3] + events[call:]
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(
+                [row], "opencode", cid, "mcp", detail, duplicate, saved, model, uses)
+        reply = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")
+        for change in ({"toolCallId": "other"}, {"ciao": {"is_error": True}}):
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(
+                    [row], "opencode", cid, "mcp", detail,
+                    [dict(e, **change) if e is reply else e for e in events], saved, model, uses)
+    else:
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(*args)
+
+
+@pytest.mark.parametrize("name,summary,start_meta,result_meta", [
+    ("bash", "echo hi", {}, {}),
+    ("ciaobot_task", "list", {}, {}),
+    ("context", '{"action":"set"}', {}, {}),
+    ("context", "delete", {}, {}),
+    ("context", '{"action":"get","command":"whoami"}', {}, {}),
+    ("context", "get", {"shell": True}, {}),
+    ("context", "get", {"file_touch": {"file_path": "x"}}, {}),
+    ("context", "get", {}, {"tool_name": "Bash"}),
+    ("context", "get", {}, {"exit_code": 0}),
+    ("context", "get", {}, {"background": True}),
+    ("context", "get", {}, {"schedule": {"action": "create"}}),
+    ("execute", "return await tools.ciaobot.context({action:'set'})", {}, {}),
+    ("execute", 'return await tools.ciaobot.context({action:"get"})', {"shell": True}, {}),
+])
+def test_normal_smoke_blocks_contradictory_broker_activity(name, summary, start_meta, result_meta):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    prompt = acceptance.normal_smoke_prompt("opencode", "mcp")
+    events = [
+        *run.publish(dict(type="user_echo", text=prompt, turn_index=0)),
+        *run.publish(dict(type="tool_use", tool_name=name, tool_use_id="c", tool_input=summary, **start_meta)),
+        *run.publish(dict(type="tool_result", tool_use_id="c", **result_meta)),
+        *run.publish(dict(type="text_delta", text="chat1 opencode")),
+        *run.publish(dict(type="result", text="chat1 opencode")),
+    ]
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id="chat1", token_id="t1")
+    detail = dict(chat_id="chat1", provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[])
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response="chat1 opencode")
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence([row], "opencode", "chat1", "mcp", detail, events, saved)
+
+
+@pytest.mark.parametrize("name,fields", [
+    ("context", {"action": "get"}),
+    ("mcp__ciaobot__context", {"input": "get"}),
+    ("Tool: ciaobot/context", {"input": "ciaobot"}),
+    ("execute", {"input": 'return await tools.ciaobot.context({action:"get"})'}),
+])
+def test_normal_smoke_context_display_summaries(name, fields):
+    assert acceptance.normal_smoke_tool_display(name, json.dumps(fields), "opencode") == "get"
+
+
+def test_normal_smoke_rejects_ambiguous_display_arguments():
+    assert not acceptance.normal_smoke_tool_display("context", '{"action":"set","action":"get"}')
+
+
+DISCOVER_CONTEXT = 'return search({namespace:"ciaobot",query:"context"})'
+GET_CONTEXT = 'return await tools.ciaobot.context({action:"get"})'
+SERIALIZE_CONTEXT = 'const x=await tools.ciaobot.context({action:"get"});return JSON.stringify(x)'
+CAPPED_CONTEXT = SERIALIZE_CONTEXT + r""".replaceAll('\\"','"').m"""
+
+
+def test_normal_smoke_prompt_is_bounded_and_provider_specific():
+    prompt = acceptance.normal_smoke_prompt("opencode", "mcp")
+    assert len(prompt) <= 512
+    assert [s for s in prompt.splitlines() if s.startswith("return ")] == [DISCOVER_CONTEXT, GET_CONTEXT]
+    assert all(len(s) < 100 for s in (DISCOVER_CONTEXT, GET_CONTEXT))
+    assert "chat1" not in prompt and "opencode" not in prompt.lower()
+    for provider in ("claude", "codex"):
+        assert acceptance.normal_smoke_prompt(provider, "mcp") == acceptance.NORMAL_SMOKE_PROMPTS["mcp"]
+
+
+def opencode_smoke_case(*summaries):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    events = run.publish(dict(type="user_echo", text=acceptance.normal_smoke_prompt("opencode", "mcp"), turn_index=0))
+    for i, summary in enumerate(summaries):
+        call = f"call{i}"
+        for display in ("", summary):
+            events.extend(run.publish(dict(type="tool_use", tool_name="execute",
+                                           tool_use_id=call, tool_input=display)))
+        events.extend(run.publish(dict(type="tool_result", tool_use_id=call, tool_name="")))
+    events.extend(run.publish(dict(type="text_delta", text="chat1 ")))
+    events.extend(run.publish(dict(type="text_delta", text="opencode")))
+    events.extend(run.publish(dict(type="result", text="chat1 opencode", session_id="session1")))
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id="chat1", token_id="t1")
+    detail = dict(chat_id="chat1", provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[])
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response="chat1 opencode")
+    return [row], "opencode", "chat1", "mcp", detail, events, saved
+
+
+@pytest.mark.parametrize("summaries", [
+    (DISCOVER_CONTEXT, GET_CONTEXT), (GET_CONTEXT,),
+])
+def test_normal_smoke_opencode_discovery_and_one_get(summaries):
+    case = opencode_smoke_case(*summaries)
+    acceptance.normal_provider_smoke_evidence(*case)
+    for receipts in ([], case[0] * 2):
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(receipts, *case[1:])
+    case[5][1]["value"]["text"] = acceptance.NORMAL_SMOKE_PROMPTS["mcp"]
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence(*case)
+
+
+@pytest.mark.parametrize("summaries", [
+    (DISCOVER_CONTEXT,), (CAPPED_CONTEXT,), (GET_CONTEXT, DISCOVER_CONTEXT),
+    (DISCOVER_CONTEXT, DISCOVER_CONTEXT, GET_CONTEXT),
+    (DISCOVER_CONTEXT, GET_CONTEXT, GET_CONTEXT),
+    (DISCOVER_CONTEXT.replace("ciaobot", "other"), GET_CONTEXT),
+    (DISCOVER_CONTEXT.replace("context", "task"), GET_CONTEXT),
+    (DISCOVER_CONTEXT + ";other()", GET_CONTEXT),
+    (DISCOVER_CONTEXT + '.items.filter(x=>x.path.endsWith(".context"))', GET_CONTEXT),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT), (DISCOVER_CONTEXT, CAPPED_CONTEXT),
+    (DISCOVER_CONTEXT[:-1], GET_CONTEXT), (DISCOVER_CONTEXT, GET_CONTEXT[:-1]),
+    (GET_CONTEXT + ";other()",), ("get",),
+    (DISCOVER_CONTEXT, CAPPED_CONTEXT[:-1]), (DISCOVER_CONTEXT, CAPPED_CONTEXT + "ore()"),
+    (DISCOVER_CONTEXT, CAPPED_CONTEXT.replace(".m", ".x")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("get", "set")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("(x)", "(y)")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("(x)", "(x,other())")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace(";return", ";other();return")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT + ";other()"),
+])
+def test_normal_smoke_refuses_other_code_or_call_sequences(summaries):
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence(*opencode_smoke_case(*summaries))
+
+
+def test_normal_smoke_discovery_requires_two_distinct_complete_clean_calls():
+    case = opencode_smoke_case(DISCOVER_CONTEXT, GET_CONTEXT)
+    events = case[5]
+    with pytest.raises(ValueError):
+        acceptance.normal_smoke_exchange(events, "chat1", acceptance.normal_smoke_prompt("opencode", "mcp"),
+                                         "session1", None, "claude")
+    for change in (
+        {"toolCallId": "call0"}, {"ciao": {"shell": True}}, {"ciao": {"is_error": True}},
+    ):
+        changed = [dict(e, **change) if e.get("toolCallId") == "call1" else e for e in events]
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(*case[:5], changed, case[6])
+    for call in ("call0", "call1"):
+        reply = next(e for e in events if e.get("toolCallId") == call and e["type"] == "TOOL_CALL_RESULT")
+        for replacement in ([], [reply, reply], [dict(reply, ciao={"is_error": True})],
+                            [dict(reply, ciao={"tool_name": "context" if call == "call0" else "bash"})]):
+            i = events.index(reply)
+            with pytest.raises(ValueError):
+                changed = events[:i] + replacement + events[i + 1:]
+                acceptance.normal_provider_smoke_evidence(*case[:5], changed, case[6])
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2, 3])
+def test_normal_smoke_checks_every_start_and_refinement(offset):
+    case = opencode_smoke_case(DISCOVER_CONTEXT, GET_CONTEXT)
+    events = case[5]
+    start = [e for e in events if e["type"] == "TOOL_CALL_START"][offset]
+    for meta in (None, {"tool_input": "other()"}, {"tool_input": None},
+                 {"tool_input": DISCOVER_CONTEXT if offset != 1 else GET_CONTEXT}):
+        changed = start.copy()
+        if meta is None:
+            del changed["ciao"]
+        else:
+            changed["ciao"] = meta
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(
+                *case[:5], [changed if e is start else e for e in events], case[6])
+    if offset in (1, 3):
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(
+                *case[:5], [dict(e, ciao={}) if e is start else e for e in events], case[6])
+
+
+@pytest.mark.parametrize("summary", ["", "get", '{"action":"get"}', '{"input":"get"}'])
+def test_smoke_input_matches_broker_and_history_encoding(summary):
+    from ciao.web.conversation_events import Conversation
+
+    events = Conversation("chat1").publish(dict(type="tool_use", tool_name="context", tool_input=summary))
+    delta = next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
+    assert acceptance.smoke_argument_matches(summary, delta)
+    assert acceptance.smoke_argument_matches(summary, json.dumps(json.loads(delta), ensure_ascii=False))
+    assert not acceptance.smoke_argument_matches('{"action":"set","action":"get"}', '{"action": "get"}')
+
+
+def test_normal_smoke_rejects_incomplete_or_ambiguous_events():
+    prompt = acceptance.NORMAL_SMOKE_PROMPTS["mcp"]
+    events = smoke_events("codex", effective_model="model1", session_id="session1")
+    start, echo, opening, first, second, closing, finish = events
+    result = finish["result"]
+
+    def check(rows):
+        return acceptance.normal_smoke_exchange(rows, "chat1", prompt, "session1", "model1")
+
+    assert check(events) == "chat1 codex"
+    for rows in (
+        [{"role": "user", "content": prompt}, {"role": "assistant", "content": "chat1 codex"}],
+        [{"type": "MESSAGES_SNAPSHOT", "messages": []}, *events],
+        events + events, [start, echo, *events[1:]], [*events, finish],
+        [*events[:-1], *events[2:]], [start, echo, first, opening, second, closing, finish],
+        [*events[:3], None, *events[3:]], [*events[:3], {"type": "RUN_ERROR"}, *events[3:]],
+        [*events[:2], {"type": "CUSTOM", "name": "ciao.prompt_cancelled"}, *events[2:]],
+        [*events[:2], {"type": "CUSTOM", "name": "ciao.tool_denied"}, *events[2:]],
+        [*events[:2], {"type": "TOOL_CALL_START", "toolCallId": "x"}, *events[2:]],
+        [*events[:2], {"type": "REASONING_START", "messageId": "r"}, *events[2:]],
+    ):
+        with pytest.raises(ValueError):
+            check(rows)
+    for index in range(len(events)):
+        with pytest.raises(ValueError):
+            check(events[:index] + events[index + 1:])
+    for event, change in (
+        (start, {"threadId": "other"}), (start, {"runId": ""}),
+        (echo, {"value": {"text": "wrong", "turn_index": 0}}),
+        (echo, {"value": {"text": prompt, "turn_index": 1}}),
+        (opening, {"role": "user"}), (opening, {"subagentRunId": "child"}),
+        (first, {"messageId": "foreign"}), (first, {"delta": 1}),
+        (first, {"ciao": {"is_error": True}}), (closing, {"messageId": ""}),
+        (finish, {"runId": "other"}), (finish, {"threadId": "other"}),
+        (finish, {"outcome": {"type": "cancelled"}}), (finish, {"result": None}),
+        (finish, {"result": dict(result, text="other")}),
+        (finish, {"result": dict(result, stopped=True)}),
+        (finish, {"result": dict(result, turn_index=1)}),
+        (finish, {"result": dict(result, session_id="other")}),
+        (finish, {"result": dict(result, effective_model="other")}),
+        (finish, {"usage": [{"model": "other"}]}),
+    ):
+        with pytest.raises(ValueError):
+            check([dict(e, **change) if e is event else e for e in events])
+
+
 def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
     row = {"surface": "mcp", "tool": "context_get", "status": "ok",
            "error_code": "", "provider": "codex", "chat_id": "chat1", "token_id": "t1"}
     detail = {"chat_id": "chat1", "provider": "codex", "user_turn_count": 1,
               "session_id": "session1", "last_error": "", "actions": []}
-    messages = [{"role": "user", "content": acceptance.NORMAL_SMOKE_PROMPTS["mcp"]},
-                {"role": "assistant", "content": "chat1 codex"}]
+    messages = smoke_events("codex")
     saved = {"provider": "codex", "session_id": "session1", "user_turn_count": 1,
              "turn_owner": "", "last_response_status": "success", "last_error": "",
              "last_response": "chat1 codex"}
@@ -200,20 +530,21 @@ def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
             acceptance.normal_provider_smoke_evidence(rows, "codex", "chat1", "mcp",
                                                        detail, messages, saved)
     for changed in ({**saved, "last_response_status": "error"},
+                    {**saved, "last_response": "other codex"},
                     {**saved, "session_id": "different"}, {**saved, "user_turn_count": 2}):
         with pytest.raises(ValueError):
             acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                        detail, messages, changed)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
-            detail, [messages[0], {**messages[1], "is_error": True}], saved)
+            detail, [messages[0], {**messages[1], "is_error": True}, *messages[2:]], saved)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "cli",
                                                    detail, messages, saved)
     chosen = "opencode/big-pickle"
     with_model = {**detail, "model": chosen}
     saved_model = {**saved, "model": chosen}
-    reported = [messages[0], {**messages[1], "effective_model": chosen}]
+    reported = smoke_events("codex", effective_model=chosen)
     acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                with_model, reported, saved_model, model=chosen)
     with pytest.raises(ValueError):
@@ -224,7 +555,7 @@ def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
                     with_model, reported, {**saved_model, "model": "wrong"}, model=chosen)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
-                    with_model, [messages[0], {**messages[1], "effective_model": "wrong"}],
+                    with_model, smoke_events("codex", effective_model="wrong"),
                     saved_model, model=chosen)
     acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                with_model, messages, saved_model, model=chosen)
@@ -264,7 +595,6 @@ def test_normal_smoke_accepts_explicit_opencode_data_home_without_db(tmp_path, m
     ("opencode", "mcp", False, "opencode/big-pickle", True)])
 def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         tmp_path, monkeypatch, provider, surface, expire, model, bad_model):
-    import json
     (tmp_path / "workspace/.runtime").mkdir(parents=True)
     token = tmp_path / "workspace/.env"
     token.write_text("PWA_AUTH_TOKEN=scratch-token\n")
@@ -320,12 +650,11 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
             assert json.loads(body).get("model") == model
             return {"chat_id": "chat1", "model": "other" if bad_model else model}, []
         if path == "/api/chats/chat1/prompt":
-            assert not phase["sent"] and json.loads(body) == {"prompt": acceptance.NORMAL_SMOKE_PROMPTS[surface]}
+            assert not phase["sent"] and json.loads(body) == {"prompt": acceptance.normal_smoke_prompt(provider, surface)}
             phase["sent"] = True
             return {"ok": True, "chat_id": "chat1"}, []
         if path == "/api/chats/chat1/messages":
-            return ([{"role": "user", "content": acceptance.NORMAL_SMOKE_PROMPTS[surface]},
-                     {"role": "assistant", "content": f"chat1 {provider}"}] if phase["sent"] else []), []
+            return (smoke_events(provider) if phase["sent"] else phase.get("prior", [])), []
         if path == "/api/chats/chat1":
             return (detail if phase["sent"] else initial_detail), []
         pytest.fail("unexpected route")
@@ -337,6 +666,12 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         assert not phase["sent"]
         assert all(not path.endswith("/prompt") for _, path, _ in calls)
         return
+    phase["prior"] = [{"type": "RUN_STARTED", "threadId": "chat1", "runId": "prior"}]
+    with pytest.raises(ValueError, match="earlier messages"):
+        acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234,
+            smoke={"provider": provider, "expect_surface": surface, "model": model}, deadline=10.0)
+    assert not phase["sent"]
+    del phase["prior"]
     after_cleanup = acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234,
                                  smoke={"provider": provider, "expect_surface": surface, "model": model},
                                  deadline=10.0)
@@ -347,6 +682,10 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         assert all(model.encode() not in body for _, path, body in calls
                    if path != "/api/projects/project1/chats")
     row["status"] = "error"
+    with pytest.raises(ValueError, match="shutdown"):
+        after_cleanup()
+    row["status"] = "ok"
+    phase["sent"] = False
     with pytest.raises(ValueError, match="shutdown"):
         after_cleanup()
 
@@ -681,18 +1020,89 @@ def test_normal_launch_uses_exact_entry_and_inherited_pipe(tmp_path, monkeypatch
         calls.append((cmd, kwargs))
         return Child()
     monkeypatch.setattr(acceptance.subprocess, "Popen", popen)
+    monkeypatch.setattr(acceptance, "group_has_live_members", lambda pgid: pgid == acceptance.os.getpgrp())
     child, read_fd = acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {"HOME": "scratch"})
     try:
         cmd, kwargs = calls[0]
-        assert cmd[:5] == [str(tmp_path / "engine/bin/ciao"), "run", "--app-engine",
-                           "--app-engine-ready-fd", str(kwargs["pass_fds"][0])]
-        assert cmd[5:] == []
+        assert cmd == ["/usr/bin/sandbox-exec", "-p", acceptance.NORMAL_ENGINE_PROFILE,
+                       str(tmp_path / "engine/bin/ciao"), "run", "--app-engine",
+                       "--app-engine-ready-fd", str(kwargs["pass_fds"][0])]
+        assert not kwargs.get("shell")
         assert kwargs["env"] == {"HOME": "scratch"}
         assert kwargs["cwd"] == tmp_path / "home"
         assert kwargs["start_new_session"] is True
         assert child.pid == 42
     finally:
         acceptance.os.close(read_fd)
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, PermissionError])
+def test_normal_launch_never_retries_without_sandbox(tmp_path, monkeypatch, failure):
+    calls = []
+    def deny(cmd, **kwargs):
+        calls.append(cmd[0])
+        raise failure()
+    monkeypatch.setattr(acceptance.subprocess, "Popen", deny)
+    monkeypatch.setattr(acceptance, "group_has_live_members", lambda _: True)
+    with pytest.raises(failure):
+        acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {})
+    assert calls == ["/usr/bin/sandbox-exec"]
+
+
+def test_normal_launch_requires_supervisor_process_inspection(tmp_path, monkeypatch):
+    def deny(pgid):
+        raise PermissionError()
+    monkeypatch.setattr(acceptance, "group_has_live_members", deny)
+    monkeypatch.setattr(acceptance.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    with pytest.raises(PermissionError):
+        acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {})
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox and process inspection")
+def test_normal_engine_sandbox_inherits_pipe_and_denies_descendant_tailscale(tmp_path):
+    import os
+    import select
+    import shutil
+    import signal
+
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = home / "tailscale"
+    shutil.copy("/usr/bin/true", fake)
+    subprocess.run([fake], check=True)
+    entry = tmp_path / "engine/bin/ciao"
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f"#!{sys.executable} -I\n" + '''
+import json, os, signal, subprocess, sys
+def denied():
+    try:
+        open("tailscale", "rb").close()
+    except PermissionError:
+        return True
+    return False
+descendant = """
+import subprocess
+try:
+    subprocess.run(["./tailscale"], check=True)
+except PermissionError:
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+subprocess.run([sys.executable, "-I", "-c", descendant], check=True)
+os.write(int(sys.argv[-1]), json.dumps([os.getpid(), os.getpgrp(), os.getsid(0), denied()]).encode())
+signal.pause()
+''')
+    entry.chmod(0o700)
+    child, reader = acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {"HOME": str(home)})
+    try:
+        assert select.select([reader], [], [], 10)[0]
+        assert json.loads(os.read(reader, 512)) == [child.pid, child.pid, child.pid, True]
+        assert acceptance.group_has_live_members(child.pid)
+    finally:
+        os.close(reader)
+        acceptance.terminate_owned_group(child)
+    assert child.returncode == -signal.SIGTERM
+    assert not acceptance.group_has_live_members(child.pid)
 
 
 def test_normal_pointer_targets_only_disposable_workspace(tmp_path):
@@ -794,8 +1204,7 @@ def prepare(root, *args):
 a.prepare = prepare
 def launch(*args):
     reader, writer = os.pipe()
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
-                             start_new_session=True, pass_fds=(writer,))
+    child = a.spawn_owned_group([sys.executable, "-c", "import time; time.sleep(60)"], pass_fds=(writer,))
     os.close(writer)
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(str(child.pid))
@@ -1004,14 +1413,87 @@ def test_cleanup_failure_never_marks_stopped(tmp_path, monkeypatch):
     assert not (tmp_path / "ready").exists()
 
 
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_inspection_refusal_cleans_only_owned_group_and_still_fails(monkeypatch, fail_at):
+    import os
+    import signal
+    calls = []
+    inspections = []
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    def spawn(*args, **kwargs):
+        assert kwargs["start_new_session"] is True
+        return child
+    def inspect(pgid):
+        inspections.append(pgid)
+        if len(inspections) >= fail_at:
+            raise PermissionError("inspection refused")
+        return True
+    def wait(timeout):
+        calls.append("wait")
+        child.returncode = -signal.SIGKILL
+    child.wait = wait
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(acceptance, "group_has_live_members", inspect)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: calls.append((pid, sig)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    launched = acceptance.spawn_owned_group(["synthetic"])
+    with pytest.raises(PermissionError, match="inspection refused"):
+        acceptance.terminate_owned_group(launched)
+    assert calls == [(900001, signal.SIGTERM), (900001, signal.SIGKILL), "wait"]
+    with pytest.raises(RuntimeError):
+        acceptance.terminate_owned_group(launched)
+    assert calls[-1] == "wait"
+
+
+def test_inspection_failure_rechecks_ownership_before_escalation(monkeypatch):
+    import os
+    import signal
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    signals = []
+    def denied(_):
+        raise PermissionError("inspection refused")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(acceptance, "group_has_live_members", denied)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    monkeypatch.setattr(time, "sleep", lambda _: setattr(child, "returncode", 0))
+    launched = acceptance.spawn_owned_group(["synthetic"])
+    with pytest.raises(RuntimeError, match="invalid owned"):
+        acceptance.terminate_owned_group(launched)
+    assert signals == [(900001, signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("invalid", ["caller", "reaped", "changed", "unowned", "other_parent", "reserved"])
+def test_failed_inspection_never_signals_unowned_groups(monkeypatch, invalid):
+    import os
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("unexpected signal"))
+    def denied(_):
+        raise PermissionError("inspection refused")
+    monkeypatch.setattr(acceptance, "group_has_live_members", denied)
+    if invalid == "caller":
+        child.pid = os.getpgrp()
+    elif invalid == "reserved":
+        child.pid = 1
+    if invalid != "unowned":
+        acceptance.spawn_owned_group(["synthetic"])
+    if invalid == "reaped":
+        child.returncode = 0
+    elif invalid == "changed":
+        child.pid += 1
+    elif invalid == "other_parent":
+        monkeypatch.setattr(os, "getpid", lambda: 900002)
+    with pytest.raises((RuntimeError, PermissionError)):
+        acceptance.terminate_owned_group(child)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="real Mac supervisor uses kqueue process notifications")
 def test_real_group_cleanup_after_leader_exit(tmp_path):
     marker = tmp_path / "spawned"
     code = ("import subprocess,sys; "
             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
             "open(sys.argv[1], 'w').close()")
-    child = subprocess.Popen([sys.executable, "-c", code, str(marker)],
-                             start_new_session=True)
+    child = acceptance.spawn_owned_group([sys.executable, "-c", code, str(marker)])
     try:
         deadline = time.monotonic() + 10
         while not acceptance.process_exited(child) and time.monotonic() < deadline:

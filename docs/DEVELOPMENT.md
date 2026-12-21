@@ -1222,6 +1222,15 @@ observed ad-hoc or signed-unattested tier, and launches `bin/ciao run
 Setup writes the requested HTTP port to the scratch workspace `.env`; the
 engine starts from the scratch home without the hidden port override, as in the
 ordinary Mac launch.
+Run the supervisor in its ordinary environment. Before launch it requires
+`/bin/ps -axo pid=,pgid=,stat=` to see its own process group. Both normal
+modes use `/usr/bin/sandbox-exec` to deny reads and execution of the Tailscale
+CLI and app in the engine and its descendants, preventing automatic Serve
+setup during the probe. The supervisor keeps its existing permissions for
+shutdown checks. A failed sandbox launch blocks the run without a retry.
+If process inspection fails after launch, the supervisor attempts to stop
+only its own unreaped session group and still fails the run. It keeps the
+leader's PID reserved until it has finished signalling the group.
 The pipe, ready record and pinned HTTPS startup response must agree on the
 process and generation. Readiness-only mode sends no credentials. Both modes
 tear down the owned process group before returning, including on SIGTERM or
@@ -1278,6 +1287,19 @@ any CLI dispatch. Missing, ambiguous, changed, timed-out or failed evidence
 blocks the run. The successful result is **only this isolated smoke**, not a
 general operation-to-wire attribution or full managed-MCP acceptance. The
 normal packaged default may not offer MCP; selecting MCP does not enable it.
+
+For OpenCode, the prompt specifies the exact optional discovery line
+`return search({namespace:"ciaobot",query:"context"})` and the required call
+`return await tools.ciaobot.context({action:"get"})`. Both fit below the
+100-character ACP display limit. The verifier compares Code Mode summaries
+literally and rejects filtering, serialization and truncated expressions.
+It checks these displays in order, with separate
+call IDs and completed results. It never executes display text. ACP summaries
+are checked against each argument event, including same-ID refinements.
+History omits `ciao.tool_input`, so the helper matches the disposable ACP
+session's journal by call ID, name and order, then checks that the tool rows
+remain unchanged through shutdown. Missing or conflicting input blocks the run.
+The engine must still record exactly one successful `context_get`.
 
 Scratch logs and setup files remain private and should
 be removed by the operator when no longer needed. Abrupt supervisor death

@@ -2400,6 +2400,19 @@ describe('per-chat WS auto-reconnect', () => {
 })
 
 describe('unacknowledged send recovery', () => {
+  test('restored image review blocks ordinary, prepared and HTTP sends before consuming attachments', async () => {
+    const chatId = 'needs-review'
+    localStorage.setItem('ciao-chat-drafts', JSON.stringify({ [chatId]: { text: 'Check', reviewImages: true } }))
+    const store = useProjectStore()
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    store.addPendingImageRefs(chatId, ['kept.png'])
+    expect(store.sendMessage(chatId, 'Check')).toBe(false)
+    expect(store.sendMessage(chatId, 'Check', { composed: 'Check', imageRefs: ['kept.png'], fileComments: [], chatComments: [] })).toBe(false)
+    await expect(store.submitPrompt(chatId, 'Check')).rejects.toThrow('Review')
+    expect(sentMessageFrames()).toEqual([])
+    expect(store.pendingImagesFor(chatId)).toEqual(['kept.png'])
+  })
   // Regression harness for the "page refreshed and removed my message"
   // bug: a send handed to a WS that dies before the server reads it used
   // to be lost silently, and the reconnect's history reload wiped the

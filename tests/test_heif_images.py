@@ -522,6 +522,35 @@ def test_desktop_drop_converts_a_heic_to_an_image_ref(tmp_path: Path, monkeypatc
     assert body["file_refs"] == [] and body["errors"] == [] and body["notices"] == []
 
 
+def test_desktop_drop_preserves_selection_indices_across_same_named_heic_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def convert(source: Path, target: Path) -> None:
+        if source.read_bytes().endswith(b"first"):
+            raise HeifConversionError("unconvertible photo")
+        target.write_bytes(JPEG)
+
+    monkeypatch.setattr("ciao.web.project_chats.convert_heif_to_jpeg", convert)
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Photos", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="Photo")
+    first, second = (tmp_path / folder / "same.heic" for folder in ("a", "b"))
+    for photo, data in ((first, b"first"), (second, b"second")):
+        photo.parent.mkdir()
+        photo.write_bytes(HEIC_HEAD + data)
+    other = tmp_path / "report.mhtml"
+    other.write_text("report")
+    response = _client(pcm).post("/api/desktop-drop", json={
+        "grant_id": _grant(pcm, [first, other, second]), "chat_id": chat.chat_id,
+    })
+    body = response.json()
+    assert response.status_code == 200
+    assert body["image_source_indices"] == [2]
+    assert len(body["image_refs"]) == 1
+    assert body["notices"][0]["filename"] == "same.heic"
+    assert str(tmp_path) not in response.text
+
+
 def test_desktop_drop_hands_over_the_dropped_heic_when_it_cannot_convert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

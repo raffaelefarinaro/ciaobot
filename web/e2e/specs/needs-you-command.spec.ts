@@ -33,6 +33,21 @@ async function pendingInputs(page: Page): Promise<string[]> {
 test.describe('the command card', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
+  test('Home keeps keyboard focus on the chat when a mixed request becomes a command', async ({ page }, testInfo) => {
+    await isolate(page, `home-command-focus-${testInfo.workerIndex}`)
+    await raiseCommand(page, 'echo review-only')
+    const response = await page.request.post('/__fixture__/chat-action', {
+      data: { chat_id: CHAT_ID, kind: 'restart', params: {} },
+    })
+    const { action } = await response.json()
+    await boot(page, '/', '.home-answer .review')
+    await page.locator('.home-answer .review').focus()
+    // Another client dismisses the other card while this control has focus.
+    const dismissed = await page.request.post(`/api/chats/${CHAT_ID}/actions/${action.id}/dismiss`, { data: {} })
+    expect(dismissed.ok()).toBe(true)
+    await expect(page.getByRole('button', { name: /Review command/ })).toBeFocused()
+  })
+
   test('waits for Enter, then I ran it continues the chat and closes the terminal pane', async ({ page }, testInfo) => {
     await isolate(page, `needs-you-command-${testInfo.workerIndex}`)
     await raiseCommand(page, 'echo needs-you')
@@ -83,8 +98,48 @@ for (const { width, height, mobile } of [
   { width: 1440, height: 900, mobile: false },
   { width: 390, height: 844, mobile: true },
 ]) {
-  test.describe(`copying a suggested command at ${width}px`, () => {
+  test.describe(`a suggested command at ${width}px`, () => {
     test.use({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile })
+
+    test('Home opens the command for review without typing or accepting it', async ({ page }, testInfo) => {
+      await isolate(page, `home-command-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      const outcome = mobile ? 'needs_input' : 'blocked'
+      await page.request.post('/__fixture__/inbox', { data: {
+        chats: {
+          [CHAT_ID]: { title: 'Ciao release 2.3', last_activity_at: new Date().toISOString(), schedule_id: 'alpha-daily-brief' },
+        },
+        tasks: { alpha: [{
+          id: 'release', title: 'Release', status: 'in_progress', assignee: 'agent', chat_id: CHAT_ID,
+          attempt_id: 'attempt', live_attempt_id: 'attempt', attempt_state: 'needs_you', attempt_outcome: outcome,
+        }] },
+      } })
+      await raiseCommand(page, 'echo review-only')
+      const writes: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url().includes('/actions/')) writes.push(request.url())
+      })
+      await boot(page, '/', '.home-command-review')
+      const row = page.getByRole('button', { name: /Review command/ })
+      await settled(row)
+      await expect(row).toContainText('Ciao release 2.3')
+      await expect(row.locator('.home-chat-status')).toHaveText(outcome.replace('_', ' '))
+      const review = row.locator('.home-command-review')
+      const project = (await row.locator('.home-chat-project').boundingBox())!
+      const label = (await review.boundingBox())!
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      if (mobile) expect(label.y).toBeGreaterThanOrEqual(project.y + project.height)
+      else expect(label.x).toBeGreaterThan(project.x + project.width)
+      await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`home-${width}.png`) })
+      if (mobile) await review.tap()
+      else await row.press('Enter')
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-command-text code')).toHaveText('echo review-only')
+      await expect(page.locator('.needs-you-card-title')).toHaveText(TITLE)
+      await expect(page.locator('.needs-you-command-text code')).toBeInViewport()
+      expect(await pendingInputs(page)).toEqual([])
+      expect(writes).toEqual([])
+    })
 
     test('shows a banner without resizing the card', async ({ page, context }, testInfo) => {
       await isolate(page, `needs-you-command-copy-${width}-${testInfo.workerIndex}`)

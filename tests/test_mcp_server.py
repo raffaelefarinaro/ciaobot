@@ -188,6 +188,29 @@ def test_late_execution_requires_a_clean_discovered_link() -> None:
     assert not other.execution_active(next_token)
 
 
+@pytest.mark.parametrize("state", ["stopped", "started", "revoked", "rejected", "superseded", "undiscovered"])
+def test_late_reply_cannot_take_an_ineligible_foreground_link(state: str) -> None:
+    registry = AgentSessionRegistry()
+    scope = dict(chat_id="chat", project_id="p", workspace="personal", provider="opencode")
+    token, _ = registry.issue(**scope)
+    registry.link("process", token)
+    if state != "undiscovered":
+        assert registry.mark_discovered("process")
+    if state == "stopped":
+        registry.stop_execution(token)
+    elif state == "started":
+        assert registry.begin_execution(token, unattended=False)
+    elif state == "revoked":
+        registry.revoke(token)
+    elif state == "rejected":
+        registry.note_rejected("process")
+    elif state == "superseded":
+        registry.issue(**scope, fresh=True)
+    assert not registry.release_for_late_reply("process", token)
+    assert registry.resolve("process") == token
+    assert registry.execution_active(token) == (state == "started")
+
+
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
     registry = AgentSessionRegistry(ttl_seconds=60)
     token, principal = registry.issue(

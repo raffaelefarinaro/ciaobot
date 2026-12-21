@@ -199,6 +199,9 @@ class AgentPrincipal:
     # role has to change the issuing path to type-check, instead of adding a
     # check that silently never runs.
     role: Literal["chat"] = "chat"
+    # An unattended native reply may have no recorded turn after rollback.
+    # This restriction supplements, and never overrides, stored provenance.
+    native_unattended: bool = False
 
     def to_claims(self) -> dict[str, Any]:
         return asdict(self)
@@ -218,6 +221,7 @@ class AgentPrincipal:
             project_id=str(claims.get("project_id") or ""),
             workspace=str(claims.get("workspace") or ""),
             provider=str(claims.get("provider") or ""),
+            native_unattended=claims.get("native_unattended") is True,
         )
 
 
@@ -1129,6 +1133,8 @@ class CiaoControlPlane:
 
     def _unattended_turn(self, principal: AgentPrincipal) -> bool:
         """Read the automation flag for provenance and run limits (any carried turn's counts)."""
+        if getattr(principal, "native_unattended", False):
+            return True
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return False
@@ -1143,6 +1149,8 @@ class CiaoControlPlane:
 
     def _person_typed_turn(self, principal: AgentPrincipal) -> bool:
         """Classify the current turn's author for attribution and run limits."""
+        if getattr(principal, "native_unattended", False):
+            return False
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return True

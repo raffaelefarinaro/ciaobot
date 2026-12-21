@@ -53,8 +53,9 @@ for (const mobile of [false, true]) {
         : page.locator('.work-inspector-trigger')
       await expect(opener).toBeFocused()
       if (mobile) {
-        // ⋯ opens its menu; Chat details is the first item, so Enter there opens the drawer.
         await opener.press('Enter')
+        await expect(page.getByRole('menuitem', { name: 'Pin to Home' })).toBeFocused()
+        await page.keyboard.press('ArrowDown')
         await expect(page.getByRole('menuitem', { name: 'Chat details' })).toBeFocused()
         await page.keyboard.press('Enter')
       } else {

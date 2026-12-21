@@ -24,6 +24,12 @@
           @close-auto-focus="onCloseAutoFocus"
         >
           <div class="chat-more-menu">
+            <ChatHomePinItem v-if="chat" :key="store.activeWorkspace" :chat="chat" v-slot="{ label }">
+              <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="m14 3 7 7m-8-6-4 6-4 1 8 8 1-4 6-6M9 15l-6 6" />
+              </svg>
+              <span class="chat-more-label">{{ label }}</span>
+            </ChatHomePinItem>
             <DropdownMenuItem as-child @select="emit('details')">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -127,6 +133,7 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref } from 'vue'
 import NotificationBell from './NotificationBell.vue'
+import ChatHomePinItem from './ChatHomePinItem.vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { useChatActions } from '../composables/useChatActions'

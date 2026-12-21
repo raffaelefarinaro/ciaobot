@@ -134,8 +134,8 @@ async function dropWhileListening() {
     items: [{ kind: 'file', type: file.type, getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false }) }],
   } })
   expect(xhr.open).toHaveBeenCalledWith('POST', `/api/chats/${CHAT_ID}/images`)
-  expect(xhr.send.mock.calls[0][0].get('shot.png')).toBe(file)
-  expect(wrapper.get('.pending-attachments .is-uploading').text()).toContain('shot.png')
+  expect(xhr.send.mock.calls[0][0].get('image0')).toBe(file)
+  expect(wrapper.get('.pending-attachments .is-uploading').text()).toContain('Image 1')
   await speech('partial', 'Look at this')
   const stillListening = () => {
     expect(wrapper.get('.voice-dock .transcript').text()).toContain('Look at this')
@@ -150,12 +150,15 @@ async function dropWhileListening() {
 }
 
 beforeEach(() => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:voice')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   vi.clearAllMocks()
   vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
   localStorage.clear()
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   applyKeyboardSettings({ keyboard_send_mode: 'modifier' })
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -367,8 +370,7 @@ describe('ChatPanel voice composer', () => {
 
   it('stages a finished image upload during voice without writing an image token into the draft', async () => {
     const { wrapper, store } = await mountPanel()
-    vi.spyOn(store, 'uploadImages').mockImplementation(async (chatId, _files) => {
-      store.addPendingImageRefs(chatId, ['shot.png'])
+    vi.spyOn(store, 'uploadImagesUnstaged').mockImplementation(async () => {
       return { refs: ['shot.png'], files: [], failures: [], notices: [] }
     })
     await wrapper.get('[aria-label="Start voice mode"]').trigger('click')

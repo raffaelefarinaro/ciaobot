@@ -34,7 +34,9 @@
   border-color: color-mix(in srgb, var(--upload-mint) 45%, var(--border));
 }
 .composer-surface .is-uploading .comment-chip-icon { color: var(--upload-mint); }
-.composer-surface .image-preview { padding-left: 3px; }
+.composer-surface .image-preview { padding-left: 3px; max-width: 100%; }
+/* Two thumbnails with full labels and progress still fit a phone tray. */
+.composer-surface .image-preview:not(:only-child) { gap: var(--space-1); }
 .composer-surface .image-preview-thumb {
   flex: none;
   width: 24px;

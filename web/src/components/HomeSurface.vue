@@ -8,8 +8,8 @@
         <HomeOnboardingResume />
         <HomeWelcomeCard v-if="welcome?.pending" />
         <HomeSetupCard />
-        <HomeRecentChats ref="homeRecentRef" :pinned="chatPins" @pin="pins?.pinChat($event)" @choose-new-chat="emit('choose-new-chat', $event)">
-          <HomePins v-if="projects.bootstrapped && projects.activeWorkspace" ref="pins"
+        <HomeRecentChats ref="homeRecentRef" :pinned="chatPins" @choose-new-chat="emit('choose-new-chat', $event)">
+          <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
             :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" :wide="wide"
             :rail="rail" @pins="chatPins = $event" />
         </HomeRecentChats>
@@ -52,7 +52,6 @@ const pane = ref<HTMLElement>()
 const rail = ref<HTMLElement>()
 const wide = ref(false)
 const chatPins = ref<string[]>([])
-const pins = ref<InstanceType<typeof HomePins>>()
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
 let observer: ResizeObserver | undefined
 onBeforeUnmount(() => observer?.disconnect())

@@ -881,6 +881,7 @@ class ChatStream:
         "archive_prompt_parts",
         "include_memory_draft",
         "followup_scope",
+        "opening_scope",
         "followup_entry",
         "followup_position",
         "exclude_queue_starter",
@@ -888,6 +889,7 @@ class ChatStream:
         "loop_dispatch",
         "loop_not_started",
         "admitted_turn",
+        "pending_budget_reset",
         "admitted_chat_identity",
         "activity_only",
         "execution",
@@ -963,6 +965,8 @@ class ChatStream:
         self.archive_prompt_parts: PromptParts = ()
         self.include_memory_draft = False
         self.followup_scope: BackgroundFollowupScope | None = None
+        # Admission before ACP has opened or reconnected. Never owns a queued batch.
+        self.opening_scope: BackgroundFollowupScope | None = None
         self.followup_entry: dict | None = None
         self.followup_position: int | None = None
         self.exclude_queue_starter = False
@@ -970,6 +974,7 @@ class ChatStream:
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
+        self.pending_budget_reset: tuple[TurnReference, bool] | None = None
         self.admitted_chat_identity: int | None = None
         self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
@@ -1140,6 +1145,16 @@ class ChatStream:
     def buffered_events(self) -> list[dict]:
         """Dispatch evidence for the retained executions."""
         return [fact for event in self._events if (fact := _dispatch_fact(event)) is not None]
+
+    def stage_run_budget(
+        self, turn: TurnReference | None, *, origin: str, hops: int, unattended: bool, is_retry: bool = False,
+    ) -> None:
+        """Only a written new run resets budgets. Only a fresh typed turn resets agent retries too."""
+        self.pending_budget_reset = None
+        if turn is None or origin in CONTINUATION_ORIGINS or (is_retry and (hops > 0 or unattended)):
+            return
+        typed = not (hops > 0 or unattended or origin or is_retry)
+        self.pending_budget_reset = (turn, typed)
 
     def start_execution(self, turn: TurnReference | None = None) -> ExecutionIdentity:
         """Identify one foreground or background execution on this stream."""
