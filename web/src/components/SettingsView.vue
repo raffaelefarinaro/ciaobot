@@ -647,7 +647,7 @@
                     </template>
                 </details>
                 <details
-                  v-if="connKey === 'claude' && workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length"
+                  v-if="connKey === 'claude' && showClaudeTrim"
                   id="settings-claude-context-trimming"
                   class="provider-advanced"
                 >
@@ -1262,6 +1262,7 @@ import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { detailControls, type SearchIndex } from '../lib/settingsSearch'
+import { claudeTrimDomId } from '../lib/claudeTrim'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
 import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
@@ -2434,6 +2435,11 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
+const showClaudeTrim = computed(() => {
+  const claude = providerKeys.value?.connections?.claude
+  return providerKeysLoaded.value && !providerKeysError.value && !!claude && claude.state !== 'disabled'
+    && !!workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length > 0
+})
 function searchDetails(): SearchIndex {
   const extra: SearchIndex = {
     workspace: [], workspaces: [], advanced: [], providers: [], about: [], mcp: [],
@@ -2470,6 +2476,12 @@ function searchDetails(): SearchIndex {
   if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
   if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
   const connections = providerKeys.value?.connections
+  if (showClaudeTrim.value) {
+    extra.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
+    for (const option of projectStore.claudeTrimOptions) {
+      extra.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
+    }
+  }
   const providers = connections
     ? Object.entries(connections).map(([key, conn]) => ({ key, label: conn.label || key, conn }))
     : projectStore.workspaceProviderOptions.map(p => ({ key: p.value, label: p.short_label || p.label, conn: null }))
@@ -2706,7 +2718,15 @@ watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
   searchLoaded = false
+  // Invalidate even on a quick A → B → A switch before the next search read.
+  skillsLoadSequence++
   skillsInventory.value = []
+  skillsLoaded.value = false
+  skillsError.value = ''
+  commandsLoadSequence++
+  commands.value = []
+  commandsLoaded.value = false
+  commandsError.value = ''
   agentAssetsLoadSequence++
   agentAssets.value = null
   agentAssetsLoaded.value = false

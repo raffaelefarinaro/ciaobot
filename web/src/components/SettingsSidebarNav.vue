@@ -41,6 +41,7 @@ import { isDesktopClient, isPhone } from '../lib/pwaPlatform'
 import { dictationHandler, hasVoiceModels } from '../lib/voiceModelBridge'
 import { SETTINGS_NAV_GROUPS, SETTINGS_RESOURCES, settingsSection } from '../lib/settingsNav'
 import { useHousekeepingStore } from '../stores/housekeeping'
+import { useProjectStore } from '../stores/projects'
 import type { MacAppSettings } from '../lib/macAppSettings'
 import type { SearchIndex } from '../lib/settingsSearch'
 import AppIcon from './AppIcon.vue'
@@ -63,7 +64,8 @@ function cancelFocus() {
   releaseTarget?.()
   releaseTarget = undefined
 }
-watch(() => route.fullPath, cancelFocus, { flush: 'sync' })
+const projects = useProjectStore()
+watch([() => route.fullPath, () => projects.activeWorkspace], cancelFocus, { flush: 'sync' })
 onBeforeUnmount(cancelFocus)
 async function activate(event: MouseEvent, navigate: (event: MouseEvent) => Promise<unknown>, id: string, selector?: string) {
   if (event.defaultPrevented || event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
@@ -101,11 +103,11 @@ onMounted(() => {
 onBeforeUnmount(() => visit.abort())
 const controls = computed<SearchIndex>(() => catalog.value?.settingsControls(mac.value) ?? {})
 const filter = computed(() => query.value.trim().toLocaleLowerCase())
-watch(() => filter.value && catalog.value?.detailControls.value, (details, _, cleanup) => {
+watch([() => filter.value && catalog.value?.detailControls.value, () => projects.activeWorkspace], ([details], _, cleanup) => {
   if (!details) return
   const timer = setTimeout(details.load, 180)
   cleanup(() => clearTimeout(timer))
-})
+}, { flush: 'sync' })
 function matches(text: string) {
   return filter.value.split(/\s+/).every(word => text.toLocaleLowerCase().includes(word))
 }

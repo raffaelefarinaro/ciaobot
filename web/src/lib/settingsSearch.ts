@@ -1,12 +1,10 @@
 import { shallowRef } from 'vue'
 import { t } from '../i18n'
 import { SHORTCUT_LABELS } from './keyboardShortcuts'
-import { claudeTrimDomId } from './claudeTrim'
 import { MAC_APP_SETTINGS_CHANGED, readMacAppSettings, type MacAppSettings } from './macAppSettings'
 import { nativeAppForDevice } from './nativeApps'
 import { isDesktopClient, isIosClient } from './pwaPlatform'
 import { dictationHandler, hasVoiceModels } from './voiceModelBridge'
-import { useProjectStore } from '../stores/projects'
 
 export type SearchControl = [label: string, selector: string, aliases?: string]
 export type SearchIndex = Record<string, SearchControl[]>
@@ -30,7 +28,6 @@ export function observeMacControls(update: (value: MacAppSettings | null) => voi
 // Selectors are authored here, never read from the query or URL. Read native
 // capabilities without invoking a permission prompt or starting a provider.
 export function settingsControls(mac: MacAppSettings | null): SearchIndex {
-  const store = useProjectStore()
   const index: SearchIndex = {
     appearance: [
       ['Theme', '.theme-control', 'Light Dark System'],
@@ -101,12 +98,6 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
   if (mac?.keepAwake != null) index.mac.push(['Keep this Mac awake', '#mac-awake-detail'])
   if (mac?.widgetWorkspace) index.mac.push(['Widget workspace', '.widget-row'])
   if (mac?.updates) index.updates.unshift(['Check for Updates…', '.mac-updates-actions'], ['Install Updates Automatically', '.mac-updates-switch'])
-  if (store.claudeTrimOptions.length) {
-    index.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
-    for (const option of store.claudeTrimOptions) {
-      index.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
-    }
-  }
   for (const id of ['skills', 'commands', 'subagents']) {
     index[id].push(['Ask Ciao to write one', `#${id} .settings-card-header-actions .set-link`])
   }
@@ -129,24 +120,33 @@ export function focusSetting(pane: HTMLElement, heading: HTMLElement, selector: 
   if (selector.startsWith('#skills input')) {
     pane.querySelector<HTMLButtonElement>('#skills .settings-card-header-actions [aria-expanded="false"]')?.click()
   }
-  const control = 'button:not(:disabled):not([tabindex="-1"]), input:enabled, select:enabled, summary, a[href]'
+  // Resolve the intended control before checking availability. Widening a
+  // disabled Save to its parent or skipping ahead can land on Discard.
+  const control = 'button:not([tabindex="-1"]), input:not([type="hidden"]), select, summary, a[href]'
+  let waitingFor: HTMLElement | undefined
   const focusMatch = () => {
-    let match = pane.querySelector<HTMLElement>(selector)
-    if (match?.matches(':disabled')) {
-      if (selector === '.checkout-field input') return
-      match = match.parentElement
-    }
-    const row = match?.closest<HTMLElement>('.device-row, .trim-row') ?? match
-    if (!row || document.activeElement !== heading) return
+    const match = pane.querySelector<HTMLElement>(selector)
+    if (!match || document.activeElement !== heading) return
+    const row = match.closest<HTMLElement>('.device-row, .trim-row') ?? match
     for (let parent: HTMLElement | null = row; parent; parent = parent.parentElement) {
       if (parent instanceof HTMLDetailsElement) parent.open = true
     }
     // Asset rows expose their own details. Never click an action within them.
     const asset = row.matches('.skill-row')
     if (asset && !row.classList.contains('expanded')) row.click()
-    const interactive = asset || row.matches(control) ? row : row.querySelector<HTMLElement>(control)
-    if (!interactive && row.querySelector('[aria-busy="true"], :disabled')) return
+    const interactive = asset || match.matches('button, input, select, summary, a[href]') ? match : row.querySelector<HTMLElement>(control)
+    if (!interactive && row.querySelector('[aria-busy="true"]')) return
     const target = interactive ?? row
+    if (target.matches(':disabled') || target.closest('[aria-disabled="true"]')) {
+      // Keep focus on the heading during a refresh. The observer can still
+      // focus this control if it becomes available before the user moves on.
+      if (waitingFor !== target) {
+        waitingFor = target
+        highlight(row)
+        row.scrollIntoView?.({ block: 'center' })
+      }
+      return
+    }
     if (!target.matches(control) && !target.hasAttribute('tabindex')) target.tabIndex = -1
     cancelFocus()
     highlight(row)
@@ -154,7 +154,7 @@ export function focusSetting(pane: HTMLElement, heading: HTMLElement, selector: 
     target.focus({ preventScroll: true })
   }
   pending = new MutationObserver(focusMatch)
-  pending.observe(pane, { childList: true, subtree: true, attributeFilter: ['disabled', 'aria-busy'] })
+  pending.observe(pane, { childList: true, subtree: true, attributeFilter: ['disabled', 'aria-disabled', 'aria-busy'] })
   document.addEventListener('focusin', cancelFocus)
 
   let highlighted: HTMLElement | undefined

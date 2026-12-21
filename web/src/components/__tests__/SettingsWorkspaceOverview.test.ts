@@ -12,6 +12,7 @@ import { defineComponent, h, nextTick } from 'vue'
 import type { WorkspacesResponse } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { workspaceLabel } from '../../lib/workspaceLabel'
+import { focusSetting } from '../../lib/settingsSearch'
 
 const state = vi.hoisted(() => ({ workspaces: null as unknown }))
 
@@ -82,6 +83,43 @@ function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']
 }
 
 describe('Settings > Workspace Overview', () => {
+  it('search keeps focus off Discard while Save is stale and targets Save when available', async () => {
+    const { wrapper, store } = await mountOverview()
+    const pane = wrapper.get<HTMLElement>('.settings-main').element
+    const heading = wrapper.get<HTMLElement>('h1').element
+    let release: (() => void) | undefined
+    try {
+      await wrapper.get('#workspace-name-input').setValue('pending-name')
+      const save = wrapper.get<HTMLButtonElement>('.workspace-save').element
+      heading.focus()
+      release = focusSetting(pane, heading, '.workspace-save')
+      expect(document.activeElement).toBe(save)
+      release()
+
+      const changed = workspaces(['personal', 'work'])
+      changed.workspaces[1]!.vault_root = 'another-root'
+      state.workspaces = changed
+      store.workspaceRegistryRevision++
+      await flushPromises()
+      expect(save.disabled).toBe(true)
+      expect(wrapper.get<HTMLButtonElement>('.workspace-discard').element.disabled).toBe(false)
+      heading.focus()
+      release = focusSetting(pane, heading, '.workspace-save')
+      expect(document.activeElement).toBe(heading)
+      expect(save.classList.contains('settings-found')).toBe(true)
+      expect(nameValue(wrapper)).toBe('pending-name')
+      state.workspaces = workspaces(['personal', 'work'])
+      store.workspaceRegistryRevision++
+      await flushPromises()
+      expect(save.disabled).toBe(false)
+      expect(document.activeElement).toBe(save)
+      expect(nameValue(wrapper)).toBe('pending-name')
+    } finally {
+      release?.()
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the shared brain picker for a section visit and clears it on a workspace switch', async () => {
     const { wrapper, router, store } = await mountOverview('work', '/settings/workspace#settings-shared-brains')
     try {

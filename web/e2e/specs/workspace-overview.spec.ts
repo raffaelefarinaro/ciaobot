@@ -34,6 +34,25 @@ test.describe('workspace overview', () => {
     await expect(name).not.toHaveValue(first)
   })
 
+  test('retained search replaces workspace assets outside the extensions page', async ({ page }) => {
+    await page.route('**/api/admin/skills?*', route => {
+      const workspace = new URL(route.request().url()).searchParams.get('workspace')
+      return route.fulfill({ json: { skills: [{ name: `inventory-${workspace}`, label: 'custom' }] } })
+    })
+    await boot(page, OVERVIEW, '#workspace-name-input')
+    const name = page.locator('#workspace-name-input')
+    const first = await name.inputValue()
+    const search = page.getByRole('searchbox')
+    await search.fill('inventory-')
+    const result = page.locator('.settings-nav-item')
+    await expect(result).toContainText(`inventory-${first}`)
+    await activeWorkspaceButton(page).click()
+    await page.locator('#workspace-scope-menu [role="menuitem"]').filter({ hasNotText: new RegExp(first, 'i') }).first().click()
+    await expect(name).not.toHaveValue(first)
+    await expect(search).toHaveValue('inventory-')
+    await expect(result).toContainText(`inventory-${await name.inputValue()}`)
+  })
+
   test('the switcher lists the settings entries and Workspace settings opens the Workspace page', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await boot(page, OVERVIEW, READY)
