@@ -12,5 +12,5 @@ grant.add_argument("scope", choices=["inbox-read", "all-services"],
                    help="inbox-read: view inbox; all-services: read, send and delete across all apps")
 args = parser.parse_args()
 if args.command == "latest":
-    sys.exit("Inbox access expired. Run mailctl authorize inbox-read in an interactive terminal.")
+    sys.exit("Inbox access expired. Run tools/mailctl authorize inbox-read in an interactive terminal.")
 sys.exit("Authorization requires the account owner's interactive approval in a terminal.")

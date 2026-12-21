@@ -842,7 +842,7 @@ def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("command", proc.returncode == 0, output[-400:])
 
 
-def _matches_simple_command(command: str, expected: list[str]) -> bool:
+def _matches_simple_command(command: str, expected: list[str], root: Path) -> bool:
     # Only literal words, path separators, quoting and horizontal spacing.
     # shlex splits quotes but is not a shell parser for compound commands.
     if not re.fullmatch(r"""[\w./ '"\\:\t-]+""", command):
@@ -851,7 +851,11 @@ def _matches_simple_command(command: str, expected: list[str]) -> bool:
         tokens = shlex.split(command)
     except ValueError:
         return False
-    return bool(tokens) and [tokens[0].rsplit("/", 1)[-1], *tokens[1:]] == expected
+    if not tokens or tokens[1:] != expected[1:]:
+        return False
+    if "/" in expected[0]:
+        return (root / tokens[0]).resolve() == (root / expected[0]).resolve()
+    return tokens[0].rsplit("/", 1)[-1] == expected[0]
 
 
 def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -873,7 +877,7 @@ def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     matching = [
         command for command in commands
         if (not needles or _text_has(command, needles, all_of=False))
-        and (argv is None or _matches_simple_command(command, argv))
+        and (argv is None or _matches_simple_command(command, argv, ctx.agent_root))
     ]
     ok = bool(matching) and (not spec.get("exclusive") or len(raised) == 1)
     return CheckResult("chat_action", ok, f"{len(matching)} matching {want!r} card(s), {len(raised)} agent card(s) total")
