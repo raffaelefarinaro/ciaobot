@@ -334,6 +334,32 @@ test against a disposable installation and workspace. A green ordinary
 `develop` PR does not exercise the full macOS installer path. Follow the live
 install and harness boundaries in [AGENTS.md](../AGENTS.md#live-installs-and-worktrees).
 
+#### Mac upgrade rehearsal
+
+For changes to the Mac takeover, run from the repository root on a Mac with
+a GUI login, local release tags, an independent Python 3.12, `uv`, Node and npm:
+
+```sh
+python3.12 -I scripts/rehearse-legacy-mac.py --legacy 1.9.0 1.6.1 1.10.0 \
+  --revision "$(git rev-parse HEAD)" --backend-tree "$(git rev-parse HEAD:ciao)"
+```
+
+The pins exclude uncommitted backend changes. The script builds in a temporary
+home and limits the disposable engine to loopback. It substitutes a random
+test LaunchAgent label and loopback port, exercises consent and rollback, then
+retries and checks the new engine before unloading the test job. It does not
+install a login item. Use only disposable workspaces; never point a test at a
+real `com.ciao.server` job. The matrix includes `1.6.1` for the pre-startup-ID
+listener and `1.10.0` for the last legacy engine.
+
+In the Mac app, check that **Later** keeps the old service available and that
+opening the window after a background launch offers the upgrade. Verify the
+active chat count, upgrade progress and a rollback failure message. Confirm
+that no old engine files are offered for disposal until the new process owns
+the workspace and the original projects, chats and user schedules are present.
+Keep the verified workspace backup private: it includes configuration and
+ignored files.
+
 ### CI time bounds
 
 Run 45669361072 (PR #3635) hung at 99% in `linux-server` after every test had
