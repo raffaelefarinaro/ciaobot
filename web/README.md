@@ -29,6 +29,8 @@ Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, serv
 `ChatLayout` starts the selected pane's import alongside the workspace catalog.
 Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
 `chat-file-open.spec.ts` measures the compressed assets requested by each route.
+The desktop Settings sidebar loads its search index on entry to Settings,
+independently of the page so navigation still works if the forms fail to load.
 The upgrade prompt loads its release checks only for a changed or unknown
 installed version. The shared confirmation dialog loads the optional task
 reason field only for requests that ask for it.

@@ -241,8 +241,6 @@ import { readSharedContent, removeSharedContent, sharedPrompt, type SharedConten
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
-import { isDesktopClient } from '../lib/pwaPlatform'
-import { dictationHandler } from '../lib/voiceModels'
 
 // An empty composer needs neither the slash picker nor the attachment UI.
 const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPicker.vue'))
@@ -447,7 +445,7 @@ function canRetarget(): boolean {
   else store.pushErrorToast(t('Attachments belong to this chat'), message, { noFix: true })
   return false
 }
-const hasPrompt = computed(() => !!prompt.value.trim() || (!!voiceControls.value?.inline && (isDesktopClient() || !!dictationHandler())))
+const hasPrompt = computed(() => !!prompt.value.trim() || !!voiceControls.value?.batchDictating)
 const hasDraft = computed(() => hasPrompt.value || staged.value.length > 0)
 const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
