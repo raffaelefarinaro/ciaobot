@@ -19,6 +19,7 @@
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
+- **Command cards:** When a task needs you to run a command, Ciaobot now asks the agent to show the command in the same reply and request only the access needed for that task. For example, checking an inbox only needs read access.
 - **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks from this workspace without leaving your draft. Pins sit on the right in wide windows and in a compact bar on smaller screens. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
 - A thin line separates your comments on a document or reply from the message you send with them.
 - Closing a pinned file preview keeps it closed when the chat reconnects. Open previews skip reloads when the file is unchanged.
