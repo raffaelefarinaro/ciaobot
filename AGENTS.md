@@ -72,6 +72,8 @@
   A known failure of a required `develop` check stops merges until cleared.
 - Record maintenance findings in [UPKEEP.md](docs/UPKEEP.md). Explain defects or
   worthwhile enhancements to the user and [suggest filing an issue](CONTRIBUTING.md#opening-a-github-issue).
+- On every release cut or refresh, follow the release runbook's upkeep,
+  notes, website and demo checks, including features added after the first cut.
 
 <!-- ciao:memory:start cap=3000 -->
 ## Agent memory

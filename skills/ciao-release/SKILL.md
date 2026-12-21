@@ -25,9 +25,32 @@ so and update this skill.
 
 Sibling skills this one calls into, rather than restating:
 **`/ciao-dev-install`** to build and run the candidate on this machine, and
-**`/ciao-upkeep`** for the standing checks that keep dependencies, the stock
-catalog and `docs/UPKEEP.md` current — run those on their own cadence, not
-here. Read each at the point it is needed.
+**`/ciao-upkeep`** for the checks below. Read each at the point it is needed.
+
+## Every cut and candidate refresh
+
+Run these checks automatically, including when more features land after the
+release PR opens. Keep the same version and update the existing PR in place.
+
+1. Run the check pass in `/ciao-upkeep` before cutting. Record the reviewed
+   `develop` SHA, findings, skipped checks and blockers in the release PR.
+   On a refresh, compare the last reviewed SHA with the new verified head.
+   Repeat affected checks and any incomplete ones. Without a recorded
+   baseline, run the full pass. Route fixes and upgrades through separate
+   reviewed `develop` PRs. Keep advisory findings visible.
+2. Run `/ciao-release-notes` over the full version range. Check every new
+   user-facing change against `CHANGELOG.md`, `site/releases.html`,
+   `site/features.html`, the release PR body and applicable iOS notes.
+   Update the existing version section, preserving older anchors and upgrade
+   warnings. Check availability against the builds people can actually get.
+3. Review each changed workflow against its demo. Add missing demonstrations
+   and re-render outdated clips and posters per Step 4. Verify the links,
+   playback and layout per Step 5. Record which demos changed or why the
+   current ones still fit. A text-only fix can be covered in the notes.
+4. Before staging or recommending a merge, compare the candidate with the
+   reviewed commits again. If scope changed, repeat this checklist for the
+   delta. Report the verified candidate SHA and any outstanding checks.
+   A passing build alone cannot establish that the release materials match.
 
 The Mac app in `mac/` is released separately with **`/release-mac`** (`skills/release-mac/`); this skill never builds, signs or publishes it.
 
