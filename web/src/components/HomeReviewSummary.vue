@@ -1,5 +1,5 @@
 <template>
-  <DockedWindow id="home-review-title" :title="t('At a glance')" class="home-review-summary">
+  <DockedWindow id="home-review-title" :title="t('At a glance')" class="home-review-summary" collapsible>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops

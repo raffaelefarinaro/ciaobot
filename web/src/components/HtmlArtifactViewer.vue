@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import SkeletonLoader from './SkeletonLoader.vue'
 // Renders a self-contained .html artifact: the sandboxed frame plus a
 // Preview/Code toggle. Shared by PinnedFilePanel and FileViewerModal so the
 // frame attributes and the toggle live in one place instead of being pasted
@@ -36,6 +37,7 @@ import { t } from '../i18n'
 // too large to read as text still renders fine, so a source failure must not
 // replace the frame with an error string.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { workspaceDownloadHref } from '../lib/filePaths'
 import {
   isArtifactCommentEvent,
   MAX_ARTIFACT_TYPE_TEXT,
@@ -46,6 +48,7 @@ import {
 
 const props = defineProps<{
   filePath: string
+  displayTitle?: string
   reloadToken: number | string
   view: 'preview' | 'code'
   source: string
@@ -91,6 +94,29 @@ const frameSrc = computed(
 )
 
 const sourceLines = computed(() => props.source.split('\n'))
+
+// The sandbox hides the frame's HTTP status and disallows downloads. Check
+// metadata in parallel so the parent can offer a trusted, user-initiated link.
+const oversized = ref<{ size: string; href: string }>()
+watch(() => props.view === 'preview' ? frameSrc.value : '', async (url, _, cleanup) => {
+  oversized.value = undefined
+  if (!url) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const response = await fetch(url, { method: 'HEAD', signal: controller.signal, cache: 'no-store' })
+    if (controller.signal.aborted || response.status !== 413) return
+    const path = response.headers.get('X-Ciao-Display-Path')
+    const bytes = Number(response.headers.get('X-Ciao-File-Size'))
+    if (!path || !Number.isSafeInteger(bytes) || bytes <= 0) return
+    oversized.value = {
+      size: (Math.ceil(bytes / 1048576 * 10) / 10).toString(),
+      href: workspaceDownloadHref(decodeURIComponent(path)),
+    }
+  } catch {
+    // The frame still presents the server's fallback if metadata is unavailable.
+  }
+}, { immediate: true })
 
 // A template ref is `undefined` before mount and after the frame unmounts in
 // Code view, so this has to be a truthiness check: `!== null` would leave the
@@ -202,39 +228,46 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 
 <template>
   <div class="hav">
-    <div class="hav-toolbar" role="group" :aria-label="t('Artifact view')">
-      <button
-        type="button"
-        class="hav-tab"
-        :class="{ active: view === 'preview' }"
-        :aria-pressed="view === 'preview'"
-        @click="emit('update:view', 'preview')"
-      >{{ t('Preview') }}</button>
-      <button
-        type="button"
-        class="hav-tab"
-        :class="{ active: view === 'code' }"
-        :aria-pressed="view === 'code'"
-        @click="emit('update:view', 'code')"
-      >{{ t('Code') }}</button>
+    <div class="hav-toolbar">
+      <div class="hav-switch" role="group" :aria-label="t('Artifact view')">
+        <button
+          type="button"
+          class="hav-tab"
+          :aria-pressed="view === 'preview'"
+          @click="emit('update:view', 'preview')"
+        >{{ t('Preview') }}</button>
+        <button
+          type="button"
+          class="hav-tab"
+          :aria-pressed="view === 'code'"
+          @click="emit('update:view', 'code')"
+        >{{ t('Code') }}</button>
+      </div>
       <slot name="actions" />
     </div>
 
+    <div v-if="oversized" class="hav-limit" role="status">
+      <span>{{ t('This page is {size} MB. The preview limit is 10 MB.').replace('{size}', oversized.size) }}</span>
+      <a class="btn-primary" :href="oversized.href" download>{{ t('Download Anyway') }}</a>
+    </div>
     <!-- `v-if` rather than `v-show`: leaving the frame mounted keeps the
          artifact's script running (timers, listeners) behind the Code view. -->
     <iframe
-      v-if="view === 'preview'"
+      v-else-if="view === 'preview'"
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
-      :title="`${t('Artifact preview')}: ${filePath}`"
+      :title="`${t('Artifact preview')}: ${displayTitle || filePath.split('/').pop()}`"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
       loading="lazy"
     ></iframe>
 
     <template v-else>
-      <div v-if="sourceLoading" class="hav-note">{{ t('Loading source…') }}</div>
+      <SkeletonLoader v-if="sourceLoading" class="hav-code" variant="custom" :label="t('Loading source…').replace(/…$/, '')">
+        <span v-for="(width, i) in [42, 70, 56, 32, 74, 48, 60, 20]" :key="i"
+          class="sk-line" :style="{ width: `${width}%`, marginInlineStart: `${i % 4}em` }" />
+      </SkeletonLoader>
       <div v-else-if="sourceError" class="hav-note hav-note-error">{{ sourceError }}</div>
       <pre v-else class="hav-code"><code><span
         v-for="(line, i) in sourceLines"
@@ -251,31 +284,50 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  gap: 6px;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-4);
 }
 .hav-toolbar {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1) var(--space-2);
   flex: 0 0 auto;
 }
+.hav-switch {
+  display: flex;
+  max-width: 100%;
+  background: var(--bg3);
+  border-radius: var(--radius-sm);
+}
 .hav-tab {
-  padding: 4px 10px;
-  border: 1px solid var(--border, #2e3258);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg3, var(--bg2, #2a2e54));
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   color: var(--fg2);
-  font-size: var(--text-xs, 11px);
+  font: inherit;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.hav-tab:hover {
-  border-color: var(--border-strong, #3a3f70);
-  background: var(--bg-elev, #23264a);
+.hav-tab:hover { color: var(--fg); }
+.hav-tab[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
 }
-.hav-tab.active {
-  color: var(--fg, #e8e8f0);
-  border-color: var(--border-strong, #3a3f70);
-  background: var(--bg-elev, #23264a);
+.hav-tab:focus-visible {
+  position: relative;
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .hav { padding: var(--space-2) 0 0; }
+  .hav-toolbar, .hav .hav-code { padding-inline: var(--space-4); }
 }
 /* White background because artifacts are ordinary web pages: a transparent
    frame over the dark PWA shell makes unstyled text unreadable. Artifacts that
@@ -302,12 +354,29 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
   white-space: pre;
   color: var(--fg, #e8e8f0);
 }
+.hav-code .sk-line { margin-block: var(--space-3); }
 .hav-code code {
   display: block;
 }
 .hav-code-line {
   display: block;
   padding: 0 4px;
+}
+.hav-limit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 32px 16px;
+  color: var(--fg2);
+  text-align: center;
+  overflow: auto;
+}
+.hav-limit a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  text-decoration: none;
 }
 .hav-note {
   color: var(--fg2);

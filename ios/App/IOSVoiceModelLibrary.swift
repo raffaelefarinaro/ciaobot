@@ -44,6 +44,17 @@ final class IOSVoiceModelLibrary {
         return await Self.verify(model, in: root)
     }
 
+    func voice(for model: VoiceModel, directory: URL?) -> String? {
+        model.selectedVoice(model.voices(in: directory), defaults: defaults)
+    }
+
+    // Never show a page-supplied name in the native alert unless it belongs to
+    // the installed config. The full checkpoint is verified again on approval.
+    func offers(_ voice: String, for id: String) -> Bool {
+        guard installed.contains(id), let model = catalog.first(where: { $0.id == id }) else { return false }
+        return model.voices(in: root.appending(path: id)).contains { $0.utf8.elementsEqual(voice.utf8) }
+    }
+
     private nonisolated static func verify(_ model: VoiceModel, in root: URL) async -> URL? {
         model.verifiedDirectory(in: root)
     }
@@ -51,10 +62,11 @@ final class IOSVoiceModelLibrary {
     func snapshot(available: Set<String>, error: String? = nil) -> [String: Any] {
         let choice = defaults.string(forKey: Self.key)
         let rows: [[String: Any]] = catalog.map { model in
-            ["id": model.id, "languages": model.languages, "bytes": model.files.reduce(0) { $0 + $1.size },
-             "installed": installed.contains(model.id), "available": available.contains(model.id)]
+            var row = model.row(installed: installed.contains(model.id), root: root, defaults: defaults)
+            row["available"] = available.contains(model.id)
+            return row
         }
-        var result: [String: Any] = ["models": rows, "macSource": true,
+        var result: [String: Any] = ["models": rows, "macSource": true, "supportsVoicePicker": true,
                                      "selectedModel": choice ?? VoiceModel.bundled, "hasGlobalChoice": choice != nil]
         result["error"] = error
         return result
@@ -67,6 +79,9 @@ final class IOSVoiceModelLibrary {
         defer { busy = false }
         let id = request["model"] ?? ""
         let model = catalog.first { $0.id == id }
+        if request["voice"] != nil && !VoiceModel.validVoiceChoice(request) {
+            return snapshot(available: available, error: "invalid")
+        }
         var error: String?
         switch request["action"] {
         case "list":
@@ -80,9 +95,18 @@ final class IOSVoiceModelLibrary {
         case "choose":
             if id == "apple" || id == VoiceModel.bundled {
                 defaults.set(id, forKey: Self.key)
-            } else if let model, await directory(for: model) != nil, !Task.isCancelled {
+            } else if let model, !Task.isCancelled {
+                let folder = await directory(for: model)
+                guard !Task.isCancelled else { break }
+                guard let folder else {
+                    installed.remove(id)
+                    error = "invalid"
+                    break
+                }
                 installed.insert(id)
-                defaults.set(id, forKey: Self.key)
+                if request["voice"] == nil || model.chooseVoice(request, directory: folder, defaults: defaults) {
+                    defaults.set(id, forKey: Self.key)
+                } else { error = "invalid" }
             } else { error = "invalid" }
         case "download":
             if let model, id != VoiceModel.bundled {
@@ -105,6 +129,7 @@ final class IOSVoiceModelLibrary {
                 error = model.remove(from: root)
                 if error == nil {
                     installed.remove(id)
+                    defaults.removeObject(forKey: model.voiceKey)
                     if defaults.string(forKey: Self.key) == id { defaults.removeObject(forKey: Self.key) }
                 }
             } else { error = "invalid" }

@@ -116,7 +116,7 @@
                     type="button"
                     class="narrow-pin-btn"
                     :aria-label="`Open pinned ${isFolderPin(narrowSharedPin) ? 'folder' : 'file'} ${narrowSharedPinBase}`"
-                    :title="narrowSharedPin"
+                    :title="narrowArtifactId ? narrowSharedPinBase : narrowSharedPin"
                     @click="openNarrowSharedPin"
                   >
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a3 3 0 0 0-6 0z"/></svg>
@@ -205,7 +205,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
@@ -214,6 +214,8 @@ import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
 import { isDesktopClient } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
+import { api } from '../lib/api'
+import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
@@ -224,6 +226,7 @@ import type PinnedFilePanelComponent from './PinnedFilePanel.vue'
 import { loadChatPanel, loadFileViewerModal, loadPinnedFilePanel, prefetchChatPanelForRoute } from '../lib/chatComponents'
 import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
 import HomeBootSkeleton from './HomeBootSkeleton.vue'
+import RouteSkeleton from './RouteSkeleton.vue'
 import { chunkError } from './chunkError'
 import { PULL_CLOSE_PX, usePullToClose } from '../composables/usePullToClose'
 import { prefersReducedMotion } from '../lib/motion'
@@ -236,16 +239,21 @@ import { prefersReducedMotion } from '../lib/motion'
 // no other change; the chunk is fetched from the local server (and is
 // cache-first in the service worker after that), so the first switch is not
 // perceptibly slower.
-const MemoryMapView = defineAsyncComponent(() => import('./MemoryMapView.vue'))
-const ProjectView = defineAsyncComponent(() => import('./ProjectView.vue'))
-const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
-const TaskBoardView = defineAsyncComponent(() => import('./TaskBoardView.vue'))
+// Keep the loader's inferred component type (including its exposed methods).
+function pendingPage(page: InstanceType<typeof RouteSkeleton>['$props']['page']) {
+  return { loadingComponent: () => h(RouteSkeleton, { page }), delay: 0 }
+}
+const MemoryMapView = defineAsyncComponent({ loader: () => import('./MemoryMapView.vue'), ...pendingPage('memory') })
+const ProjectView = defineAsyncComponent({ loader: () => import('./ProjectView.vue'), ...pendingPage('project') })
+const SchedulePanel = defineAsyncComponent({ loader: () => import('./SchedulePanel.vue'), ...pendingPage('schedules') })
+const TaskBoardView = defineAsyncComponent({ loader: () => import('./TaskBoardView.vue'), ...pendingPage('tasks') })
 const SettingsView = defineAsyncComponent({
   loader: () => import('./SettingsView.vue'),
+  ...pendingPage('settings'),
   errorComponent: chunkError('Settings'),
 })
-const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
-const ArtifactView = defineAsyncComponent(() => import('./ArtifactView.vue'))
+const UsageView = defineAsyncComponent({ loader: () => import('./UsageView.vue'), ...pendingPage('stats') })
+const ArtifactView = defineAsyncComponent({ loader: () => import('./ArtifactView.vue'), ...pendingPage('artifacts') })
 const artifactRef = ref<InstanceType<typeof ArtifactView> | null>(null)
 const loadHome = () => import('./HomeSurface.vue')
 const HomeSurface = defineAsyncComponent({
@@ -929,7 +937,20 @@ async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<vo
   focusedPane.value = pane
   if (moveFocus) (pane === 'beside' ? besidePanelRef.value : chatPanelRef.value)?.focusComposer?.()
 }
+const narrowArtifactId = computed(() => managedArtifactId(narrowSharedPin.value))
+const narrowArtifactTitle = ref('')
+watch([narrowArtifactId, () => store.activeWorkspace, () => fileViewer.isOpen], async ([id, workspace, open], _, cleanup) => {
+  narrowArtifactTitle.value = ''
+  if (!id || open) return
+  let live = true
+  cleanup(() => { live = false })
+  try {
+    const item = await api.get<Artifact>(artifactUrl(workspace, id))
+    if (live) narrowArtifactTitle.value = item.title
+  } catch { /* The pinned page can still open when metadata is unavailable. */ }
+}, { immediate: true })
 const narrowSharedPinBase = computed(() => {
+  if (narrowArtifactId.value) return narrowArtifactTitle.value || t('Artifact')
   const p = narrowSharedPin.value.replace(/[/\\]+$/, '')
   const idx = p.lastIndexOf('/')
   return idx === -1 ? p : p.slice(idx + 1)

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { t } from '@/i18n'
 import { api } from '../lib/api'
-import { artifactRefreshFailed, artifactUrl, type Artifact, type ArtifactChanges, type ArtifactRevision } from '../lib/artifacts'
+import { artifactRefreshFailed, artifactUrl, createArtifact, type Artifact, type ArtifactChanges, type ArtifactRevision } from '../lib/artifacts'
 import { askConfirm } from '../lib/confirm'
 import { askPrompt } from '../lib/prompt'
 import { apiErrorMessage } from '../lib/errorMessage'
@@ -13,6 +13,7 @@ import { useProjectStore } from '../stores/projects'
 import { useFileViewerStore } from '../stores/fileViewer'
 import AppIcon from './AppIcon.vue'
 import ArtifactGallery from './ArtifactGallery.vue'
+import ArtifactSkeleton from './ArtifactSkeleton.vue'
 import PaneHeader from './PaneHeader.vue'
 
 // ChatLayout keys this surface by workspace and id. Late reads can only update
@@ -27,6 +28,12 @@ const emit = defineEmits<{ 'open-sidebar': []; opening: [] }>()
 const projects = useProjectStore()
 const files = useFileViewerStore()
 const router = useRouter()
+const route = useRoute()
+const query = ref('')
+const project = computed({
+  get: () => typeof route.query.project_id === 'string' ? route.query.project_id : '',
+  set: value => { void router.replace({ query: { ...route.query, project_id: value || undefined } }) },
+})
 const item = ref<Artifact>()
 const panel = ref<'files' | 'activity' | 'manage' | ''>('')
 const busy = ref(false)
@@ -43,11 +50,27 @@ let timelineRead = 0
 
 onBeforeUnmount(() => { ++read })
 
+async function create(project: string) {
+  const from = router.currentRoute.value
+  const current = () => projects.activeWorkspace === props.workspace && from === router.currentRoute.value
+  const title = await askPrompt(t('Artifact title'), { title: t('New artifact') })
+  if (!title || !current()) return
+  actionError.value = ''
+  busy.value = true
+  try {
+    const created = await createArtifact(props.workspace, title, project ? { project_id: project } : undefined)
+    if (current()) await router.push(`/artifacts/${created.id}`)
+  } catch (e) {
+    actionError.value = apiErrorMessage(e)
+  } finally { busy.value = false }
+}
+
 // This address is a landing route. Replace it so Back returns to the library
 // or Home instead of reopening the conversation.
 async function openChat(previousId: string, current: () => boolean) {
   const previous = previousId && projects.chatById(previousId)
   const initialPin = previous ? projects.pinnedFileFor(previousId) : undefined
+  const initialRevision = previous ? projects.chatPinRevision(previousId) : undefined
   const { chat_id: id, path } = await api.post<{ chat_id: string; path: string }>(endpoint('/chat'))
   if (!current()) return
   const failed = t('Could not open the artifact chat. Try again.')
@@ -64,7 +87,7 @@ async function openChat(previousId: string, current: () => boolean) {
   if (projects.isChatPinPending(id)) throw new Error(failed)
   const pin = projects.pinnedFileFor(id)
   if (pin !== path) {
-    if (previous && previousId === id && pin !== initialPin) throw new Error(failed)
+    if (previous && previousId === id && (pin !== initialPin || projects.chatPinRevision(id) !== initialRevision)) throw new Error(failed)
     if (!await projects.pinFile(id, path)) throw new Error(failed)
   }
   if (!current()) return
@@ -87,7 +110,7 @@ async function refresh() {
   try {
     const result = await api.get<Artifact>(endpoint())
     if (!current()) return
-    if (!props.manage && !result.archived && !item.value) return await openChat(result.chat_id, current)
+    if (!props.manage && !result.archived && !item.value) return await openChat(result.chat_id || result.origin_chat_id, current)
     if (!item.value) panel.value = 'manage'
     item.value = result
   } catch (e) {
@@ -186,7 +209,22 @@ async function restore(row: ArtifactRevision) {
     <main class="artifact-main">
       <PaneHeader page-tag="Artifacts" compact-desktop @open-sidebar="$emit('open-sidebar')" />
       <section v-if="!artifactId" class="library">
-        <ArtifactGallery v-if="projects.bootstrapped" :workspace="workspace" />
+        <ArtifactGallery :key="workspace" :workspace="workspace" :query="query" :project="project" @clear="query = ''; project = ''">
+          <template #filters>
+            <div class="filters">
+              <input v-model="query" type="search" :aria-label="t('Search artifacts')" :placeholder="t('Search artifacts')" />
+              <select v-model="project" :aria-label="t('Project')">
+                <option value="">{{ t('All projects') }}</option>
+                <option v-for="option in projects.workspaceProjects" :key="option.project_id" :value="option.project_id">{{ option.name }}</option>
+              </select>
+            </div>
+          </template>
+          <template #create="{ disabled }">
+            <button class="btn-primary btn-small" :disabled="busy || disabled" @click="create(project)">{{ t('New artifact') }}</button>
+          </template>
+          <template #create-error><p v-if="actionError" role="alert">{{ actionError }}</p></template>
+          <template #loading="{ list, archived }"><ArtifactSkeleton :list="list" :archived="archived" /></template>
+        </ArtifactGallery>
       </section>
       <template v-else>
         <div class="controls">
@@ -203,7 +241,7 @@ async function restore(row: ArtifactRevision) {
             </template>
           </div>
           <p v-if="loadError" role="alert">{{ loadError }} <button class="btn-small" @click="refresh">{{ t('Retry') }}</button></p>
-          <p v-else-if="!item" role="status">{{ t('Loading artifact…') }}</p>
+          <ArtifactSkeleton v-else-if="!item" detail />
           <p v-if="actionError" role="alert">{{ actionError }}</p>
           <template v-if="item">
             <h1>{{ item.title }}</h1>
@@ -250,7 +288,7 @@ async function restore(row: ArtifactRevision) {
               <RouterLink v-if="item.origin_chat_id" class="quiet" :to="`/chat/${item.origin_chat_id}`">{{ t('Source chat') }}</RouterLink>
               <h2>{{ t('Revision history') }}</h2>
               <p v-if="historyError" role="alert">{{ historyError }} <button class="btn-small" @click="loadHistory">{{ t('Retry') }}</button></p>
-              <p v-else-if="!history" role="status">{{ t('Loading history…') }}</p>
+              <ArtifactSkeleton v-else-if="!history" history :archived="item.archived" />
               <p v-else-if="!history.length">{{ t('No previous revisions.') }}</p>
               <div v-for="row in history" :key="row.revision" class="line revision">
                 <time :datetime="row.updated_at">{{ formatTime(row.updated_at) }}</time>
@@ -287,6 +325,9 @@ async function restore(row: ArtifactRevision) {
 
 <style scoped>
 .artifact-main { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.filters { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0 var(--space-4); }
+.filters > * { flex: 1 1 180px; min-width: 0; max-width: 100%; min-height: var(--touch); padding-inline: var(--space-3); font-size: var(--text-lg); background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
+.filters input { flex-grow: 2; }
 .library { width: 100%; max-width: var(--page-max); margin: 0 auto; padding: var(--space-5) var(--page-gutter); overflow: auto; }
 .controls { width: 100%; max-width: 820px; margin: 0 auto; padding: var(--space-4) var(--page-gutter); overflow: auto; overflow-wrap: anywhere; }
 h1 { font-size: calc(var(--text-lg) * 1.45); line-height: 1.25; letter-spacing: -0.02em; margin: var(--space-2) 0; }

@@ -1,7 +1,7 @@
 <template>
   <span ref="host" class="field-mic" :class="{ recording: voice.inline && !voice.preparing }">
     <ChatVoiceButtons dictation-only :available="!voice.micBusy" :dictating="voice.inline"
-      :cancel-only="voice.preparing || (voice.inline && !!finishing && isDesktopClient())" @dictate="toggle" @cancel="voice.saveDictation" />
+      :cancel-only="voice.preparing || (voice.inline && !!finishing)" @dictate="toggle" @cancel="voice.saveDictation" />
   </span>
   <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
   <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
@@ -11,7 +11,6 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useComposerDictation, type WritingField } from '../composables/useComposerDictation'
 import { removeLiveInk, renderLiveInk } from '../lib/liveInk'
-import { isDesktopClient } from '../lib/pwaPlatform'
 import { t } from '../i18n'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import DictationWave from './DictationWave.vue'
@@ -40,8 +39,6 @@ let lastValue = ''
 let original = ''
 let mounted = true
 let failed = false
-let deadline: ReturnType<typeof setTimeout> | undefined
-const FINAL_WAIT_MS = 8000
 function edit(e: Event) {
   const el = input.value
   if (!el || e.target !== el || writing || composing) return
@@ -92,7 +89,6 @@ watch(() => voice.inline, (active, _, cleanup) => {
     cleanup(() => document.removeEventListener('pointerdown', outside, true))
     return
   }
-  clearTimeout(deadline)
   // Closing on visibility loss or cancellation can leave the field and draft
   // identical. Only a native final can authorize a waiting form submission.
   const complete = voice.inlineFinal && !failed && !voice.error && input.value?.value === draft.value
@@ -113,20 +109,11 @@ function finish(): Promise<boolean> {
   }
   finishOverlappedComposition = composing
   const pending = finishing.value = new Promise<boolean>(resolve => { resolveFinish = resolve })
-  // Mac starts transcription on finish. Long takes can take longer than
-  // the streaming recognizer's grace period; wait for final/error or teardown.
-  if (!isDesktopClient()) {
-    deadline = setTimeout(() => {
-      failed = true
-      voice.saveDictation()
-      voice.error = 'Dictation timed out. Check the text before continuing.'
-    }, FINAL_WAIT_MS)
-  }
   voice.submit()
   return pending
 }
 function toggle() {
-  if (voice.inline && finishing.value && isDesktopClient()) return voice.saveDictation()
+  if (voice.inline && finishing.value) return voice.saveDictation()
   if (voice.inline) return void finish()
   const el = input.value
   if (!el || el.matches(':disabled') || el.readOnly || voice.micBusy || composing) return
@@ -139,7 +126,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   mounted = false
-  clearTimeout(deadline)
   resolveFinish?.(false)
   if (input.value) removeLiveInk(input.value)
 })

@@ -35,7 +35,11 @@ describe('OnboardingView resumes', () => {
       return Promise.resolve({ provider_catalog_evidence: {}, provider_models: {} }) as never
     })
     const wrapper = mount(OnboardingView)
+    const loading = wrapper.get('[role="status"][aria-label="Loading setup"]')
+    expect(loading.findAll('.setup-placeholder section .sk-input')).toHaveLength(2)
+    expect(loading.find('button, input').exists()).toBe(false)
     await vi.waitFor(() => expect(wrapper.text()).toContain('Access'))
+    expect(wrapper.find('.setup-placeholder').exists()).toBe(false)
     // No memory choice is asked here: the agent writes memory itself.
     expect(wrapper.text()).not.toContain('Memory handover')
     expect(wrapper.findAll('footer')).toHaveLength(1)

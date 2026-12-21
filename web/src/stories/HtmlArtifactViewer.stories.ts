@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, screen, waitFor } from 'storybook/test'
 import { defineComponent, h, ref } from 'vue'
 import HtmlArtifactViewer from '../components/HtmlArtifactViewer.vue'
+import { htmlPreviewHeadRoute, SB_HTML_PATH as SB_PATH, SB_HTML_SOURCE as SB_SOURCE } from './fileViewerFixture'
 
 /**
  * The production artifact viewer (#3302, slice B17): props-only owner whose
@@ -11,15 +12,6 @@ import HtmlArtifactViewer from '../components/HtmlArtifactViewer.vue'
  * boundary does not fence; every story asserts the sandbox/iframe attributes
  * the artifact contract depends on. Fixed inert HTML only — no live sources.
  */
-
-const SB_PATH = '/notes/storybook-alpha.html'
-const SB_SOURCE = [
-  '<!doctype html>',
-  '<html><body>',
-  '<p>Fixed inert storybook artifact.</p>',
-  '</body></html>',
-  '',
-].join('\n')
 
 function renderArtifact(props: {
   filePath?: string
@@ -56,6 +48,7 @@ const meta = {
   id: 'html-artifact-viewer',
   title: 'File viewers/HtmlArtifactViewer',
   component: HtmlArtifactViewer,
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(0)] } },
   args: {
     filePath: SB_PATH,
     reloadToken: 0,
@@ -70,14 +63,14 @@ export const Default: Story = {
   render: () => renderArtifact({ view: 'preview' }),
   play: async ({ canvasElement }) => {
     const toolbar = screen.getByRole('group', { name: 'Artifact view' })
-    const preview = toolbar.querySelector('.hav-tab.active')
+    const preview = toolbar.querySelector('.hav-tab[aria-pressed="true"]')
     expect(preview?.getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('false')
     const root = artifactRoot(canvasElement)
     const frame = root.querySelector('.hav-frame') as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(frame.getAttribute('title')).toBe(`Artifact preview: ${SB_PATH}`)
+    expect(frame.getAttribute('title')).toBe(`Artifact preview: ${SB_PATH.split('/').pop()}`)
     expect(frame.getAttribute('loading')).toBe('lazy')
     expect(frame.getAttribute('src')).toBe(`/api/workspace-html?path=${encodeURIComponent(SB_PATH)}&t=0`)
   },
@@ -88,7 +81,7 @@ export const Code: Story = {
   play: async ({ canvasElement, userEvent: event }) => {
     const toolbar = screen.getByRole('group', { name: 'Artifact view' })
     expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('true')
-    expect(toolbar.querySelector('.hav-tab.active')?.textContent).toBe('Code')
+    expect(toolbar.querySelector('.hav-tab[aria-pressed="true"]')?.textContent).toBe('Code')
     // The source renders one line per element, whitespace kept.
     const root = artifactRoot(canvasElement)
     const lines = root.querySelectorAll('.hav-code-line')
@@ -107,10 +100,10 @@ export const Code: Story = {
 export const CodeLoading: Story = {
   render: () => renderArtifact({ view: 'code', sourceLoading: true }),
   play: async ({ canvasElement }) => {
-    expect(screen.getByText('Loading source…')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Loading source' }).querySelector('.sk-line')).toBeTruthy()
     const root = artifactRoot(canvasElement)
     expect(root.querySelector('.hav-frame')).toBeNull()
-    expect(root.querySelector('.hav-code')).toBeNull()
+    expect(root.querySelector('pre.hav-code')).toBeNull()
   },
 }
 

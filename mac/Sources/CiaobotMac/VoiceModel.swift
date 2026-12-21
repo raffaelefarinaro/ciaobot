@@ -3,6 +3,17 @@ import Foundation
 
 struct VoiceModel: Sendable {
     static let bundled = "phonon-31m-en"
+    static let multivoice = "phonon-4.5m-en-9voices"
+    // Injected only in the isolated settings world after checking a trusted change.
+    static let pickerRequest = """
+        if (picker.id === 'voice-model-picker') return {action: 'choose', model: picker.value}
+        if (picker.id !== 'voice-speaker-picker') return
+        const option = picker.selectedOptions[0]
+        if (!option) return
+        const {model, voice} = option.dataset
+        if (!model || picker.value !== JSON.stringify([model, voice ?? null])) return
+        return voice === undefined ? {action: 'choose', model} : {action: 'choose', model, voice}
+        """
     let id: String
     let languages: [String]
     let revision: String
@@ -19,7 +30,7 @@ struct VoiceModel: Sendable {
             self.digest = digest
         }
 
-        func verified(in folder: URL) -> Bool {
+        func verified(in folder: URL, collect: (Data) -> Void = { _ in }) -> Bool {
             let fd = open(folder.appendingPathComponent(name).path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
             guard fd >= 0 else { return false }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -27,13 +38,13 @@ struct VoiceModel: Sendable {
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
                   info.st_size == size else { return false }
             // Hub LFS objects use SHA-256. Ordinary Git blob IDs include a type/length header.
-            if digest.count == 64 { return matches(SHA256(), handle) }
+            if digest.count == 64 { return matches(SHA256(), handle, collect) }
             var git = Insecure.SHA1()
             git.update(data: Data("blob \(size)\0".utf8))
-            return matches(git, handle)
+            return matches(git, handle, collect)
         }
 
-        private func matches<H: HashFunction>(_ initial: H, _ handle: FileHandle) -> Bool {
+        private func matches<H: HashFunction>(_ initial: H, _ handle: FileHandle, _ collect: (Data) -> Void) -> Bool {
             var hash = initial
             var remaining = size
             do {
@@ -42,12 +53,88 @@ struct VoiceModel: Sendable {
                           let bytes = try handle.read(upToCount: min(remaining, 1 << 20)),
                           !bytes.isEmpty else { return false }
                     hash.update(data: bytes)
+                    collect(bytes)
                     remaining -= bytes.count
                 }
                 guard try handle.read(upToCount: 1) == nil else { return false }
                 return hash.finalize().map { String(format: "%02x", $0) }.joined() == digest
             } catch { return false }
         }
+    }
+
+    // Match xn-ptts TTSConfig::with_table_voices, including its default-first ordering.
+    private struct Config: Decodable {
+        struct Voice: Decodable { let name: String }
+        struct Fuser: Decodable { let prepend: [String]? }
+        struct Conditioner: Decodable {
+            struct Table: Decodable { let possible_values: [String]?; let default_value: String? }
+            let type: String
+            let name: String
+            let lut: Table?
+        }
+        let voices: [Voice]?
+        let fuser: Fuser?
+        let conditioners: [Conditioner]?
+
+        var names: [String] {
+            if let voices, !voices.isEmpty { return voices.map(\.name) }
+            guard let prepend = fuser?.prepend, !prepend.contains("speaker_wavs"),
+                  let table = conditioners?.first(where: { $0.type == "lut" && $0.name == "voice_name" })?.lut,
+                  var names = table.possible_values else { return [] }
+            if let value = table.default_value, let index = names.firstIndex(of: value) {
+                names.remove(at: index)
+                names.insert(value, at: 0)
+            }
+            return names
+        }
+    }
+
+    static func validVoiceChoice(_ request: [String: String]) -> Bool {
+        guard request.count == 3, request["action"] == "choose", request["model"] == multivoice,
+              let voice = request["voice"] else { return false }
+        return validName(voice)
+    }
+
+    private static func validName(_ name: String) -> Bool {
+        (1...128).contains(name.utf8.count) && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    var voiceKey: String { "voiceModelVoice.\(id)" }
+
+    func voices(in directory: URL?) -> [String] {
+        // Decode the very bytes we hashed, never reopen a path after checking it.
+        var data = Data()
+        guard id == Self.multivoice, let directory, let asset = files.first(where: { $0.name == "config.json" }),
+              asset.verified(in: directory, collect: { data.append($0) }),
+              let names = try? JSONDecoder().decode(Config.self, from: data).names,
+              names.count > 1, Set(names).count == names.count, names.allSatisfy(Self.validName) else { return [] }
+        return names
+    }
+
+    func selectedVoice(_ names: [String], defaults: UserDefaults) -> String? {
+        guard let first = names.first else { return nil }
+        let saved = defaults.object(forKey: voiceKey) as? String
+        return names.first { $0 == saved } ?? first
+    }
+
+    func chooseVoice(_ request: [String: String], directory: URL, defaults: UserDefaults) -> Bool {
+        guard Self.validVoiceChoice(request), let name = request["voice"],
+              let match = voices(in: directory).first(where: { $0.utf8.elementsEqual(name.utf8) }) else { return false }
+        defaults.set(match, forKey: voiceKey)
+        return true
+    }
+
+    func row(installed: Bool, root: URL, defaults: UserDefaults) -> [String: Any] {
+        var row: [String: Any] = ["id": id, "languages": languages, "bytes": files.reduce(0) { $0 + $1.size },
+                                  "installed": installed]
+        if installed {
+            let names = voices(in: root.appendingPathComponent(id))
+            if let selected = selectedVoice(names, defaults: defaults) {
+                row["voices"] = names
+                row["selectedVoice"] = selected
+            }
+        }
+        return row
     }
 
     func ownedDirectory(_ folder: URL) -> Bool {

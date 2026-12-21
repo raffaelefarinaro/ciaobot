@@ -1,6 +1,5 @@
 <template>
   <div class="pinned-file-panel" ref="rootEl">
-    <!-- No page tag: the filename is the title. -->
     <PaneHeader no-server-chip @open-sidebar="$emit('close')">
       <template #title>
         <div class="header-left">
@@ -15,8 +14,8 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
           </button>
           <div class="header-breadcrumb">
-            <span class="chat-title" :title="currentPath">{{ headerTitle }}</span>
-            <span v-if="docDir" class="pfp-dir" :title="docDir">{{ shortDirname(currentPath) }}</span>
+            <span class="chat-title" :title="managed ? headerTitle : currentPath">{{ headerTitle }}</span>
+            <span v-if="!managed && docDir" class="pfp-dir" :title="docDir">{{ shortDirname(currentPath) }}</span>
           </div>
         </div>
       </template>
@@ -70,7 +69,7 @@
       </template>
     </PaneHeader>
     <div class="pfp-main" ref="mainEl">
-      <div class="pfp-body" :class="{ 'pfp-body-csv': isCsv, 'pfp-body-folder': kind === 'folder' }" ref="bodyEl">
+      <div class="pfp-body" :class="{ 'pfp-body-csv': isCsv, 'pfp-body-folder': kind === 'folder', 'pfp-body-html': kind === 'html' && !isEditingText }" ref="bodyEl">
         <!-- A host's own context for the file (the memory map's stale-note
              callout), above the document. -->
         <slot name="lead" />
@@ -153,6 +152,7 @@
           v-else-if="kind === 'html' && !isEditingText"
           ref="artifactViewerRef"
           :file-path="cleanPath"
+          :display-title="headerTitle"
           :reload-token="imageTimestamp"
           :view="htmlView"
           :source="content"
@@ -167,7 +167,7 @@
           @type-comment="onArtifactTypeComment"
         >
           <template #actions>
-            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @published="refreshAfterWrite" />
+            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @artifact-title="artifactTitle = $event" @published="checkPreview(true)" />
           </template>
         </HtmlArtifactViewer>
         <pre v-else-if="plainTextDisplay" class="pfp-pre">{{ content }}</pre>
@@ -399,6 +399,7 @@ import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
 import { router } from '../router'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
 import CreateArtifact from './CreateArtifact.vue'
+import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 
@@ -480,7 +481,10 @@ const editSaving = ref(false)
 const editError = ref('')
 const editTextAreaEl = ref<HTMLTextAreaElement>()
 const dictatingEdit = ref(false)
-const imageTimestamp = ref(Date.now())
+const imageTimestamp = ref(0)
+function bumpPreviewToken() {
+  imageTimestamp.value = Math.max(Date.now(), imageTimestamp.value + 1)
+}
 
 // .pptx preview needs LibreOffice (soffice) server-side to convert to PDF.
 // Checked proactively so a missing install shows guidance instead of the
@@ -541,7 +545,12 @@ const folderKey = ref(0)
 const returnFolder = ref('')
 let pendingReturn: { folder: string; file: string } | null = null
 const currentPath = computed(() => (isFolder.value ? browsedFolder.value || cleanPath.value : cleanPath.value))
-const headerTitle = computed(() => currentPath.value.slice(currentPath.value.lastIndexOf('/') + 1))
+const managed = computed(() => !isFolder.value && managedArtifactId(currentPath.value))
+const artifactTitle = ref('')
+watch([currentPath, () => projectsStore.activeWorkspace], () => { artifactTitle.value = '' })
+const headerTitle = computed(() => managed.value
+  ? artifactTitle.value.trim() || t('Artifact')
+  : currentPath.value.slice(currentPath.value.lastIndexOf('/') + 1))
 const returnFolderName = computed(() => returnFolder.value.slice(returnFolder.value.lastIndexOf('/') + 1))
 watch(() => props.filePath, () => {
   browsedFolder.value = ''
@@ -622,7 +631,40 @@ function displayAnyway(): void {
   void load()
 }
 
-async function load(): Promise<void> {
+// The original's FileResponse supplies an ETag even for formats whose preview
+// is streamed or converted. Managed HTML also depends on data.json and images.
+async function previewVersion(path: string): Promise<string | null> {
+  try {
+    const id = managedArtifactId(path)
+    if (id) return (await api.get<Artifact>(artifactUrl(projectsStore.activeWorkspace, id))).revision || null
+    const response = await fetch(workspaceDownloadHref(path), {
+      method: 'HEAD', credentials: 'same-origin', cache: 'no-store',
+    })
+    if (response.status === 404) return 'missing'
+    return response.ok ? response.headers.get('ETag') : null
+  } catch {
+    return null
+  }
+}
+
+let baseline: Promise<string | null> | undefined
+let checkSeq = 0
+async function checkPreview(writeReported: boolean): Promise<void> {
+  if (!baseline) return
+  const seq = ++checkSeq
+  const chat = projectsStore.activeChatId
+  const [before, after] = await Promise.all([baseline, previewVersion(approvedDisplayPath || cleanPath.value)])
+  if (seq !== checkSeq || chat !== projectsStore.activeChatId) return
+  // A transient probe failure alone shouldn't tear down a working preview.
+  if (after === null && !writeReported) return
+  if (after !== null && after === before && !error.value && !imageError.value) return
+  if (isBusyAuthoring.value) deferredReload.value = true
+  else void load(after)
+}
+
+async function load(version?: string | null): Promise<void> {
+  ++checkSeq
+  baseline = undefined
   const seq = ++textLoadSeq
   const target = approvedDisplayPath || cleanPath.value
   const large = Boolean(approvedDisplayPath)
@@ -648,20 +690,23 @@ async function load(): Promise<void> {
     return
   }
   const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(props.filePath)
+  kind.value = isImg ? 'image' : fileViewerKindForPath(cleanPath.value)
+  // Memory owns its note refreshes through refreshAfterWrite, independent of chat turns.
+  if (!props.inMemoryMap && kind.value !== 'video') {
+    baseline = version ? Promise.resolve(version) : previewVersion(target)
+  }
   if (isImg) {
-    kind.value = 'image'
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
-  kind.value = fileViewerKindForPath(cleanPath.value)
   if (kind.value === 'pdf') {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     pptxNeedsLibreoffice.value = false
     libreofficeInstallError.value = ''
     if (/\.pptx$/i.test(cleanPath.value)) void checkLibreofficeStatus()
@@ -672,7 +717,7 @@ async function load(): Promise<void> {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
   loading.value = true
@@ -771,12 +816,14 @@ async function saveEdits(): Promise<void> {
       editError.value = t('Save failed (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
+    ++checkSeq
+    if (!props.inMemoryMap) baseline = previewVersion(cleanPath.value)
     content.value = editBuffer.value
     isEditingText.value = false
     editBuffer.value = ''
     // Artifacts render from a URL, so the frame needs a new token to pick up
     // the save; adopting the buffer only updates Code view.
-    if (kind.value === 'html') imageTimestamp.value = Date.now()
+    if (kind.value === 'html') bumpPreviewToken()
   } catch (e) {
     editError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -817,23 +864,6 @@ watch(() => props.filePath, () => {
   approvedDisplayPath = ''
   void load()
 }, { immediate: true })
-
-watch(
-  () => [props.filePath, projectsStore.activeChatId, projectsStore.activeChatId ? projectsStore.streaming[projectsStore.activeChatId] : false] as const,
-  ([filePath, chatId, isStreaming], oldValues) => {
-    const wasStreaming = oldValues ? oldValues[2] : false
-    // Reload the file so the panel shows the model's latest version once its
-    // turn ends. Never while the user is mid-edit or mid-comment: `load()`
-    // resets the edit session, and wiping half-typed work the moment the model
-    // stops is the same class of loss the fileViewer store guards with
-    // canReplaceOpenFile. The reload is deferred until they save or cancel.
-    // Leave video playback alone; the panel's Refresh action reloads it.
-    if (filePath && chatId && kind.value !== 'video' && wasStreaming && !isStreaming) {
-      if (isBusyAuthoring.value) deferredReload.value = true
-      else load()
-    }
-  }
-)
 
 // ── Comments ─────────────────────────────────────────────────────────
 // Mirrors FileViewerModal's comment system on a smaller scale: shows
@@ -1383,6 +1413,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  ++checkSeq
   clearHoverClose()
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', comments.onSelectionChange)
@@ -1440,17 +1471,11 @@ const isModifiedInLastTurn = computed(() => {
 })
 
 watch(
-  [() => projectsStore.isStreaming, () => isModifiedInLastTurn.value],
-  ([isStreaming, isModified], [wasStreaming, wasModified]) => {
-    if (isStreaming) return
-    const justStoppedStreaming = wasStreaming && !isStreaming
-    const justFlippedModified = !wasModified && isModified
-    // Same guard as the stream-end reload above: the modified-file refresh must
-    // not clobber an edit — or a comment the user is mid-way through writing
-    // while the model works — so it waits for them to finish.
-    if (isModified && (justStoppedStreaming || justFlippedModified)) {
-      refreshAfterWrite()
-    }
+  [() => projectsStore.activeChatId, cleanPath, () => projectsStore.isStreaming, isModifiedInLastTurn],
+  ([chat, path, streaming, modified], [oldChat, oldPath, wasStreaming, wasModified]) => {
+    if (!chat || chat !== oldChat || path !== oldPath || streaming) return
+    // Shell writes can lack a file card, and cards can arrive after stream end.
+    if (wasStreaming || (modified && !wasModified)) void checkPreview(modified)
   }
 )
 
@@ -1502,9 +1527,13 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
    Chat details' padding, so both windows start their titles alike. */
 .pinned-file-panel > :deep(.pane-header) {
   height: 44px;
-  /* Keep the last icon's extended hit area inside the clipped tile. */
-  padding: 0 max(var(--space-2), calc((var(--touch) - 30px) / 2)) 0 16px;
+  padding: 0 var(--space-2) 0 16px;
   background: transparent;
+}
+/* PaneHeader's negative margins would overlap adjacent 44px targets. */
+.pinned-file-panel > :deep(.pane-header .header-actions .btn-icon) {
+  margin: 0;
+  border: 0;
 }
 
 /* Unified Header styles matching ChatPanel */
@@ -1542,7 +1571,7 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
 .pfp-edit-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
+  min-height: var(--touch);
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1555,9 +1584,6 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
 }
 .pfp-edit-btn:hover:not(:disabled) { border-color: var(--border-strong); }
 .pfp-edit-btn:disabled { cursor: default; opacity: 0.55; }
-@media (pointer: coarse) {
-  .pfp-edit-btn { min-height: var(--touch); }
-}
 
 .header-breadcrumb {
   display: flex;
@@ -1615,6 +1641,7 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
 }
 /* A docked folder is full-bleed: the browser owns its own scrolling. */
 .pfp-body.pfp-body-folder { padding: 0; overflow: hidden; }
+.pfp-body.pfp-body-html { padding: 0; overflow: hidden; }
 .pfp-error {
   padding: 24px;
   text-align: center;

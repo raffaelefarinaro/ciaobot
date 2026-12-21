@@ -692,7 +692,7 @@ td a code, .pill-list a { color: var(--primary); }
 .home-chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 20px 0 0; font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .home-chips li { border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; }
 .home-chips .hot { border-color: var(--primary); color: var(--text); }
-.home-mark { width: min(500px, 100%); aspect-ratio: 1; justify-self: center; color: var(--text); }
+.home-mark { width: min(400px, 80%); aspect-ratio: 1; justify-self: center; color: var(--text); }
 .home-mark svg { width: 100%; height: 100%; overflow: visible; display: block; }
 
 .home-section { padding: clamp(72px, 10vw, 128px) 0 0; }
@@ -751,10 +751,13 @@ td a code, .pill-list a { color: var(--primary); }
 .home-steps p { margin: 0; color: var(--muted); }
 .home #answers { padding-top: clamp(72px, 10vw, 128px); }
 
-@media (max-width: 880px) {
+/* Include landscape phones wider than the single-column breakpoint. */
+@media (max-width: 880px), (max-height: 500px) and (pointer: coarse) {
   .home-hero { height: auto; }
   .home-stage { position: relative; top: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); padding: 40px 0 8px; }
   .home-mark { display: none; }
+}
+@media (max-width: 880px) {
   .home-four, .home-zero, .home-uses, .home-steps { grid-template-columns: minmax(0, 1fr); }
   .home-four > div, .home-four > div:nth-child(even) { padding: 28px 0; border-left: 0; }
 }

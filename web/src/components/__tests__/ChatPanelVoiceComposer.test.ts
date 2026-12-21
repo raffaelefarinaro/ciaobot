@@ -59,7 +59,7 @@ class FakeSocket {
   close() {}
 }
 
-async function mountPanel() {
+async function mountPanel(onMount?: (bar: Element) => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
@@ -83,6 +83,7 @@ async function mountPanel() {
     attachTo: document.body,
     global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
   })
+  onMount?.(wrapper.get('.composer-bar').element)
   await flushPromises()
   return { wrapper, store }
 }
@@ -161,6 +162,14 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('mounts native controls in the first composer render, before any lazy imports settle', async () => {
+    const { wrapper } = await mountPanel(bar => {
+      expect(bar.querySelector('[aria-label="Dictate"]')).not.toBeNull()
+      expect(bar.querySelector('[aria-label="Start voice mode"]')).not.toBeNull()
+    })
+    wrapper.unmount()
+  })
+
   it('keeps pre-existing text editable during Mac preparation and ignores preparation in Voice', async () => {
     vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
     const { wrapper } = await mountPanel()
@@ -227,7 +236,9 @@ describe('ChatPanel voice composer', () => {
     wrapper.unmount()
   })
 
-  it('marks the pending selection then the speech end independently of the keyboard cursor', async () => {
+  it.each([['mac', ''], ['ios', ''], ['mac', 'fluid'], ['ios', 'fluid']] as const)('keeps the selection marker until Stop on %s (engine: %s)', async (platform, engine) => {
+    if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    else vi.stubGlobal('ciaobotNative', { platform: 'ios' })
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
     const { wrapper } = await mountPanel()
     const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
@@ -243,16 +254,26 @@ describe('ChatPanel voice composer', () => {
     }
     expect(beforeCaret()).toBe('call ')
     input.element.setSelectionRange(0, 0)
+    const id = listenId()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording', text: engine } }))
     window.dispatchEvent(new CustomEvent('ciao-voice', {
       detail: { id: listenId(), type: 'partial', text: 'Jane' },
     }))
     await flushPromises()
-    expect(beforeCaret()).toBe('call Jane')
+    expect(beforeCaret()).toBe('call ')
+    expect(input.element.value).toBe('call Sam tomorrow')
     expect(input.element.selectionStart).toBe(0)
-    expect(wrapper.get('.live-ink').element.textContent).toBe('call Jane tomorrow')
+    expect(wrapper.get('.live-ink').element.textContent).toBe('call Sam tomorrow')
     input.element.scrollTop = 24
     await input.trigger('scroll')
     expect(wrapper.get('.live-ink').element.scrollTop).toBe(24)
+    await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+    for (const text of ['Janet', 'Duplicate']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text } }))
+      await flushPromises()
+      expect(input.element.value).toBe('call Janet tomorrow')
+      expect(input.element.selectionStart).toBe(0)
+    }
     wrapper.unmount()
   })
 

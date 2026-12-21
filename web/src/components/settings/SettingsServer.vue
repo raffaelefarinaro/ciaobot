@@ -40,6 +40,7 @@
           @click="saveAppRepo"
         >{{ t('Save') }}</button>
       </div>
+      <slot />
     </div>
   </div>
 </template>

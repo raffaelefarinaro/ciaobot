@@ -3662,7 +3662,7 @@ def _mention_file_path(canon: Path) -> str | None:
     """The canonical path if it is a regular file the viewers serve, within its size cap."""
     suffix = canon.suffix.lower()
     if suffix in _WORKSPACE_FILE_EXTS:
-        cap = _WORKSPACE_FILE_MAX_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
+        cap = _WORKSPACE_FILE_DISPLAY_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
     elif suffix in _WORKSPACE_IMAGE_EXTS:
         cap = _WORKSPACE_IMAGE_MAX_BYTES
     elif suffix in _WORKSPACE_BINARY_EXTS:
@@ -4136,6 +4136,18 @@ def _managed_html_store(config, path: Path):
     return None
 
 
+def _html_too_large(path: Path, size: int) -> Response:
+    limit_mib = _WORKSPACE_FILE_DISPLAY_BYTES // (1024 * 1024)
+    error = _artifact_error_page(
+        413,
+        f"This page is {size / (1024 * 1024):.1f} MiB, over the {limit_mib} MiB preview limit. "
+        "Use the ⋯ menu → Download to open it in your browser.",
+    )
+    error.headers["X-Ciao-File-Size"] = str(size)
+    error.headers["X-Ciao-Display-Path"] = quote(path.as_posix(), safe="", errors="surrogateescape")
+    return error
+
+
 async def workspace_html(request: Request) -> Response:
     """Serve a workspace ``.html`` file as a renderable page, not as source.
 
@@ -4150,10 +4162,8 @@ async def workspace_html(request: Request) -> Response:
     silently blocked. A frame loaded from a URL gets its own CSP from these
     response headers instead.
 
-    The size cap is deliberately the same 2 MB as the text viewer and the
-    snapshot store, so there is no state where a file renders but has no
-    history, or has history but refuses to render. Over the cap, and on every
-    other error, the response is a small frameable HTML page
+    Ordinary previews share the normal display cap, independent of source
+    editing and snapshots. On error the response is a small frameable HTML page
     (``_artifact_error_page``) with the same status, so the Preview frame shows
     why instead of the browser's blocked-frame page.
 
@@ -4180,13 +4190,28 @@ async def workspace_html(request: Request) -> Response:
     if resolved.suffix.lower() not in _WORKSPACE_HTML_EXTS:
         return _artifact_error_page(415, _ARTIFACT_ERROR_MESSAGES[415])
     store = _managed_html_store(config, resolved)
-    size = resolved.stat().st_size
-    if store is None and size > _WORKSPACE_FILE_MAX_BYTES:
-        return _artifact_error_page(
-            413,
-            f"This page is {size / (1024 * 1024):.1f} MB, over the 2 MB preview limit. "
-            "Use the ⋯ menu → Download to open it in your browser.",
-        )
+    head = request.method == "HEAD"
+    if store is None:
+        limit = _WORKSPACE_FILE_DISPLAY_BYTES
+        try:
+            size = resolved.stat().st_size
+            if size > limit:
+                return _html_too_large(resolved, size)
+            if not head:
+                with resolved.open("rb") as stream:
+                    # A concurrent rewrite can grow the file after stat.
+                    data = stream.read(limit + 1)
+                    if len(data) > limit:
+                        return _html_too_large(resolved, max(len(data), os.fstat(stream.fileno()).st_size))
+                source = data.decode("utf-8", errors="replace")
+        except OSError:
+            return _artifact_error_page(404, _ARTIFACT_ERROR_MESSAGES[404])
+    elif not head:
+        from ciao.file_kernel import QueueLockError
+        try:
+            source = await asyncio.to_thread(store.render, resolved.parent.name)
+        except (OSError, ValueError, QueueLockError):
+            return _artifact_error_page(409, "Could not load this artifact. Check its files and try again.")
 
     # The bridge script is what makes the rendered page commentable: it watches
     # selections inside the sandboxed frame and posts anchors to the panel via
@@ -4197,21 +4222,8 @@ async def workspace_html(request: Request) -> Response:
     # user content.
     from ciao.web.artifact_bridge import inject_bridge
 
-    # Decode leniently rather than with the default strict codec: a workspace
-    # can hold a cp1252/latin-1 HTML export, and a strict decode raises inside
-    # the handler for a file that used to stream fine as a FileResponse. A
-    # replacement char in one artifact beats a 500 for the whole page.
-    if store is None:
-        source = resolved.read_bytes().decode("utf-8", errors="replace")
-    else:
-        from ciao.file_kernel import QueueLockError
-        try:
-            source = await asyncio.to_thread(store.render, resolved.parent.name)
-        except (OSError, ValueError, QueueLockError):
-            return _artifact_error_page(409, "Could not load this artifact. Check its files and try again.")
-
-    return Response(
-        content=inject_bridge(source),
+    response = Response(
+        content=b"" if head else inject_bridge(source),
         media_type="text/html; charset=utf-8",
         headers={
             "Content-Security-Policy": _ARTIFACT_CSP,
@@ -4226,6 +4238,10 @@ async def workspace_html(request: Request) -> Response:
             "Cache-Control": "no-cache",
         },
     )
+    if head:
+        # The rendered length is unknown until the bridge is injected.
+        del response.headers["content-length"]
+    return response
 
 
 _VAULT_MD_EXCLUDE_DIRS = frozenset({"Logs", "Templates", ".obsidian"})
@@ -5684,7 +5700,8 @@ async def workspace_binary(request: Request) -> Response:
         extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
     if source_ext not in extensions:
         return _unsupported_file_type("download this file" if download else "preview as a binary file", source_ext)
-    if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
+    html_download = download and source_ext in _HTML_FILE_EXTS
+    if not html_download and resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
     if download:

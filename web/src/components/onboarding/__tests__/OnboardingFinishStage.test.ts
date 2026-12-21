@@ -84,7 +84,7 @@ describe('OnboardingFinishStage', () => {
     expect(wrapper.get('video source').attributes('src')).toContain('archive.mp4')
     expect(wrapper.html()).toContain('companions.html')
     expect(wrapper.text()).toContain('Dictation')
-    expect(wrapper.text()).toContain('Keep this Mac awake in Settings → Advanced → This Mac')
+    expect(wrapper.text()).toContain('Keep this Mac awake in Settings → Preferences → This Mac')
   })
 })
 

@@ -8,13 +8,23 @@ use std::{
     ptr,
 };
 
-fn load(dir: &Path, language: &str, bundled: bool) -> Result<Synth, Box<dyn std::error::Error>> {
+fn load(
+    dir: &Path,
+    language: &str,
+    bundled: bool,
+    voice: Option<&str>,
+) -> Result<Synth, Box<dyn std::error::Error>> {
     xn::set_num_threads(4);
     let config = ptts::checkpoint::read_config(&dir.join("config.json"))?;
     if !config.languages.iter().any(|code| code == language) {
         return Err("Unsupported checkpoint language".into());
     }
     let built_in = !config.voices.is_empty();
+    if let Some(name) = voice {
+        if bundled || !config.voices.iter().any(|v| v.name == name) {
+            return Err("Unknown built-in voice".into());
+        }
+    }
     let mut builder = SynthBuilder::new(
         config,
         dir.join("model.q8.gguf"),
@@ -24,7 +34,9 @@ fn load(dir: &Path, language: &str, bundled: bool) -> Result<Synth, Box<dyn std:
     .device(DeviceKind::Cpu)
     .quant(Quant::Q80)
     .seed(42);
-    if bundled {
+    if let Some(name) = voice {
+        builder = builder.voice(name);
+    } else if bundled {
         builder = builder
             .add_voice("Toby", dir.join("voices/Toby.safetensors"))
             .voice("Toby");
@@ -34,7 +46,6 @@ fn load(dir: &Path, language: &str, bundled: bool) -> Result<Synth, Box<dyn std:
             builder = builder.add_voice("default", voice).voice("default");
         }
     }
-    // The 4.5M checkpoint registers its own nine voices and selects its first by default.
     let synth = builder.build()?;
     if synth.sample_rate() != 24000 {
         return Err("Unexpected sample rate".into());
@@ -51,16 +62,23 @@ fn handle<T>(create: impl FnOnce() -> Option<T>) -> *mut T {
 
 /// # Safety
 /// `path` and `language` must be NUL-terminated UTF-8 for a verified model.
+/// `voice` is a NUL-terminated UTF-8 built-in name or null for the model default.
 #[no_mangle]
 pub unsafe extern "C" fn toby_load(
     path: *const c_char,
     language: *const c_char,
     bundled: u8,
+    voice: *const c_char,
 ) -> *mut Synth {
     handle(|| {
         let dir = Path::new(CStr::from_ptr(path).to_str().ok()?);
         let language = CStr::from_ptr(language).to_str().ok()?;
-        load(dir, language, bundled != 0).ok()
+        let voice = if voice.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr(voice).to_str().ok()?)
+        };
+        load(dir, language, bundled != 0, voice).ok()
     })
 }
 

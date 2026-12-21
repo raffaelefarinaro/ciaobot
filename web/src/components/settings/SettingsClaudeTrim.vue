@@ -81,7 +81,7 @@
       </div>
       <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ t(workspacesResult) }}</p>
       <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">{{ t('The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.') }}</p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">{{ t('Save changes applies to the workspace draft, including edits made in Overview.') }}</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">{{ t('Save changes applies to all pending edits for this workspace.') }}</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
         <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? t('Saving...') : t('Save changes') }}</button>
         <button type="button" class="btn-small workspace-discard" :disabled="saving" @click="discardWorkspace(form.name)">{{ t('Discard') }}</button>

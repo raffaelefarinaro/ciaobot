@@ -69,7 +69,8 @@ def read_rooting_receipt(runtime_root: Path) -> dict[str, Any] | None:
 
     Only a ``status: "migrated"`` receipt counts. Its ``applied`` moves are
     the proof that a workspace vault was moved by Ciao rather than adopted, which
-    :func:`classify_vault_index_destination` reads. Nothing writes it any more.
+    :func:`classify_vault_index_destination` reads. The Mac offline upgrade
+    records the same evidence for an older shared vault.
     """
     path = Path(runtime_root) / "migration" / "workspace-rooting.json"
     try:

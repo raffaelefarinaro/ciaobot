@@ -5,6 +5,77 @@ import WebKit
 
 final class VoiceTests: XCTestCase {
     @MainActor
+    func testForegroundWarmsBeforeAnyServerPageAndReusesLoadUntilMemoryWarning() async throws {
+        let app = AppDelegate()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let cache = FluidSpeech.ModelCache<Int> {
+            XCTAssertFalse(Thread.isMainThread)
+            for await _ in gate { break }
+            try Task.checkCancellation()
+            return (1, 42)
+        }
+        var foregrounds = 0
+        app.prewarmDictation = {
+            foregrounds += 1
+            cache.start(selected: true)
+        }
+        app.releaseDictation = cache.invalidate
+        func enter() {
+            NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+        }
+        enter()
+        let warm = try XCTUnwrap(cache.cached)
+        enter()
+        XCTAssertEqual(foregrounds, 2)
+        XCTAssertEqual(cache.start(selected: true), warm, "A tap joins the pending foreground load")
+        release.yield()
+        let weights = try await warm.value
+        XCTAssertEqual(weights?.1, 42)
+        XCTAssertEqual(cache.start(selected: true), warm)
+        app.applicationDidReceiveMemoryWarning(.shared)
+        XCTAssertNil(cache.cached)
+        enter()
+        let replacement = try XCTUnwrap(cache.cached)
+        XCTAssertNotEqual(replacement, warm)
+        app.applicationDidReceiveMemoryWarning(.shared)
+        XCTAssertTrue(replacement.isCancelled)
+        XCTAssertNil(cache.cached)
+    }
+
+    @MainActor
+    func testAppleSkipsAndCancelsPendingFluidLoad() async throws {
+        let cache = FluidSpeech.ModelCache<Int> {
+            try await Task.sleep(for: .seconds(30))
+            return (1, 42)
+        }
+        XCTAssertNil(cache.start(selected: false))
+        let warm = try XCTUnwrap(cache.start(selected: true))
+        XCTAssertNil(cache.start(selected: false))
+        XCTAssertTrue(warm.isCancelled)
+        let next = try XCTUnwrap(cache.start(selected: true))
+        defer { cache.invalidate() }
+        _ = await warm.result
+        XCTAssertEqual(cache.cached, next)
+    }
+
+    @MainActor
+    func testAbsentOrFailedWarmUpCanRetry() async throws {
+        for missing in [true, false] {
+            let cache = FluidSpeech.ModelCache<Int> {
+                if missing { return nil }
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let first = try XCTUnwrap(cache.start(selected: true))
+            _ = await first.result
+            let deadline = ContinuousClock.now + .seconds(2)
+            while cache.cached != nil && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertNil(cache.cached)
+            XCTAssertNotEqual(cache.start(selected: true), first)
+        }
+    }
+
+    @MainActor
     func testBackgroundStopsUnfinishedCaptureAndRevokesActivation() {
         let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
         let page = WKWebView()
@@ -140,6 +211,65 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testStalledFluidFallsBackOnceAndIgnoresLateDecoder() async {
+        await checkStalledFluid(cancel: false)
+    }
+
+    @MainActor
+    func testCancellingStalledFluidReturnsBeforeLoadAndNeverStartsApple() async {
+        await checkStalledFluid(cancel: true)
+    }
+
+    @MainActor
+    private func checkStalledFluid(cancel: Bool) async {
+        let (clock, expire) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        // Like the shared model task, this does not stop when its waiter is cancelled.
+        let load = Task { for await _ in gate { break } }
+        let waiting = expectation(description: "decoder waiting on shared weights")
+        let finished = expectation(description: "request finishes while weights are still unavailable")
+        let late = expectation(description: "late decoder returns after request ended")
+        var appleStarts = 0
+        var microphoneRequests = 0
+        let request = Task { @MainActor in
+            defer { finished.fulfill() }
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: .current, monitoring: false, modern: true, dictationLanguage: "auto",
+                    decoder: {
+                        waiting.fulfill()
+                        await load.value
+                        XCTAssertTrue(Task.isCancelled)
+                        late.fulfill()
+                        return { _ in "late" }
+                    },
+                    waitForFluidDeadline: { for await _ in clock { break } },
+                    microphone: { prompt in
+                        XCTAssertTrue(prompt)
+                        microphoneRequests += 1
+                        return true
+                    },
+                    speech: { _ in XCTFail("Unexpected legacy prompt"); return false },
+                    start: { _, _ in appleStarts += 1; return nil }, result: { _ in })
+                XCTFail("Stalled Fluid should not start recording")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch VoiceRecognition.Failure.unavailable {
+                XCTAssertFalse(cancel)
+            } catch { XCTFail("Unexpected failure: \(error)") }
+        }
+        await fulfillment(of: [waiting], timeout: 2)
+        if cancel { request.cancel() } else { expire.yield() }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertFalse(load.isCancelled)
+        release.finish()
+        expire.finish()
+        await fulfillment(of: [late], timeout: 2)
+        XCTAssertEqual(microphoneRequests, 1)
+        XCTAssertEqual(appleStarts, cancel ? 0 : 1)
+    }
+
+    @MainActor
     func testCancelledFluidPreparationDoesNotStartAppleRecognition() async {
         let preparation = Task { @MainActor in
             try await VoiceRecognition.prepare(
@@ -249,9 +379,39 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
     }
 
+    func testAppleTimeoutNeverPromotesStandalonePartialsToFinal() {
+        let now = ContinuousClock.now
+        var standalone = DictationPhase.continuous
+        XCTAssertEqual(standalone.finish(at: now), .endAudio)
+        XCTAssertEqual(standalone.deadline, now + .seconds(8))
+        XCTAssertNil(standalone.timeoutTranscript("unfinished replacement"))
+        XCTAssertNil(standalone.timeoutTranscript(""))
+
+        var conversation = DictationPhase.recording(started: now)
+        XCTAssertEqual(conversation.finish(at: now), .endAudio)
+        XCTAssertEqual(conversation.timeoutTranscript("visible caption"), "visible caption")
+        XCTAssertNil(conversation.timeoutTranscript(""))
+    }
+
+    func testFailedAppleTaskCannotFinalizeAPartialAfterACompletedPhrase() {
+        let now = ContinuousClock.now
+        var phase = DictationPhase.continuous
+        var words = DictationWords()
+        _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: now), .rearm("one"))
+        XCTAssertEqual(phase.finish(at: now), .endAudio)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .finish("one"))
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: false)), "one two")
+        XCTAssertEqual(words.terminal(final: false, phase: .continuous, at: now, noSpeech: true), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .failure)
+    }
+
     func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
         let start = ContinuousClock.now
         var phase = DictationPhase.continuous
+        XCTAssertFalse(phase.sharesPartials)
         var words = DictationWords()
         var progress = SilenceProgress()
         _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
@@ -264,8 +424,10 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(words.terminal(final: false, phase: phase, at: later, noSpeech: true), .rearm("one"))
         XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: true)), "one two")
         XCTAssertEqual(phase.finish(at: later), .endAudio)
+        XCTAssertFalse(phase.sharesPartials)
+        XCTAssertEqual(words.update(.init(text: "two more", start: 0, end: 2, settled: true)), "one two more")
         XCTAssertEqual(phase.deadline, later + .seconds(8))
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two"))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two more"))
     }
 
     @MainActor
@@ -437,7 +599,8 @@ final class VoiceTests: XCTestCase {
         for (code, started) in [("it", false), ("en", false), ("en", true)] {
             var attempts = [URL?]()
             var delivered = 0
-            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code) { _, url, tag, send in
+            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code, voice: "a.x") { _, url, tag, voice, send in
+                XCTAssertEqual(voice, url == nil ? nil : "a.x")
                 attempts.append(url)
                 XCTAssertEqual(tag, code)
                 if started || url == nil { send(buffer) }
@@ -699,7 +862,9 @@ final class VoiceTests: XCTestCase {
     func testRepeatedFinishPreservesPendingTranscript() {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start), .endAudio)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start + .seconds(3)), .waitForResult)
         XCTAssertNil(phase.partial("late", at: start + .seconds(4)))
         XCTAssertEqual(phase.deadline, start + .seconds(8))

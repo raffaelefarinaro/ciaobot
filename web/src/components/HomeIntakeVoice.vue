@@ -19,8 +19,6 @@ import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { resizeComposerInput } from '../composables/useComposerInputs'
 import { removeLiveInk, renderLiveInk } from '../lib/liveInk'
-import { isDesktopClient } from '../lib/pwaPlatform'
-import { dictationHandler } from '../lib/voiceModels'
 
 const props = defineProps<{
   /** The intake textarea dictation types into. */
@@ -63,8 +61,7 @@ const voice = dictation.connect({
   start: () => emit('start'),
 })
 const { startDictation } = dictation
-// The chat composer's live ink, on Home's textarea: words typed during
-// capture read apart from speech. Repainted after every text change.
+// Keep the insertion marker aligned as the user edits Home's textarea.
 watch([() => props.input, dictation.liveInk, dictation.inputText], ([el, ink], [previous]) => {
   if (previous && previous !== el) removeLiveInk(previous)
   if (el) renderLiveInk(el, ink)
@@ -72,10 +69,9 @@ watch([() => props.input, dictation.liveInk, dictation.inputText], ([el, ink], [
 onBeforeUnmount(() => { if (props.input) removeLiveInk(props.input) })
 
 defineExpose({
-  /** The textarea's text: the live transcript while dictating, else the draft. */
+  /** The textarea's text, including manual edits during capture. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),
-  batchDictating: computed(() => voice.inline && (isDesktopClient() || !!dictationHandler())),
   preparing: computed(() => voice.preparing),
   levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),

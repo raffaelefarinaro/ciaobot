@@ -686,9 +686,11 @@ class _ScriptedProvider:
     def __init__(self, chat: ChatInfo, script) -> None:
         self._chat = chat
         self._script = script
+        self.entered = asyncio.Event()
         self.current_session_id = "sess-native"
 
     async def execute_streaming(self, request):
+        self.entered.set()
         async for event in self._script(request):
             yield event
 
@@ -745,7 +747,8 @@ async def _start_real_path_stream(
     pcm._STOP_GRACE_S = 2.0
     project = pcm.create_project(project_name, workspace="work")
     chat = pcm.create_chat(project.project_id, title=title, provider=provider)
-    pcm._providers[chat.chat_id] = _RealPathProviderService(chat, script, release)
+    service = _RealPathProviderService(chat, script, release)
+    pcm._providers[chat.chat_id] = service
 
     captured: list[dict] = []
 
@@ -755,10 +758,9 @@ async def _start_real_path_stream(
 
     stream = pcm.start_stream(chat.chat_id, user_text)
     consumer = asyncio.create_task(consume(stream))
-    # The drive loop assigns `stream.turn_task` only once the provider pass is
-    # actually running. `stop_chat` uses that task to bound its clean stop, so
-    # a test that stops without a turn in flight only exercises cleanup.
-    await _wait_for(lambda: stream.turn_task is not None or stream.done)
+    # turn_task exists during conversation preparation, when Stop can still
+    # withdraw the prompt without recording a provider turn.
+    await _wait_for(lambda: service.provider.entered.is_set() or stream.done)
     return pcm, chat, stream, consumer, captured
 
 

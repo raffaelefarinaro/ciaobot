@@ -4,8 +4,7 @@ import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { LiveDictation } from '../lib/liveDictation'
 import type { listenHighlight } from '../lib/listenHighlight'
 import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
-import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
-import { dictationHandler } from '../lib/voiceModels'
+import { isIosClient } from '../lib/pwaPlatform'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
@@ -140,7 +139,10 @@ export function useChatVoice(
   function setComposing(active: boolean) {
     if (!inline) return
     composing = active
-    if (active || !pendingFinal) return
+    flushFinal()
+  }
+  function flushFinal() {
+    if (composing || !finishAction || !pendingFinal) return
     const result = pendingFinal
     pendingFinal = undefined
     receive(result)
@@ -160,7 +162,6 @@ export function useChatVoice(
   let finishAction: 'draft' | 'send' | undefined
   let exitPrompt: typeof pendingConfirm.value = null
   let finishExit: ((saved: boolean) => void) | undefined
-  const batchCapable = isDesktopClient() || !!dictationHandler()
   // Only iOS Fluid inference survives backgrounding. The model bridge
   // alone doesn't identify the engine chosen for this recording.
   let iosFluid = false
@@ -297,9 +298,8 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'end' })
   }
   function requestEnd() {
-    // Before the first transcript everything in the field is the user's own
-    // writing. Cancel the recording immediately, retaining those edits.
-    if (voice.preparing || ((batchCapable || iosFluid) && inline?.awaitingSpeech)) return saveDictation()
+    // Standalone capture has only manual edits in the field until Stop.
+    if (inline) return saveDictation()
     if (hasTranscript() && voice.caption.trim()) return confirmDictationExit(true)
     if (voice.followUp) return cancelFollowUp()
     end()
@@ -323,9 +323,8 @@ export function useChatVoice(
       if (!confirmed) return false
       if (discard && voice.followUp) cancelFollowUp()
       else if (discard) end()
-      else if ((batchCapable || iosFluid) && inline?.awaitingSpeech && !voice.preparing && current && capture) {
-        // Batch recognition has no partial text to save. Keep the original
-        // composer mounted until its final is persisted or capture fails.
+      else if (inline && !voice.preparing && current && capture) {
+        // Keep the composer mounted until its final is persisted or capture fails.
         return new Promise<boolean>(resolve => {
           finishExit = resolve
           finishCapture('draft')
@@ -369,7 +368,7 @@ export function useChatVoice(
     voice.phase = dictation ? 'dictating' : 'listening'
     if (dictation && !session) {
       original = selection?.text ?? ''
-      inline = new LiveDictation(selection ?? (batchCapable ? { text: '', start: 0, end: 0 } : undefined))
+      inline = new LiveDictation(selection ?? { text: '', start: 0, end: 0 })
       voice.inlineFinal = false
       showDraft(original)
       voice.inline = true
@@ -622,14 +621,13 @@ export function useChatVoice(
     if (!capture || (!ready(!session) && !backgroundFinal) || voice.muted) return
     if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {
-      if (inline) showDraft(inline.recognize(text ?? ''))
-      else voice.caption = appendTake(text)
+      if (!inline) voice.caption = appendTake(text)
       return
     }
     if (type !== 'final') return
-    if (inline && composing) {
-      // The IME still owns the DOM value. Keep the request live for cancel
-      // and let the committed input rebase the insertion before recognition.
+    if (inline && (!finishAction || composing)) {
+      // A recognizer may end early. Keep the first final private until Stop
+      // or Send and allow any IME replacement to rebase the insertion first.
       pendingFinal ??= event
       if (finishAction === 'send') finishAction = 'draft'
       return
@@ -647,6 +645,7 @@ export function useChatVoice(
     if (inline) {
       if (words) showDraft(inline.recognize(words))
       voice.inlineFinal = !inline.awaitingSpeech
+      if (!voice.inlineFinal && finishAction === 'send') finishAction = 'draft'
       words = voice.caption
       if (finishExit) {
         const resolve = finishExit
@@ -762,13 +761,15 @@ export function useChatVoice(
   }
   function finishCapture(action: 'draft' | 'send') {
     if (voice.preparing || (inline && action === 'send' && (finishExit || exitPrompt || !visible.value))) return
-    if ((state.dictationOnly || (inline && batchCapable)) && finishAction === 'draft' && action === 'send') {
+    if (inline && !composing && finishAction === 'draft' && action === 'send') {
       finishAction = 'send'
       return
     }
     if (!current || !capture || finishAction) return
     finishAction = action
     silence()
+    if (inline && composing) finishAction = 'draft'
+    if (pendingFinal) return flushFinal()
     bridge?.postMessage({ op: 'finish', id: current })
   }
   function submit() {

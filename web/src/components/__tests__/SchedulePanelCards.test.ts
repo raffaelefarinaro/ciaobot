@@ -1142,6 +1142,7 @@ describe('SchedulePanel Automations pages', () => {
         { path: '/', component: Stub },
         { path: '/chat/:chatId?', component: Stub },
         { path: '/schedules/:scheduleId?', component: Stub },
+        { path: '/automations/drafts/:draftId', name: 'schedule-draft', component: Stub },
         { path: '/automations/loops', component: Stub },
         { path: '/automations/webhooks', component: Stub },
       ],
@@ -1508,6 +1509,32 @@ describe('SchedulePanel Automations pages', () => {
     await router.push('/schedules')
     await flushPromises()
     expect(document.activeElement?.getAttribute('href')).toBe('/schedules')
+  })
+
+  it('holds the automation detail and status rail until schedules arrive', async () => {
+    const { wrapper } = await mountPage([], '/schedules/sched-1', { loaded: false })
+    const loading = wrapper.get('[aria-label="Loading automations"] .schedule-grid')
+    expect(loading.findAll('.page-rail .docked-fact')).toHaveLength(3)
+    expect(loading.find('.page-main .sk-line--title').exists()).toBe(true)
+    const store = useTaskStore()
+    store.schedules = [makeSchedule()]
+    store.schedulesLoaded = true
+    await flushPromises()
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    expect(wrapper.find('.schedule-status-rail').exists()).toBe(true)
+  })
+
+  it('holds the draft fields and preview rail while reading a draft', async () => {
+    const get = vi.spyOn(api, 'get').mockReturnValueOnce(new Promise(() => {}))
+    try {
+      const { wrapper } = await mountPage([], `/automations/drafts/${'a'.repeat(32)}`)
+      const loading = wrapper.get('[aria-label="Loading draft"] .schedule-grid')
+      expect(loading.find('.page-main .sk-block').exists()).toBe(true)
+      expect(loading.find('.page-rail').exists()).toBe(true)
+      expect(loading.find('button, input, textarea').exists()).toBe(false)
+    } finally {
+      get.mockRestore()
+    }
   })
 
   it('shows the rows\' own list skeleton, not cards, while the list first loads, with the switcher', async () => {

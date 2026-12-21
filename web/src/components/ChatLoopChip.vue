@@ -137,10 +137,6 @@ async function onStop(event: Event, id: string) {
 
 .chat-loop-chip__label {
   white-space: nowrap;
-}
-
-/* The full summary may ellipsise in a wide bar; the short form never does. */
-.chat-loop-chip__label--full {
   min-width: 0;
   max-width: 40ch;
   overflow: hidden;

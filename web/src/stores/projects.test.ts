@@ -4135,6 +4135,47 @@ describe('server-owned chat pins', () => {
     expect(apiPatch).not.toHaveBeenCalled()
   })
 
+  test.each(['older pin', 'missing chat'])('a late reconnect snapshot (%s) cannot undo a close', async (scenario) => {
+    const store = useProjectStore()
+    const path = '/workspace/preview.png'
+    const rows = () => [
+      chatInfo('c-pin', { pinned_file_path: path, pin_revision: 1 }),
+      chatInfo('c-other'),
+    ]
+    store.connectEventsWs()
+    store.reconcileChatList(rows())
+    store.activeChatId = 'c-pin'
+    apiPatch.mockResolvedValueOnce(chatInfo('c-pin', {
+      pinned_file_path: '', dismissed_pin_paths: [path], pin_revision: 2,
+    }))
+    await store.unpinFile('c-pin')
+    store.activeChatId = 'c-other'
+    store.reconcileChatList(rows())
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+
+    fakeSockets[fakeSockets.length - 1].onmessage?.({
+      data: JSON.stringify({
+        type: 'snapshot', active_streams: [],
+        chat_pins: scenario === 'missing chat' ? {} : { 'c-pin': { path, dismissed_paths: [], revision: 1 } },
+      }),
+    })
+    store.activeChatId = 'c-pin'
+    store.reconcileChatList(rows())
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+    expect(store.chatPinRevision('c-pin')).toBe(2)
+  })
+
+  test('a reconnect still drops a deleted chat seen only in a stale list', () => {
+    const store = useProjectStore()
+    store.connectEventsWs()
+    store.reconcileChatList([chatInfo('c-pin', { pinned_file_path: '/workspace/old.png', pin_revision: 1 })])
+    expect(store.pinnedFileFor('c-pin')).toBe('/workspace/old.png')
+    fakeSockets[fakeSockets.length - 1].onmessage?.({
+      data: JSON.stringify({ type: 'snapshot', active_streams: [], chat_pins: {} }),
+    })
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+  })
+
   test('snapshot clears missed closed pins', () => {
     const store = useProjectStore()
     store.chats = [chatInfo('c-pin')]
@@ -6009,6 +6050,106 @@ describe('provider-neutral input state', () => {
     expect(store.activeQuestions[chatId]).toBe(firstReference)
     expect(store.questionSubmissions[chatId]?.requestId).toBe('form-1')
     expect(store.questionSubmissions[chatId]?.pending).toBe(true)
+  })
+
+  test('a timed-out chat answer blocks Home and replays the original exactly once', () => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const id = 'mixed-answer'
+      store.connectWs(id)
+      const socket = fakeSockets[0]
+      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
+        undefined, { request_id: 'form', session_id: 'session' })
+        .forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
+      store.streaming[id] = true
+      const eligibility: boolean[] = []
+      const stop = watch(() => store.canAnswerHere(id), value => eligibility.push(value), { immediate: true, flush: 'sync' })
+      expect(store.respondQuestion(id, 'form', { choice: ['original'] }, 'reply', 'session')).toBe(true)
+      vi.advanceTimersByTime(15_001)
+      expect(store.questionSubmissions[id]).toMatchObject({ queued: true, pending: false })
+      const attempts = socket.send.mock.calls.length
+      socket.send.mockImplementationOnce(() => { throw new Error('must not reach the socket') })
+      expect(store.respondQuestion(id, 'form', { choice: ['replacement'] }, 'reply', 'session', 'home')).toBe(false)
+      expect(socket.send).toHaveBeenCalledTimes(attempts)
+      expect(eligibility).toEqual([true, false])
+      const original = store.questionSubmissions[id]
+      expect(original).toMatchObject({ queued: true, answers: { choice: ['original'] } })
+      // The queue outlives transient card state. A reused id in another
+      // session must remain independent, even while the old frame is held.
+      delete store.questionSubmissions[id]
+      store.activeQuestions[id][0].sessionId = 'different'
+      expect(store.canAnswerHere(id)).toBe(true)
+      store.activeQuestions[id][0].sessionId = 'session'
+      expect(store.canAnswerHere(id)).toBe(false)
+      store.questionSubmissions[id] = original
+      stop()
+      socket.close()
+      store.connectWs(id)
+      const replay = fakeSockets[1]
+      replay.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.question_response_result',
+        value: { request_id: 'form', session_id: 'session', ok: true } }) })
+      replay.close()
+      store.connectWs(id)
+      const frames = fakeSockets.slice(1).flatMap(ws => ws.send.mock.calls.map(([raw]) => JSON.parse(raw)))
+      expect(frames.filter(frame => frame.type === 'question_response')).toEqual([{
+        type: 'question_response', request_id: 'form', session_id: 'session', action: 'reply', answers: { choice: ['original'] },
+      }])
+    } finally { vi.useRealTimers() }
+  })
+
+  test.each(['throw', 'disconnect', 'timeout', 'intentional'] as const)('Home never replays an answer after %s', failure => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const id = 'home-form'
+      store.connectWs(id)
+      const socket = fakeSockets[0]
+      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
+        undefined, { request_id: 'form-1', session_id: 'session-1' })
+        .forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
+      if (failure === 'throw') socket.send.mockImplementationOnce(() => { throw new Error('closed') })
+      expect(store.respondQuestion(id, 'form-1', { choice: ['yes'] }, 'reply', 'session-1', 'home')).toBe(failure !== 'throw')
+      if (failure === 'timeout') vi.advanceTimersByTime(15_001)
+      if (failure === 'intentional') store.disconnectWs(id)
+      else socket.close()
+      expect(store.questionSubmissions[id]).toMatchObject({ pending: false, queued: false, error: expect.stringContaining('not confirmed') })
+      store.connectWs(id)
+      vi.advanceTimersByTime(15_001)
+      fakeSockets[1].close()
+      store.connectWs(id)
+      for (const next of fakeSockets.slice(1)) {
+        expect(next.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).not.toContain('question_response')
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  test('Home observes delayed native handshakes and checks readiness again on submit', () => {
+    let open: (() => void) | null = null
+    class DelayedSocket extends FakeWebSocket {
+      override readyState = FakeWebSocket.CONNECTING
+      override set onopen(fn: (() => void) | null) {
+        open = () => { this.readyState = FakeWebSocket.OPEN; fn?.() }
+      }
+    }
+    vi.stubGlobal('WebSocket', DelayedSocket)
+    const store = useProjectStore()
+    const states: boolean[] = []
+    const stop = watch(() => store.canAnswerHere('home'), value => states.push(value), { flush: 'sync' })
+    for (let i = 0; i < 2; i++) {
+      store.connectWs('home')
+      expect(store.canAnswerHere('home')).toBe(false)
+      open!()
+      const socket = fakeSockets[i]
+      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'x', question: 'Choose?' }] }),
+        undefined, { request_id: 'form' }).forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
+      socket.readyState = FakeWebSocket.CLOSING
+      expect(store.respondQuestion('home', 'form', { x: ['yes'] }, 'reply', '', 'home')).toBe(false)
+      expect(store.questionSubmissions.home).toBeUndefined()
+      socket.close()
+    }
+    stop()
+    expect(states).toEqual([true, false, true, false])
   })
 
   test('does not send a second native question response while acknowledgement is pending', () => {

@@ -235,13 +235,11 @@ export const INBOX_DIALOG = '[role="dialog"][aria-label="Notifications"]'
 /** One inbox row. */
 export const ROWS = '.notif-row'
 
-/**
- * Open Chat details the way the viewport offers it: from the ⋯ menu below
- * 768px, where the header trigger is hidden, and from the header button above.
- */
+/** Phones and narrow desktop splits put Chat details under ⋯. */
 export async function openChatDetails(page: Page): Promise<void> {
-  if (page.viewportSize()!.width < 768) {
-    await page.getByRole('button', { name: /^More chat actions/ }).click()
+  const more = page.getByRole('button', { name: /^More chat actions/ })
+  if (await more.isVisible()) {
+    await more.click()
     await page.getByRole('menuitem', { name: 'Chat details' }).click()
     return
   }

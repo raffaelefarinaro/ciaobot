@@ -31,10 +31,11 @@
         <!-- Package update. Up to date with nothing
              in progress it is only its title and a status in the corner; every
              other state is the full card, with its copy and its controls. -->
+        <SettingsMacUpdates v-if="desktopClient" />
         <div id="updates" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">{{ t('Updates') }}</p>
+              <p class="section-title">{{ serverScope }}</p>
               <p v-if="!upToDate && packageStatus?.current_version" class="hint">{{ t('Version') }} · {{ packageStatus.current_version }}</p>
               <p v-if="!updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
@@ -44,7 +45,7 @@
                   {{ t('This engine was installed by the old Ciaobot installer and no longer updates itself. Install Ciaobot for Mac to keep it up to date.') }}
                 </template>
                 <template v-else>
-                  {{ t('Check the installed package version and upgrade this local app.') }}
+                  {{ t('Check the installed version and update the connected server.') }}
                 </template>
               </p>
             </div>
@@ -67,8 +68,6 @@
               <span class="sk-pill" style="width: 92px"></span>
             </SkeletonLoader>
           </div>
-          <!-- Inside Ciaobot for Mac the card leads with the app's own updater. -->
-          <SettingsMacUpdates v-if="desktopClient" />
           <div v-if="packageStatus">
             <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
               {{ t('Update check failed:') }} {{ packageStatus.error }}
@@ -111,12 +110,15 @@
         </div>
 
       </template>
-      <SettingsLanguage v-if="selected === 'language'" />
+
       <SettingsNotifications v-if="selected === 'notifications'" />
       <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
         <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+        <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
+          {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+        </p>
         <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
         <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
       </template>
@@ -137,6 +139,7 @@
               />
             </div>
           </div>
+          <SettingsLanguage />
           <div id="font-size" class="setting-row setting-row--inline">
             <div class="routine-info">
               <span class="routine-name">{{ t('Font size') }}</span>
@@ -163,11 +166,6 @@
             <p class="hint">
               {{ t('Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.') }}
             </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">{{ t('Explore the feature guide') }}</a>
-            <p class="hint">
-              {{ t('You can choose a browser for the agent and a tool to track usage.') }}
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">{{ t('Tools to pair with Ciaobot') }}</a>
           </div>
         </div>
 
@@ -267,12 +265,10 @@
       </template>
 
 
-      <!-- ADVANCED TAB -->
+      <section v-if="selected === 'mac' && desktopClient" id="settings-this-mac" class="card" :aria-label="t('This Mac')">
+        <SettingsMacDevice />
+      </section>
       <template v-if="selected === 'advanced'">
-        <section v-if="desktopClient" id="settings-this-mac" class="card" aria-labelledby="mac-preferences-title">
-          <h2 id="mac-preferences-title" class="section-title">{{ t('This Mac') }}</h2>
-          <SettingsMacDevice />
-        </section>
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
@@ -288,25 +284,9 @@
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">{{ t('This host') }}</p>
-              <p v-if="canSyncProgram" class="hint">
-                {{ t('The Ciaobot program on this computer: send pending changes to its repository, or restart to update it. Your memory and notes are backed up separately, below.') }}
-              </p>
-              <p v-else class="hint">
-                {{ t('Restart the engine to reload the Ciaobot program on this computer. Updates come with Ciaobot for Mac on macOS; on Linux, see docs/LINUX.md. Your memory and notes are backed up separately, below.') }}
-              </p>
+              <p class="hint">{{ t('Restart the connected server to reload Ciaobot.') }}</p>
             </div>
             <div class="settings-card-header-actions">
-              <button
-                v-if="canSyncProgram"
-                class="btn-secondary btn-small"
-                @click="() => localStatus?.git_repo ? localHandback() : doSnapshot()"
-                :disabled="!!actionPending"
-                :title="localStatus?.git_repo
-                  ? t('Send pending changes in the Ciaobot program checkout to its repository, and pull what is there')
-                  : t('Save a local snapshot of the Ciaobot program checkout, with no remote configured')"
-              >
-                {{ actionPending === 'snapshot' ? (localStatus?.git_repo ? t('Syncing...') : t('Snapshotting...')) : (localStatus?.git_repo ? t('Sync with Remote') : t('Git Snapshot')) }}
-              </button>
               <button class="btn-caution btn-small" @click="() => doDeploy()" :disabled="!!actionPending" :title="localStatus?.restart_only ? t('Wait for active chats, then restart the installed server') : t('Pull latest, reinstall deps, rebuild the frontend, and restart with the latest code')">
                 {{ actionPending === 'deploy' ? t('Restarting...') : t('Restart') }}
               </button>
@@ -375,7 +355,19 @@
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
-        />
+        >
+          <button
+            v-if="canSyncProgram" id="program-sync"
+            class="btn-secondary btn-small"
+            @click="() => localStatus?.git_repo ? localHandback() : doSnapshot()"
+            :disabled="!!actionPending"
+            :title="localStatus?.git_repo
+              ? t('Send pending changes in the Ciaobot program checkout to its repository, and pull what is there')
+              : t('Save a local snapshot of the Ciaobot program checkout, with no remote configured')"
+          >
+            {{ actionPending === 'snapshot' ? (localStatus?.git_repo ? t('Syncing...') : t('Snapshotting...')) : (localStatus?.git_repo ? t('Sync with Remote') : t('Git Snapshot')) }}
+          </button>
+        </SettingsServer>
       </KeepAlive>
 
       <!-- PROVIDERS TAB: chat providers. The old models tab was renamed;
@@ -413,6 +405,7 @@
                 v-for="(conn, connKey) in providerKeys.connections"
                 :key="connKey"
                 as="div"
+                :id="`connection-${connKey}`"
                 class="credential-row set-row"
                 :unmount-on-hide="false"
               >
@@ -514,7 +507,7 @@
                   <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
                 </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
-                  <div class="set-subrow">
+                  <div data-default="model" class="set-subrow">
                     <span :id="`default-model-label-${connKey}`" class="ws-label set-subrow-label">{{ t('Default model') }}</span>
                     <div class="set-subrow-control">
                       <ModelSelector
@@ -528,7 +521,7 @@
                       <span v-else class="hint hint--compact">{{ t('Automatic —') }} {{ (conn.label || connKey) }} {{ t('picks its own default.') }}</span>
                     </div>
                   </div>
-                  <div class="set-subrow">
+                  <div data-default="insights" class="set-subrow">
                     <span
                       :id="`insights-model-label-${connKey}`"
                       class="ws-label set-subrow-label"
@@ -546,7 +539,7 @@
                       <span v-else class="hint hint--compact">{{ t('Automatic — same as the chat model.') }}</span>
                     </div>
                   </div>
-                  <label class="set-subrow">
+                  <label data-default="permission" class="set-subrow">
                     <span class="ws-label set-subrow-label">{{ t('Permission mode') }}</span>
                     <select
                       class="routine-select set-subrow-control"
@@ -568,7 +561,7 @@
                       rel="noopener"
                     >{{ permissionDocsFor(String(connKey))!.label }}</a>
                   </p>
-                  <div class="set-subrow">
+                  <div data-default="thinking" class="set-subrow">
                     <span :id="`thinking-label-${connKey}`" class="ws-label set-subrow-label">{{ t('Default thinking') }}</span>
                     <div class="set-subrow-control">
                       <!-- A short closed set reads best as a segmented control; a
@@ -654,7 +647,7 @@
                     </template>
                 </details>
                 <details
-                  v-if="connKey === 'claude' && workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length"
+                  v-if="connKey === 'claude' && showClaudeTrim"
                   id="settings-claude-context-trimming"
                   class="provider-advanced"
                 >
@@ -689,7 +682,7 @@
 
 
       <KeepAlive>
-        <SettingsWorkspaceOverview v-if="selected === 'workspace'" />
+        <SettingsWorkspaceOverview v-if="['workspace', 'models', 'brains'].includes(selected)" :key="selected" :page="selected" />
       </KeepAlive>
         <section v-if="selected === 'health'" id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
           <div class="settings-card-header settings-card-header--split">
@@ -810,7 +803,8 @@
               </p>
               <div v-else class="skill-list skill-list--section">
                 <div
-                  v-for="skill in customSkills"
+                  v-for="(skill, index) in customSkills"
+                  :id="`asset-customSkills-${index}`"
                   :key="skill.name"
                   class="skill-row"
                   :class="{ expanded: isSkillExpanded(skill.name) }"
@@ -844,7 +838,8 @@
               </p>
               <div v-else class="skill-list skill-list--section">
                 <div
-                  v-for="skill in stockSkills"
+                  v-for="(skill, index) in stockSkills"
+                  :id="`asset-stockSkills-${index}`"
                   :key="skill.name"
                   class="skill-row"
                   :class="{ expanded: isSkillExpanded(skill.name) }"
@@ -927,7 +922,8 @@
             </p>
             <div v-else class="skill-list">
               <div
-                v-for="agent in subagentAssets"
+                v-for="(agent, index) in subagentAssets"
+                :id="`asset-subagentAssets-${index}`"
                 :key="`${agent.source}:${agent.name}:${agent.path}`"
                 class="skill-row"
                 :class="{ expanded: isSubagentExpanded(agent) }"
@@ -1054,7 +1050,8 @@
             </p>
             <div v-else class="skill-list">
               <div
-                v-for="command in commandAssets"
+                v-for="(command, index) in commandAssets"
+                :id="`asset-commandAssets-${index}`"
                 :key="commandKey(command)"
                 class="skill-row command-row"
                 :class="{ expanded: isCommandExpanded(command) }"
@@ -1143,7 +1140,7 @@
           <SettingsListSkeleton v-if="!providerKeysLoaded" :label="t('Loading MCP servers')" variant="mcp" :count="3" />
           <template v-else>
             <template v-for="(conn, id) in providerKeys?.connections" :key="id">
-              <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+              <ProviderMcpButton v-if="conn.mcp_command" :id="`mcp-${id}`" :connection="conn" />
             </template>
             <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">{{ t('Ask Ciao to add one') }}</button>
           </template>
@@ -1175,7 +1172,7 @@ import DictationField from './DictationField.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient, isPhone } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1264,6 +1261,8 @@ import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
+import { detailControls, type SearchIndex } from '../lib/settingsSearch'
+import { claudeTrimDomId } from '../lib/claudeTrim'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
 import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
@@ -1297,7 +1296,10 @@ const housekeeping = useHousekeepingStore()
 const { width } = useWindowSize({ listenOrientation: false })
 const compact = computed(() => width.value < 768)
 const indexOpen = computed(() => compact.value && route.path === '/settings' && !route.hash)
-const section = computed(() => settingsSection(route.path, route.hash))
+const section = computed(() => {
+  const entry = settingsSection(route.path, route.hash)
+  return entry.id === 'mac' && !desktopClient ? settingsSection('/settings/advanced') : entry
+})
 const selected = computed(() => indexOpen.value ? '' : section.value.id)
 const mobileNav = ref<InstanceType<typeof SettingsSidebarNav>>()
 function returnToIndex() {
@@ -1316,14 +1318,33 @@ watch(indexOpen, open => {
 }, { flush: 'post' })
 const groupLabel = computed(() => SETTINGS_NAV_GROUPS.find(group => group.items.includes(section.value))?.label)
 const currentTab = computed(() => section.value.tab)
+const serverLabel = ref('')
+let labelRead = 0
+async function refreshServerLabel() {
+  const read = ++labelRead
+  const name = (nativeServer()?.label || await nativeServerLabel()).trim()
+  if (read !== labelRead) return
+  // A loopback address, IP, proxy origin or opaque device ID is not a display name.
+  serverLabel.value = /^[\p{L}\p{N} _’'()-]{1,48}$/u.test(name) && !/^(localhost|unknown|[\d-]+|[a-f0-9-]{24,})$/i.test(name)
+    ? name : ''
+}
+onMounted(() => {
+  void refreshServerLabel()
+  window.addEventListener(NATIVE_SERVER_EVENT, refreshServerLabel)
+})
+onUnmounted(() => window.removeEventListener(NATIVE_SERVER_EVENT, refreshServerLabel))
+const serverScope = computed(() => [t('Connected server'), serverLabel.value].filter(Boolean).join(' · '))
 const scope = computed(() => {
+  if (selected.value === 'appearance') return t('Appearance is shared across devices. Language applies to this device.')
+  if (selected.value === 'mac') return t('Applies to this Mac, even when you connect to another server.')
+  if (selected.value === 'updates' && desktopClient) return `${t('This Mac')} · ${serverScope.value}`
   switch (section.value.scope) {
     case 'workspace': return `${t('Workspace')} · ${currentWorkspaceLabel.value}`
-    case 'install': return t('Applies to all devices.')
+    case 'install': return t('In-app shortcuts are shared across devices on this server.')
     case 'device': return t('Applies to this device.')
-    case 'providers': return `${t('Provider connections on this host.')} ${t('Workspace')} · ${currentWorkspaceLabel.value}`
-    case 'all': return t('All workspaces')
-    case 'host': return `${t('Connected engine:')} ${window.location.hostname}`
+    case 'providers': return `${serverScope.value} · ${t('Workspace')} · ${currentWorkspaceLabel.value}`
+    case 'all': return `${t('All workspaces')} · ${serverScope.value}`
+    case 'host': return serverScope.value
     default: return ''
   }
 })
@@ -1749,9 +1770,12 @@ watch(
       void nextTick(() => document.getElementById('workspace-health')?.focus({ preventScroll: true }))
       return
     }
-    if (!hash || section.value.to.endsWith(hash)) return
+    if (!hash || (section.value.to.endsWith(hash) && hash !== '#settings-this-mac')) return
     if (hash !== '#install-app' && !TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
+      if (hash === '#settings-source-checkout') {
+        document.querySelector<HTMLButtonElement>('.developer-toggle[aria-expanded="false"]')?.click()
+      }
       const section = document.getElementById(hash.slice(1))
       section?.scrollIntoView?.({ block: 'start' })
     })
@@ -2411,6 +2435,90 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
+const showClaudeTrim = computed(() => {
+  const claude = providerKeys.value?.connections?.claude
+  return providerKeysLoaded.value && !providerKeysError.value && !!claude && claude.state !== 'disabled'
+    && !!workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length > 0
+})
+function searchDetails(): SearchIndex {
+  const extra: SearchIndex = {
+    workspace: [], workspaces: [], advanced: [], providers: [], about: [], mcp: [],
+    skills: [], subagents: [], commands: [], devices: [], health: [], updates: [],
+  }
+  for (const { name } of workspaceAdmin.workspaceForms.value) {
+    if (/^[a-z0-9_-]+$/i.test(name)) extra.workspaces.push([workspaceLabel(name), `#workspace-row-${name}`, 'Workspace order reorder'])
+  }
+  const draft = workspaceAdmin.activeWorkspaceForm.value
+  if (draft && workspaceAdmin.workspaceDirty(draft)) {
+    extra.workspace.push(['Save changes', '.workspace-save'], ['Discard', '.workspace-discard'])
+  }
+  if (authSettings.value) {
+    if (!authSettings.value.on_host) extra.devices.push(['Current password', '#auth-current-password'])
+    extra.devices.push(['New password', '#password [autocomplete="new-password"]'])
+  }
+  if (workspaceHealth.value && workspaceHealth.value.status !== 'ok' && prioritizedHealthChecks.value.length) {
+    extra.health.push(['Fix issues', '#workspace-health-fix'])
+  }
+  if (packageStatus.value?.update_available && !['installer', 'bundled_app'].includes(packageStatus.value.mode ?? '')) {
+    extra.updates.push([`${t('Update to')} ${packageStatus.value.latest_version}`, '#updates .settings-card-header-actions button', 'Release notes'])
+  }
+  if (skillsLoaded.value && !skillsError.value) {
+    customSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-customSkills-${i}`]))
+    stockSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-stockSkills-${i}`]))
+  }
+  if (agentAssetsLoaded.value && !agentAssetsError.value) {
+    subagentAssets.value.forEach((item, i) => extra.subagents.push([item.name, `#asset-subagentAssets-${i}`]))
+    commandAssets.value.forEach((item, i) => extra.commands.push([`/${item.name}`, `#asset-commandAssets-${i}`]))
+  }
+  if (showStarNudge.value) extra.about.push(['★ Star on GitHub', '.open-source-actions'])
+  if (workspaceAdmin.workspaceArchivable(projectStore.activeWorkspace)) extra.workspace.push(['Archive this workspace', '#settings-archive-this-workspace'])
+  if (routines.value?.workspace_context) extra.advanced.push(['Ciaobot folder', '#settings-ciaobot-folder'])
+  if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
+  if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
+  const connections = providerKeys.value?.connections
+  if (showClaudeTrim.value) {
+    extra.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
+    for (const option of projectStore.claudeTrimOptions) {
+      extra.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
+    }
+  }
+  const providers = connections
+    ? Object.entries(connections).map(([key, conn]) => ({ key, label: conn.label || key, conn }))
+    : projectStore.workspaceProviderOptions.map(p => ({ key: p.value, label: p.short_label || p.label, conn: null }))
+  for (const { key, label, conn } of providers) {
+    if (!/^[a-z0-9_-]+$/i.test(key)) continue
+    if (conn?.mcp_command) extra.mcp.push([t('Open MCP settings in {provider}').replace('{provider}', () => label), `#mcp-${key}`])
+    if (!conn) extra.providers.push([label, `#connection-${key}`])
+    else {
+      extra.providers.push([`${conn.state === 'disabled' ? t('Enable') : t('Disable')} ${label}`, `#connection-${key} .provider-action`])
+      if (conn.state === 'disabled') continue
+      extra.providers.push([`${t('Verify')} ${label}`, `#connection-${key} [aria-describedby="provider-verify-note"]`])
+      if (key !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version') {
+        extra.providers.push([`${conn.ok ? t('Reconnect') : t('Connect')} ${label}`, `#connection-${key} .provider-disclosure`])
+      }
+      if (currentTab.value === 'providers' && routines.value && !getProviderSection(key)) continue
+    }
+    for (const [name, field] of [['Default model', 'model'], ['Permission mode', 'permission'], ['Default thinking', 'thinking'], ['Session insights', 'insights']]) {
+      extra.providers.push([`${label} · ${t(name)}`, `#connection-${key} [data-default="${field}"]`, name])
+    }
+  }
+  return extra
+}
+// Wait until someone searches before reading capabilities from other pages.
+// Reuse the editor's reads; never start a model refresh or write from search.
+let searchLoaded = false
+function loadSearchOptions() {
+  if (searchLoaded) return
+  searchLoaded = true
+  void ensureWorkspaceList()
+  if (!tabLoads.has('advanced')) void fetchLocalStatus()
+  if (!routines.value && !['providers', 'advanced'].includes(currentTab.value)) void fetchRoutines()
+  void loadSettingsTab('extensions')
+  void loadSettingsTab('devices')
+  void loadSettingsTab('home')
+}
+onMounted(() => { detailControls.value = { rows: searchDetails, load: loadSearchOptions } })
+onUnmounted(() => { if (detailControls.value?.rows === searchDetails) detailControls.value = null })
 const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : t('Not selected'))
 // #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
@@ -2609,6 +2717,16 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
+  searchLoaded = false
+  // Invalidate even on a quick A → B → A switch before the next search read.
+  skillsLoadSequence++
+  skillsInventory.value = []
+  skillsLoaded.value = false
+  skillsError.value = ''
+  commandsLoadSequence++
+  commands.value = []
+  commandsLoaded.value = false
+  commandsError.value = ''
   agentAssetsLoadSequence++
   agentAssets.value = null
   agentAssetsLoaded.value = false
@@ -3014,6 +3132,11 @@ const updatesCompact = computed(() => {
   letter-spacing: -.035em;
   overflow-wrap: anywhere;
 }
+.settings-main :deep(.settings-found) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  background: var(--bg3);
+}
 .settings-heading .hint { margin-top: var(--space-2); }
 .extension-count { font-size: var(--text-base); color: var(--fg2); }
 .settings-back {
@@ -3031,9 +3154,24 @@ const updatesCompact = computed(() => {
   text-decoration: none;
 }
 .settings-back svg { transform: rotate(180deg); }
+@media (max-width: 768px) and (pointer: coarse) {
+  /* Reserve the full hit boxes on either side of the optional server chip.
+     The shared touch-hit margins otherwise overlap menu and Back by 6px. */
+  .settings-pane > .pane-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit) {
+    margin: 0;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit svg),
+  .settings-back svg {
+    width: 22px;
+    height: 22px;
+  }
+}
 /* These cards have standalone headings. The detail title already names the
    same section; retain the original labels for aria-labelledby references. */
-.settings-main:is([data-section="notifications"], [data-section="keyboard"], [data-section="health"], [data-section="updates"], [data-section="skills"], [data-section="subagents"], [data-section="commands"], [data-section="mcp"]) :deep(.card > .settings-card-header .section-title) {
+.settings-main:is([data-section="notifications"], [data-section="keyboard"], [data-section="health"], [data-section="skills"], [data-section="subagents"], [data-section="commands"], [data-section="mcp"], [data-section="models"], [data-section="brains"]) :deep(.card > .settings-card-header .section-title) {
   position: absolute;
   width: 1px;
   height: 1px;

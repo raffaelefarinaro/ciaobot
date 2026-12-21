@@ -45,6 +45,7 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
   const offline = { ...library, macSource: true, models: library.models.map(m => ({ ...m, available: false })) }
   const online = { ...offline, models: library.models.map(m => ({ ...m, available: true })) }
   const { wrapper, click, postMessage } = await setup(offline)
+  expect(wrapper.find('#voice-speaker-picker').exists()).toBe(false)
   const picker = wrapper.get('#voice-model-picker')
   expect(wrapper.text()).not.toContain('Preview')
   expect(wrapper.find('a').exists()).toBe(false)
@@ -76,6 +77,22 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
   await picker.setValue('apple')
   await flushPromises()
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: 'apple' })
+})
+
+it('matches trusted iOS voice gestures offline without adding a remote preview', async () => {
+  const id = 'phonon-4.5m-en-9voices'
+  const named = { id, installed: true, languages: ['en'], bytes: 12000000, voices: ['First', 'Second'], selectedVoice: 'First' }
+  const reply = { ...library, macSource: true, supportsVoicePicker: true, models: [...library.models, named] }
+  const { wrapper, postMessage } = await setup(reply)
+  const picker = wrapper.get<HTMLSelectElement>('#voice-speaker-picker')
+  const option = picker.element.options[2]
+  expect(option.dataset.model).toBe(id)
+  expect(option.dataset.voice).toBe('Second')
+  expect(picker.element.options[0].dataset.voice).toBeUndefined()
+  await picker.setValue(option.value)
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id, voice: 'Second' })
+  expect(wrapper.text()).not.toContain('Preview')
 })
 
 it('keeps mixed language settings distinct until a model is chosen', async () => {
@@ -146,6 +163,7 @@ it('shows a recoverable failure instead of a blank library after a rejected list
 
 it('previews the saved model, confirms removal and handles rejected requests', async () => {
   const { wrapper, postMessage, click } = await setup({ ...installed, selectedModel: multi })
+  expect(wrapper.find('#voice-speaker-picker').exists()).toBe(false)
   let finish!: () => void
   postMessage.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({}) }))
   await click('Preview')
@@ -168,7 +186,7 @@ it('previews the saved model, confirms removal and handles rejected requests', a
   expect(wrapper.get('[role="alert"]').text()).not.toContain('private native details')
 })
 
-it('uses one picker, applies immediately and rolls back a failed choice', async () => {
+it('applies a model immediately and rolls back a failed choice', async () => {
   localStorage.setItem('ciao.voice.output', 'apple')
   const { wrapper, postMessage } = await setup(installed)
   expect(wrapper.findAll('select')).toHaveLength(1)
@@ -190,4 +208,29 @@ it('uses one picker, applies immediately and rolls back a failed choice', async 
   expect(picker.element.value).toBe('apple')
   expect(wrapper.text()).not.toContain('Use Apple')
   expect(wrapper.text()).not.toContain('Preview')
+})
+
+it('switches to an installed voice and previews its model, rolling back a rejected change', async () => {
+  const id = 'phonon-4.5m-en-9voices'
+  const named = { id, installed: true, languages: ['en'], bytes: 12000000, voices: ['First', 'Second'], selectedVoice: 'Second' }
+  const reply = { ...ready, supportsVoicePicker: true, models: [...ready.models, named] }
+  const { wrapper, postMessage, click } = await setup(reply)
+  const picker = wrapper.get<HTMLSelectElement>('#voice-speaker-picker')
+  const options = Array.from(picker.element.options)
+  expect(options.map(option => option.text)).toEqual(['Toby · Phonon 31M · English', 'First · Phonon 4.5M · English', 'Second · Phonon 4.5M · English'])
+  postMessage.mockResolvedValueOnce({ ...reply, selectedModel: id })
+  await picker.setValue(options[2].value)
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id, voice: 'Second' })
+  expect(wrapper.get<HTMLSelectElement>('#voice-model-picker').element.value).toBe(id)
+  postMessage.mockResolvedValueOnce({})
+  await click('Preview')
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'preview', model: id, language: 'en' })
+  postMessage.mockRejectedValueOnce(new Error('offline'))
+  await picker.setValue(options[1].value)
+  await flushPromises()
+  expect(picker.element.selectedIndex).toBe(2)
+  await picker.setValue(options[0].value)
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: english })
 })

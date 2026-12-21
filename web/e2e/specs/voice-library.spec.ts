@@ -24,7 +24,7 @@ test('a chat link brings Voice models into view in the same window', async ({ pa
   expect(page.context().pages()).toHaveLength(1)
 })
 
-test('one picker applies Apple and installed models without a second action', async ({ page }, info) => {
+test('the model picker applies Apple and installed models without a second action', async ({ page }, info) => {
   await isolate(page, 'voice-picker')
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.addInitScript(() => {
@@ -40,7 +40,7 @@ test('one picker applies Apple and installed models without a second action', as
   })
   await boot(page, '/settings/advanced#voice-models', '#voice-model-picker')
   const panel = page.locator('#voice-models')
-  const picker = panel.getByRole('combobox')
+  const picker = panel.getByRole('combobox', { name: 'Model' })
   await expect(picker).toHaveValue('phonon-31m-en')
   await panel.screenshot({ path: info.outputPath('voice-picker.png') })
   await picker.press('a')
@@ -55,7 +55,7 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   await page.addInitScript(() => {
     let checks = 0
     Object.assign(window, { ciaobotSingleVoiceModel: true, webkit: { messageHandlers: { ciaobotVoiceModels: {
-      postMessage: async () => ({ cli: ++checks === 1 ? 'missing' : 'ready', selectedModel: 'phonon-31m-en', models: [
+      postMessage: async () => ({ supportsVoicePicker: true, cli: ++checks === 1 ? 'missing' : 'ready', selectedModel: 'phonon-31m-en', models: [
         { id: 'phonon-31m-en', languages: ['en'], bytes: 65000000, installed: true },
         { id: 'phonon-40m-multilingual', languages: ['en', 'fr', 'de', 'es', 'pt'], bytes: 81000000, installed: false },
       ] }),
@@ -64,8 +64,9 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   await page.setViewportSize({ width: 1280, height: 1050 })
   await boot(page, '/settings/advanced#voice-models', '#voice-models')
   const panel = page.locator('#voice-models')
-  await expect(panel.getByRole('combobox')).toHaveCount(1)
-  await panel.getByRole('combobox').selectOption('phonon-40m-multilingual')
+  await expect(panel.locator('#voice-speaker-picker')).toBeDisabled()
+  await panel.locator('#voice-model-picker').selectOption('phonon-40m-multilingual')
+  await expect(panel.locator('#voice-speaker-picker')).toHaveCount(0)
   await expect(panel.getByText('~/.hf-cli/bin/hf auth login')).toBeVisible()
   await expect(panel.getByRole('link', { name: /Open phonon/ })).toHaveAttribute('href', 'https://huggingface.co/gradium/phonon-40m-multilingual')
   await expect(panel.getByRole('button', { name: 'Download and use', exact: true })).toHaveCount(0)
@@ -80,4 +81,45 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   await panel.getByRole('button', { name: 'Recheck' }).click()
   await expect(panel.getByRole('button', { name: 'Download and use', exact: true })).toBeEnabled()
   await expect(panel.getByRole('button', { name: 'Open Terminal' })).toHaveCount(0)
+})
+
+test('selecting a voice switches its model and keeps preview reachable', async ({ page }, info) => {
+  await isolate(page, 'voice-speakers')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.addInitScript(() => {
+    let selectedModel = 'phonon-13.3m-en'
+    let selectedVoice = 'Voice 1'
+    Object.assign(window, { ciaobotSingleVoiceModel: true, webkit: { messageHandlers: { ciaobotVoiceModels: {
+      postMessage: async ({ action, model, voice }: { action: string; model: string; voice?: string }) => {
+        if (action === 'choose') {
+          selectedModel = model
+          if (voice) selectedVoice = voice
+        }
+        return { cli: 'ready', supportsVoicePicker: true, selectedModel, models: [
+          { id: 'phonon-31m-en', languages: ['en'], bytes: 65000000, installed: true },
+          { id: 'phonon-13.3m-en', languages: ['en'], bytes: 23000000, installed: true },
+          { id: 'phonon-4.5m-en-9voices', languages: ['en'], bytes: 12000000, installed: true,
+            voices: Array.from({ length: 9 }, (_, i) => `Voice ${i + 1}`), selectedVoice },
+        ] }
+      },
+    } } } })
+  })
+  await boot(page, '/settings/advanced#voice-models', '#voice-speaker-picker')
+  const panel = page.locator('#voice-models')
+  const voice = panel.getByRole('combobox', { name: 'Voice', exact: true })
+  await expect(voice.locator('option')).toHaveCount(11)
+  await panel.screenshot({ path: info.outputPath('initial.png') })
+  await voice.focus()
+  await voice.press('v')
+  await expect(voice.locator('option:checked')).toContainText('Voice 1')
+  await voice.selectOption({ index: 10 })
+  await expect(panel.locator('#voice-model-picker')).toHaveValue('phonon-4.5m-en-9voices')
+  await expect(voice.locator('option:checked')).toContainText('Voice 9')
+  await panel.screenshot({ path: info.outputPath('selected.png') })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 320, height: 780 })
+  await page.addStyleTag({ content: ':root { --font-scale: 1.2 !important; }' })
+  await expect(panel.getByRole('button', { name: 'Preview' })).toBeEnabled()
+  expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await panel.screenshot({ path: info.outputPath('narrow.png') })
 })

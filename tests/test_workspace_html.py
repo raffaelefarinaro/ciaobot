@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from starlette.applications import Starlette
@@ -272,14 +273,80 @@ def test_non_html_is_rejected(workspace: Path, name: str) -> None:
     assert resp.status_code == 415
 
 
-def test_over_cap_is_rejected(workspace: Path) -> None:
-    # Same 2 MB cap as the text viewer and the snapshot store, so a file cannot
-    # end up renderable but unreadable (or vice versa).
-    big = workspace / "Workspace" / "huge.html"
-    big.write_text("<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8")
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-html", params={"path": "Workspace/huge.html"})
+_LIMIT = 10 * 1024 * 1024
+
+
+@pytest.mark.parametrize("size", [int(4.1 * 1024 * 1024), _LIMIT])
+def test_preview_through_normal_display_limit(workspace: Path, size: int) -> None:
+    page = workspace / "Workspace/dashboard.html"
+    page.write_bytes(_ARTIFACT.encode().ljust(size - 5) + b"final")
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": "dashboard.html"})
+    assert resp.status_code == 200
+    assert resp.content.endswith(b"final")
+    assert b"data-ciao-artifact-bridge" in resp.content
+
+
+@pytest.mark.parametrize("size,status", [(_LIMIT, 200), (_LIMIT + 1, 413)])
+def test_head_checks_size_without_reading_or_rendering(workspace, monkeypatch, size, status):
+    page = workspace / "Workspace/dashboard.html"
+    with page.open("wb") as stream:
+        stream.truncate(size)
+    client = _make_client(workspace, with_middleware=True)
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: pytest.fail("opened file"))
+    monkeypatch.setattr("ciao.web.artifact_bridge.inject_bridge", lambda *_: pytest.fail("rendered"))
+    resp = client.head("/api/workspace-html", params={"path": "Workspace/dashboard.html"})
+    assert resp.status_code == status
+    assert resp.content == b""
+    assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+    assert "sandbox" in resp.headers["content-security-policy"]
+    if status == 413:
+        assert resp.headers["x-ciao-file-size"] == str(size)
+        assert resp.headers["x-ciao-display-path"] == quote(page.resolve().as_posix(), safe="")
+
+
+def test_preview_bounds_read_if_file_grows_after_stat(workspace, monkeypatch):
+    page = workspace / "Workspace/dashboard.html"
+    original_open = Path.open
+    reads = []
+
+    def grow_then_open(path, *args, **kwargs):
+        with original_open(path, "ab") as writer:
+            writer.truncate(_LIMIT + 100)
+        stream = original_open(path, *args, **kwargs)
+        read = stream.read
+
+        def record_read(size=-1):
+            reads.append(size)
+            return read(size)
+
+        stream.read = record_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", grow_then_open)
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": str(page)})
+    assert reads == [_LIMIT + 1]
     assert resp.status_code == 413
+    assert resp.headers["x-ciao-file-size"] == str(_LIMIT + 100)
+
+
+def test_managed_head_skips_render_and_ordinary_size_limit(workspace, monkeypatch):
+    page = workspace / "Workspace/dashboard.html"
+    with page.open("wb") as stream:
+        stream.truncate(_LIMIT + 1)
+    monkeypatch.setattr("ciao.web.routes_api._managed_html_store", lambda *_: object())
+    resp = _make_client(workspace).head("/api/workspace-html", params={"path": str(page)})
+    assert resp.status_code == 200
+    assert resp.content == b""
+
+
+def test_over_cap_is_rejected(workspace: Path) -> None:
+    big = workspace / "Workspace" / "café #1.htm"
+    with big.open("wb") as stream:
+        stream.truncate(_LIMIT + 1)
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": big.name})
+    assert resp.status_code == 413
+    assert resp.headers["x-ciao-file-size"] == str(_LIMIT + 1)
+    assert resp.headers["x-ciao-display-path"] == quote(big.resolve().as_posix(), safe="")
 
 
 def test_missing_path_returns_400(workspace: Path) -> None:
@@ -351,7 +418,7 @@ def test_error_pages_are_frameable_under_middleware(
     # instead of the reason. Every error must stay frameable by the PWA.
     if setup == "huge":
         (workspace / "Workspace" / "huge.html").write_text(
-            "<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8"
+            "<p>" + "x" * _LIMIT, encoding="utf-8"
         )
     elif setup == "notes":
         (workspace / "Workspace" / "notes.txt").write_text("plain\n", encoding="utf-8")
@@ -371,14 +438,14 @@ def test_error_pages_are_frameable_under_middleware(
 
 def test_over_cap_error_page_explains_size_and_download(workspace: Path) -> None:
     (workspace / "Workspace" / "huge.html").write_text(
-        "<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8"
+        "<p>" + "x" * _LIMIT, encoding="utf-8"
     )
     client = _make_client(workspace)
 
     resp = client.get("/api/workspace-html", params={"path": "Workspace/huge.html"})
 
     assert resp.status_code == 413
-    assert "MB, over the 2 MB preview limit" in resp.text
+    assert "MiB, over the 10 MiB preview limit" in resp.text
     assert "Download" in resp.text
     assert "<script" not in resp.text
 

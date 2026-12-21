@@ -30,7 +30,7 @@ curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/
 
 Your notes stay yours, in plain Markdown, usable with any other tool. Keep the notes and workspace folders out of iCloud Drive, Dropbox, Google Drive and OneDrive: sync conflicts damage files and Git history. Use Ciaobot's [private Git backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup) instead.
 
-The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the active workspace's default AI tool and manage workspaces in **Settings → Workspace**, and change the password in **Settings → Devices → Password**.
+The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Choose the active workspace's default AI tool in **Settings → Chats & models**. Add or restore workspaces in **Settings → Manage workspaces** and change the password in **Settings → Devices & access → Password**.
 
 Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the computer running Ciaobot. Your login and model choices come from that CLI. For Gemini, [install Antigravity CLI and sign in](INTEGRATIONS.md#antigravity-cli). MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
@@ -38,7 +38,8 @@ Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the comp
 
 ### Existing installs
 
-- **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
+- **Moving from 1.x on Mac:** open the new Mac app and choose **Use Ciaobot on This Mac**. If offered **Upgrade now**, finish active chats first. The app backs up the workspace, converts supported older layouts locally and checks the new engine before retiring the old service. Choose **Later** to keep using the old installation. Leave the old installation in place until the move succeeds. You can skip the old Settings updater.
+- **Other platforms and special cases:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html).
 - **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
 - **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 

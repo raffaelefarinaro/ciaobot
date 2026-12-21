@@ -20,7 +20,7 @@
 <script setup lang="ts">
 import { t } from '@/i18n'
 import { computed, onMounted, ref, watch } from 'vue'
-import { fetchUsageStats, formatAverage, formatCount, type UsageToday } from '../lib/usageStats'
+import { usagePayload, normalizeToday, formatAverage, formatCount, type UsageToday } from '../lib/usageToday'
 import { useProjectStore } from '../stores/projects'
 
 const projects = useProjectStore()
@@ -30,8 +30,8 @@ async function load() {
   const id = ++requestId
   today.value = null
   try {
-    const s = await fetchUsageStats(projects.activeWorkspace, 30)
-    if (id === requestId) today.value = s.today
+    const payload = await usagePayload(projects.activeWorkspace, 30)
+    if (id === requestId) today.value = normalizeToday(payload)
   } catch {
     if (id === requestId) today.value = null
   }

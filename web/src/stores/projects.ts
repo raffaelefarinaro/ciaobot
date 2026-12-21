@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
+import { ref, shallowReactive, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
 import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
@@ -346,6 +346,8 @@ export const useProjectStore = defineStore('projects', () => {
   const loadingOlder = ref<Record<string, boolean>>({})
   const partRequests = new Map<string, Promise<void>>()
   const sockets = ref<Record<string, WebSocket>>({})
+  // Native readyState changes do not invalidate a Vue computed.
+  const openChats = ref(new Set<string>())
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
   // A socket answer can precede both the broker's done event and the
@@ -412,6 +414,7 @@ export const useProjectStore = defineStore('projects', () => {
     pinFile,
     unpinFile,
     pinnedFileFor,
+    chatPinRevision,
     applyChatPinState,
     applyChatPinsSnapshot,
     dropChatPinState,
@@ -737,6 +740,7 @@ export const useProjectStore = defineStore('projects', () => {
   const activeQuestions = ref<Record<string, ActiveQuestion[]>>({})
   const questionBlockToastIds: Record<string, number> = {}
   type QuestionResponse = {
+    home?: boolean
     requestId: string
     sessionId: string
     action: 'reply' | 'cancel'
@@ -752,7 +756,7 @@ export const useProjectStore = defineStore('projects', () => {
   // A native form blocks the turn until the server acknowledges its response.
   // Keep the complete frame outside reactive card state so a reconnect can
   // flush it without persisting potentially sensitive answers to localStorage.
-  const queuedQuestionResponses = new Map<string, QuestionResponse>()
+  const queuedQuestionResponses = shallowReactive(new Map<string, QuestionResponse>())
   const questionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const permissionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const RESPONSE_ACK_TIMEOUT_MS = 15_000
@@ -825,6 +829,7 @@ export const useProjectStore = defineStore('projects', () => {
           || (sessionId && current.sessionId !== sessionId)
           || !current.pending
         ) return
+        if (current.home) return unconfirmedHomeAnswer(chatId, current)
         queuedQuestionResponses.set(
           responseKey(chatId, requestId, current.sessionId),
           {
@@ -4821,6 +4826,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onopen = () => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       opened = true
+      openChats.value.add(chatId)
       lastChatFrameAt[chatId] = nowMs()
       sendFocus(chatId)
       flushQueuedResponses(chatId)
@@ -4848,6 +4854,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onclose = (event: CloseEvent) => {
       const isCurrent = toRaw(sockets.value[chatId]) === ws
       if (isCurrent) {
+        openChats.value.delete(chatId)
         releaseFrames(chatId)
         delete sockets.value[chatId]
         delete lastChatFrameAt[chatId]
@@ -5138,6 +5145,9 @@ export const useProjectStore = defineStore('projects', () => {
     }
     const ws = toRaw(sockets.value[chatId])
     if (ws) {
+      openChats.value.delete(chatId)
+      const submission = questionSubmissions.value[chatId]
+      if (submission?.home && submission.pending) unconfirmedHomeAnswer(chatId, submission)
       releaseFrames(chatId)
       intentionalCloses.add(ws)
       ws.close()
@@ -5213,6 +5223,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (eventsSocket.value && eventsSocket.value.readyState <= WebSocket.OPEN) return
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${proto}//${location.host}/ws/events`)
+    annotations.beginChatPinsSnapshot()
     eventsSocket.value = ws
     lastEventsFrameAt = nowMs()
     let opened = false
@@ -6415,7 +6426,17 @@ export const useProjectStore = defineStore('projects', () => {
     })
   }
 
+  // A missing receipt can mean the answer arrived. Home never replays it.
+  function unconfirmedHomeAnswer(chatId: string, response: QuestionResponse) {
+    clearQuestionSubmissionTimer(chatId, response.requestId, response.sessionId)
+    questionSubmissions.value[chatId] = {
+      ...response, pending: false, queued: false, retryable: false,
+      error: 'Answer not confirmed. Check the chat before trying again.',
+    }
+  }
+
   function queueQuestionResponse(chatId: string, response: QuestionResponse) {
+    if (response.home) return unconfirmedHomeAnswer(chatId, response)
     queuedQuestionResponses.set(
       responseKey(chatId, response.requestId, response.sessionId),
       response,
@@ -6510,13 +6531,32 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
+  // The replay queue can outlive the card after an acknowledgement timeout.
+  // An ordinary answer still owns this request until replay or resolution.
+  function chatAnswerQueued(chatId: string) {
+    const questions = activeQuestions.value[chatId]
+    if (!questions?.length) return false
+    for (const [key, frame] of queuedQuestionResponses) {
+      if (key.startsWith(`${chatId}\u0000`) && questions.some(q => q.requestId === frame.requestId
+        && (!q.sessionId || !frame.sessionId || q.sessionId === frame.sessionId))) return true
+    }
+    return false
+  }
+
+  function canAnswerHere(chatId: string) {
+    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN && !nativeQuestionIsDead(chatId)
+      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length && !chatAnswerQueued(chatId)
+  }
+
   function respondQuestion(
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
     action: 'reply' | 'cancel' = 'reply',
     sessionId = '',
+    source: 'chat' | 'home' = 'chat',
   ) {
+    if (source === 'home' && !canAnswerHere(chatId)) return false
     const question = activeQuestions.value[chatId]?.find(candidate => (
       candidate.requestId === requestId
       && (!sessionId || !candidate.sessionId || candidate.sessionId === sessionId)
@@ -6529,6 +6569,7 @@ export const useProjectStore = defineStore('projects', () => {
       && current.pending
     ) return true
     return sendQuestionResponse(chatId, {
+      ...(source === 'home' ? { home: true } : {}),
       requestId,
       sessionId: question.sessionId || '',
       action,
@@ -7222,7 +7263,7 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
-    chatActions, pendingChatModeWrites,
+    chatActions, pendingChatModeWrites, canAnswerHere,
     serverRestarting, serverRestartMessage,
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
@@ -7254,7 +7295,7 @@ export const useProjectStore = defineStore('projects', () => {
     addPendingChatCommentImage, removePendingChatCommentImage,
     addFileCommentImage, removeFileCommentImage,
     fileCommentsFor, removeFileComment, updateFileComment,
-    pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
+    pinFile, unpinFile, pinnedFileFor, chatPinRevision, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
     startChatAction, dismissChatAction, continueChatAction, answerChatAction,
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,

@@ -195,6 +195,19 @@ test.describe('Settings › Appearance', () => {
   })
 })
 
+test('Font size search focuses Increase at the minimum without changing the size', async ({ page }) => {
+  await isolate(page, 'appearance-minimum-search')
+  await page.request.patch('/api/settings/appearance', { data: { font_scale: 0.8 } })
+  await boot(page, '/settings#appearance', '.font-scale-row')
+  const row = page.locator('#font-size')
+  await expect(row.getByRole('button', { name: 'Decrease' })).toBeDisabled()
+  await page.getByRole('searchbox').fill('Font size')
+  await page.getByRole('link', { name: /Font size.*Appearance/ }).press('Enter')
+  await expect(row.getByRole('button', { name: 'Increase' })).toBeFocused()
+  await expect(row).toHaveClass(/settings-found/)
+  await expect(row.getByRole('button', { name: 'Decrease' })).toBeDisabled()
+})
+
 test('font controls stay within the screen at enlarged text on a small phone', async ({ page }) => {
   await isolate(page, 'appearance-large-text')
   await page.setViewportSize({ width: 320, height: 700 })

@@ -36,7 +36,7 @@ small browser fixture; asset readiness alone does not measure Home's data wait.
 
 Every Linux host and every installer-managed macOS install restart the engine
 from Settings through `POST /api/admin/restart`; a deployable macOS source
-checkout (the running one, or the one set in Settings → Advanced → Developer)
+checkout (the running one, or the one set in Settings → Server → Developer)
 retains the source deploy workflow.
 
 ```bash
@@ -54,7 +54,7 @@ ciao run
 For a new installation, `ciao setup --workspace ~/Ciaobot --notes-folder ~/Notes` selects an existing, accessible notes directory separate from the operational folder. The first-run browser setup offers the same choice. Ciaobot stores credentials, runtime data and its database in the operational folder; the notes remain in the selected directory. Setup does not create files in the separate notes folder or initialize its Git history, and refuses `--initialize-git` with this option. A cloud client manages synchronization, and Ciaobot does not report whether cloud synchronization is complete. This option does not rebind an existing installation.
 
 Onboarding lifecycle is recorded separately in the owner-private `.runtime/onboarding.json` receipt; it is not the provisioning timestamp or welcome-password flag. A fresh supported setup starts `in_progress`; an existing receipt is always preserved. Receipt-less established installs are marked `legacy_exempt`, based on setup registry/legacy workspace evidence or durable runtime state—not notes-folder contents, unrelated `.env` files, or bootstrap auth/lock files. Startup creates a pending receipt for a fresh configured install before importing legacy workspace configuration. Invalid existing receipts fail closed and are never overwritten.
-A genuinely new install also writes `backup_enabled: false` into its app settings before the engine starts: adopting a folder that already sits inside a repository with an `origin` must not begin unattended commits or uploads. Existing installs, explicit choices and unreadable settings files are left untouched, and local history (`--initialize-git`) is not consent to backup. An operator turns backup on later from Settings → Memory (the backup settings route) or by running the guided backup setup, both of which are explicit actions.
+A genuinely new install also writes `backup_enabled: false` into its app settings before the engine starts: adopting a folder that already sits inside a repository with an `origin` must not begin unattended commits or uploads. Existing installs, explicit choices and unreadable settings files are left untouched, and local history (`--initialize-git`) is not consent to backup. An operator turns backup on later from Settings → Backup or by running the guided backup setup, both of which are explicit actions.
 
 `ciao service status|start|stop|restart` drives that background service on
 macOS (the LaunchAgent). `start --workspace <dir>` registers a service that is not installed yet, and refuses to
@@ -87,7 +87,7 @@ A fresh first logical workspace and workspaces added later in Settings live at
 `<CIAO_VAULT_ROOT>/<workspace-name>/`. Their registry path is read-only in the
 PWA. Existing-folder setup preserves the selected notes in place so the
 onboarding agent can inspect them; `ciao os-audit` then offers a model-guided,
-backed-up migration into the standard named folder. Settings → Workspace → All workspaces →
+backed-up migration into the standard named folder. Settings → Manage workspaces →
 Archive never deletes or merges a workspace: it moves the folder intact to
 `<install>/.archived-workspaces/<name>-<YYYYMMDD-HHMMSS>/` and unregisters it
 (`ciao/workspace_archive.py`); tests for it live in
@@ -334,6 +334,32 @@ test against a disposable installation and workspace. A green ordinary
 `develop` PR does not exercise the full macOS installer path. Follow the live
 install and harness boundaries in [AGENTS.md](../AGENTS.md#live-installs-and-worktrees).
 
+#### Mac upgrade rehearsal
+
+For changes to the Mac takeover, run from the repository root on a Mac with
+a GUI login, local release tags, an independent Python 3.12, `uv`, Node and npm:
+
+```sh
+python3.12 -I scripts/rehearse-legacy-mac.py --legacy 1.9.0 1.6.1 1.10.0 \
+  --revision "$(git rev-parse HEAD)" --backend-tree "$(git rev-parse HEAD:ciao)"
+```
+
+The pins exclude uncommitted backend changes. The script builds in a temporary
+home and limits the disposable engine to loopback. It substitutes a random
+test LaunchAgent label and loopback port, exercises consent and rollback, then
+retries and checks the new engine before unloading the test job. It does not
+install a login item. Use only disposable workspaces; never point a test at a
+real `com.ciao.server` job. The matrix includes `1.6.1` for the pre-startup-ID
+listener and `1.10.0` for the last legacy engine.
+
+In the Mac app, check that **Later** keeps the old service available and that
+opening the window after a background launch offers the upgrade. Verify the
+active chat count, upgrade progress and a rollback failure message. Confirm
+that no old engine files are offered for disposal until the new process owns
+the workspace and the original projects, chats and user schedules are present.
+Keep the verified workspace backup private: it includes configuration and
+ignored files.
+
 ### CI time bounds
 
 Run 45669361072 (PR #3635) hung at 99% in `linux-server` after every test had
@@ -522,7 +548,7 @@ file outside the scope is not, a clean run creates nothing). `tests/test_local_r
 covers the three routes. The five-minute interval is the named constant
 `BACKUP_INTERVAL_S` in `ciao/backup_service.py`, and its runs are recorded in
 `job_runs` under the id `branch_backup`.
-Settings → Workspace shows a compact online backup state and last successful upload;
+Settings → Backup shows a compact online backup state and last successful upload;
 the configured scope, repository, and raw diagnostic are in a native "Backup details"
 disclosure ("Review details" when attention is needed). A coverage gap — paths git
 already tracks that the scope refuses to commit, so a repository that is also a
@@ -540,6 +566,7 @@ For the receiving half of an engine update, `tests/test_engine_update.py` and `t
 For HTML artifact changes, keep the preview self-contained: inline scripts/styles and `data:` media are allowed, while external requests and `blob:` sources must remain blocked. Use the fixtures under `tests/fixtures/html_artifacts/` plus the focused workspace-HTML tests. The response body carries the injected comment bridge (`ciao/web/artifact_bridge.py`): keep it ES5, marker-tagged, and idempotent, never inject ahead of a doctype (a `<script>` before it renders the artifact in quirks mode), and keep `action: 'ready'` deferred to `DOMContentLoaded` — that message is the parent's only cue to push comment highlights, and anything pushed earlier reaches a frame that is still loading. `tests/test_workspace_html.py` asserts the injection and the header contract together; `web/src/lib/artifactBridgeScript.test.ts` runs the script itself in jsdom for anchoring and highlight behaviour.
 For workspace navigation changes, verify that unmodified `1`–`9` keys follow the visible sidebar workspace order, do not fire from text inputs, and keep working in the automations view. The sidebar key labels should remain visible and accessible at narrow widths. An open `AskUserQuestion` card takes those digits over for its own options while it is up (Design System rule S7) and hands them back when it closes, so check both states after touching either handler.
 On the home screen, also verify that it shows only the selected workspace's chats (switching workspaces swaps the content) and that arrow keys follow the rendered lane layout: up/down moves between stacked lanes, left/right moves within a lane.
+Check the same Home draft across a pane resize. Above 940px, fold Pinned and At a glance separately by keyboard and open Add with Pinned folded. On smaller panes check the pin bar after unread replies and one review summary below chats, including the Usage link. Test a delayed picker save after dismissal and reopening, reorder by drag and by button, and confirm that pinning never hides a pending question or unread reply. Selecting a quick answer must wait for explicit submission.
 A memory pass is not a chat row anywhere, so its whole surface is the one
 **memory insights** section below the tiers. `web/src/lib/memoryInsights.ts` owns
 that derivation — one row per archived conversation, the in-flight archive and the
@@ -714,7 +741,7 @@ The status and process exit code are a stable contract:
 | `needs_attention` | 1 | The scan completed reliably and found actionable items. |
 | `error` | 2 | Required evidence could not be inspected reliably. Findings may still be present, but the report is not a clean bill of health. |
 
-For scheduled Workspace care on a Mac running the engine, **Settings → Advanced → This Mac → Keep this Mac awake** in the Mac app prevents idle sleep while the app runs. A remote engine still depends on its own computer's power settings.
+For scheduled Workspace care on a Mac running the engine, **Settings → Preferences → This Mac → Keep this Mac awake** in the Mac app prevents idle sleep while the app runs. A remote engine still depends on its own computer's power settings.
 
 The daily `system-memory-curation` schedule is presented as **Workspace care**. The packaged default is 06:00 UTC, a European morning (07:00 or 08:00 in Zurich, but 01:00 in New York); onboarding's care stage shows the row's stored schedule and saves only a change the person makes there, and the time can also be changed any time in Automations. The scheduler fires only while the engine runs and catches up only the latest missed slot at startup, which is why care should run when the computer is usually awake. The packaged definition stays in UTC rather than the machine's zone: it carries one IANA zone, the engine has no portable way to read the host's zone name (Windows has no `/etc/localtime`), and a server install's zone is not its owner's. The packaged time applies to every row whose overlay stores no `daily_time_utc`/`timezone_name` — an install that never ran onboarding, a journey that kept the schedule unchanged, or a headless setup; a time or zone set explicitly in onboarding, Automations or the `schedule` tool is stored and kept. When an update restart cuts off a care run, startup records it as failed and catches it up once; if that recovery is also cut off or fails, that day's care is lost until the next slot, and the next report lists the open step ids under `Interrupted last run:`. A known edge of the timing: west of UTC, when a person sets a local morning in onboarding after that day's 06:00 UTC slot already fired, the first local morning can be skipped (the slot for that day counts as served). Its packaged prompt (`ciao/stock/schedules.json`) is a short orchestrator over a dynamic checklist, not a procedure. The run: (0) a preflight snippet starts with the `{{ENGINE_PATH}}` token (expanded by `core_prompt.resolve_prompt_asset_paths` to `export PATH=<engine bin dir>:"$PATH"`, so it checks the engine that launched the run, not an older `ciao` the agent shell's rc files put first on PATH), prints `command -v ciao`, checks that this `ciao` has every subcommand and key flag the run uses, and on any `missing:` line reports one clear error naming the `ciao` it checked (or none found); (1) an old report with an open `- [ ]` line marks an interrupted run, whose ids go under `## Notes`; cheap read-only commands decide which steps are due (Unsure ticks, region `pct` of 85 or more, eligible stale notes, and weekly hygiene, guide review and decision rules; the retired learnings, second-look, closed-tasks and legacy-queue drain step files are one-line stubs kept so links in old reports open, and a retry line naming them is dropped, never dispatched) and write `Workspace/Care-Report.md` fresh, one `- [ ] <step id>: <what> (why due)` line per due step; (2) each step runs in a fresh subagent, one at a time, whose prompt carries the same `ciao_path=` export line (the preamble has the subagent start every `ciao` shell command with it) and otherwise only points at the shared `step-preamble.md` and that step's file under `ciao/stock/skills/ciao-capabilities/references/memory-operations/references/` (each file starts with `# Step <id>:` and has Inputs, Procedure and Done when). Hygiene rebuilds the index, audits, fixes what its table settles without judgment (a canonical `type:`, a missing type or front matter in a category folder, a dead link with exactly one matching note, an orphan linked from its most related note; at most 25 notes, every replaced line in the undo log), writes one `skill-edit` proposal per over-budget skill, re-audits, and writes the `## Hygiene` section itself; its Verify checks that the fixed findings left the re-audit; (3) the orchestrator runs the step file's `Verify:` command itself and ticks `[x]` only with evidence plus the verify output (a subagent's `done:` alone is not enough), otherwise blocked `[!]` after one re-dispatch; a provider with no subagent tool runs the step file inline; (4) the run does not end while a `- [ ]` line remains; (5) a completion check re-reads the report, appends `## What needs you` and `## Notes`, and the reply is 3 to 6 short lines, `Care finished: N of M steps.` and how many things need the person, then only those, each naming the app's button (no step ids, no file edits by hand). A needs-you item follows one standard, defined in `step-preamble.md` and worked through in `curation-report-example.md`: one decision in at most two plain sentences (no step ids, field names, verify output or retry counts), ending in `(path: <vault-relative path>)` so the app picks its button from the path, never from keywords; open Unsure lines are one item, hygiene findings one item, and anything the person need not act on (a cap that left work, a retry, a count) is a step's `note:` and goes under `## Notes`. Each step file gives its `needs you:` lines in that form with their path, the orchestrator copies a line that follows the standard and rewrites one that does not, then runs the preamble's one-line `awk` self-check over the section (it prints items with backticks, `[x]`/`[!]` markers, retry counts, step ids or field names, over 250 characters before the path, or with no `(path: …)` tail, and a `missing:` line when `Workspace/Unsure.md` has open lines but no Unsure item exists), rewrites what it prints and runs it once more; `tests/test_stock_package.py` runs that check against the example and the three items of a real run that missed the standard. The parser also takes an item's first backticked vault path when the tail is missing and its backticks pair up (see `ciao/care_report.py`). Care scans for stale notes every day and re-checks at most 10 eligible notes (about 80 tool calls) in that workspace, oldest first. A blocked stale step waits until the next daily run instead of going into weekly retries. The stale step sets a note's `updated:` to today only after every fact bullet carries today's `[verified:]` stamp, since `find_stale_notes` ages a note by `updated:` (else the file's mtime); its Verify checks the dates and fact stamps on fully verified notes separately from checking that all reviewed paths left the eligible list, and that `Workspace/.care-stale-checked` (`<path> | <date>`, one line per note checked) has today's line for each, so even a note left doubtful is skipped for 30 days instead of being reviewed again the next day. Because a note without `updated:` is aged by mtime, the preamble makes every care edit to such a note first write `updated:` with its pre-edit date: no edit makes a note look freshly checked. The weekly cadence is carried by a `Weekly done: YYYY-MM-DD` line in the report, copied forward because the report itself is rewritten on every run, and advanced only on a run where the weekly steps were due (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`. On every run the `Weekly retry: <id>=<runs>` header line is rewritten: a weekly step still `[!]` after its retry is added or its count raised, a step that succeeded or is no longer due is dropped; on the following runs only those ids get a weekly line again (not the whole batch), until the step succeeds or has been blocked 3 runs in a row, when it stays `[!]`, is listed under What needs you with its reason and leaves the retry line. Sections after the checklist (such as `## Hygiene`) use plain bullets, so the app counts only the checklist's checkbox lines. `tests/test_stock_package.py` and `tests/test_cli_docs_drift.py` pin the step ids, the line format, the no-tick-without-evidence rule and that every named file and command exists. Packaged system definitions are read from the wheel, so an installed schedule row picks the new prompt up on update with no row change.
 

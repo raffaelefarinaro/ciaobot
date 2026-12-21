@@ -113,6 +113,18 @@ def _case_insensitive(tmp: Path) -> bool:
         probe.unlink()
 
 
+def test_html_mentions_use_preview_limit(tmp_path):
+    config = _per_root_config(tmp_path)
+    manager = _manager(config)
+    chat = _chat(manager, "work")
+    vault = config.workspace_vault_root("work")
+    for extra, name in enumerate(["page.html", "large.htm"]):
+        with _write(vault / name).open("wb") as stream:
+            stream.truncate(10 * 1024 * 1024 + extra)
+    response = _post(_client(manager, config), chat.chat_id, ["page.html", "large.htm"])
+    assert _results(response) == [_canon(vault / "page.html"), None]
+
+
 def test_real_per_root_config_discovers_workspace_and_vault(tmp_path):
     config = _per_root_config(tmp_path)
     assert config.agent_root("work") == config.workspace_root / "work"

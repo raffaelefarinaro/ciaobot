@@ -299,7 +299,12 @@ carried by the session.
 - Model-authored HTML is served from `/api/workspace-html` under a sandboxing
   CSP (`sandbox allow-scripts`, no `allow-same-origin`, `connect-src 'none'`,
   `form-action 'none'`), so an artifact cannot reach the API or the local-only
-  feeds at all. Coverage is in `tests/test_workspace_html.py`.
+  feeds at all. GET and HEAD enforce a 10 MiB ordinary preview limit. A 413
+  exposes the resolved path and byte size to the authenticated caller.
+  `/api/workspace-binary?download=1` streams exact `.html` and `.htm` originals
+  without a size cap as `application/octet-stream` attachments with `nosniff`
+  and `no-store`. All other downloads retain the 50 MiB cap. Coverage is in
+  `tests/test_workspace_html.py` and `tests/test_workspace_binary.py`.
 - Native Finder drops still send only a short-lived grant id, bounded display
   names, and opaque file references; the absolute path list stays in the
   server-side grant and is expanded only in the provider prompt.
@@ -339,7 +344,7 @@ What each CLI still enforces:
 - Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
 - Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, live execution and workspace confinement), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
 
-The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and the size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session.
+The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and applicable size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session. Exact HTML attachment downloads have no size cap.
 
 `POST /api/chats/search` is a signed-session, same-origin, no-store read. Its body scopes a literal query to one registered workspace. The engine filters internal helper chats and system projects before scanning, then reads only registered active-chat transcripts and located archives through no-follow regular-file descriptors. Each request examines at most 100 chats, reads at most 8 MiB total and 512 KiB per transcript, and returns bounded plain-text excerpts; it stores no index or excerpts.
 

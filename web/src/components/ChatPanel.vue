@@ -51,6 +51,10 @@
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               >
                 <template #recent="{ close, headingId }">
+                  <div class="current-chat-name">
+                    <strong>{{ chat.title }}</strong>
+                    <div>{{ project?.name }}</div>
+                  </div>
                   <RecentChatList
                     :chat-id="chat.chat_id"
                     :workspace="project?.workspace ?? ''"
@@ -94,12 +98,12 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           <span class="chat-archive-label">{{ t('Archive') }}</span>
         </button>
-        <!-- On phones ⋯ also carries the sidebar's chat actions. -->
+        <!-- Phones and narrow desktop panes share the same action menu. -->
         <ChatHeaderMoreMenu
           ref="moreMenu"
           class="chat-more"
           :chat="chat"
-          @details="showDetailsFromMenu"
+          @details="toggleWorkDetails"
           @archive="doArchive"
           @rename="id => { if (id === chat.chat_id) startEditTitle() }"
         />
@@ -519,6 +523,22 @@
             :known-paths="knownFilePaths"
           />
         </div>
+        <details
+          v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
+          class="message reply-warning"
+          :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`"
+          :data-msg-index="i" data-msg-role="system"
+        >
+          <summary>
+            <AppIcon name="warning" :size="16" />
+            <span>
+              <strong>{{ t('Reply kept') }}</strong>
+              <span>{{ replyWarningText(item.msg.content) }}</span>
+            </span>
+            <AppIcon name="chevron" :size="14" />
+          </summary>
+          <p class="message-content">{{ item.msg.content }}</p>
+        </details>
         <div v-else-if="item.kind === 'system'" class="message system" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`" :data-msg-index="i" data-msg-role="system">
           <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
         </div>
@@ -734,7 +754,16 @@
       </div>
       </ChatLiveTurn>
       <!-- Share Working's row so a wake changes the status in place. -->
-      <div v-else-if="hasRunningWork" class="background-activity" role="status">{{ t('Background work running') }}</div>
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">
+        <span v-if="runningWork.agents.length">
+          <ActivityGlyph kind="working" />
+          {{ runningWork.agents.length === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(runningWork.agents.length)) }}
+        </span>
+        <span v-if="backgroundShells">
+          <ActivityGlyph kind="run" />
+          {{ runningShellsLabel(backgroundShells) }}
+        </span>
+      </div>
 
       <div ref="scrollAnchor"></div>
 
@@ -1163,6 +1192,7 @@
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
               :source="`/api/images/${ref}`"
+              uploaded
               :label="`Image ${i + 1}`"
               :title="ref"
               :chat-id="chat.chat_id"
@@ -1172,6 +1202,7 @@
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
               :name="f.name"
+              :uploaded="!f.inPlace"
               :in-place="f.inPlace"
               :outside="f.outside"
               @remove="removePendingFile(i)"
@@ -1257,6 +1288,7 @@
               @select="selectModel"
               @refresh="refreshModels"
             >
+              <template #compact><AppIcon class="compact-model" name="model" :size="18" /></template>
               <template v-if="isRecoveryPicker" #header>
                 <div class="model-picker-recovery">
                   <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">{{ t('Continue with the current model') }}</p>
@@ -1574,8 +1606,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
-import { isDesktopClient, nativeHaptic } from '../lib/pwaPlatform'
-import { dictationHandler } from '../lib/voiceModels'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -1595,6 +1626,7 @@ import ScheduleCard from './ScheduleCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
 import { composerRunningWork } from '../lib/composerRunningWork'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
@@ -1617,7 +1649,9 @@ import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
+// Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import './chatDetails.css'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
@@ -1648,7 +1682,7 @@ import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
 import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
-import { renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
+import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
@@ -1918,7 +1952,7 @@ const hasComposerContent = computed(() =>
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 // A Mac take can supply the entire message only after Send asks for its final.
-const hasMessageOrRecording = computed(() => hasComposerContent.value || (voice.inline && (isDesktopClient() || !!dictationHandler())))
+const hasMessageOrRecording = computed(() => hasComposerContent.value || voice.inline)
 const canSend = computed(() => !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
@@ -2328,14 +2362,7 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 /** Chat details opened as a drawer, on a pane too narrow to show it in place. */
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
-// On a phone the header's Chat details trigger is hidden and its ⋯ menu opens
-// the drawer instead, so closing the drawer returns focus to ⋯.
 const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
-let detailsFromMenu = false
-function showDetailsFromMenu() {
-  detailsFromMenu = true
-  toggleWorkDetails()
-}
 // One row per file name: the same note shows up under several spellings
 // (relative, workspace-prefixed, before and after a move), and the reader
 // thinks of it as one file.
@@ -2442,7 +2469,8 @@ function compactContext() {
 // What the chat is running now (its agents and background shells). Shown beside Send
 // whenever something runs, streaming or not, so a background shell keeps its place.
 const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
-const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0)
+const backgroundShells = computed(() => props.chatId ? store.chatRunningShells(props.chatId) : 0)
+const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || backgroundShells.value > 0)
 
 watch(
   () => view.isStreaming || hasRunningWork.value,
@@ -2541,8 +2569,8 @@ function showDetails(target: DetailsTarget = 'close') {
 function closeDetails() {
   if (isWidePane.value) { railOpen.value = false; rememberChatDetails(false) }
   else inspectorOpen.value = false
-  // Opened from ⋯: the drawerShown watch below returns focus there instead.
-  if (!detailsFromMenu) void nextTick(() => inspectorTrigger.value?.focus())
+  // The drawer watcher handles both header openers, including Escape.
+  if (isWidePane.value || detailsTarget.value !== 'close') void nextTick(() => inspectorTrigger.value?.focus())
 }
 function toggleWorkDetails() {
   showDetails('close')
@@ -2554,13 +2582,17 @@ useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
   onEscape: () => { inspectorOpen.value = false },
 })
-// Chat details opened from the ⋯ menu return focus to ⋯ however they close (the
-// close button or Escape). Registered after useModalFocus, so this runs after
-// its restore of the opener, which is the menu item that has already gone.
+// Resizing can swap the info button and ⋯ in either direction. After the
+// modal releases the background, focus the current header control. Leave
+// section-specific openers to their own focus restoration.
 watch(drawerShown, (open) => {
-  if (open || !detailsFromMenu) return
-  detailsFromMenu = false
-  void nextTick(() => moreMenu.value?.focusTrigger())
+  if (open || detailsTarget.value !== 'close') return
+  void nextTick(() => {
+    const trigger = inspectorTrigger.value
+    if (railShown.value) railHideButton.value?.focus()
+    else if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus()
+    else moreMenu.value?.focusTrigger()
+  })
 })
 
 // The browser terminal takes the screen on a narrow pane, and the chat
@@ -4405,6 +4437,13 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
 function handleFileLinkClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
+  const src = target.closest<HTMLAnchorElement>('a.chat-image-link')?.dataset.imageSrc
+  if (src && isChatImageSource(src)) {
+    e.preventDefault()
+    e.stopPropagation()
+    openMessageImage(src.replace(/^\/api\/images\//, ''))
+    return
+  }
   const a = target.closest('a.file-link') as HTMLAnchorElement | null
   if (!a) return
   e.preventDefault()
@@ -5259,6 +5298,17 @@ function send() {
 // any images it carried — without draining the live composer.
 function isErrorMsg(content: string): boolean {
   return typeof content === 'string' && content.startsWith('Error:')
+}
+
+// Match the engine's _after_answer_warning on live and stored system rows.
+// A generic warning doesn't guarantee that the answer was retained.
+const keptReply = /^Warning: ([\w.-]+|the agent) reported an error after the answer had finished streaming\. The answer is kept\.(?: |$)/
+function replyWarningText(content: string): string {
+  const id = keptReply.exec(content)![1]
+  if (id === 'the agent') return t('The agent reported an error')
+  const name = BUCKET_DEFS.value.find(item => item.key === id)?.label
+    ?? (id === 'opencode' ? 'OpenCode' : id[0].toUpperCase() + id.slice(1))
+  return t('Error from {provider}').replace('{provider}', () => name)
 }
 function lastUserBefore(errorIdx: number): { text: string; images: string[] } | null {
   const items = renderItems.value
@@ -6136,10 +6186,17 @@ onMounted(() => {
 
 .background-activity {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
   align-items: center;
   color: var(--fg2);
   font-size: var(--text-sm);
-  padding-inline: var(--space-3);
+  line-height: 1.4;
+}
+.background-activity > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 .chat-panel {
   flex: 1;
@@ -6406,18 +6463,6 @@ onMounted(() => {
 }
 
 /* Header */
-/* Doubled class = specificity (0,2,0), so these beat a plain single-class
-   `display` on the same element regardless of source order. Written as one
-   class they lost to .model-picker-btn / .model-picker-summary further down the
-   stylesheet (equal specificity, later wins), which showed the brain button on
-   desktop and the summary pill on mobile — both at once. */
-.desktop-only.desktop-only { display: inline-flex; }
-.mobile-only.mobile-only { display: none; }
-@media (max-width: 768px) {
-  .desktop-only.desktop-only { display: none; }
-  .mobile-only.mobile-only { display: inline-flex; }
-}
-
 .header-left {
   display: flex;
   /* One child now: the breadcrumb, which is a one- or two-line block of text.
@@ -6969,6 +7014,44 @@ onMounted(() => {
   max-width: 98%;
 }
 
+.reply-warning {
+  align-self: flex-start;
+  max-width: min(100%, 65ch);
+  min-width: 0;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warning) 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--warning) 22%, var(--bg));
+}
+.reply-warning summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+.reply-warning summary::-webkit-details-marker { display: none; }
+.reply-warning summary:hover { background: color-mix(in srgb, var(--warning) 5%, transparent); }
+.reply-warning:has(summary:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-warning:has(summary:focus-visible) summary { outline: none; }
+.reply-warning summary > span { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); user-select: none; }
+.reply-warning strong { font-weight: 600; color: var(--fg); }
+.reply-warning summary > svg:first-child { color: var(--warning); }
+.reply-warning[open] summary > svg:last-child { transform: rotate(90deg); }
+.reply-warning p {
+  margin: 0 var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+  border-top: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  white-space: pre-wrap;
+}
+
 .retry-btn {
   margin-top: 6px;
   padding: 8px 16px;
@@ -7175,6 +7258,10 @@ onMounted(() => {
 .message-content :deep(user-comment-reference) {
   display: block;
   margin: 6px 0 10px;
+}
+.message.user .message-content :deep(user-comment-reference:last-of-type:not(:last-child)) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
 }
 .message-content :deep(reference-source) {
   display: block;
@@ -7519,12 +7606,59 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
 }
-/* Allow a second line when activity, loops or voice exhaust the bar.
-   ComposerActivity grows into the space before the trailing actions. */
-.input-actions {
+/* Extra actions (recording, background work, attachments with secondary
+   voice) can require another row. Let the normal toolbar shrink its labels. */
+.composer-surface .input-actions {
+  --bar-button: 36px;
+  row-gap: 2px;
+}
+.input-actions:is(.composer-bar--voice, :has(.composer-activity-segs, .recording, .voice-start.image-btn)) {
   flex-wrap: wrap;
   justify-content: flex-end;
-  row-gap: 2px;
+}
+.compact-model { display: none; }
+.input-actions :deep(.chat-loop-chip) {
+  max-width: 34%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .input-actions.composer-bar { --bar-button: var(--touch); }
+}
+@container chat-composer (width < 560px) {
+  .input-actions:has(.chat-loop-chip) .composer-kbd { display: none; }
+}
+@container chat-composer (width < 356px) {
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary) {
+    justify-content: center;
+    width: var(--bar-button);
+    height: var(--bar-button);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary > :not(.compact-model)) { display: none; }
+  .input-actions:has(.chat-loop-chip) .compact-model { display: block; }
+}
+@container chat-composer (width < 298px) {
+  .input-actions :deep(.chat-loop-chip) {
+    width: var(--bar-button);
+    height: var(--bar-button);
+    justify-content: center;
+    padding: 0;
+  }
+  .input-actions :deep(.chat-loop-chip__label) { display: none; }
+  .input-actions :deep(.chat-loop-chip svg) { width: 18px; height: 18px; }
+  .input-actions:has(.chat-loop-chip) :deep(.composer-activity:not(:has(button))) { display: none; }
+}
+@container chat-pane (width < 390px) {
+  .composer-surface .input-actions:has(.chat-loop-chip) {
+    column-gap: 2px;
+    justify-content: space-between;
+  }
+}
+@container chat-pane (width < 256px) {
+  .input-actions { flex-wrap: wrap; }
 }
 .composer-bar--voice .composer-kbd { display: none; }
 
@@ -8111,7 +8245,7 @@ onMounted(() => {
 .btn-deny:active { transform: scale(0.96); }
 
 .model-picker-wrap {
-  flex: 1 0 7em;
+  flex: 1 1 7em;
   max-width: max-content;
   display: inline-flex;
   align-items: center;
@@ -8293,10 +8427,45 @@ onMounted(() => {
   .chat-archive-btn { min-height: var(--touch); }
   .chat-archive-btn.btn-icon.chat-archive-btn--icon { min-width: var(--touch); }
 }
-/* Phones give the title the space between the sidebar and the two actions.
-   The rail normally balances around the reading column; here that would
-   consume the extra title space on the left. */
+/* Keep the project and unclamped name available in the title popover.
+   Phones retain their sidebar trigger, project line and direct Archive. */
 .chat-more { display: none; }
+.current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
+.current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (min-width: 768px) {
+  @container chat-pane (width < 386px) {
+    .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }
+    .chat-title-row :deep(.title-rail-item) { padding-inline: var(--space-1); }
+    .chat-more { display: inline-flex; }
+    .chat-panel .work-inspector-trigger--header,
+    .chat-panel .chat-archive-btn,
+    .chat-title-row :deep(.title-rail-project) { display: none; }
+    .chat-title-row :deep(.title-rail-title) {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      text-align: left;
+      overflow-wrap: anywhere;
+      font-size: calc(13px * var(--font-scale));
+      line-height: min(1.25em, 22px);
+    }
+  }
+}
+@container chat-pane (width < 386px) {
+  .chat-title-row .title-rail {
+    --title-rail-pad-left: 0px;
+    --title-rail-pad-right: 0px;
+    --title-rail-item-align: flex-start;
+  }
+}
+/* Reclaim only the gutter needed for five buttons and the surface insets. */
+@container chat-pane (width < 316px) {
+  .chat-panel { --page-gutter: clamp(6px, 50cqw - 108px, 32px); }
+  @media (pointer: coarse), (max-width: 700px) {
+    .chat-panel { --page-gutter: clamp(4px, 50cqw - 126px, 16px); }
+  }
+}
 @media (max-width: 767px) {
   .chat-more { display: inline-flex; }
   .chat-panel .work-inspector-trigger--header { display: none; }
@@ -8530,4 +8699,3 @@ onMounted(() => {
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
 <style scoped src="./railMotion.css"></style>
-<style scoped src="./chatDetails.css"></style>

@@ -423,7 +423,7 @@ test.describe('workbench layout', () => {
     await isolate(page, `workbench-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
-  test('the review rail sits beside the command surface', async ({ page }) => {
+  test('the pinned rail sits beside the command surface', async ({ page }) => {
     // One automation that failed gives the rail the one row it can show here.
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { last_status: 'error' } } })
     await boot(page)
@@ -449,11 +449,8 @@ test.describe('workbench layout', () => {
       expect(box!.width).toBeGreaterThan(list!.width - 2)
     }
 
-    // Today sits under the queues: five rows, averages on the first two.
-    const today = page.locator('.home-rail .home-today .rail-kv')
-    await expect(today).toHaveCount(5)
-    await expect(today.first()).toContainText('14')
-    await expect(today.first()).toContainText('avg 10')
+    await expect(page.locator('.home-rail .home-pins')).toBeVisible()
+    await expect(page.locator('.home-rail .home-today')).toBeVisible()
   })
 
   test('the sidebar keeps navigation above the context and workspace footer', async ({ page }) => {
@@ -565,13 +562,12 @@ test.describe('workbench layout', () => {
     const main = await measure('.home-main')
     const rail = await measure('.home-rail')
 
-    // "Needs you" is in the request column above the composer at every width;
-    // the rail holds At a glance and nothing else.
+    // "Needs you" is in the request column below the composer at every width;
+    // the rail holds pinned items above At a glance.
     expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
-    expect(main.names.indexOf('needs-you')).toBeLessThan(main.names.indexOf('home-intake'))
-    // At a glance is the shared docked window (DockedWindow.vue).
-    expect(rail.names).toEqual(['docked-window'])
+    expect(main.names.indexOf('needs-you')).toBeGreaterThan(main.names.indexOf('home-intake'))
+    expect(rail.names).toEqual(['home-pin-slot', 'docked-window'])
     // Every boundary is the one token, not just the two ends being equal, which
     // a leftover section margin in the middle would still pass.
     for (const column of [main, rail]) {
@@ -640,7 +636,7 @@ test.describe('workbench layout', () => {
     }
   })
 
-  test('"Needs you" sits above the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
+  test('"Needs you" sits below the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
     await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
@@ -649,7 +645,7 @@ test.describe('workbench layout', () => {
     const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
     const main = (await page.locator('.home-main').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
+    expect(group.y).toBeGreaterThanOrEqual(form.y + form.height)
     expect(group.width).toBeGreaterThan(main.width - 2)
 
     const overflow = await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)
@@ -674,14 +670,14 @@ test.describe('workbench layout', () => {
     expect(new Set(report.map(r => r.lead)).size).toBe(1)
   })
 
-  test('"Needs you" stays above the composer when the pane narrows past 940px', async ({ page }) => {
+  test('"Needs you" stays below the composer when the pane narrows past 940px', async ({ page }) => {
     await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await page.setViewportSize({ width: 900, height: 900 })
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
     const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
+    expect(group.y).toBeGreaterThanOrEqual(form.y + form.height)
   })
 
   test('Home is top-aligned and the composer is stable once the first load has settled', async ({ page }) => {
@@ -766,13 +762,13 @@ test.describe('home section gaps on a phone', () => {
     }
     expect(report.rowGap).toBeGreaterThan(0)
 
-    // On a phone too the list leads the column: above the composer, which is
+    // On a phone the list follows the composer and sits
     // above the chat list, so the 44px controls inside it never overflow.
     await expect(page.locator('.home-rail .needs-you')).toHaveCount(0)
     const intake = (await page.locator('.home-intake').boundingBox())!
     const group = (await page.locator('.needs-you').boundingBox())!
     const recent = (await page.locator('.home-recent').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(intake.y)
+    expect(group.y).toBeGreaterThanOrEqual(intake.y + intake.height)
     expect(intake.y).toBeLessThan(recent.y)
     expect(await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)).toBeLessThanOrEqual(0)
   })

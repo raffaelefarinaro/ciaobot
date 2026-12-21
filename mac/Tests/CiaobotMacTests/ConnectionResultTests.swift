@@ -81,6 +81,8 @@ final class ConnectionResultTests: XCTestCase {
             XCTAssertNotNil(card, code)
             XCTAssertFalse(card?.title.isEmpty ?? true, code)
             XCTAssertEqual(card?.reason, TakeoverCopy.notice(for: outcome), code)
+            XCTAssertEqual(card?.upgradeGuide?.absoluteString, code == "engine_too_old"
+                           ? "https://www.raffaelefarinaro.com/ciaobot/migrate.html#bridge" : nil, code)
         }
     }
 
@@ -91,7 +93,7 @@ final class ConnectionResultTests: XCTestCase {
         let without = ConnectionResult(outcome: .refused(code: "service_missing", oldOrigin: nil))
         XCTAssertEqual(without?.nextStep, TakeoverCopy.serviceMissingFallback)
         let long = String(repeating: "x", count: TakeoverCopy.adviceLimit + 50)
-        XCTAssertEqual(TakeoverCopy.serviceMissingNextStep(advice: long).count, TakeoverCopy.adviceLimit + 1)
+        XCTAssertEqual(TakeoverCopy.cleanedAdvice(long).count, TakeoverCopy.adviceLimit + 1)
     }
 
     func testRetryOnlyWhereANewCheckCanGetPastTheResult() {

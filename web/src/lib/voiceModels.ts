@@ -3,8 +3,9 @@ export { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
 export const includedModel = 'phonon-31m-en'
 
-export type DictationOp = 'status' | 'download' | 'cancel' | 'remove'
+export type DictationOp = 'status' | 'download' | 'cancel' | 'remove' | 'apple' | 'fluid'
 export interface DictationStatus {
+  engine?: 'apple' | 'fluid'
   macSource?: boolean
   available?: boolean
   canRemove?: boolean
@@ -21,10 +22,13 @@ export interface VoiceModel {
   languages: string[]
   bytes: number
   installed: boolean
+  voices?: string[]
+  selectedVoice?: string
   available?: boolean
 }
 
 export interface VoiceLibrary {
+  supportsVoicePicker?: boolean
   macSource?: boolean
   models: VoiceModel[]
   selectedModel?: string
@@ -35,7 +39,8 @@ export interface VoiceLibrary {
 
 export type VoiceRequest =
   | { action: 'list' | 'terminal' | 'stop' }
-  | { action: 'choose' | 'download' | 'remove'; model: string }
+  | { action: 'choose'; model: string; voice?: string }
+  | { action: 'download' | 'remove'; model: string }
   | { action: 'preview'; model: string; language: string }
 
 const errors = {

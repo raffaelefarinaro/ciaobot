@@ -13,20 +13,20 @@ enum PhononPlayback {
     }
 
     @MainActor
-    static func stream(_ parts: [String], directory: URL?, code: String,
-                       render: (String, URL?, String, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void = PhononSpeech.render,
+    static func stream(_ parts: [String], directory: URL?, code: String, voice: String?,
+                       render: (String, URL?, String, String?, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void = PhononSpeech.render,
                        receive: @escaping @MainActor (Int, AVAudioPCMBuffer) -> Void) async -> Result {
         if Task.isCancelled { return .cancelled }
         if let directory {
             let result = await stream(parts, render: { part, send in
-                try await render(part, directory, code, send)
+                try await render(part, directory, code, voice, send)
             }, receive: receive)
             if result != .fallback { return result }
         }
         // Toby can only replace failed English synthesis before the first buffer.
         guard code == "en" else { return .fallback }
         return await stream(parts, render: { part, send in
-            try await render(part, nil, code, send)
+            try await render(part, nil, code, nil, send)
         }, receive: receive)
     }
 
@@ -186,11 +186,46 @@ enum VoiceRecognition {
         return false
     }
 
+    private static let fluidPreparationLimit: Duration = .seconds(2)
+
+    // A task group would still wait for an uncooperative Core ML load on exit.
+    // Only this turn's waiter is cancelled; the shared weights can finish warming.
+    @MainActor
+    private static func boundedDecoder(
+        _ decoder: @escaping @MainActor () async throws -> FluidSpeech.Decoder?,
+        waitForDeadline: @escaping @Sendable () async throws -> Void
+    ) async throws -> FluidSpeech.Decoder? {
+        let (results, reply) = AsyncThrowingStream<FluidSpeech.Decoder, Error>.makeStream()
+        let preparation = Task {
+            guard !Task.isCancelled else { return }
+            let decode = try? await decoder()
+            if Task.isCancelled {
+                reply.finish(throwing: CancellationError())
+                return
+            }
+            if let decode { reply.yield(decode) }
+            reply.finish()
+        }
+        let timer = Task {
+            do { try await waitForDeadline() } catch { return }
+            reply.finish()
+        }
+        defer {
+            preparation.cancel()
+            timer.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        return try await iterator.next()
+    }
+
     @MainActor
     static func prepare(
         locale: Locale, monitoring: Bool, modern: Bool = usesAnalyzer,
         dictationLanguage: String? = nil,
-        decoder: @MainActor () async throws -> FluidSpeech.Decoder? = FluidSpeech.decoder,
+        decoder: @escaping @MainActor () async throws -> FluidSpeech.Decoder? = FluidSpeech.decoder,
+        waitForFluidDeadline: @escaping @Sendable () async throws -> Void = {
+            try await Task.sleep(for: fluidPreparationLimit)
+        },
         microphone: (Bool) async -> Bool = { prompt in
             if prompt { return await AVAudioApplication.requestRecordPermission() }
             return AVAudioApplication.shared.recordPermission == .granted
@@ -208,7 +243,7 @@ enum VoiceRecognition {
         guard await microphone(!monitoring) else { throw Failure.microphone }
         try Task.checkCancellation()
         if !monitoring, let dictationLanguage, FluidSpeech.supports(dictationLanguage) {
-            let decode = try? await decoder()
+            let decode = try await boundedDecoder(decoder, waitForDeadline: waitForFluidDeadline)
             try Task.checkCancellation()
             if let decode { return .fluid(decode) }
         }
@@ -229,7 +264,22 @@ enum DictationPhase {
     case authorizing
     case continuous
     case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
-    case finalizing(until: Instant)
+    case finalizing(until: Instant, sharesPartials: Bool)
+
+    var sharesPartials: Bool {
+        switch self {
+        case .authorizing, .continuous: false
+        case .recording: true
+        case .finalizing(_, let shares): shares
+        }
+    }
+
+    // Only conversation may finish with a caption the user has already seen.
+    // A standalone final can replace a selection and authorize a pending Send.
+    func timeoutTranscript(_ caption: String) -> String? {
+        guard case .finalizing(_, true) = self, !caption.isEmpty else { return nil }
+        return caption
+    }
 
     var deadline: Instant? {
         switch self {
@@ -240,7 +290,7 @@ enum DictationPhase {
             // The dock filters out 350 ms of brief pauses before showing its three-second countdown.
             let silence = (activity ?? changed) + .milliseconds(3350)
             return min(silence, changed + .seconds(6), limit)
-        case .finalizing(let until): return until
+        case .finalizing(let until, _): return until
         }
     }
 
@@ -269,7 +319,7 @@ enum DictationPhase {
         switch self {
         case .authorizing: return .completeEmpty
         case .recording, .continuous:
-            self = .finalizing(until: now + .seconds(8))
+            self = .finalizing(until: now + .seconds(8), sharesPartials: sharesPartials)
             return .endAudio
         case .finalizing: return .waitForResult
         }
@@ -294,9 +344,13 @@ struct DictationWords {
         let canRearm: Bool
         switch phase {
         case .continuous:
-            guard final || noSpeech else { return .failure }
+            guard final || (noSpeech && text == committed) else { return .failure }
             canRearm = true
         case .recording: canRearm = final && (phase?.deadline.map { now < $0 } ?? false)
+        case .finalizing(_, false) where !final:
+            // A failed replacement task may have appended an unconfirmed suffix.
+            // Only a silent task with the preceding final intact is complete.
+            return noSpeech && !committed.isEmpty && text == committed ? .finish(committed) : .failure
         default: canRearm = false
         }
         if canRearm {
@@ -723,16 +777,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     init(server: Server) {
         self.server = server
         super.init()
-        FluidSpeech.prewarm()
-        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
-            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeFinalization),
             name: UIScene.didActivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
             name: AVAudioSession.interruptionNotification, object: nil)
     }
-
-    @objc private func memoryWarning() { FluidSpeech.invalidate() }
 
     @objc private func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -999,9 +1048,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             switch self.dictation {
             case .recording: self.finish()
             case .finalizing:
-                let text = self.analyzer == nil ? self.transcript.text : self.caption
-                if text.isEmpty { self.complete("error", text: "Dictation timed out.") }
-                else { self.complete("final", text: text) }
+                let caption = self.analyzer == nil ? self.transcript.text : self.caption
+                if let text = self.dictation?.timeoutTranscript(caption) {
+                    self.complete("final", text: text)
+                } else {
+                    self.complete("error", text: "Dictation timed out.")
+                }
             case .authorizing, .continuous, nil: break
             }
         }
@@ -1225,6 +1277,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func partial(_ text: String) {
+        // Apple keeps revising the internal transcript even after Stop.
+        guard dictation?.sharesPartials == true else { return }
         emit("partial", text: text)
         if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
     }
@@ -1347,7 +1401,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             emit("loading", text: "Preparing Phonon…")
             synthesis = Task { [weak self, token] in
                 let directory = await IOSVoiceModelLibrary.shared.directory(for: model)
-                let result = await PhononPlayback.stream(phrases ?? [text], directory: directory, code: code) { [weak self] index, buffer in
+                let voice = IOSVoiceModelLibrary.shared.voice(for: model, directory: directory)
+                let result = await PhononPlayback.stream(phrases ?? [text], directory: directory, code: code, voice: voice) { [weak self] index, buffer in
                     guard let self, self.token == token, self.speaker === speaker else { return }
                     if self.player == nil {
                         self.emit("ready")

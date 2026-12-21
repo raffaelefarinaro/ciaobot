@@ -23,6 +23,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
+import './chatDetails.css'
 import { ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { memorySectionPath } from '../stores/memoryMap'
@@ -44,5 +45,3 @@ watch(() => [props.chatId, props.workspace, props.archived] as const, async ([id
   }
 }, { immediate: true })
 </script>
-
-<style scoped src="./chatDetails.css"></style>

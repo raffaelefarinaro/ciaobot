@@ -143,6 +143,7 @@ function followTarget(draw, reduce) {
 (function () {
   var stage = document.querySelector('[data-ring-scroll]');
   if (!stage) return;
+  var mark = stage.querySelector('.home-mark');
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   var set = followTarget(createRing(stage), reduce);
   function measure() {
@@ -151,7 +152,7 @@ function followTarget(draw, reduce) {
     if (span < 200) span = stage.offsetHeight;
     return Math.max(0, Math.min(1, -box.top / span));
   }
-  function update() { set(measure()); }
+  function update() { if (mark.offsetWidth) set(measure()); }
   window.addEventListener('scroll', update, { passive: true });
   window.addEventListener('resize', update);
   reduce.addEventListener('change', update);

@@ -115,7 +115,7 @@
     <!-- New automation form: the same page grid as the detail view. The
          "what's possible" notes sit at the foot of the preview rail. -->
     <div v-if="draftId" class="scroll-body">
-      <div v-if="draftLoading" class="schedule-load-state" role="status">{{ t('Loading draft…') }}</div>
+      <AutomationEditorSkeleton v-if="draftLoading" draft />
       <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
       <div v-else-if="draftHref" class="page-grid page-grid--single">
         <div class="page-main">
@@ -207,9 +207,7 @@
         <AutomationsSwitcher :current="overviewPage" />
       </div>
       <AutomationsListSkeleton v-if="!scheduleId" :with-rail="overviewPage === 'schedules'" />
-      <div v-else class="page-grid page-grid--single">
-        <SkeletonLoader :label="t('Loading automations')" variant="cards" :count="3" />
-      </div>
+      <AutomationEditorSkeleton v-else />
     </div>
 
     <!-- Detail -->
@@ -699,7 +697,7 @@
 <script setup lang="ts">
 import { formatLocale, locale, t } from '../i18n'
 import DictationField from './DictationField.vue'
-import SkeletonLoader from './SkeletonLoader.vue'
+import AutomationEditorSkeleton from './AutomationEditorSkeleton.vue'
 import DockedWindow from './DockedWindow.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'

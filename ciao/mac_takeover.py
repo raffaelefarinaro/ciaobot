@@ -34,7 +34,7 @@ started                 apply, rollback             apply: bootout + wait for si
 stopping                apply, rollback             apply: re-prove the old engine is gone (else      re-proves, then unlinks the
                                                     ``old_engine_back``), unlink the plist            plist (or sees it gone)
 plist_removed           apply, rollback             apply: re-prove engine gone + plist absent,       writes the pointer again
-                                                    write the pointer
+                                                    approved offline upgrade, write the pointer
 pointer_written         apply, finish, rollback     apply: plist absent and job unloaded -> ok        none to repair
                                                     (else ``old_engine_back``); finish: two stable
                                                     health reads and the old service still gone
@@ -61,7 +61,7 @@ are only ``ciao`` (for ``__version__``), ``ciao.app_engine`` (the workspace
 pointer and its private-record writes), ``ciao.macos_service``,
 ``ciao.os_support.definition``, ``ciao.os_support.locks`` and
 ``ciao.os_support.private`` (function-local, POSIX-only ``fcntl``), and
-``ciao.package_version``. The old-install
+``ciao.package_version``, the preflight and offline legacy helpers. The old-install
 paths, the shim marker, the receipt and the hosted ``Ciaobot Server serve
 --python <abs>`` argv are literal constants parsed locally, so it never imports
 ``server_host``, ``install_receipt`` or friends itself.
@@ -107,7 +107,7 @@ from typing import Any, Callable
 from xml.parsers.expat import ExpatError
 
 import ciao
-from ciao import app_engine, macos_service, upgrade_preflight
+from ciao import app_engine, legacy_backup, legacy_listener, legacy_upgrade, macos_service, upgrade_preflight
 from ciao.macos_service import (
     LAUNCHCTL,
     SERVER_LABEL,
@@ -123,8 +123,7 @@ from ciao.macos_service import (
 from ciao.os_support.definition import DefinitionReadError, read_bounded_file, read_definition
 from ciao.package_version import _version_key
 
-#: The oldest engine whose startup-status and lock carry what the takeover
-#: needs to prove the listener is the engine this plist started.
+#: Earlier engines require an explicitly approved offline upgrade.
 MIN_TAKEOVER_VERSION = "1.10.0"
 
 #: Marker the old installer writes into the ``~/.local/bin/ciao`` shim.
@@ -172,6 +171,8 @@ EXIT_REFUSED = 3
 # --- the takeover journal (#3129 S4b) ------------------------------------------
 
 JOURNAL_SCHEMA = 1
+# Older apps must never resume a migration as a plain service takeover.
+UPGRADE_JOURNAL_SCHEMA = 2
 JOURNAL_NAME = "journal.json"
 
 #: The states a takeover walks through, in order. ``started`` means the old
@@ -252,6 +253,7 @@ class TakeoverPlan:
     resume_id: str = ""
     #: Which 1.10 step to finish, set with the `unfinished_migration` refusal.
     advice: str = ""
+    upgrade_token: str = ""
     #: The plan-time protected paths, persisted in the journal so finish()
     #: filters the Trash candidates against the same inputs plan() used. Not
     #: part of the plan JSON the app reads.
@@ -384,13 +386,20 @@ def _entry_state(entry: Path) -> str | None:
     if not _private_directory(entry):
         return _UNSAFE
     try:
+        # A missing or stale journal is never permission to delete a workspace.
+        checkpoint = any(name.startswith(("workspace-", ".workspace-")) for name in os.listdir(entry))
+    except OSError:
+        return _UNSAFE
+    try:
         os.lstat(entry / "journal.json")
     except FileNotFoundError:
-        return _JOURNALLESS
+        return _UNREADABLE if checkpoint else _JOURNALLESS
     except OSError:
         return _UNSAFE
     journal = _read_journal_file(entry)
     state = journal.get("state") if journal is not None else None
+    if checkpoint and state == STATE_CREATED:
+        return _UNREADABLE
     return state if isinstance(state, str) else _UNREADABLE
 
 
@@ -999,12 +1008,20 @@ def plan(
     dotenv: dict[str, str] = dotenv_state["values"]
     if not workspace.is_dir() or not runtime_root.is_dir():
         return _refuse("no_registry", label, **known)
-    try:
-        registry = json.loads(
-            read_definition(runtime_root / "workspaces.json", max_bytes=_MAX_REGISTRY).data.decode("utf-8")
-        )
-    except (DefinitionReadError, ValueError):
-        return _refuse("no_registry", label, **known)
+    registry_path = runtime_root / "workspaces.json"
+    infer_registry = not os.path.lexists(registry_path) and (workspace / "memory-vault").is_dir()
+    if infer_registry:
+        registry = []
+    else:
+        try:
+            raw_registry = read_definition(registry_path, max_bytes=_MAX_REGISTRY).data.decode("utf-8")
+            registry = json.loads(raw_registry)
+            # A stopped service may have no version receipt. Never let startup
+            # silently bootstrap a replacement or drop malformed registrations.
+            if not legacy_upgrade.valid_registry(registry):
+                return _refuse("no_registry", label, **known)
+        except (DefinitionReadError, ValueError, RecursionError):
+            return _refuse("no_registry", label, **known)
 
     # 5. program kind.
     argv_value = document.get("ProgramArguments")
@@ -1068,6 +1085,12 @@ def plan(
             return _refuse("foreign_listener", label, **known)
         version = identity.get("version")
         old_version = version if isinstance(version, str) else ""
+    legacy_identity = False
+    if identity is None and loaded and _runtime_lock_held(runtime_root):
+        old_version = _legacy_identity(runtime, job_pid, program_kind)
+        if not old_version:
+            return _refuse("foreign_listener", label, **known)
+        legacy_identity = True
     if not old_version and receipt is not None and isinstance(receipt.get("version"), str):
         old_version = receipt["version"]
     if not old_version and (identity is not None or loaded):
@@ -1077,19 +1100,43 @@ def plan(
     if old_version:
         if _version_key(old_version) > _version_key(ciao.__version__):
             return _refuse("downgrade", label, old_version=old_version, **known)
-        if _version_key(old_version) < _version_key(MIN_TAKEOVER_VERSION):
-            return _refuse("engine_too_old", label, old_version=old_version, **known)
-    # 2.0 upgrades from a finished 1.10 only: a half-migrated install stays put.
-    # After the version checks, so "too old" and "downgrade" keep their own codes.
+    too_old = bool(old_version and _version_key(old_version) < _version_key(MIN_TAKEOVER_VERSION))
     unfinished = upgrade_preflight.check(workspace, runtime_root)
-    if unfinished is not None:
+    # A completed migration receipt proves history, never the engine version.
+    # A stopped, unidentified 1.x service must not skip guided validation.
+    if not old_version and unfinished is None and os.path.lexists(runtime_root / "migration"):
         return _refuse(
-            upgrade_preflight.REFUSAL_CODE, label, old_version=old_version, advice=unfinished.message, **known
+            upgrade_preflight.REFUSAL_CODE, label,
+            advice="Start your existing Ciaobot so the app can verify its version, then try again.",
+            **known,
         )
     try:
-        active_chats = len(restart_blockers(runtime.port))
-    except RestartBlockersUnavailable:
+        active_chats = (
+            legacy_listener.active_count(runtime.port, _get_json)
+            if legacy_identity and _version_key(old_version) < _version_key("1.6.0")
+            else len(restart_blockers(runtime.port))
+        )
+    except (RestartBlockersUnavailable, *_PROBE_ERRORS):
         return _refuse("blockers_unavailable", label, old_version=old_version, **known)
+    upgrade_token = ""
+    # A completed 1.10 workspace still deserves a checkpoint. The old
+    # installer can also leave behind a stale receipt after a restore.
+    legacy_workspace = old_version.startswith("1.")
+    if too_old or unfinished is not None or infer_registry or legacy_workspace:
+        try:
+            upgrade_token = legacy_upgrade.approval(
+                workspace, runtime_root, _takeover_root() / "preview", old_version, read.sha256, active_chats
+            )
+        except (ValueError, OSError, RecursionError) as exc:
+            advice = str(exc) if type(exc) is ValueError else "Check the workspace permissions and try again."
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                advice = "Free enough disk space for a backup and a second copy for recovery, then try again."
+            if not old_version and unfinished:
+                advice = unfinished.message
+            return _refuse(
+                "engine_too_old" if too_old else upgrade_preflight.REFUSAL_CODE,
+                label, old_version=old_version, advice=advice, **known
+            )
     old_running = identity is not None or job_pid is not None
 
     # 9. trash candidates, only with proof; a checkout is never trashed.
@@ -1127,6 +1174,7 @@ def plan(
         port=runtime.port,
         program_kind=program_kind,
         old_version=old_version,
+        upgrade_token=upgrade_token,
         old_running=old_running,
         active_chats=active_chats,
         trash=tuple(trash),
@@ -1443,7 +1491,17 @@ def _load_journal(
     if not _private_directory(root) or not _private_directory(entry):
         return None
     journal = _read_journal_file(entry)
-    if journal is None or journal.get("schema") != JOURNAL_SCHEMA:
+    if journal is None:
+        return None
+    token = journal.get("upgrade_token", "")
+    if not isinstance(token, str) or (token and not re.fullmatch(r"[a-f0-9]{64}", token)):
+        return None
+    if journal.get("schema") != (UPGRADE_JOURNAL_SCHEMA if token else JOURNAL_SCHEMA):
+        return None
+    if token and journal.get("state") in (STATE_POINTER_WRITTEN, STATE_HEALTHY, STATE_FINISHED):
+        if journal.get("backup_verified") is not True or journal.get("upgrade_started") is not True:
+            return None
+    if journal.get("upgrade_started") and (not token or journal.get("backup_verified") is not True):
         return None
     jlabel = journal.get("label")
     plist = journal.get("plist")
@@ -1802,6 +1860,7 @@ def _begin_takeover(current: TakeoverPlan) -> str:
     label = current.label
     journal: dict[str, Any] = {
         "id": takeover_id,
+        "schema": UPGRADE_JOURNAL_SCHEMA if current.upgrade_token else JOURNAL_SCHEMA,
         "state": STATE_CREATED,
         "created": _utc_stamp(),
         "label": label,
@@ -1812,6 +1871,7 @@ def _begin_takeover(current: TakeoverPlan) -> str:
         "port": current.port,
         "program_kind": current.program_kind,
         "old_version": current.old_version,
+        "upgrade_token": current.upgrade_token,
         "active_chats": current.active_chats,
         "trash": [asdict(item) for item in current.trash],
         "left_in_place": list(current.left_in_place),
@@ -1928,6 +1988,7 @@ def _live_plist_problem(journal: dict[str, Any], expect_sha256: str) -> str | No
 def apply(
     *,
     expect_sha256: str,
+    upgrade_token: str = "",
     launch_agents_dir: Path | None = None,
     label: str = SERVER_LABEL,
     runner: Runner | None = None,
@@ -1950,6 +2011,7 @@ def apply(
     return _guarded(
         lambda: _apply_locked(
             expect_sha256=expect_sha256,
+            upgrade_token=upgrade_token,
             launch_agents_dir=launch_agents_dir,
             label=label,
             runner=chosen,
@@ -1963,6 +2025,7 @@ def apply(
 def _apply_locked(
     *,
     expect_sha256: str,
+    upgrade_token: str,
     launch_agents_dir: Path | None,
     label: str,
     runner: Runner,
@@ -1989,6 +2052,8 @@ def _apply_locked(
     elif current.action == ACTION_TAKEOVER:
         if current.plist_sha256 != expect_sha256:
             return _refused(REF_SHA_MISMATCH, id="")
+        if current.upgrade_token != upgrade_token:
+            return _refused("upgrade_confirmation_required", id="")
         try:
             takeover_id = _begin_takeover(current)
         except _ShaMismatch:
@@ -2063,6 +2128,9 @@ def _drive(
         if journal is None:
             return _refused(REF_NO_JOURNAL, id=takeover_id)
         state = str(journal["state"])
+        if journal.get("upgrade_rollback"):
+            return _refused("legacy_upgrade_failed", id=takeover_id, state=state,
+                            message="The interrupted upgrade needs to finish restoring your workspace.")
         if state in _FINISHED_STATES:
             # A rollback (or a finish) settled this takeover while apply was
             # running; the journal on disk wins over this process's plan.
@@ -2102,6 +2170,14 @@ def _drive(
                 runner=runner,
             ) or not _plist_absent_and_job_unloaded(journal, runner):
                 return _old_engine_back(journal)
+            if journal.get("upgrade_token"):
+                upgrade_failure = _upgrade_workspace(entry, journal)
+                if upgrade_failure:
+                    return upgrade_failure
+                if not _old_engine_gone(
+                    label=label, port=int(journal["port"]), runtime_root=Path(journal["runtime_root"]), runner=runner
+                ) or not _plist_absent_and_job_unloaded(journal, runner):
+                    return _old_engine_back(journal)
             app_engine.write_pointer(
                 Path(str(journal["workspace"])), Path(str(journal["runtime_root"]))
             )
@@ -2117,6 +2193,34 @@ def _drive(
             return {"ok": True, "id": takeover_id, "state": STATE_HEALTHY}
         else:
             return _refused(REF_NO_JOURNAL, id=takeover_id, state=state)
+
+
+def _upgrade_workspace(entry: Path, journal: dict[str, Any]) -> dict[str, Any] | None:
+    """A crash after the write-ahead marker must restore, never migrate twice."""
+    state = STATE_PLIST_REMOVED
+    root, runtime = Path(journal["workspace"]), Path(journal["runtime_root"])
+    try:
+        if _backup_unusable(entry, journal):
+            raise ValueError("The previous service backup could not be verified.")
+        if journal.get("upgrade_preparing"):
+            raise ValueError("The upgrade was interrupted. Try again after restoring the workspace.")
+        with legacy_backup.exclusive(root):
+            token = legacy_upgrade.approval(
+                root, runtime, entry, journal["old_version"], journal["plist_sha256"], journal["active_chats"]
+            )
+            if token != journal["upgrade_token"]:
+                raise ValueError("The workspace changed. Check the old installation and try again.")
+            _note(entry, state, upgrade_preparing=True)
+            legacy_backup.prepare(root, entry)
+            legacy_upgrade.confirm_checkpoint(
+                root, runtime, journal["old_version"], journal["plist_sha256"], journal["active_chats"], token
+            )
+            _note(entry, state, upgrade_started=True, backup_verified=True)
+            legacy_upgrade.migrate(root, runtime, entry)
+    except Exception as exc:
+        message = str(exc) if type(exc) is ValueError else "Check free disk space and workspace permissions, then try again."
+        return _refused("legacy_upgrade_failed", id=entry.name, state=state, message=message)
+    return None
 
 
 def _journal_runtime(journal: dict[str, Any]) -> DesktopRuntime:
@@ -2159,6 +2263,8 @@ def _health_snapshot(journal: dict[str, Any]) -> tuple[str | None, tuple[Any, ..
     )
     if ready is None:
         return "ready", ()
+    if journal.get("upgrade_token") and ready.get("bootstrap") is not False:
+        return "bootstrap", ()
     pid = ready.get("pid")
     startup_id = ready.get("startup_id")
     ready_port = ready.get("port")
@@ -2348,6 +2454,15 @@ def _finish_locked(
     problem = _health_problem(journal, sleep)
     if problem is not None:
         return _refused(REF_NOT_HEALTHY, id=takeover_id, state=state, check=problem)
+    if journal.get("upgrade_token"):
+        try:
+            legacy_upgrade.verify_startup(Path(journal["workspace"]), entry)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
+            return _refused(REF_NOT_HEALTHY, id=takeover_id, state=state, check="workspace_records")
+        # A large checkpoint can take minutes to re-read.
+        problem = _health_problem(journal, sleep)
+        if problem is not None:
+            return _refused(REF_NOT_HEALTHY, id=takeover_id, state=state, check=problem)
     # Trashing the old install is only safe while the old service stays gone.
     if not _plist_absent_and_job_unloaded(journal, runner):
         return _old_engine_back(journal)
@@ -2442,6 +2557,17 @@ def _pid_in_job(pid: Any, job_pid: int, journal: dict[str, Any]) -> bool:
     return False
 
 
+def _legacy_identity(runtime: DesktopRuntime, job_pid: int | None, kind: str) -> str:
+    owner = read_lock_owner(runtime)
+    if kind == "server_host":
+        if not owner or job_pid is None or not _pid_in_job(owner.get("pid"), job_pid, {"program_kind": kind}):
+            return ""
+        # lsof must prove that the same descendant owns the lock and listener.
+        job_pid = owner["pid"]
+        kind = "python"
+    return legacy_listener.identify(runtime, job_pid, kind, owner, _get_json)
+
+
 def _old_engine_proven(journal: dict[str, Any], runner: Runner) -> bool:
     """The old engine is back: the job loaded with a pid, that engine on the port and in the lock.
 
@@ -2453,6 +2579,10 @@ def _old_engine_proven(journal: dict[str, Any], runner: Runner) -> bool:
     if not loaded or job_pid is None:
         return False
     identity = engine_identity(int(journal["port"]))
+    if identity is None and journal.get("upgrade_token") and _runtime_lock_held(Path(journal["runtime_root"])):
+        runtime = _journal_runtime(journal)
+        version = _legacy_identity(runtime, job_pid, journal["program_kind"])
+        return bool(version and version == journal["old_version"])
     if identity is None or not _pid_in_job(identity.get("pid"), job_pid, journal):
         return False
     runtime = _journal_runtime(journal)
@@ -2537,6 +2667,19 @@ def _rollback_locked(
         if not backup_ok:
             return _refused(REF_BACKUP_UNUSABLE, id=takeover_id, state=state)
         restore = True
+    if journal.get("upgrade_started") and not journal.get("upgrade_restored"):
+        if _backup_unusable(entry, journal) or not _old_engine_gone(
+            label=label, port=int(journal["port"]), runtime_root=runtime_root, runner=runner
+        ):
+            return _refused(REF_RESTORE_FAILED, id=takeover_id, state=state)
+        _note(entry, state, upgrade_rollback=True)
+        try:
+            workspace = Path(journal["workspace"])
+            with legacy_backup.exclusive(workspace):
+                legacy_backup.restore(workspace, entry, required=True)
+        except (OSError, ValueError):
+            return _refused("workspace_restore_failed", id=takeover_id, state=state)
+        _note(entry, state, upgrade_restored=True)
     if restore:
         try:
             _atomic_restore(backup, plist, sha256=sha)
@@ -2594,6 +2737,7 @@ def run_cli(args: Any) -> int:
         elif action == "apply":
             result = apply(
                 expect_sha256=args.expect_sha256,
+                upgrade_token=getattr(args, "upgrade_token", ""),
                 launch_agents_dir=args.launch_agents_dir,
                 label=args.label,
             )

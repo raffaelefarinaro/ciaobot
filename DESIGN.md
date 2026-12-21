@@ -157,12 +157,27 @@ version and offers **See what’s possible now** in a new tab. **Dismiss** has
 initial focus. Setup and active dialogs take priority; the notice appears at
 most once per release in each browser.
 
-Settings uses one searchable list of destinations and one detail pane. Keep the
-active workspace visible for workspace controls. Search should find individual
-controls by name, even when their page has a different name. On narrow panes,
-keep the path back to the list visible. Old section links still reach their controls.
-Appearance applies across devices. The dark, light and system previews are one
+Settings uses one searchable list and one detail pane. Preferences, AI & tools,
+the named workspace, System and Help & resources appear in that order. Show
+each resource once. Search results name each matching control and its path.
+Open enclosing disclosures, focus the match and highlight it briefly. On narrow
+panes keep the path back to the filtered list visible. Preserve old section links.
+
+Appearance & language distinguishes shared display preferences from the
+device's interface language. The dark, light and system previews are one
 keyboard-operated radio group. The type sample follows the applied settings.
+
+Keyboard shortcuts leads with **New chat from anywhere** when offered by the
+Mac app. The system-wide shortcut stays local to this Mac. Keep the shared
+in-app New chat binding and platform previews separate. This Mac contains the
+remaining device preferences. Updates identifies the Mac app and connected
+server separately. Use the connected server's display name when available;
+otherwise say **Connected server**.
+
+Workspace separates General, Chats & models and Shared brains. Keep drafts
+when changing pages. System contains Manage workspaces, Devices & access,
+Backup, Workspace health, Updates and Server. Keep source checkout and
+program sync or snapshot inside the closed Developer disclosure.
 
 Devices leads with what a phone needs: with an HTTPS address, one pairing card (QR code with the Ciaobot mark, the encoded address with Copy, the App Store link), and other browser routes behind it with same-Wi-Fi addresses in a closed disclosure. Without one, a three-step setup card with the guide and Check again. The password has its own card. Where a native app serves the device better, install guidance points to it: the iPhone app on iPhone or iPad, Ciaobot for Mac in a Mac browser; other platforms keep the web-app install steps.
 
@@ -187,18 +202,39 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
+- In a sent message, separate the last chat or document comment from the
+  user's new text with one thin rule. Omit it when comments stand alone.
 - The Projects heading groups three icon buttons: Search chats, New project (+), and Completed projects. Keep their translated titles and accessible names. The collapsed rail keeps its search shortcut.
 
-- **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
-  between the composer and recent chats. Square, scriptless previews link to the
-  full artifact; list view keeps titles and timestamps and loads no frames.
+- Show assistant images only in the file viewer. Use the image description
+  or filename as a compact link in chat, even after the viewer closes.
+  Keep user attachment chips and images inside documents unchanged.
+- Every page must reserve its layout during both code and data loading. Match
+  the selected view and pane width. For Artifacts, keep the filters in place
+  above square previews or rows, with separate detail and history shapes.
+- **Artifacts** lives in the workspace sidebar. Home puts New chat first,
+  then decisions, failures and unread replies. Keep pinned chats in these
+  attention groups and omit them from ordinary recents. **Pinned** lists
+  saved active artifacts, chats and tasks in manual order above **At a glance**
+  in the right column. Both docked headings fold independently. Keep **Add**
+  available when Pinned is folded and separate preview expansion from folding.
+  At 940px of pane width or less, show one row with an overflow count before
+  ordinary recents. Only expanded previews load inert artifact frames.
+  **Add** searches unpinned items in this workspace with type filters.
+  Offer move buttons alongside drag and keep removal separate from deletion.
+  Keep the picker modal, its search focused and the filter intact when the pane
+  resizes. Escape closes it even with a query. Return focus to the visible
+  Add button after saving or dismissing the picker.
   The library shares this browser preference and separates archived work.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.
 - Label the timestamp **Last updated** and link the folder badge to the
-  project when one is assigned. Open active artifacts in their dedicated
-  chat with the ordinary pinned HTML viewer. Use the existing full-screen
-  viewer on narrow screens. Keep management accessible from the library.
+  project when one is assigned. **Create artifact** in chat saves a copy,
+  replaces the pin in that conversation and leaves the source file intact.
+  Reopen in the source chat when available. Keep existing dedicated chats.
+  Lead managed previews with the artifact title, hide the storage directory,
+  and group **Preview** and **Code** beside **Manage**. Ordinary files retain
+  their names and paths. Use the full-screen viewer on narrow screens.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.
@@ -219,7 +255,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer below Today, scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 
@@ -231,7 +267,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- In Ciaobot for Mac, **Settings…** opens **Advanced → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
+- In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
 
 - Offer **Interface language** before the first password, in the onboarding header and in Settings. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
 - During automatic setup handoff, show the iPhone connecting C, still under reduced motion. Keep setup recovery available if startup is slow. The Mac app owns its engine and never asks for terminal service commands.
@@ -244,15 +280,17 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - The quick entry bar (`/quick`, shown in Ciaobot for Mac's New Chat panel) is Home's composer alone: the same project and model chips, Attach button and send button, and no page chrome. Because it floats over other apps, a small header above the composer shows the Ciaobot wordmark at its small size, theme-matched (ink on light, off-white on dark); the image's alt is its one accessible name, it takes no focus, and it stays in the error states. Attached files ride the first message. Send stays disabled until there is text. A failed send shows one inline line above the composer and keeps the text and attachments. Its pickers open as sheets inside the grown panel; Escape closes the open picker or list first, then the bar, and never while a send is in flight.
 - The New chat project picker fits inside the available viewport. Its title and workspace hint stay visible while the list scrolls independently; arrow-key focus brings the selected project into view.
 - **Listen** softly tints the phrase playing in the answer using the current accent. Follow native playback, never loading or synthesis progress. Keep selection, links and line breaks intact; clear the tint when playback ends or stops.
-- On Macs and iOS devices with a voice library, **Settings → Voice** has one picker for Apple and local models. Installed choices apply immediately. Show **Download and use** only for missing models. Other clients use **Voice settings → Output**. Both control spoken replies and **Listen**. English defaults to Phonon · Toby. Show model preparation in place and offer Skip during preparation and playback. End closes voice mode. Keep the normal turn Stop in the text composer.
+- On Macs and iOS devices with a voice library, **Settings → Voice** lists Apple and local models under **Model**. For installed Phonon models, **Voice** lists installed voices with their model. Picking a voice activates its model immediately. Mac Preview uses the saved voice. Show **Download and use** only for missing models. Other clients use **Voice settings → Output**. Both control spoken replies and **Listen**. English defaults to Phonon · Toby. Show model preparation in place and offer Skip during preparation and playback. End closes voice mode. Keep the normal turn Stop in the text composer.
 - On iPhone and iPad, show the size and licence for each selected model. Playback and dictation run locally after transfer, even when disconnected. Only enable downloads for models installed on the connected Mac. For missing models, explain where to install them and offer **Recheck**. Keep Terminal, vendor links and previews on Mac. An older iOS app can remove installed dictation models; direct users to update before downloading.
 - Draw audio levels upward from the outer top edge of the composer, leaving the text and attachment rows clear. Reserve the space through silent phases.
 - Keep one primary composer action. A staged chat or file comment counts as written text and shows Send instead of Start voice mode. With files alone, keep voice available as a secondary action beside Send.
 - On supported Macs, Settings → Voice lists local voices by language. Distinguish the included Apache 2.0 English voice from optional non-commercial downloads. Keep installation, terminal sign-in and model access instructions beside the selected model; never ask for a token in the web UI.
 - Speech is transcribed on device. **Voice settings → Language** defaults to **Auto (device language)** and remembers the choice on this device. Keep output selection independent.
-- When the Mac or iOS app offers **Fluid Speech Pro**, show **Dictation** in **Settings → Voice** independently of the Mac voice library. Apple is the default. Explain the optional download (about 652 MB), automatic on-device use for supported languages and unchanged voice mode. Show progress, Cancel, Retry and Remove in place. The native app confirms downloads and removal.
+- In **Settings → Voice**, keep **Dictation** separate from playback. Show **Apple Dictation** and **Fluid Speech Pro** with the active choice marked. Apple is built in. **Download and use** installs Fluid on this device (about 652 MB). Switching to Apple keeps Fluid installed. Show progress, Cancel, Retry and Remove in place. The native app confirms downloads and removal. Tell older Mac clients when they need a local update.
+- When Fluid Speech Pro is selected on iOS, name the iPhone or iPad as the
+  device that transcribes offline. Show Mac transfer guidance during setup.
 - When the native app reports preparation, show **Preparing dictation…** and keep Cancel available. Wait for capture to start before showing the meter, insertion marker or Stop, or enabling Send.
-- For standalone Mac dictation, show the live microphone meter and a green waveform at the original caret or selection start. Keep the marker anchored as the user edits elsewhere. Stop inserts the final transcript once, preserving those edits and the keyboard selection. Send waits for the transcript, even from an empty field. If the user is composing a character when the transcript arrives, finish the edit first and leave the result as a draft. In forms, replace Stop with Cancel while transcription is pending. Cancel discards the recording and keeps manual edits. iPhone dictation and conversational Voice still show live speech.
+- For standalone dictation on Mac and iOS, show the live microphone meter and a green waveform at the original caret or selection start. Keep the marker anchored as the user edits elsewhere. Stop inserts the final transcript once, preserving those edits and the keyboard selection. Send waits for the transcript, even from an empty field. If the user is composing a character when the transcript arrives, finish the edit first and leave the result as a draft. In forms, replace Stop with Cancel while transcription is pending. Cancel discards the recording and keeps manual edits. Conversational Voice still shows live speech.
 - In a native comment bubble, **Dictate** sits beside Attach. Speech edits the comment at its caret. Stop keeps the text editable; only **Add comment** or Command/Ctrl+Enter saves it.
 - Use the same waveform, speech tint and insertion marker in comments, Delegate and other writing fields. Keep the wave in the gap above a multiline field, inside the comment popover padding, or along the top edge of a single line. Keep the text, labels and resize handle clear. In forms, place Dictate inside the right edge and replace it in place with Stop. Leave technical inputs and secrets alone.
 - Standalone dictation uses the existing message textarea and toolbar. Never replace the composer or change keyboard focus when the microphone starts. Tint speech and use normal foreground for the existing draft and manual edits. Mark the speech insertion point with a small accent waveform independent of the keyboard caret. Space types and Enter inserts a newline regardless of the send preference; Command/Ctrl+Enter sends. Preserve the caret and corrections as new speech arrives. In timed voice mode, **Edit** stops capture and **Continue dictating** appends to the edited text before returning to review after a pause. Only **Send** sends; **Use text** returns to the composer with an unsent draft. Keep the editor full width above the controls, with at least 16px text.
@@ -263,18 +301,23 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Standalone dictation stays open through pauses. Tap the active microphone to stop and keep the draft; **Send** sends the combined message. Ask before discarding words or leaving the chat; keep recognized words in the draft on navigation. In the conversation dock, hide the transcript scrollbar without disabling scrolling. On narrow screens, place a divider below the transcript, tools on the left and draft and send actions on the right. Keep Cancel away from Send.
 - On the host Mac, **Use in place** inserts editable file and folder paths at the composer selection. **Attach a copy** stages an attachment.
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
-- Show progress inside the corresponding attachment pill. Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
+- Show measured transfer progress as a left-to-right mint wave behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion.
+- Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
 - Home and Quick Entry start uploading copies when attached. Keep the draft editable during upload, insert numbered image references at the caret and renumber them on removal. Send waits for the current uploads and reuses their references.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
 - With the empty chat textarea focused and no attachments or blocking cards, Enter or Cmd/Ctrl+Enter invokes **Send now** for the first queued row when available (**Stop reply & send now** during a reply), regardless of the Enter-to-send preference.
 - A live queued message says **Sends after this reply**. A manually parked message says **Waiting**. An automatic hold says **Waiting for the agent to finish replying**, even without a visible turn. Hide send actions for that entry and **Send all now** until release. If the hold goes unconfirmed for 30 seconds, restore manual retry without sending anything. Background shells and subagents never hold a message, and a message the engine queues shows as a queued row at once, never as a send stuck on Thinking. **Send next** requests delivery after the running reply; **Send now** requests delivery when no foreground reply is running. The row’s **More queued message actions** menu holds edit, removal, moves to adjacent entries in the same queue (waiting or live), and, while a reply runs, **Stop reply & send now** for just this message. Sending leaves the composer draft intact.
 - **Send all now** requests delivery of the waiting messages together, in queue order. Keep one queue error per chat and update it with the latest failure. Clear it once the affected entries leave the queue, even if other messages remain. Ignore late errors for entries already gone. A failed action leaves the messages available to retry.
 - File viewers keep Download available for accessible originals even when no preview can be shown. MP4 previews use the browser's playback controls, start paused and preserve playback when a chat turn finishes.
+- HTML previews open through 10 MiB. Above that, show the file size, the
+  preview limit and **Download Anyway** directly in the pinned or modal viewer.
 - File previews display larger text as read-only plain text. Above 10 MiB, offer **Display anyway** when the file is within the 50 MiB preview limit, alongside **Download original**.
 - Opening a chat lands on the latest message and follows late transcript layout changes while the reader stays at the bottom. Scrolling up lets the reader keep their place. Only the reader's own wheel, touch, key or scrollbar input away from the end releases the bottom; scrolling down at the end, a row shrinking or the live turn growing does not.
 - Scrolling through the transcript or choosing **Show more** keeps the reader's place without opening Activity. When a turn ends, keep an explicitly opened Working trace open as Activity while the reader is away from the end of the transcript or the trace. Returning to the bottom collapses it. Respect an explicit close, and keep each disclosure with its turn when older history loads.
 - Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available. Option/Alt+R (Command+R in the Mac app) opens it from anywhere in the chat, including the composer, with the first row focused; Up/Down move with wrap, Home/End jump, Enter opens, Esc returns to the title, and the chord again steps to the next row.
 - The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
+- In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
+- In chat, keep Model, active Loop, Attach, Dictate and Start voice mode or Send on one row. When space runs out, collapse Model then Loop to icons with full tooltips and accessible names. Allow extra controls for running work and recording to wrap.
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
 - Keep a chat in Working while the agent or its subagents are still working. Progress updates do not count as unread or trigger reply notifications. Independent background shells can run for hours, so they do not hold up a finished reply. Questions, approvals and actionable problems still get attention.
@@ -289,6 +332,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Use density to express priority: card for a decision, quiet row for supporting information, disclosure for optional detail. Use real counts for queues and aggregates, not a digit for a binary unread mark. Keep working transient at its source, and a pending decision visible where it can be resolved. Name a memory insight for its source conversation; do not count internal memory work as ordinary unread chat. Metadata marks such as task, code or clock do not stand in for live state.
 - A schedule the agent created or updated in a chat appears as a card under that turn's Activity line, visible while it is collapsed. Title, cadence, next run and the pause switch come from the live schedules list. The card says it is checking until a read settles, and says Removed (no switch, no link) once a settled read lacks the schedule. The switch only pauses or resumes.
 - A loop wake uses the collapsed system message card. Its summary shows the run number and end time; opening it reveals the loop prompt and a link to Loops.
+- When a provider reports an error after a completed reply, keep the answer and its actions visible. A compact **Reply kept** disclosure names the provider and opens to the original warning. Reserve retry controls for failed turns.
+- The background status line pairs live subagent and shell counts with their composer activity glyphs. Hide each count when it reaches zero.
 - Background-run completion notices omit the collapsed verdict badge; details retain known outcomes and diagnostics.
 - A reply the agent writes on its own while background work it started is still running (each Monitor event, one of several shells or subagents ending) is progress: it is a step of the turn's Activity, never a message bubble, and carries no footer, Outputs or unread mark. Only a reply that needs the person is a message: the one written once nothing it started still runs (the result), or one that ends on a question. The turn's own answer before such progress stays a message.
 - A chat with tracked background work and no foreground stream has a quiet background-work line in the same space as **Working**, so switching status keeps the last reply in place. The composer stays available. A background completion waiting to run appears once as a transcript notice when its turn starts. Show it in the queue only if it is parked and needs a decision. Home and sidebar activity reflect the same live-session subagent count. Keep named calls from the current foreground trace in the composer; history cards alone are not liveness evidence. Collapsed Activity counts subagent cards separately from tool calls. A Workflow wrapper is one tool, not another agent. On narrow cards, wrap the child name above its metadata.

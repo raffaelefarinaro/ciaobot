@@ -41,6 +41,29 @@ async function openCard(page: Page, id: string, patches: Array<Record<string, un
 }
 
 test.describe('Claude context trimming card', () => {
+  test('search excludes disabled Claude even with a catalog and focuses enabled controls', async ({ page }, info) => {
+    await isolate(page, `trim-search-${info.workerIndex}`)
+    await page.route('**/api/workspaces', async route => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), claude_trim_options: CATALOG } })
+    })
+    await page.route('**/api/settings/providers', route => route.fulfill({
+      json: { connections: { claude: { label: 'Claude', state: 'disabled' } } },
+    }))
+    await boot(page, '/settings/providers', '#connection-claude')
+    const search = page.getByRole('searchbox')
+    for (const term of ['Claude context trimming', 'Extra denied tools', 'Notebook editing']) {
+      await search.fill(term)
+      await expect(page.locator('.settings-nav-list [role="status"]')).toHaveText('No matching settings.')
+    }
+    await page.unroute('**/api/settings/providers')
+    await page.reload()
+    await expect(page.locator('.provider-advanced > summary')).toBeVisible()
+    await search.fill('Notebook editing')
+    await page.getByRole('link', { name: /Notebook editing.*Providers/ }).click()
+    await expect(page.getByRole('switch', { name: 'Notebook editing' })).toBeFocused()
+  })
+
   test('Overview workspace load failure offers retry', async ({ page }, testInfo) => {
     await isolate(page, `overview-error-${testInfo.workerIndex}`)
     let failing = true

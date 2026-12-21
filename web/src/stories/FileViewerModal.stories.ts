@@ -8,6 +8,7 @@ import {
   SB_CSV_PATH,
   SB_HTML_PATH,
   SB_HTML_SOURCE,
+  htmlPreviewHeadRoute,
   SB_IMG_PATH,
   SB_IMAGE_DATA_URL,
   SB_LOGS_PATH,
@@ -303,6 +304,7 @@ export const LibreofficeNotice: Story = {
 }
 
 export const Html: Story = {
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1)] } },
   render: () => renderFileViewerState('HTML artifact preview', {
     isOpen: true,
     kind: 'html',
@@ -322,8 +324,8 @@ export const Html: Story = {
     // itself reaches /api/workspace-html by plain navigation, not the fence).
     expect(frame?.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH}`)
-    const toolbar = body?.querySelector('.hav-toolbar')
+    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH.split('/').pop()}`)
+    const toolbar = body?.querySelector('.hav-switch')
     expect(toolbar?.getAttribute('aria-label')).toBe('Artifact view')
     expect(toolbar?.querySelector('.hav-tab')?.getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('false')
@@ -331,7 +333,7 @@ export const Html: Story = {
 }
 
 export const HtmlCode: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1), workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
   render: () => renderFileViewerState('HTML artifact switched to code view', {
     isOpen: true,
     kind: 'html',
@@ -363,7 +365,7 @@ export const HtmlCodeLoading: Story = {
   }),
   play: async () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    await waitFor(() => expect(screen.getByText('Loading source…')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading source' })).toBeTruthy())
     // Without the source, Edit is refused.
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   },

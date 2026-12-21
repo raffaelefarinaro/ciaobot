@@ -127,6 +127,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
+import './chatDetails.css'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { ProjectInfo } from '../lib/types'
 import { linkifyText } from '../lib/filePaths'
@@ -368,4 +369,3 @@ const contextPctLabel = computed(() => {
 .cd-primary.agent-context-project { color: var(--fg); text-decoration: none; }
 .cd-primary.agent-context-project:hover { text-decoration: underline; }
 </style>
-<style scoped src="./chatDetails.css"></style>

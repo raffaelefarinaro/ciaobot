@@ -86,7 +86,7 @@ final class FluidSpeechTests: XCTestCase {
     func testInstalledFluidSpeechProWithSyntheticSpeech() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_FLUID_SPEECH"] == "1",
                           "Requires verified local Fluid Speech Pro assets and the Samantha system voice")
-        FluidSpeech.prewarm()
+        await FluidSpeech.prewarm()
         let ready = try await FluidSpeech.decoder()
         let decode = try XCTUnwrap(ready)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).aiff")

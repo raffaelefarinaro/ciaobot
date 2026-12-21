@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import './chatDetails.css'
 /**
  * The chat's and the project's way into the browser terminal.
  *
@@ -70,4 +71,3 @@ async function open(): Promise<void> {
   .terminal-button { min-height: var(--touch); min-width: var(--touch); }
 }
 </style>
-<style scoped src="./chatDetails.css"></style>

@@ -1,17 +1,21 @@
 <template>
-  <div class="empty-state">
+  <div ref="pane" class="empty-state">
     <div class="home-workbench">
       <div class="home-main">
+        <HomeIntake />
         <HousekeepingStrip v-if="needsStrip" />
         <HomeNoticeReopen />
-        <HomeIntake />
         <HomeOnboardingResume />
         <HomeWelcomeCard v-if="welcome?.pending" />
         <HomeSetupCard />
-        <ArtifactGallery v-if="projects.bootstrapped" :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" home />
-        <HomeRecentChats ref="homeRecentRef" @choose-new-chat="emit('choose-new-chat', $event)" />
+        <HomeRecentChats ref="homeRecentRef" :pinned="chatPins" @pin="pins?.pinChat($event)" @choose-new-chat="emit('choose-new-chat', $event)">
+          <HomePins v-if="projects.bootstrapped && projects.activeWorkspace" ref="pins"
+            :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" :wide="wide"
+            :rail="rail" @pins="chatPins = $event" />
+        </HomeRecentChats>
       </div>
       <div class="home-rail">
+        <div ref="rail" class="home-pin-slot" />
         <HomeReviewSummary />
       </div>
     </div>
@@ -19,7 +23,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useWelcome } from '../composables/useWelcome'
 import { useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
@@ -27,7 +31,7 @@ import { useHousekeepingStore } from '../stores/housekeeping'
 import { chunkError } from './chunkError'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
 import HomeRecentChats from './HomeRecentChats.vue'
-import ArtifactGallery from './ArtifactGallery.vue'
+import HomePins from './HomePins.vue'
 import { useProjectStore } from '../stores/projects'
 import HomeIntake from './HomeIntake.vue'
 import HomeReviewSummary from './HomeReviewSummary.vue'
@@ -44,6 +48,14 @@ const HomeWelcomeCard = defineAsyncComponent({
 })
 const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
+const pane = ref<HTMLElement>()
+const rail = ref<HTMLElement>()
+const wide = ref(false)
+const chatPins = ref<string[]>([])
+const pins = ref<InstanceType<typeof HomePins>>()
+watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
+let observer: ResizeObserver | undefined
+onBeforeUnmount(() => observer?.disconnect())
 const route = useRoute()
 const { pendingReveal } = useHomeNoticeWindows()
 // Keep the strip mounted after the last action so it can announce its outcome
@@ -52,6 +64,10 @@ const needsStrip = computed<boolean>(shown => shown || route.query.notice !== un
   || housekeeping.actions.length > 0 || housekeeping.healthErrors.length > 0)
 const { status: welcome, ensureStatus } = useWelcome()
 onMounted(() => {
+  if (pane.value && typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(([entry]) => { wide.value = entry.contentRect.width > 940 })
+    observer.observe(pane.value)
+  }
   housekeeping.init()
   void ensureStatus()
 })
@@ -79,13 +95,9 @@ defineExpose({
   padding: var(--space-2) var(--safe-right) 0 var(--safe-left);
   text-align: left;
   overflow-y: auto;
+  overflow-anchor: none;
 }
 
-/* Workbench composition (prototype A): the request column keeps the readable
-   measure, and the memory pulse sits in a quiet side rail on wide panes
-   instead of stacking another full-width band under the prompt. The rail holds
-   At a glance only; the single "Needs you" list sits in the main column above
-   the composer. */
 .home-workbench {
   box-sizing: border-box;
   width: 100%;
@@ -93,9 +105,9 @@ defineExpose({
   margin: 0 auto;
   padding: var(--space-5) var(--page-gutter) 18px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--page-rail);
+  grid-template-columns: minmax(0, 1fr) 256px;
   align-items: start;
-  gap: 48px;
+  gap: 32px;
 }
 
 /* One column, one gap. Every section root here used to carry its own top
@@ -131,9 +143,6 @@ defineExpose({
   max-width: none;
 }
 
-/* Not sticky itself: a rail taller than the viewport would hide its own
-   bottom (At a glance) until the end of the page. It stretches to the row
-   height instead, and only the glance stays pinned. */
 .home-rail {
   width: 100%;
   min-width: 0;
@@ -141,28 +150,22 @@ defineExpose({
   align-self: stretch;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  gap: 18px;
 }
 
-/* The glance stays in view while the page scrolls. */
-.home-rail > :deep(.home-review-summary) {
-  position: sticky;
-  top: var(--space-2);
-}
+.home-pin-slot:empty { display: none; }
 
 /* Keyed to the pane, not the viewport: with the resizable sidebar open, a
-   1280px window leaves the pane well under 980px, and a viewport query kept
+   1280px window can leave the pane under 940px, and a viewport query kept
    the rail beside a request column too narrow for its own chips. */
 @container chat-pane (max-width: 940px) {
   .home-workbench {
     grid-template-columns: minmax(0, 1fr);
+    max-width: 860px;
     gap: var(--space-5);
     padding-bottom: var(--space-4);
   }
 
-  .home-rail > :deep(.home-review-summary) {
-    position: static;
-  }
 }
 
 @container chat-pane (max-width: 700px) {

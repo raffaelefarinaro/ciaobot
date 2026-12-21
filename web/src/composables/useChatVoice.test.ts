@@ -58,15 +58,15 @@ test('only standalone dictation requests continuous capture with the remembered 
   q.close()
 })
 
-test('dictation replaces a draft selection live and preserves surrounding whitespace on send', () => {
+test('dictation replaces a draft selection only on send and preserves surrounding whitespace', () => {
   const p = pane('selection')
   p.state.hasDraft = true
   p.voice.start(true, { text: '  ask them now\n', start: 6, end: 10 })
   expect(p.voice.inline).toBe(true)
   expect(p.voice.caption).toBe('  ask them now\n')
   event('partial', 'Ada')
-  expect(p.voice.caption).toBe('  ask Ada now\n')
-  expect(p.voice.selectionEnd).toBe(9)
+  expect(p.voice.caption).toBe('  ask them now\n')
+  expect(p.voice.selectionEnd).toBe(10)
   p.voice.sendDictation()
   event('final', 'Ada Lovelace')
   expect(p.voice.inline).toBe(false)
@@ -113,51 +113,47 @@ test('recovering interrupted inline speech returns the whole edited draft exactl
   p.close()
 })
 
-test.each(['draft', 'send'])('live corrections survive streaming and the final handoff to %s', action => {
+test.each(['draft', 'send'])('partials remain private through edits and the final handoff to %s', action => {
   const p = pane('inline')
   p.voice.start(true)
   const id = last().id
   event('partial', 'Ask Chowbot')
-  p.voice.updateTranscript('Ask Ciaobot')
+  p.voice.updateTranscript('Reminder:')
   event('partial', 'Ask Chowbot about lunch')
-  expect(p.voice.caption).toBe('Ask Ciaobot about lunch')
+  expect(p.voice.caption).toBe('Reminder:')
   expect(post).toHaveBeenCalledTimes(1)
   if (action === 'send') p.voice.sendDictation()
   else p.voice.submit()
   expect(last()).toEqual({ op: 'finish', id })
   event('final', 'Ask Chowbot about lunch tomorrow.')
-  expect(draft.mock.calls).toEqual([['Ask Ciaobot about lunch tomorrow.', action === 'send' ? 'send' : undefined,
-    [{ heard: 'Chowbot', intended: 'Ciaobot' }]]])
+  expect(draft.mock.calls).toEqual([action === 'send'
+    ? ['Reminder: Ask Chowbot about lunch tomorrow.', 'send']
+    : ['Reminder: Ask Chowbot about lunch tomorrow.']])
   p.voice.start(true)
   event('partial', 'Ask Chowbot')
-  expect(p.voice.caption).toBe('Ask Chowbot')
+  expect(p.voice.caption).toBe('')
   p.close()
 })
 
-test('Send preserves “not” when the final recognizes chow bot as Ciaobot', () => {
-  const p = pane('merged-name')
-  p.voice.start(true)
-  event('partial', 'tell chow bot')
-  p.voice.updateTranscript('tell Ciaobot')
-  event('partial', 'tell chow bot not to deploy')
-  expect(p.voice.caption).toBe('tell Ciaobot not to deploy')
-  p.voice.sendDictation()
-  event('final', 'tell Ciaobot not to deploy')
-  p.close()
-  expect(draft.mock.calls).toEqual([['tell Ciaobot not to deploy', 'send']])
-})
-
-test('Send keeps a single typed “not” when the final also revises the following verb', () => {
-  const p = pane('single-negation')
-  p.voice.start(true)
+test.each(['stop', 'send', 'cancel', 'error'])('an early final stays private until %s', action => {
+  const p = pane('early')
+  p.voice.start(true, { text: 'Please wait', start: 7, end: 11 })
+  const id = last().id
   event('partial', 'do deploy today')
-  p.voice.updateTranscript('do not deploy today')
-  event('partial', 'do not deploy today')
-  expect(p.voice.caption).toBe('do not deploy today')
-  p.voice.sendDictation()
   event('final', 'do not redeploy today')
+  event('final', 'duplicate')
+  expect(p.voice.caption).toBe('Please wait')
+  expect(draft).not.toHaveBeenCalled()
+  p.voice.updateTranscript('Please wait!')
+  if (action === 'stop') p.voice.submit()
+  else if (action === 'send') p.voice.sendDictation()
+  else if (action === 'cancel') p.voice.requestEnd()
+  else event('error', 'Interrupted')
+  event('final', 'late', id)
+  expect(p.voice.open).toBe(false)
+  expect(draft.mock.calls).toEqual([action === 'stop' ? ['Please do not redeploy today!']
+    : action === 'send' ? ['Please do not redeploy today!', 'send'] : ['Please wait!', 'recover']])
   p.close()
-  expect(draft.mock.calls).toEqual([['do not redeploy today', 'send']])
 })
 
 test('an edit made while Send waits for recognition puts the result back in the draft', () => {
@@ -165,13 +161,13 @@ test('an edit made while Send waits for recognition puts the result back in the 
   p.voice.start(true)
   event('partial', 'Call today')
   p.voice.sendDictation()
-  p.voice.updateTranscript('Call today after lunch')
+  p.voice.updateTranscript('Reminder:')
   event('final', 'Call today')
-  expect(draft.mock.calls).toEqual([['Call today after lunch']])
+  expect(draft.mock.calls).toEqual([['Reminder: Call today']])
   p.close()
 })
 
-test('an empty final keeps manually entered words and does not resurrect deleted speech', () => {
+test('an empty final keeps manually entered words and cannot send a partial', () => {
   const p = pane('typed')
   p.voice.start(true)
   p.voice.updateTranscript('Typed only')
@@ -182,7 +178,7 @@ test('an empty final keeps manually entered words and does not resurrect deleted
   event('partial', 'Forget this')
   p.voice.updateTranscript('')
   p.voice.sendDictation()
-  event('final', 'Forget this')
+  event('final', '')
   expect(draft).toHaveBeenCalledTimes(1)
   expect(send).not.toHaveBeenCalled()
   p.close()
@@ -573,6 +569,7 @@ test('dictates a queued draft while the agent is working without starting voice 
   p.state.streaming = true
   p.voice.start(true)
   expect(last().op).toBe('listen')
+  p.voice.submit()
   event('final', 'Add this')
   expect(draft).toHaveBeenCalledWith('Add this')
   expect(send).not.toHaveBeenCalled()
@@ -726,6 +723,7 @@ test('a draft allows dictating but blocks automatic voice submissions', () => {
   p.voice.start()
   expect(p.voice.open).toBe(false)
   p.voice.start(true)
+  p.voice.submit()
   event('final', 'a phrase')
   expect(draft).toHaveBeenCalledWith('a phrase')
   expect(send).not.toHaveBeenCalled()
@@ -740,9 +738,10 @@ test('a turn starting and ending during dictation preserves the active draft cap
   p.state.streaming = true
   await nextTick()
   event('partial', 'more', id)
-  expect(p.voice.caption).toBe('more')
+  expect(p.voice.caption).toBe('')
   p.state.streaming = false
   await nextTick()
+  p.voice.submit()
   event('final', 'more detail', id)
   expect(draft).toHaveBeenCalledWith('more detail')
   expect(send).not.toHaveBeenCalled()
@@ -796,50 +795,66 @@ test('only confirmed interruptions take over a reply, retaining the first words'
   p.close()
 })
 
-test('discard needs confirmation and a cancelled prompt keeps recording', async () => {
+test('cancel drops hidden speech and keeps user edits', () => {
   const p = pane('discard')
   p.voice.start(true)
   event('partial', 'Keep me')
-  const cancel = p.voice.requestEnd()
-  pendingConfirm.value!.resolve(false)
-  await cancel
-  expect(p.voice.open).toBe(true)
-  event('partial', 'More words')
-  const discard = p.voice.requestEnd()
-  pendingConfirm.value!.resolve(true)
-  await discard
+  p.voice.updateTranscript('Typed')
+  p.voice.requestEnd()
   expect(p.voice.open).toBe(false)
-  expect(draft).not.toHaveBeenCalled()
+  expect(draft.mock.calls).toEqual([['Typed', 'recover']])
   p.close()
 })
 
-test('Cancel disarms Send before a final can race the confirmation', async () => {
+test('Cancel disarms Send before a late final', async () => {
   const p = pane('cancel-send')
   p.voice.start(true)
   event('partial', 'Wait')
   p.voice.sendDictation()
+  const id = last().id
   const cancel = p.voice.requestEnd()
-  event('final', 'Wait a moment')
+  event('final', 'Wait a moment', id)
   expect(pendingConfirm.value).toBeNull()
   await cancel
-  expect(draft.mock.calls).toEqual([['Wait a moment', 'recover']])
+  expect(draft).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
   p.close()
 })
 
-test('a failed finish keeps partial words without sending', () => {
+test.each([false, true])('iOS Apple timeout cancels pending Send and preserves the selection (edited: %s)', edited => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const p = pane('apple-timeout')
+  const text = 'Keep this wording'
+  p.state.hasDraft = true
+  p.voice.start(true, { text, start: 5, end: 9 })
+  const id = last().id
+  event('recording', '', id)
+  if (edited) p.voice.updateTranscript(text + ' please')
+  p.voice.sendDictation()
+  expect(last()).toEqual({ op: 'finish', id })
+  event('error', 'Dictation timed out.', id)
+  event('final', 'late replacement', id)
+  expect(p.voice.open).toBe(false)
+  expect(p.voice.inlineFinal).toBe(false)
+  expect(p.voice.error).toBe('Dictation timed out.')
+  expect(draft.mock.calls).toEqual(edited ? [[text + ' please', 'recover']] : [])
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('a failed finish drops partial words without sending', () => {
   const p = pane('failed-finish')
   p.voice.start(true)
   event('partial', 'Save this')
   p.voice.sendDictation()
   event('error', 'Recording stopped')
-  expect(draft.mock.calls).toEqual([['Save this', 'recover']])
+  expect(draft).not.toHaveBeenCalled()
   expect(p.voice.open).toBe(false)
   expect(send).not.toHaveBeenCalled()
   p.close()
 })
 
-test('losing focus saves the partial once and cancels a pending direct send', async () => {
+test('losing focus drops the partial and cancels a pending direct send', async () => {
   const p = pane('partial')
   p.voice.start(true)
   const id = last().id
@@ -849,13 +864,14 @@ test('losing focus saves the partial once and cancels a pending direct send', as
   await nextTick()
   event('final', 'Too late', id)
   p.close()
-  expect(draft.mock.calls).toEqual([['Keep me', 'recover']])
+  expect(draft).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
 })
 
 test('dictation edits only; late recognition cannot send after closing', () => {
   const p = pane('dictate')
   p.voice.start(true)
+  p.voice.submit()
   event('final', 'Take notes')
   expect(draft).toHaveBeenCalledWith('Take notes')
   p.voice.start()

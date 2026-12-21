@@ -9,8 +9,11 @@ import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { pendingConfirm } from '../../lib/confirm'
 import { pendingPrompt } from '../../lib/prompt'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import ArtifactView from '../ArtifactView.vue'
+import HomePins from '../HomePins.vue'
+import HomeArtifactPicker from '../HomeArtifactPicker.vue'
 import ArtifactGallery from '../ArtifactGallery.vue'
 import CreateArtifact from '../CreateArtifact.vue'
 
@@ -37,6 +40,8 @@ const project: ProjectInfo = { project_id: 'one', workspace, name: 'Budget', con
 beforeEach(async () => {
   vi.resetAllMocks()
   localStorage.removeItem('ciao.artifacts.list')
+  localStorage.removeItem('ciao.home.personal.expanded')
+  localStorage.removeItem('ciao.home.personal.pins')
   setActivePinia(createPinia())
   useProjectStore().bootstrapped = true
   await router.push('/artifacts/weekly')
@@ -71,11 +76,76 @@ async function confirm(answer: boolean) {
 }
 
 describe('Artifact library', () => {
+  it('creates from the library with the current project filter after the skeleton clears', async () => {
+    await router.push('/artifacts?project_id=one')
+    useProjectStore().projects = [project]
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [] })
+    vi.mocked(api.post).mockResolvedValue(item)
+    const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '' }, global })
+    await flushPromises()
+    await click(wrapper, 'New artifact')
+    pendingPrompt.value!.resolve(item.title)
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/api/artifacts', { workspace, project_id: 'one', title: item.title })
+    expect(router.currentRoute.value.path).toBe('/artifacts/weekly')
+  })
+  it.each([false, true])('reserves the saved layout before bootstrap and through the read (list %s)', async list => {
+    const projects = useProjectStore()
+    projects.bootstrapped = false
+    localStorage.setItem('ciao.artifacts.list', String(list))
+    let finish!: (result: unknown) => void
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '', manage: false, mobile: false }, global })
+    expect(api.get).not.toHaveBeenCalled()
+    expect(wrapper.get('[role=status]').attributes('aria-label')).toBe('Loading artifacts')
+    projects.bootstrapped = true
+    await flushPromises()
+    expect(wrapper.findAll('[role=status]')).toHaveLength(1)
+    const shapes = wrapper.get('.skeleton-shapes[aria-hidden=true]')
+    expect(shapes.find(list ? '.rows .entry' : '.tiles .entry').exists()).toBe(true)
+    expect(shapes.find('.sk-block').exists()).toBe(!list)
+    expect(shapes.find('iframe, a, button').exists()).toBe(false)
+    expect(wrapper.find('.hint').exists()).toBe(false)
+    finish({ artifacts: [item] })
+    await flushPromises()
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    expect(wrapper.text()).toContain(item.title)
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    expect(wrapper.text()).toContain(item.title)
+  })
+
+  it('replaces the first-load shape with an error and restores it only during retry', async () => {
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '', manage: false, mobile: false }, global })
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('offline')
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    await click(wrapper, 'Retry')
+    expect(wrapper.find('.skeleton').exists()).toBe(true)
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('reserves the detail heading and tools, then revision rows inside Activity', async () => {
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await detail()
+    expect(wrapper.get('.detail .actions').findAll('.sk-btn')).toHaveLength(4)
+    wrapper.unmount()
+    const loaded = await detail()
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+    await click(loaded, 'Activity')
+    expect(loaded.get('.drawer [role=status]').attributes('aria-label')).toBe('Loading history')
+    expect(loaded.findAll('.drawer .rows .entry')).toHaveLength(3)
+  })
+
   it('refreshes Home on return and keeps the last summary visible alongside failures', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] })
       .mockResolvedValue({ artifacts: [{ ...item, summary: 'Previous figures', schedules: [schedule] }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
+    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
     expect(wrapper.text()).toContain('Added totals')
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
@@ -87,7 +157,7 @@ describe('Artifact library', () => {
     useProjectStore().projects = [project]
     await router.push('/artifacts?project_id=one')
     vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item, project_id: 'one' }, { ...item, id: 'other', title: 'Other' }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace }, global })
+    const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '' }, global })
     await flushPromises()
     expect(wrapper.findAll('.entry')).toHaveLength(1)
     await wrapper.get('input').setValue('no match')
@@ -96,18 +166,98 @@ describe('Artifact library', () => {
     expect(wrapper.findAll('.entry')).toHaveLength(2)
   })
 
-  it('only loads inert thumbnails for active saved artifacts on Home and remembers list view', async () => {
+  it('offers Add even with no active artifacts', async () => {
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ artifacts: [{ ...item, archived: true, saved: false }] })
+      .mockResolvedValue({ artifacts: [{ ...item, saved: false }] })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
+    expect(wrapper.find('[role=status]').exists()).toBe(true)
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('offline')
+    await click(wrapper, 'Retry')
+    expect(wrapper.find('article').exists()).toBe(false)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Add')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Create an artifact')
+  })
+
+  it('keeps loaded picker sources usable and scopes loading, errors and empty states by filter', async () => {
+    const wrapper = mount(HomeArtifactPicker, { props: {
+      items: [
+        { kind: 'Chat', key: 'chat:a', title: 'Chat title', meta: '', path: '', detail: '' },
+        { kind: 'Task', key: 'task:b', title: 'Task title', meta: '', path: '', detail: '' },
+      ],
+      busy: false, artifactsLoading: true,
+    } })
+    for (const result of wrapper.findAll('button[aria-disabled]')) {
+      expect(result.attributes('aria-disabled')).toBe('false')
+      await result.trigger('click')
+    }
+    expect(wrapper.emitted('save')).toHaveLength(2)
+    await wrapper.setProps({ items: [], tasksLoading: true })
+    await click(wrapper, 'Task')
+    expect(wrapper.get('[role=status]').text()).toBe('Loading tasks')
+    expect(wrapper.text()).not.toContain('No matching items.')
+    await wrapper.setProps({ tasksLoading: false, taskError: true })
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not load tasks.')
+    expect(wrapper.text()).not.toContain('No matching items.')
+    await click(wrapper, 'Retry')
+    expect(wrapper.emitted('retry-tasks')).toHaveLength(1)
+    await click(wrapper, 'Chat')
+    expect(wrapper.text()).toContain('No matching items.')
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    await click(wrapper, 'Artifact')
+    expect(wrapper.get('[role=status]').text()).toBe('Loading artifacts…')
+    await wrapper.setProps({ artifactsLoading: false, artifactError: true })
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not load artifacts.')
+    expect(wrapper.text()).not.toContain('No matching items.')
+  })
+
+  it('keeps a mixed order across missing reads without resolving another workspace’s ids', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = workspace
+    store.projects = [project, { ...project, project_id: 'two', workspace: 'work' }]
+    store.chats = [
+      { chat_id: 'one', project_id: 'one', title: 'Budget chat', created_at: item.updated_at, archived: false },
+      { chat_id: 'two', project_id: 'two', title: 'Foreign chat', created_at: item.updated_at, archived: false },
+    ] as ChatInfo[]
+    const tasks = useTaskSignalsStore()
+    tasks.loadedWorkspace = 'work'
+    tasks.tasks = [{ id: 'shared', title: 'Foreign task' }] as typeof tasks.tasks
+    const key = 'ciao.home.personal.pins'
+    localStorage.setItem(key, JSON.stringify(['task:shared', 'chat:one', 'chat:two']))
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [item] })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
+    await flushPromises()
+    const titles = () => wrapper.findAll('article strong').map(el => el.text())
+    expect(titles()).toEqual(['Budget chat', 'Weekly budget'])
+    await wrapper.get('.dots').trigger('click')
+    await click(wrapper, 'Move down')
+    expect(titles()).toEqual(['Weekly budget', 'Budget chat'])
+    expect(JSON.parse(localStorage.getItem(key)!)).toContain('task:shared')
+    tasks.tasks = [{ id: 'shared', title: 'Personal task' }] as typeof tasks.tasks
+    tasks.loadedWorkspace = workspace
+    await flushPromises()
+    expect(titles()).toEqual(['Personal task', 'Weekly budget', 'Budget chat'])
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('only loads inert thumbnails for active saved artifacts on Home after expanding previews', async () => {
     vi.mocked(api.get).mockResolvedValue({ artifacts: [item, { ...item, id: 'hidden', saved: false }, { ...item, id: 'old', archived: true }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
     expect(api.get).toHaveBeenCalledWith('/api/artifacts?workspace=personal')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
     expect(wrapper.findAll('iframe')).toHaveLength(1)
     expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
     expect(wrapper.get('iframe').attributes('src')).toContain('thumbnail=1')
-    expect(wrapper.get('.entry a').attributes('href')).toBe('/artifacts/weekly')
-    await wrapper.get('[aria-label="List view"]').trigger('click')
+    expect(wrapper.get('article a').attributes('href')).toBe('/artifacts/weekly')
+    await wrapper.get('[aria-label="Collapse pinned previews"]').trigger('click')
     expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(localStorage.getItem('ciao.artifacts.list')).toBe('true')
+    expect(localStorage.getItem('ciao.home.personal.expanded')).toBe('false')
   })
 
   it('keeps failed reads distinct from an empty library and saves to Home', async () => {
@@ -134,6 +284,73 @@ describe('Artifact library', () => {
     expect(api.post).toHaveBeenCalledWith('/api/artifacts', expect.objectContaining({
       title: item.title, workspace, path: 'Reports/weekly.html', origin_chat_id: 'source',
     }))
+  })
+
+  it.each([false, true])('pins a managed copy in place without a navigation (modal %s)', async modal => {
+    const source = '/reports/weekly.html'
+    const store = discussion(source)
+    const viewer = useFileViewerStore()
+    await router.push('/chat/side?context=keep')
+    if (modal) Object.assign(viewer, { isOpen: true, path: source, chatId: 'side', sharedPinChatId: 'side' })
+    const open = vi.spyOn(viewer, 'openSharedPin').mockResolvedValue(true)
+    vi.mocked(api.post).mockResolvedValueOnce({ ...item, origin_chat_id: 'side' })
+    vi.mocked(api.patch).mockResolvedValue({ ...store.chats[0], pinned_file_path: path, pin_revision: 8 })
+    const wrapper = mount(CreateArtifact, { props: { path: source, chatId: 'side', modal }, global })
+    await click(wrapper, 'Create artifact')
+    pendingPrompt.value!.resolve(item.title)
+    await flushPromises()
+    expect(api.post).toHaveBeenNthCalledWith(2, '/api/artifacts/weekly/chat?workspace=personal')
+    expect(api.patch).toHaveBeenCalledWith('/api/chats/side', { pin: { path, expected_revision: 7 } })
+    expect(store.pinnedFileFor('side')).toBe(path)
+    expect(router.currentRoute.value.fullPath).toBe('/chat/side?context=keep')
+    if (modal) expect(open).toHaveBeenCalledWith(path, 'side')
+    else expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each(['/newer.html', '/weekly.html'])('protects a newer pin revision even if restored to %s', async latest => {
+    const store = discussion('/weekly.html')
+    await router.push('/chat/side')
+    vi.mocked(api.post).mockImplementationOnce(async () => {
+      store.applyChatPinState('side', { path: '/newer.html', revision: 8, dismissed_paths: [] })
+      store.applyChatPinState('side', { path: latest, revision: 9, dismissed_paths: [] })
+      return item
+    })
+    const wrapper = mount(CreateArtifact, { props: { path: '/weekly.html', chatId: 'side' }, global })
+    await click(wrapper, 'Create artifact')
+    pendingPrompt.value!.resolve(item.title)
+    await flushPromises()
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(store.pinnedFileFor('side')).toBe(latest)
+    expect(router.currentRoute.value.path).toBe('/chat/side')
+  })
+
+  it('opens the library destination when a scheduled run cannot own the import', async () => {
+    discussion('/weekly.html')
+    await router.push('/chat/side')
+    vi.mocked(api.post).mockResolvedValueOnce(item).mockResolvedValueOnce({ chat_id: 'dedicated', path })
+    const wrapper = mount(CreateArtifact, { props: { path: '/weekly.html', chatId: 'side' }, global })
+    await click(wrapper, 'Create artifact')
+    pendingPrompt.value!.resolve(item.title)
+    await flushPromises()
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/artifacts/weekly')
+  })
+
+  it('closes a stale shared preview when another device wins the pin write', async () => {
+    discussion('/weekly.html')
+    await router.push('/chat/side')
+    const viewer = useFileViewerStore()
+    Object.assign(viewer, { isOpen: true, path: '/weekly.html', chatId: 'side', sharedPinChatId: 'side' })
+    vi.mocked(api.post).mockResolvedValueOnce(item)
+    vi.mocked(api.patch).mockRejectedValue({ status: 409, payload: {
+      error: 'pin_revision_conflict', pin: { path: '/newer.html', revision: 8, dismissed_paths: [] },
+    } })
+    const wrapper = mount(CreateArtifact, { props: { path: '/weekly.html', chatId: 'side', modal: true }, global })
+    await click(wrapper, 'Create artifact')
+    pendingPrompt.value!.resolve(item.title)
+    await flushPromises()
+    expect(viewer.isOpen).toBe(false)
+    expect(useProjectStore().pinnedFileFor('side')).toBe('/newer.html')
   })
 
   it('uses a resolved chat viewer path directly without matching another same-named file', async () => {
@@ -227,12 +444,13 @@ describe('Artifact library', () => {
   })
 
   it('offers management instead of reimporting the managed HTML and notices scheduled revisions', async () => {
-    vi.mocked(api.get).mockResolvedValueOnce(item).mockResolvedValue({ ...item, revision: 'newer' })
+    vi.mocked(api.get).mockResolvedValueOnce(item).mockResolvedValue({ ...item, revision: 'newer', title: 'Renamed' })
     const wrapper = mount(CreateArtifact, { props: { path, chatId: 'side' }, global })
     await flushPromises()
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
     expect(wrapper.emitted('published')).toHaveLength(1)
+    expect(wrapper.emitted('artifact-title')).toEqual([[''], [item.title], ['Renamed']])
     await click(wrapper, 'Manage')
     expect(router.currentRoute.value.fullPath).toBe('/artifacts/weekly?manage=1')
     expect(api.post).not.toHaveBeenCalled()

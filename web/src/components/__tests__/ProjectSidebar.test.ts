@@ -242,6 +242,7 @@ describe('ProjectSidebar chat actions', () => {
     expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
     await buttons[0]!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
@@ -1165,7 +1166,7 @@ describe('ProjectSidebar global new chat', () => {
     const links = wrapper.findAll('.automations-subnav a')
     expect(links.map(l => l.attributes('href'))).toEqual(['/schedules', '/automations/loops', '/automations/webhooks'])
     expect(links.every(l => l.classes().includes('nav-item'))).toBe(true)
-    expect(links.map(l => l.attributes('data-count'))).toEqual(['2', '1', '3'])
+    await vi.waitFor(() => expect(links.map(l => l.attributes('data-count'))).toEqual(['2', '1', '3']))
     expect(links.map(l => l.attributes('aria-current') ?? '')).toEqual(['', 'page', ''])
     expect(links[1].classes()).toContain('nav-item--active')
     expect(links[0].attributes('aria-label')).toBe('Schedules, 2')
@@ -1519,23 +1520,28 @@ describe('ProjectSidebar accessible context menus', () => {
 
   it('opens a right-click chat menu at the pointer and dismisses outside', async () => {
     const wrapper = await mountSidebar()
-    const row = wrapper.get('.chat-item')
-    const event = new MouseEvent('contextmenu', {
-      bubbles: true, cancelable: true, clientX: 140, clientY: 90, button: 2,
-    })
-    row.element.dispatchEvent(event)
-    await flushPromises()
+    try {
+      const row = wrapper.get('.chat-item')
+      const event = new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: 140, clientY: 90, button: 2,
+      })
+      row.element.dispatchEvent(event)
+      await flushPromises()
 
-    const menu = document.body.querySelector<HTMLElement>('[data-reka-menu-content]')
-    expect(menu).not.toBeNull()
-    expect(['right', 'left']).toContain(menu?.getAttribute('data-side'))
-    expect(menu?.textContent).toContain('Copy chat ID')
-    expect(event.defaultPrevented).toBe(true)
+      const menu = document.body.querySelector<HTMLElement>('[data-reka-menu-content]')
+      expect(menu).not.toBeNull()
+      expect(['right', 'left']).toContain(menu?.getAttribute('data-side'))
+      expect(menu?.textContent).toContain('Copy chat ID')
+      expect(event.defaultPrevented).toBe(true)
 
-    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
-    await flushPromises()
-    expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull()
-    wrapper.unmount()
+      // Reka defers the outside listener by one timer turn so the opening
+      // event cannot dismiss the menu. flushPromises alone can run first.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      await vi.waitFor(() => expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull())
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('exposes the same menu through the 44px keyboard/touch action trigger', async () => {
@@ -1578,6 +1584,7 @@ describe('ProjectSidebar accessible context menus', () => {
       await input.trigger('keyup', { key: 'Enter' })
       await input.trigger('blur')
       expect(save).not.toHaveBeenCalled()
+      await input.trigger('focusout')
       speech('final', 'New project')
       await flushPromises()
       expect(save).toHaveBeenCalledTimes(1)

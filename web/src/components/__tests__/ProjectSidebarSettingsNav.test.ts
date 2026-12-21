@@ -28,6 +28,7 @@ async function mountSettingsSidebar(path: string) {
   })
   await flushPromises()
   await vi.waitFor(() => expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true))
+  await vi.dynamicImportSettled()
   return wrapper
 }
 
@@ -64,7 +65,7 @@ describe('ProjectSidebar settings nav', () => {
     groups.forEach((group, i) => {
       expect(group.attributes('aria-labelledby')).toBe(headings[i].attributes('id'))
       const hrefs = group.findAll('a').map(a => a.attributes('href'))
-      expect(hrefs).toEqual(i < 4 ? SETTINGS_NAV_GROUPS[i].items.filter(item => item.id !== 'voice').map(item => item.to) : SETTINGS_RESOURCES.map(item => item.href))
+      expect(hrefs).toEqual([...SETTINGS_NAV_GROUPS[i].items.filter(item => !['voice', 'mac'].includes(item.id)).map(item => item.to), ...(i === 4 ? SETTINGS_RESOURCES.map(item => item.href) : [])])
     })
 
     const active = wrapper.findAll('a.settings-nav-item.active')
@@ -80,9 +81,9 @@ describe('ProjectSidebar settings nav', () => {
       const search = wrapper.get('input[type="search"]')
       for (const term of ['Default harness', 'Thinking', 'Permission mode', 'Session insights']) {
         await search.setValue(term)
-        expect(wrapper.get('.settings-nav-list a[href="/settings/workspace"]').text()).toContain(term)
+        expect(wrapper.get('.settings-nav-list a[href="/settings/workspace#settings-chats-and-models"]').text()).toContain(term)
       }
-      for (const term of ['Install Updates Automatically', 'Show in menu bar', 'New chat shortcut', 'Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
+      for (const term of ['Install Updates Automatically', 'Show in menu bar', 'New chat from anywhere', 'Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
         await search.setValue(term)
         expect(wrapper.findAll('.settings-nav-list a')).toHaveLength(0)
       }
@@ -91,14 +92,21 @@ describe('ProjectSidebar settings nav', () => {
     }
   })
 
-  it('finds This Mac controls under Advanced in the Mac app', async () => {
+  it('finds This Mac controls under Preferences in the Mac app', async () => {
     vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage: async () => ({
+      v: 1, notifications: null, keepAwake: false, hideDockIcon: true, widgetWorkspace: { choices: ['work'], selected: null },
+    }) } } })
     try {
       const wrapper = await mountSettingsSidebar('/settings')
       const search = wrapper.get('input[type="search"]')
+      await search.setValue('New chat from anywhere')
+      expect(wrapper.find('.settings-nav-list a').exists()).toBe(false)
+      await search.setValue('Install Updates Automatically')
+      expect(wrapper.find('.settings-nav-list a').exists()).toBe(false)
       for (const term of ['Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
         await search.setValue(term)
-        expect(wrapper.get('.settings-nav-list a[href="/settings/advanced"]').text()).toContain(term)
+        expect(wrapper.get('.settings-nav-list a[href="/settings/advanced#settings-this-mac"]').text()).toContain(term)
       }
       wrapper.unmount()
     } finally {
@@ -108,11 +116,12 @@ describe('ProjectSidebar settings nav', () => {
 
   it('matches controls, shows their destination and clears an empty result', async () => {
     const wrapper = await mountSettingsSidebar('/settings/extensions#mcp')
-    expect(wrapper.get('a.settings-nav-item.active').text()).toBe('MCP servers')
+    expect(wrapper.get('a.settings-nav-item.active').text()).toBe('Connections (MCP)')
     const input = wrapper.get('input[type="search"]')
     await input.setValue('  FoNT  ')
     const results = wrapper.findAll('.settings-nav-list a')
-    expect(results).toHaveLength(1)
+    expect(results).toHaveLength(4)
+    expect(results[1].text()).toContain('Body fontPreferences › Appearance & language')
     expect(results[0].text()).toContain('Font size')
     expect(results[0].text()).toContain('Appearance')
     await input.setValue('zzz')

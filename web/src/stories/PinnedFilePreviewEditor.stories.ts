@@ -11,6 +11,7 @@ import {
   SB_NOTE_CONTENT,
   SB_NOTE_PATH,
   assertQuietFence,
+  pinVersionRoute,
   renderPinnedFilePanel,
 } from './pinsFixture'
 import { saveFileRoute } from './fileViewerFixture'
@@ -39,7 +40,7 @@ export default meta
 type Story = StoryObj
 
 export const Editing: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('text tile switched into the textarea editor', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -60,13 +61,13 @@ export const Editing: Story = {
     await waitFor(() => expect(screen.getByText('first note line')).toBeTruthy())
     expect(screen.queryByText('first note line an appended edit')).toBeNull()
     expect(canvasElement.querySelector('.pfp-edit-textarea')).toBeNull()
-    // The only read was the initial one; canceling wrote nothing.
-    expect(screen.getByText('Fixture requests: 1. Violations: 0.')).toBeTruthy()
+    // Only the initial version and file reads; canceling wrote nothing.
+    expect(screen.getByText('Fixture requests: 2. Violations: 0.')).toBeTruthy()
   },
 }
 
 export const EditingCsv: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_CSV_PATH, SB_CSV_HEADERED)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_CSV_PATH), workspaceFileRoute(SB_CSV_PATH, SB_CSV_HEADERED)] } },
   render: () => renderPinnedFilePanel('CSV tile switched into the table editor', { path: SB_CSV_PATH }),
   play: async ({ canvas, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -87,7 +88,7 @@ export const EditingCsv: Story = {
 }
 
 export const Saving: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT), saveFileRoute('held')] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT), saveFileRoute('held')] } },
   render: () => renderPinnedFilePanel('editor save held in flight', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -99,14 +100,14 @@ export const Saving: Story = {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Saving…' })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Saving…' }).hasAttribute('disabled')).toBe(true)
     expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true)
-    await waitFor(() => expect(screen.getByText(/Fixture requests: [2-9]/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText(/Fixture requests: [3-9]/)).toBeTruthy())
     expect(screen.getByText(/Violations: 0\./)).toBeTruthy()
   },
 }
 
 export const SaveError: Story = {
   parameters: {
-    fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT), saveFileRoute(500)] },
+    fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT), saveFileRoute(500)] },
   },
   render: () => renderPinnedFilePanel('editor save answered with 500', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
@@ -126,7 +127,7 @@ export const SaveError: Story = {
 
 export const CsvSave: Story = {
   parameters: {
-    fixture: { routes: [workspaceFileRoute(SB_CSV_PATH, SB_CSV_BASE), saveFileRoute(200)] },
+    fixture: { routes: [pinVersionRoute(SB_CSV_PATH), workspaceFileRoute(SB_CSV_PATH, SB_CSV_BASE), saveFileRoute(200)] },
   },
   render: () => renderPinnedFilePanel('CSV editor saved back to the tile', { path: SB_CSV_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {

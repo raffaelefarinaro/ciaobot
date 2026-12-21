@@ -14,6 +14,13 @@
       @send-failed="postQuickSendFailed"
       @created="onCreated"
     />
+    <SkeletonLoader v-else-if="state === 'checking'" :label="t('Loading your workspaces')" variant="custom">
+      <div class="quick-composer-loading">
+        <span class="sk-line sk-line--title"></span>
+        <span class="sk-block" style="height: 5rem"></span>
+        <div><span class="sk-pill"></span><span class="sk-btn"></span></div>
+      </div>
+    </SkeletonLoader>
     <p v-else-if="state === 'loadFailed'" role="alert" class="quick-entry-alert">
       {{ t('Could not load your projects.') }}
       <button type="button" class="btn-small" @click="start">{{ t('Try again') }}</button>
@@ -34,6 +41,7 @@ import { t } from '../i18n'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import HomeIntake from './HomeIntake.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import Wordmark from './Wordmark.vue'
 import { useAuthStore } from '../stores/auth'
 import { useProjectStore } from '../stores/projects'
@@ -264,6 +272,8 @@ onBeforeUnmount(() => {
   padding: 0;
   margin-bottom: var(--space-3);
 }
+.quick-composer-loading { display: grid; gap: var(--space-3); }
+.quick-composer-loading > div { display: flex; align-items: center; justify-content: space-between; }
 .quick-entry-alert {
   display: flex;
   flex-wrap: wrap;

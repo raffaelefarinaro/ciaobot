@@ -511,6 +511,7 @@ struct ConnectionView: View {
     private let thisMac: ThisMacEngine?
     /// Settled takeovers. A published value replays to a screen built later.
     private let settledEvents: AnyPublisher<EngineTakeover.Settled, Never>
+    private let upgradeEvents: AnyPublisher<String, Never>
     /// The running check or the last takeover result, shown as a card on this
     /// screen until the next check replaces it.
     @State private var connectionResult: ConnectionResult?
@@ -620,6 +621,8 @@ struct ConnectionView: View {
         self.thisMac = thisMac
         self.settledEvents = takeover?.$settled.compactMap { $0 }.eraseToAnyPublisher()
             ?? Empty<EngineTakeover.Settled, Never>(completeImmediately: false).eraseToAnyPublisher()
+        self.upgradeEvents = takeover?.$checkStatus.compactMap { $0 }.eraseToAnyPublisher()
+            ?? Empty<String, Never>(completeImmediately: false).eraseToAnyPublisher()
         self.modeStore = modeStore
         self.launchAddress = initialAddress
         _engineMode = State(initialValue: engineMode)
@@ -633,7 +636,13 @@ struct ConnectionView: View {
         let expectedEngineMode = engineMode
         let expectedLocalTLSIdentity = activeLocalTLSIdentity
         Group {
-            if let local = localEngineScreen {
+            if localEngineScreen != nil, let connectionResult, connectionResult.kind == .checking {
+                // During a backup the supervisor is deliberately stopped. Its
+                // ordinary stopped status and Try Again action would mislead.
+                ConnectionResultCard(result: connectionResult)
+                    .frame(maxWidth: 440)
+                    .padding(20)
+            } else if let local = localEngineScreen {
                 VStack(alignment: .leading, spacing: 0) {
                     if let connectionResult {
                         ResultBanner(result: connectionResult, current: $connectionResult)
@@ -811,6 +820,12 @@ struct ConnectionView: View {
             keepSignedInChoice = nil
         }
         .onReceive(settledEvents) { applySettled($0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if engineMode == .local { takeover?.checkPendingUpgrade() }
+        }
+        .onReceive(upgradeEvents) { status in
+            if engineMode == .local { connectionResult = .checking(title: status) }
+        }
         .focusedSceneValue(\.forgetSavedSignIn, canForgetFromMenu ? { self.forgetLocalSavedSignIn() } : nil)
     }
 
@@ -1252,7 +1267,9 @@ struct ConnectionView: View {
             }
         case .starting:
             // A takeover still in flight owns this start; show its check.
-            if takeover?.isRunning == true { connectionResult = .checking() }
+            if takeover?.isRunning == true {
+                connectionResult = .checking(title: takeover?.checkStatus ?? ConnectionResult.checkingTitle)
+            }
         case .stopping:
             // A Stop is draining; the status screen offers Try Again once it ends.
             break
@@ -1274,6 +1291,13 @@ struct ConnectionView: View {
     /// switch left behind) is ignored, so it cannot undo a newer choice.
     func applySettled(_ settled: EngineTakeover.Settled) {
         guard let takeover, settled.generation == takeover.generation else { return }
+        if engineMode == .local, takeover.awaitingUpgradeWindow {
+            // Keep the local screen ready for the first visible window. A
+            // replay may arrive after that window already became key.
+            connectionResult = .checking()
+            takeover.checkPendingUpgrade()
+            return
+        }
         applyTakeover(settled.outcome)
     }
 
@@ -1302,7 +1326,7 @@ struct ConnectionView: View {
         case .deferred(let origin):
             // Later keeps the saved choice, so the next launch asks again.
             switchToExternal(connectTo: origin, saveChoice: false)
-        case .refused(_, let origin, _), .rolledBack(_, let origin):
+        case .refused(_, let origin, _), .rolledBack(_, let origin, _):
             switchToExternal(connectTo: origin, saveChoice: saveChoice)
         }
     }
@@ -1476,6 +1500,10 @@ struct ConnectionView: View {
         guard let supervisor else { return }
         // A takeover still running owns the engine's start; a second start here would race it.
         if let takeover, takeover.isRunning { return }
+        if let takeover, takeover.awaitingUpgradeWindow {
+            takeover.checkPendingUpgrade()
+            return
+        }
         switch LocalEnginePresentation.retry(engine: supervisor.state) {
         case .restartEngine: supervisor.restartAfterFailure()
         case .startEngine: supervisor.start()

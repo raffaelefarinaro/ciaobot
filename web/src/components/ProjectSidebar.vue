@@ -1017,7 +1017,7 @@ import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWo
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, slotNeverRan, untilNext } from '../lib/scheduleList'
 import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type AutomationsPage } from '../lib/automationsNav'
-import { useWebhookStore } from '../stores/webhooks'
+import type { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
@@ -1440,7 +1440,7 @@ function closeWorkspaceMenuOnOutside(event: MouseEvent): void {
 const workspaceSchedules = useWorkspaceSchedules()
 
 // ── Automations: the three pages, their counts, and Next up ──────────────
-const webhookStore = useWebhookStore()
+const webhookStore = shallowRef<ReturnType<typeof useWebhookStore>>()
 const routeScheduleId = computed(() => (typeof route.params.scheduleId === 'string' ? route.params.scheduleId : ''))
 const automationsPage = computed<AutomationsPage>(() => automationsPageFor(
   route.path,
@@ -1455,7 +1455,8 @@ const automationsCounts = computed<Partial<Record<AutomationsPage, number>>>(() 
     counts.schedules = automationGroups.value.system.length + automationGroups.value.routines.length
     counts.loops = automationGroups.value.loops.length
   }
-  if (webhookStore.loadedWorkspace === store.activeWorkspace) counts.webhooks = webhookStore.triggers.length
+  const webhooks = webhookStore.value
+  if (webhooks && webhooks.loadedWorkspace === store.activeWorkspace) counts.webhooks = webhooks.triggers.length
   return counts
 })
 // A routine that missed a run or failed puts the alert on Schedules, the page
@@ -1471,7 +1472,17 @@ function automationsSubnavLabel(page: AutomationsPage, label: string): string {
 // The triggers are their own read; the sidebar asks for them once Automations is showing.
 watch(
   () => (props.mode === 'schedules' && !props.collapsed ? store.activeWorkspace : ''),
-  workspace => { if (workspace) void webhookStore.ensureLoaded(workspace).catch(() => {}) },
+  async (workspace, _, onCleanup) => {
+    if (!workspace) return
+    // Keep webhook management off Home and chat. A late import must not start
+    // a read for a workspace the user has already left.
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    const module = await import('../stores/webhooks').catch(() => null)
+    if (cancelled || !module) return
+    webhookStore.value = module.useWebhookStore()
+    await webhookStore.value.ensureLoaded(workspace).catch(() => {})
+  },
   { immediate: true },
 )
 // Next up's "in 9h" stays current while the sidebar is open.

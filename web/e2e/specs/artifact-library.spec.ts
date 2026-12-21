@@ -13,6 +13,67 @@ const root = '/synthetic/alpha/Artifacts/active'
 const pin = `${root}/${orders.id}/index.html`
 const reply = 'Sunday led the week with 96 orders.'
 
+for (const width of [1440, 390]) {
+  test(`Home reserves previews during a slow index read at ${width}px`, async ({ page }, info) => {
+    await isolate(page, `home-art-load-${info.workerIndex}-${width}`)
+    await page.setViewportSize({ width, height: 900 })
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/artifacts?workspace=alpha', async route => {
+      await held
+      await route.fulfill({ json: { artifacts: [] } })
+    })
+    try {
+      await boot(page, '/', '.home-pins .sk-block')
+      const gallery = page.locator('.home-pins')
+      await fits(page, gallery)
+      await expect(gallery.getByRole('status')).toBeVisible()
+      await expect(gallery.locator('iframe')).toHaveCount(0)
+    } finally { release() }
+    await expect(page.locator('.home-pins .sk-block')).toHaveCount(0)
+  })
+
+  for (const list of [false, true]) {
+    test(`artifact loading matches ${list ? 'rows' : 'tiles'} at ${width}px`, async ({ page }, info) => {
+      await isolate(page, `art-load-${info.workerIndex}-${width}-${list}`)
+      await page.setViewportSize({ width, height: 900 })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.addInitScript(value => {
+        localStorage.setItem('ciao.artifacts.list', String(value))
+        localStorage.setItem('ciao-theme', 'dark')
+      }, list)
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      await page.route('**/api/artifacts?workspace=alpha', async route => {
+        await held
+        await route.fulfill({ json: { artifacts: samples.map(({ id, title }) => ({
+          id, title, saved: true, archived: false, revision: 'v1', updated_at: new Date().toISOString(),
+        })) } })
+      })
+      await page.route('**/api/artifacts/*/preview?*', route => route.fulfill({ body: '', contentType: 'text/html' }))
+      await boot(page, '/artifacts', '.art-gallery .artifact-skeleton')
+      const gallery = page.locator('.art-gallery')
+      const placeholder = gallery.locator(list ? '.rows .entry' : '.tiles .sk-block').first()
+      let before
+      try {
+        await fits(page, gallery)
+        await expect(gallery.getByRole('status')).toHaveCount(1)
+        await expect(gallery.locator('iframe')).toHaveCount(0)
+        await expect(placeholder).toBeVisible()
+        before = await placeholder.boundingBox()
+        await page.screenshot({ path: info.outputPath(`artifacts-${width}-${list ? 'list' : 'grid'}.png`) })
+      } finally { release() }
+      await expect(gallery.locator('.skeleton')).toHaveCount(0)
+      const loaded = gallery.locator(list ? '.rows .entry' : '.tiles .thumbnail').first()
+      await expect(loaded).toBeVisible()
+      const after = await loaded.boundingBox()
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(Math.abs(before![key] - after![key]), key).toBeLessThanOrEqual(2)
+      }
+    })
+  }
+}
+
 function chart({ title, color, values }: typeof orders, thumbnail: boolean) {
   const max = Math.max(...values)
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -61,7 +122,16 @@ async function home(page: Page, session: string) {
     project_id: id === orders.id ? project.project_id : '',
     chat_id: id === orders.id ? chatId : '', origin_chat_id: '', summary: '',
   }))
-  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: { artifacts } }))
+  const choice = { ...artifacts[1], id: 'stock', title: 'Stock by warehouse', saved: false }
+  const archived = { ...choice, id: 'old', title: 'Old stock', archived: true }
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: { artifacts: [...artifacts, choice, archived] } }))
+  await page.route('**/api/artifacts/stock?workspace=alpha', route => {
+    expect(route.request().method()).toBe('PATCH')
+    expect(route.request().postDataJSON()).toEqual({ saved: true })
+    choice.saved = true
+    return route.fulfill({ json: choice })
+  })
+  await page.route('**/api/artifacts/stock/preview?*', route => route.fulfill({ contentType: 'text/html', body: choice.title }))
   await page.route('**/api/artifacts/orders?workspace=alpha', route => route.fulfill({ json: artifacts[0] }))
   await page.route('**/api/artifacts/orders/chat?workspace=alpha', route => route.fulfill({
     json: { chat_id: chatId, path: pin },
@@ -83,10 +153,11 @@ async function home(page: Page, session: string) {
     { role: 'user', content: 'Which day had the most orders?', turn_index: 0 },
     { role: 'assistant', content: reply, turn_index: 0 },
   ]) }))
-  await boot(page, '/', '.art-gallery iframe')
-  const gallery = page.getByRole('region', { name: 'Saved to Home' })
+  await boot(page, '/', '.home-pins article')
+  await page.locator('.home-pins [aria-label="Expand pinned previews"]').click()
+  const gallery = page.getByRole('region', { name: 'Pinned' })
   await expect(gallery.locator('iframe')).toHaveCount(samples.length)
-  const entries = gallery.locator('.entry')
+  const entries = gallery.locator('article')
   for (const sample of samples) {
     const entry = entries.filter({ hasText: sample.title })
     await expect(entry.locator('time')).toHaveText(/^Last updated \d{2}:\d{2}$/)
@@ -128,15 +199,74 @@ async function touchTargets(controls: Locator) {
   expect(sizes.filter(s => !s.inside || Math.min(s.width, s.height) < TOUCH_FLOOR)).toEqual([])
 }
 
+for (const mobile of [false, true]) {
+  const device = mobile ? 'phone' : 'desktop'
+  test.describe(`${device} Home picker`, () => {
+    test.use({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 }, isMobile: mobile, hasTouch: mobile })
+    test('adds in place, restores focus and retries a failed save', async ({ page }, info) => {
+      await page.addInitScript(theme => {
+        localStorage.setItem('ciao-theme', theme)
+        localStorage.setItem('ciao-setup-card-dismissed', '1')
+      }, mobile ? 'light' : 'dark')
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let requested = false
+      await page.route('**/HomeArtifactPicker-*.js', async route => {
+        requested = true
+        await held
+        await route.continue()
+      })
+      const gallery = await home(page, `art-add-${device}-${info.workerIndex}`)
+      const add = gallery.getByRole('button', { name: 'Add', exact: true })
+      const dialog = page.getByRole('dialog', { name: 'Add to Home' })
+      await page.locator('.empty-state').evaluate(el => { el.scrollTop = 0 })
+      await expect(page.locator('.home-intake')).toBeInViewport()
+      await page.screenshot({ path: info.outputPath(`${device}-home.png`) })
+      expect(requested).toBe(false)
+      await add.press('Enter')
+      try {
+        await expect(dialog.getByRole('status')).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(add).toBeFocused()
+        await add.click()
+      } finally { release() }
+      const stock = dialog.getByRole('button', { name: /Stock by warehouse/ })
+      await expect(stock).toBeVisible()
+      await dialog.getByRole('button', { name: 'Artifact', exact: true }).click()
+      await expect(dialog.getByRole('searchbox')).toBeVisible()
+      await touchTargets(dialog.getByRole('button'))
+      await fits(page, dialog)
+      await page.screenshot({ path: info.outputPath(`${device}-picker.png`) })
+      await page.route('**/api/artifacts/stock?workspace=alpha', route => route.fulfill({
+        status: 503, json: { detail: 'Try again' },
+      }), { times: 1 })
+      await stock.click()
+      await expect(dialog.getByRole('alert')).toBeVisible()
+      if (mobile) await stock.tap()
+      else await stock.press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(add).toBeFocused()
+      await expect(gallery.getByRole('link', { name: /Stock by warehouse/ })).toBeVisible()
+      await expect(page).toHaveURL(/\/$/)
+      await add.click()
+      await dialog.getByRole('button', { name: 'Artifact', exact: true }).click()
+      await expect(dialog).toContainText('No matching items.')
+      await dialog.getByRole('button', { name: 'Close' }).click()
+      await expect(add).toBeFocused()
+    })
+  })
+}
+
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1440, height: 960 } })
 
   test('keyboard opens the dedicated chat and interactive pin; 200% zoom keeps the pin accessible', async ({ page }, info) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     const gallery = await home(page, `art-desktop-${info.workerIndex}`)
-    await gallery.getByRole('button', { name: 'List view' }).press('Enter')
+    await gallery.getByRole('button', { name: 'Collapse' }).press('Enter')
     await expect(gallery.locator('iframe')).toHaveCount(0)
-    await gallery.getByRole('button', { name: 'Grid view' }).press('Enter')
-    await gallery.getByRole('link', { name: 'Add' }).focus()
+    await gallery.getByRole('button', { name: 'Expand' }).press('Enter')
+    await gallery.getByRole('button', { name: 'Add', exact: true }).focus()
     await page.keyboard.press('Tab')
     const tile = gallery.getByRole('link', { name: /Weekly orders/ })
     await expect(tile).toBeFocused()
@@ -153,6 +283,12 @@ test.describe('desktop', () => {
     await fits(page, chat)
     await fits(page, panel)
     await expect(frame).toBeInViewport()
+    await expect(panel.locator('.chat-title')).toHaveText(orders.title)
+    const more = panel.getByRole('button', { name: 'More file actions' })
+    const unpin = panel.getByRole('button', { name: 'Unpin file' })
+    const menuBox = (await more.boundingBox())!
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual((await unpin.boundingBox())!.x)
+    await panel.screenshot({ path: info.outputPath('desktop-artifact.png') })
     const chartBox = (await frame.boundingBox())!
     const chatBox = (await chat.boundingBox())!
     expect(chatBox.x + chatBox.width).toBeLessThanOrEqual(chartBox.x + 1)
@@ -192,13 +328,16 @@ test.describe('phone', () => {
   test.use({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true })
 
   test('phone opens the native viewer and returns to the dedicated chat with its pin', async ({ page }, info) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-theme', 'light'))
     const gallery = await home(page, `art-phone-${info.workerIndex}`)
-    await touchTargets(gallery.locator('a, button'))
+    await touchTargets(gallery.locator('a, button:visible'))
     await gallery.getByRole('link', { name: /Weekly orders/ }).tap()
     await expect(page).toHaveURL(new RegExp(`/chat/${chatId}(?:\\?|$)`))
     const viewer = page.locator('.fv-modal')
     await expect(viewer.locator('.hav-frame').contentFrame().getByRole('button', { name: 'Show peak' })).toBeVisible()
     await fits(page, viewer)
+    await expect(viewer.locator('.fv-title')).toHaveText(orders.title)
+    await viewer.screenshot({ path: info.outputPath('phone-artifact.png') })
     const close = viewer.getByRole('button', { name: 'Close', exact: true })
     await touchTargets(close)
     await close.tap()

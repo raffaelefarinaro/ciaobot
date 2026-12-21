@@ -22,9 +22,9 @@ vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ fullP
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
-vi.mock('../../lib/usageStats', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/usageStats')>()),
-  fetchUsageStats: vi.fn(() => new Promise(() => {})),
+vi.mock('../../lib/usageToday', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/usageToday')>()),
+  usagePayload: vi.fn(() => new Promise(() => {})),
 }))
 
 const get = vi.mocked(api.get)
@@ -108,7 +108,7 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the same window when there are no review rows', () => {
+  it('folds Memory and Today together without remounting the usage view', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     // The shared docked window (DockedWindow.vue): a title bar and no close.
@@ -117,7 +117,16 @@ describe('HomeReviewSummary', () => {
     const title = root.get('.docked-window-head #home-review-title')
     expect(title.text()).toBe('At a glance')
     expect(title.classes()).toContain('rail-title')
-    expect(root.find('.docked-window-head button').exists()).toBe(false)
+    const toggle = title.get('button')
+    const body = root.get(`#${toggle.attributes('aria-controls')}`)
+    const today = root.get('.home-today').element
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(body.attributes('hidden')).toBeDefined()
+    await toggle.trigger('click')
+    expect(body.attributes('hidden')).toBeUndefined()
+    expect(root.get('.home-today').element).toBe(today)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
