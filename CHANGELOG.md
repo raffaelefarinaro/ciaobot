@@ -21,6 +21,7 @@
 ### Improvements
 - Under **Saved to Home**, choose **Add** to pin an existing artifact without leaving your draft.
 - A thin line separates your comments on a document or reply from the message you send with them.
+- In narrow split panes, chat titles can use two lines. The model and loop controls switch to icons so the reply controls fit on one row.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
 - Watch the upload percentage on each attachment. A checkmark means the file is ready.
 - Open images from replies in the file viewer and use the link in chat to reopen them.
