@@ -81,6 +81,8 @@ final class ConnectionResultTests: XCTestCase {
             XCTAssertNotNil(card, code)
             XCTAssertFalse(card?.title.isEmpty ?? true, code)
             XCTAssertEqual(card?.reason, TakeoverCopy.notice(for: outcome), code)
+            XCTAssertEqual(card?.upgradeGuide?.absoluteString, code == "engine_too_old"
+                           ? "https://www.raffaelefarinaro.com/ciaobot/migrate.html#bridge" : nil, code)
         }
     }
 
