@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { t } from '@/i18n'
 import { api } from '../lib/api'
 import { artifactRefreshFailed, artifactUrl, createArtifact, type Artifact, type ArtifactChanges, type ArtifactRevision } from '../lib/artifacts'
@@ -28,6 +28,12 @@ const emit = defineEmits<{ 'open-sidebar': []; opening: [] }>()
 const projects = useProjectStore()
 const files = useFileViewerStore()
 const router = useRouter()
+const route = useRoute()
+const query = ref('')
+const project = computed({
+  get: () => typeof route.query.project_id === 'string' ? route.query.project_id : '',
+  set: value => { void router.replace({ query: { ...route.query, project_id: value || undefined } }) },
+})
 const item = ref<Artifact>()
 const panel = ref<'files' | 'activity' | 'manage' | ''>('')
 const busy = ref(false)
@@ -203,8 +209,17 @@ async function restore(row: ArtifactRevision) {
     <main class="artifact-main">
       <PaneHeader page-tag="Artifacts" compact-desktop @open-sidebar="$emit('open-sidebar')" />
       <section v-if="!artifactId" class="library">
-        <ArtifactGallery :workspace="workspace">
-          <template #create="{ project, disabled }">
+        <ArtifactGallery :workspace="workspace" :query="query" :project="project" @clear="query = ''; project = ''">
+          <template #filters>
+            <div class="filters">
+              <input v-model="query" type="search" :aria-label="t('Search artifacts')" :placeholder="t('Search artifacts')" />
+              <select v-model="project" :aria-label="t('Project')">
+                <option value="">{{ t('All projects') }}</option>
+                <option v-for="option in projects.workspaceProjects" :key="option.project_id" :value="option.project_id">{{ option.name }}</option>
+              </select>
+            </div>
+          </template>
+          <template #create="{ disabled }">
             <button class="btn-primary btn-small" :disabled="busy || disabled" @click="create(project)">{{ t('New artifact') }}</button>
           </template>
           <template #create-error><p v-if="actionError" role="alert">{{ actionError }}</p></template>
@@ -310,6 +325,9 @@ async function restore(row: ArtifactRevision) {
 
 <style scoped>
 .artifact-main { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.filters { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0 var(--space-4); }
+.filters > * { flex: 1 1 180px; min-width: 0; max-width: 100%; min-height: var(--touch); padding-inline: var(--space-3); font-size: var(--text-lg); background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
+.filters input { flex-grow: 2; }
 .library { width: 100%; max-width: var(--page-max); margin: 0 auto; padding: var(--space-5) var(--page-gutter); overflow: auto; }
 .controls { width: 100%; max-width: 820px; margin: 0 auto; padding: var(--space-4) var(--page-gutter); overflow: auto; overflow-wrap: anywhere; }
 h1 { font-size: calc(var(--text-lg) * 1.45); line-height: 1.25; letter-spacing: -0.02em; margin: var(--space-2) 0; }

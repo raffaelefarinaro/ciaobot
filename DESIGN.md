@@ -200,6 +200,10 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
   between the composer and recent chats. Square, scriptless previews link to the
   full artifact; list view keeps titles and timestamps and loads no frames.
+  **Add** opens **Add to Home** in place. Show only unsaved active artifacts
+  from this workspace. Keep the heading and Add when the first shortcut is
+  available, and omit the section when there are no active artifacts.
+  Return focus to Add after saving or dismissing the picker.
   The library shares this browser preference and separates archived work.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.
