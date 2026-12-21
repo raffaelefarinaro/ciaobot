@@ -150,7 +150,7 @@ def test_mac_app_waits_only_for_fast_mac_scope_detection() -> None:
     )["jobs"]["mac-app"]["steps"]
     assert app_steps[0]["name"] == "Require successful mac scope detection"
     assert "if" not in app_steps[0]
-    assert [step.get("if") for step in app_steps[1:]] == [gate] * 11
+    assert [step.get("if") for step in app_steps[1:]] == [gate] * 10
     assert "timeout-minutes: " in app
     assert "python-version: '3.12'" in app
     assert "path: mac/.build/engine-cache" in app
