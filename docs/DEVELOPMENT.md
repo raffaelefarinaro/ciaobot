@@ -1222,6 +1222,12 @@ observed ad-hoc or signed-unattested tier, and launches `bin/ciao run
 Setup writes the requested HTTP port to the scratch workspace `.env`; the
 engine starts from the scratch home without the hidden port override, as in the
 ordinary Mac launch.
+Run the supervisor in its ordinary environment. Before launch it requires
+`/bin/ps -axo pid=,pgid=,stat=` to see its own process group. Both normal
+modes use `/usr/bin/sandbox-exec` to deny reads and execution of the Tailscale
+CLI and app in the engine and its descendants, preventing automatic Serve
+setup during the probe. The supervisor keeps its existing permissions for
+shutdown checks. A failed sandbox launch blocks the run without a retry.
 The pipe, ready record and pinned HTTPS startup response must agree on the
 process and generation. Readiness-only mode sends no credentials. Both modes
 tear down the owned process group before returning, including on SIGTERM or

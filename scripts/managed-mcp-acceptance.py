@@ -759,12 +759,31 @@ def normal_pointer(root):
     return state
 
 
+# The configured engine can automatically start a foreground Tailscale Serve
+# session. Apply these additional restrictions only to its process tree:
+# macOS can refuse the supervisor's setuid /bin/ps under sandbox-exec.
+NORMAL_ENGINE_PROFILE = r"""(version 1)
+(allow default)
+(deny process-exec
+    (regex #"/[Tt]ailscale([^/]*)$")
+    (subpath "/Applications/Tailscale.app"))
+(deny file-read-data
+    (regex #"/[Tt]ailscale([^/]*)$")
+    (subpath "/Applications/Tailscale.app"))
+"""
+
+
 def launch_normal(root, engine, port, env):
+    if not group_has_live_members(os.getpgrp()):
+        raise RuntimeError("cannot verify supervisor process group")
     reader, writer = os.pipe()
     try:
         with (root / "engine.log").open("w", encoding="utf-8") as log:
+            # sandbox-exec replaces itself with the launcher. Keep the session
+            # leader PID and readiness fd; never retry without the profile.
             child = subprocess.Popen(
-                [str(engine / "bin/ciao"), "run", "--app-engine",
+                ["/usr/bin/sandbox-exec", "-p", NORMAL_ENGINE_PROFILE,
+                 str(engine / "bin/ciao"), "run", "--app-engine",
                  "--app-engine-ready-fd", str(writer)],
                 cwd=root / "home", env=env, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True, pass_fds=(writer,))
@@ -1448,7 +1467,7 @@ def main():
             normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha,
                          authenticated=args.authenticated_check)
             return 0
-        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException,
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, http.client.HTTPException,
                 http.cookies.CookieError,
                 subprocess.SubprocessError):
             print("Normal packaged readiness blocked; inspect private scratch logs.", file=sys.stderr)

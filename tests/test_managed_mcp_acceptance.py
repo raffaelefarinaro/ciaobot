@@ -1007,18 +1007,89 @@ def test_normal_launch_uses_exact_entry_and_inherited_pipe(tmp_path, monkeypatch
         calls.append((cmd, kwargs))
         return Child()
     monkeypatch.setattr(acceptance.subprocess, "Popen", popen)
+    monkeypatch.setattr(acceptance, "group_has_live_members", lambda pgid: pgid == acceptance.os.getpgrp())
     child, read_fd = acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {"HOME": "scratch"})
     try:
         cmd, kwargs = calls[0]
-        assert cmd[:5] == [str(tmp_path / "engine/bin/ciao"), "run", "--app-engine",
-                           "--app-engine-ready-fd", str(kwargs["pass_fds"][0])]
-        assert cmd[5:] == []
+        assert cmd == ["/usr/bin/sandbox-exec", "-p", acceptance.NORMAL_ENGINE_PROFILE,
+                       str(tmp_path / "engine/bin/ciao"), "run", "--app-engine",
+                       "--app-engine-ready-fd", str(kwargs["pass_fds"][0])]
+        assert not kwargs.get("shell")
         assert kwargs["env"] == {"HOME": "scratch"}
         assert kwargs["cwd"] == tmp_path / "home"
         assert kwargs["start_new_session"] is True
         assert child.pid == 42
     finally:
         acceptance.os.close(read_fd)
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, PermissionError])
+def test_normal_launch_never_retries_without_sandbox(tmp_path, monkeypatch, failure):
+    calls = []
+    def deny(cmd, **kwargs):
+        calls.append(cmd[0])
+        raise failure()
+    monkeypatch.setattr(acceptance.subprocess, "Popen", deny)
+    monkeypatch.setattr(acceptance, "group_has_live_members", lambda _: True)
+    with pytest.raises(failure):
+        acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {})
+    assert calls == ["/usr/bin/sandbox-exec"]
+
+
+def test_normal_launch_requires_supervisor_process_inspection(tmp_path, monkeypatch):
+    def deny(pgid):
+        raise PermissionError()
+    monkeypatch.setattr(acceptance, "group_has_live_members", deny)
+    monkeypatch.setattr(acceptance.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    with pytest.raises(PermissionError):
+        acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {})
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox and process inspection")
+def test_normal_engine_sandbox_inherits_pipe_and_denies_descendant_tailscale(tmp_path):
+    import os
+    import select
+    import shutil
+    import signal
+
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = home / "tailscale"
+    shutil.copy("/usr/bin/true", fake)
+    subprocess.run([fake], check=True)
+    entry = tmp_path / "engine/bin/ciao"
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f"#!{sys.executable} -I\n" + '''
+import json, os, signal, subprocess, sys
+def denied():
+    try:
+        open("tailscale", "rb").close()
+    except PermissionError:
+        return True
+    return False
+descendant = """
+import subprocess
+try:
+    subprocess.run(["./tailscale"], check=True)
+except PermissionError:
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+subprocess.run([sys.executable, "-I", "-c", descendant], check=True)
+os.write(int(sys.argv[-1]), json.dumps([os.getpid(), os.getpgrp(), os.getsid(0), denied()]).encode())
+signal.pause()
+''')
+    entry.chmod(0o700)
+    child, reader = acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {"HOME": str(home)})
+    try:
+        assert select.select([reader], [], [], 10)[0]
+        assert json.loads(os.read(reader, 512)) == [child.pid, child.pid, child.pid, True]
+        assert acceptance.group_has_live_members(child.pid)
+    finally:
+        os.close(reader)
+        acceptance.terminate_owned_group(child)
+    assert child.returncode == -signal.SIGTERM
+    assert not acceptance.group_has_live_members(child.pid)
 
 
 def test_normal_pointer_targets_only_disposable_workspace(tmp_path):
