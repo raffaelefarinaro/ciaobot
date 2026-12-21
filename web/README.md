@@ -562,6 +562,12 @@ either rule.
 
 ### HTML artifact highlights
 
+Assistant transcript images use viewer links. The sanitized Markdown and HTML
+pass replaces inline images before insertion, including on streaming updates
+and restored messages. Workspace links use the chat's file resolver; uploaded
+images open by URL. External images remain ordinary web links. User attachment
+chips and Markdown document previews keep their existing rendering.
+
 Comment highlights inside an HTML artifact are painted with the CSS Custom Highlight API, which Safari only has from 17.2. Older iOS Safari and desktop-shell webviews still open artifacts, so the bridge (`ciao/web/artifact_bridge.py`) keeps a `<mark>` fallback for them. The fallback changes the document's DOM, and so it never wraps whitespace-only text or text that is a direct child of table structure. Keep the fallback until 17.2 is the floor.
 
 ### Conversation protocol

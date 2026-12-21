@@ -1674,7 +1674,7 @@ import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
 import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
-import { renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
+import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
@@ -4432,6 +4432,13 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
 function handleFileLinkClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
+  const src = target.closest<HTMLAnchorElement>('a.chat-image-link')?.dataset.imageSrc
+  if (src && isChatImageSource(src)) {
+    e.preventDefault()
+    e.stopPropagation()
+    openMessageImage(src.replace(/^\/api\/images\//, ''))
+    return
+  }
   const a = target.closest('a.file-link') as HTMLAnchorElement | null
   if (!a) return
   e.preventDefault()

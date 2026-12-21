@@ -37,14 +37,10 @@ test('a message image opens in the file viewer', async ({ page }, testInfo) => {
   expect(page.url()).toBe(url)
 })
 
-/**
- * An assistant message that embeds a workspace image by relative path must
- * show it. Left as written the src resolved against the /chat/... route and
- * loaded the app shell: a broken-image box on the phone.
- */
-test('an embedded workspace image loads through the chat-scoped image route', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await isolate(page, `chat-embedded-image-${testInfo.workerIndex}`)
+for (const width of [390, 1440]) {
+test(`assistant images load only in the file viewer at ${width}px`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 844 })
+  await isolate(page, `chat-embedded-image-${width}-${testInfo.workerIndex}`)
   const shot = 'memory-vault/projects/active/ciao-improvements/code-mode-auto-chat-details-v2.png'
   const png = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
   await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
@@ -52,16 +48,33 @@ test('an embedded workspace image loads through the chat-scoped image route', as
     { role: 'assistant', content: `Here it is:\n\n![Chat details after the change](${shot})`, turn_index: 0 },
   ]) }))
   const imageRequests: string[] = []
+  const resolved = `/synthetic/alpha/${shot}`
+  await page.route('**/api/chats/alpha-chat-1/file-path?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('path')).toBe(shot)
+    return route.fulfill({ json: { path: resolved } })
+  })
+  await page.route('**/api/chats/alpha-chat-1', route => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    return route.fulfill({ json: { chat_id: 'alpha-chat-1', pinned_file_path: resolved, pin_revision: 1, dismissed_pin_paths: [] } })
+  })
   await page.route('**/api/workspace-image?*', route => {
     imageRequests.push(route.request().url())
     return route.fulfill({ body: png, contentType: 'image/png' })
   })
 
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
-  const img = page.getByRole('img', { name: 'Chat details after the change' })
+  const reply = page.locator('.message.assistant .message-content')
+  const link = reply.getByRole('link', { name: 'Chat details after the change' })
+  await expect(link).toBeVisible()
+  await expect(reply.locator('img')).toHaveCount(0)
+  expect(imageRequests).toHaveLength(0)
+  await link.click()
+  const img = page.locator(width === 390 ? '.fv-modal .fv-img' : '.pinned-file-panel img')
   await expect(img).toBeVisible()
   await expect.poll(() => img.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   const url = new URL(imageRequests[0])
-  expect(url.searchParams.get('path')).toBe(shot)
-  expect(url.searchParams.get('chat_id')).toBe('alpha-chat-1')
+  expect(url.searchParams.get('path')).toBe(resolved)
+  await expect(reply.locator('img')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath(`viewer-${width}.png`) })
 })
+}
