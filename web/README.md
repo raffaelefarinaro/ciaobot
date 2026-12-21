@@ -29,8 +29,6 @@ Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, serv
 `ChatLayout` starts the selected pane's import alongside the workspace catalog.
 Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
 `chat-file-open.spec.ts` measures the compressed assets requested by each route.
-The desktop Settings sidebar loads its search index on entry to Settings,
-independently of the page so navigation still works if the forms fail to load.
 The upgrade prompt loads its release checks only for a changed or unknown
 installed version. The shared confirmation dialog loads the optional task
 reason field only for requests that ask for it.
@@ -625,7 +623,9 @@ capture. The native bridge owns microphone authorization; a URL cannot request i
 
 Staged comments already contain a written reply, so the chat toolbar shows Send and Dictate. Files alone keep Start voice mode available as a secondary action. Child tool calls update their subagent card without splitting the foreground reply or reopening a finished turn.
 
-On Macs with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the native app accesses Hugging Face credentials and model files. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+On Mac and iOS with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the Mac app accesses Hugging Face credentials. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+
+The iOS app sets `window.ciaobotSingleVoiceModel` and reports `macSource: true` on the library and dictation status. Enable a transfer only with `available: true` on the selected model or dictation status. Install missing models in **Settings → Voice** on the connected Mac, then **Recheck** on iOS. The Mac supplies files only. Playback and transcription run locally even after disconnecting. Keep `select#voice-model-picker`, `button[data-voice-op][data-model]` and `button[data-dictation-op]` for trusted native gestures. Older iOS dictation handlers without `macSource` must never receive `download`, including on retry. Keep removal available and ask the user to update.
 
 The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
 

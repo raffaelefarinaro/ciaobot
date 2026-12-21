@@ -6,7 +6,7 @@ import type { DictationHandler, DictationStatus } from '../../lib/voiceModels'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 function status(state: DictationStatus['state'], progress = 0) { return { state, progress } }
 function setup() {
@@ -14,6 +14,44 @@ function setup() {
   const render = () => mount(SettingsDictationModel, { props: { handler: { postMessage } } })
   return { render, postMessage }
 }
+
+it('keeps removal but never calls the legacy iOS vendor download, including retry', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce(status('installed')).mockResolvedValueOnce(status('absent'))
+    .mockResolvedValueOnce({ ...status('error'), canRemove: true })
+  const wrapper = render()
+  await flushPromises()
+  await wrapper.get('[data-dictation-op="remove"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Update the Ciaobot iOS app')
+  expect(wrapper.find('[data-dictation-op="download"]').exists()).toBe(false)
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.find('[data-dictation-op="download"]').exists()).toBe(false)
+  expect(wrapper.find('[data-dictation-op="remove"]').exists()).toBe(true)
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'remove', 'status'])
+})
+
+it('requires explicit Mac availability before an iOS dictation download', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const { render, postMessage } = setup()
+  const missing = { ...status('absent'), macSource: true }
+  postMessage.mockResolvedValueOnce(missing).mockResolvedValueOnce({ ...missing, available: true })
+    .mockResolvedValueOnce({ ...missing, available: false, state: 'error' })
+  const wrapper = render()
+  await flushPromises()
+  const download = () => wrapper.get('[data-dictation-op="download"]')
+  expect(download().attributes('disabled')).toBeDefined()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(download().attributes('disabled')).toBeUndefined()
+  await download().trigger('click')
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ op: 'download' })
+  expect(download().attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('download this model there first')
+})
 
 it('uses native confirmation results and polls checking, progress and removal until settled', async () => {
   const { render, postMessage } = setup()

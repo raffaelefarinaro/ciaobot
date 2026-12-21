@@ -1,7 +1,12 @@
+import { voiceModelHandler } from './voiceModelBridge'
+export { dictationHandler, hasVoiceModels } from './voiceModelBridge'
+
 export const includedModel = 'phonon-31m-en'
 
 export type DictationOp = 'status' | 'download' | 'cancel' | 'remove'
 export interface DictationStatus {
+  macSource?: boolean
+  available?: boolean
   canRemove?: boolean
   state: 'checking' | 'absent' | 'downloading' | 'installed' | 'error' | 'removing'
   progress: number
@@ -10,24 +15,20 @@ export interface DictationHandler {
   postMessage(message: { op: DictationOp }): Promise<DictationStatus>
 }
 
-export function dictationHandler() {
-  const bridge = (globalThis as { webkit?: { messageHandlers?: { ciaobotDictationModel?: DictationHandler } } })
-    .webkit?.messageHandlers?.ciaobotDictationModel
-  return typeof bridge?.postMessage === 'function' ? bridge : undefined
-}
-
 export interface VoiceModel {
   id: string
   languages: string[]
   bytes: number
   installed: boolean
+  available?: boolean
 }
 
 export interface VoiceLibrary {
+  macSource?: boolean
   models: VoiceModel[]
   selectedModel?: string
   hasGlobalChoice?: boolean
-  cli: 'missing' | 'login' | 'ready'
+  cli?: 'missing' | 'login' | 'ready'
   cliLocation?: 'standalone' | 'local' | 'hf' | 'brew' | 'intel'
 }
 
@@ -37,6 +38,7 @@ export type VoiceRequest =
   | { action: 'preview'; model: string; language: string }
 
 const errors = {
+  source: 'Connect to your Mac and download this model there first. Then recheck.',
   access: 'Model access denied. Accept the terms on Hugging Face with the same account you used in Terminal, then retry.',
   download: 'Download failed. Check your connection and free space, then retry.',
   verify: 'The download failed verification. Download it again.',
@@ -49,22 +51,14 @@ const errors = {
   terminal: 'Could not open Terminal. Open it from Applications → Utilities.',
 }
 
-type Reply = (VoiceLibrary | { models?: never }) & { error?: keyof typeof errors }
-interface Handler { postMessage(request: VoiceRequest): Promise<Reply> }
-
-function handler() {
-  return (globalThis as { webkit?: { messageHandlers?: { ciaobotVoiceModels?: Handler } } })
-    .webkit?.messageHandlers?.ciaobotVoiceModels
-}
-
-export function hasVoiceModels() {
-  return typeof handler()?.postMessage === 'function'
-}
+type Reply = (VoiceLibrary | { models?: never }) & { error?: keyof typeof errors | 'cancelled' }
+export interface VoiceModelHandler { postMessage(request: VoiceRequest): Promise<Reply> }
 
 export async function voiceRequest(request: VoiceRequest) {
   const unavailable = 'Could not reach the voice library on this Mac. Recheck and try again.'
   try {
-    const reply = await handler()?.postMessage(request)
+    const reply = await voiceModelHandler()?.postMessage(request)
+    if (reply?.error === 'cancelled') return { library: reply.models ? reply : undefined, error: '', cancelled: true }
     if (reply && (reply.models || reply.error || ['terminal', 'preview', 'stop'].includes(request.action))) {
       return { library: reply.models ? reply : undefined, error: reply.error ? errors[reply.error] ?? unavailable : '' }
     }
