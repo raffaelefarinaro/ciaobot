@@ -12,6 +12,8 @@ describe('classifyError', () => {
     ['Failed to authenticate: OAuth session expired and could not be refreshed', 'auth'],
     ['Not logged in · Please run /login', 'auth'],
     ['request timed out after 30s', 'timeout'],
+    ['network unreachable', 'network'],
+    ['TypeError: Failed to fetch', 'network'],
     ['permission denied by policy', 'blocked'],
     ['HTTP 502 from gateway', 'remote-http'],
     ['Anthropic quota exceeded', 'quota'],
