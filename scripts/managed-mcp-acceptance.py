@@ -110,6 +110,22 @@ NORMAL_SMOKE_PROMPTS = {
     "mcp": ("Call the managed Ciaobot MCP context tool with action=get exactly once. Do not run the ciao CLI "
             "or use any other tool. Reply with only the chat_id and provider returned, separated by a space."),
 }
+OPENCODE_DISCOVERY = 'return search({namespace:"ciaobot",query:"context"})'
+OPENCODE_GET = 'return await tools.ciaobot.context({action:"get"})'
+
+
+def normal_smoke_prompt(provider, surface):
+    if provider == "opencode" and surface == "mcp":
+        return (
+            "Use Code Mode. Copy each required line exactly into a separate execute call.\n"
+            "Only if discovery is needed, run this line once first:\n"
+            f"{OPENCODE_DISCOVERY}\n"
+            "Call the managed Ciaobot MCP context tool exactly once with this line:\n"
+            f"{OPENCODE_GET}\n"
+            "No filtering, serialization, variables, extra code, CLI or other tools. "
+            "Read the actual tool result and reply with only its chat_id and provider, separated by one space."
+        )
+    return NORMAL_SMOKE_PROMPTS[surface]
 
 
 NORMAL_SMOKE_STAGES = frozenset({"authentication reported", "credits or quota reported",
@@ -144,36 +160,6 @@ _CONTEXT_DISPLAYS = frozenset({
     "context", "context_get", "ciaobot_context", "ciaobot/context",
     "tool: ciaobot/context", "mcp__ciaobot__context", "ciaobot.context",
 })
-_GET_CALL = (
-    r'''tools(?:\.ciaobot|\[(?:"ciaobot"|'ciaobot')\])'''
-    r'''(?:\.context|\[(?:"context"|'context')\])\( *\{ *(?:action|"action"|'action')'''
-    r''' *: *(?:"get"|'get') *\} *\)'''
-)
-_DISCOVER_CONTEXT = (
-    r'''return +search\( *\{ *namespace *: *(?:"ciaobot"|'ciaobot') *, *'''
-    r'''query *: *(?:"context"|'context') *\} *\) *;?'''
-)
-
-
-def opencode_smoke_display(summary):
-    """Classify bounded display text only. Never interpret or execute provider input."""
-    if not isinstance(summary, str) or not 0 < len(summary) <= 100:
-        return None
-    if re.fullmatch(_DISCOVER_CONTEXT, summary):
-        return "discovery"
-    if re.fullmatch(r"(?:return +)?(?:await +)?" + _GET_CALL + r" *;?", summary):
-        return "get"
-    if re.fullmatch(r"const +(?P<var>[A-Za-z]|ctx|context|answer|result|response|data|res) *= *await +"
-                    + _GET_CALL + r" *; *return +JSON\.stringify\((?P=var)\) *;?", summary):
-        return "get"
-    # tool_summary.py caps the display at 100 characters. Match only the
-    # observed boundary, including the quote replacement and final ".m".
-    # This says nothing about text beyond the cap; require discovery as well.
-    if len(summary) == 100 and re.fullmatch(
-            r'const ([a-z])=await tools\.ciaobot\.context\(\{action:"get"\}\);return JSON\.stringify\(\1\)'
-            + re.escape(r""".replaceAll('\\"','"').m"""), summary):
-        return "capped_get"
-    return None
 
 
 def unique_tool_arguments(pairs):
@@ -198,12 +184,14 @@ def normal_smoke_tool_display(name, args, provider=None):
     # summary (wrapped by Conversation._arguments) or a structured object.
     if fields == {}:
         return "placeholder"
+    if name == "execute" and provider == "opencode":
+        if fields == {"input": OPENCODE_DISCOVERY}:
+            return "discovery"
+        return "get" if fields == {"input": OPENCODE_GET} else None
     if fields in ({"action": "get"}, {"input": "get"}):
         return "get"
     if name == "tool: ciaobot/context" and fields == {"input": "ciaobot"}:
         return "get"
-    if name == "execute" and provider == "opencode" and isinstance(fields, dict) and set(fields) == {"input"}:
-        return opencode_smoke_display(fields["input"])
     return None
 
 
@@ -373,7 +361,7 @@ def normal_smoke_exchange(events, chat, prompt, session, model, provider=None, t
                 require(discovery is None and reply.get("ciao", {}).get("tool_name", "") in ("", "execute"))
                 discovery = call
             else:
-                require(display == "get" or (display == "capped_get" and discovery is not None))
+                require(display == "get")
                 get_seen = True
 
     require(discovery is None or get_seen)
@@ -412,7 +400,7 @@ def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detai
             or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
             or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
         raise ValueError("smoke turn or session did not complete successfully")
-    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session,
+    content = normal_smoke_exchange(messages, chat, normal_smoke_prompt(provider, expected_surface), session,
                                     model, provider, tool_uses)
     if (not isinstance(saved.get("last_response"), str) or content != f"{chat} {provider}"
             or saved["last_response"].strip() != content):
@@ -1043,8 +1031,9 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
         if model is not None and initial.get("model") != model:
             raise NormalSmokeBlocked("model verification failed")
         check_deadline()
+        prompt = normal_smoke_prompt(provider, smoke["expect_surface"])
         response = authenticated_request("POST", f"/api/chats/{chat_id}/prompt",
-                                         json.dumps({"prompt": NORMAL_SMOKE_PROMPTS[smoke["expect_surface"]]}).encode())
+                                         json.dumps({"prompt": prompt}).encode())
         if response != {"ok": True, "chat_id": chat_id}:
             raise ValueError("synthetic turn was not admitted")
         while time.monotonic() < deadline:

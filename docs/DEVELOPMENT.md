@@ -1285,16 +1285,18 @@ blocks the run. The successful result is **only this isolated smoke**, not a
 general operation-to-wire attribution or full managed-MCP acceptance. The
 normal packaged default may not offer MCP; selecting MCP does not enable it.
 
-OpenCode may display one lookup of `context` in the `ciaobot` namespace before
-the context call. The verifier checks these displays in order, with separate
+For OpenCode, the prompt specifies the exact optional discovery line
+`return search({namespace:"ciaobot",query:"context"})` and the required call
+`return await tools.ciaobot.context({action:"get"})`. Both fit below the
+100-character ACP display limit. The verifier compares Code Mode summaries
+literally and rejects filtering, serialization and truncated expressions.
+It checks these displays in order, with separate
 call IDs and completed results. It never executes display text. ACP summaries
 are checked against each argument event, including same-ID refinements.
 History omits `ciao.tool_input`, so the helper matches the disposable ACP
 session's journal by call ID, name and order, then checks that the tool rows
 remain unchanged through shutdown. Missing or conflicting input blocks the run.
-Display summaries are capped at 100 characters. The verifier recognizes the observed capped
-serialization form only after that lookup; it cannot attest to undisplayed
-text. The engine must still record exactly one successful `context_get`.
+The engine must still record exactly one successful `context_get`.
 
 Scratch logs and setup files remain private and should
 be removed by the operator when no longer needed. Abrupt supervisor death
