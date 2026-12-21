@@ -19,6 +19,8 @@ import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { resizeComposerInput } from '../composables/useComposerInputs'
 import { removeLiveInk, renderLiveInk } from '../lib/liveInk'
+import { isDesktopClient } from '../lib/pwaPlatform'
+import { dictationHandler } from '../lib/voiceModels'
 
 const props = defineProps<{
   /** The intake textarea dictation types into. */
@@ -73,6 +75,7 @@ defineExpose({
   /** The textarea's text: the live transcript while dictating, else the draft. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  batchDictating: computed(() => voice.inline && (isDesktopClient() || !!dictationHandler())),
   preparing: computed(() => voice.preparing),
   levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),

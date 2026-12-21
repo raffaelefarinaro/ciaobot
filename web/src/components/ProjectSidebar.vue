@@ -1020,7 +1020,7 @@ import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type Automa
 import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
-import SettingsSidebarNav from './SettingsSidebarNav.vue'
+import { chunkError } from './chunkError'
 import { useWindowSize } from '@vueuse/core'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
@@ -1033,6 +1033,11 @@ import { askPrompt } from '../lib/prompt'
 import { useChatActions } from '../composables/useChatActions'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
+// Load the search index only in Settings, independently of the page download.
+const SettingsSidebarNav = defineAsyncComponent({
+  loader: () => import('./SettingsSidebarNav.vue'),
+  errorComponent: chunkError('Settings'),
+})
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean
