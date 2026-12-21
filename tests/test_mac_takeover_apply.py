@@ -80,7 +80,7 @@ def answer_engine(monkeypatch: pytest.MonkeyPatch, machine: Machine) -> dict[str
     """
     installer_install(machine)
     stopped = {"stopped": False}
-    identity = {"startup_id": "abc", "pid": 77, "version": "1.10.0"}
+    identity = {"startup_id": "abc", "pid": 77, "version": "2.0.0"}
     owner = {
         "pid": 77,
         "workspace": str(machine.workspace),
@@ -153,10 +153,12 @@ def run_apply(
     launchd: Launchd,
     *,
     sha: str | None = None,
+    upgrade_token: str = "",
     clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     return mac_takeover.apply(
         expect_sha256=sha if sha is not None else _plist_sha(machine),
+        upgrade_token=upgrade_token,
         launch_agents_dir=machine.agents,
         label=LABEL,
         runner=launchd,
@@ -284,6 +286,281 @@ def hold_server_lock(machine: Machine) -> Any:
 
 
 # --- apply: the happy path ------------------------------------------------------
+
+
+def legacy_install(machine: Machine, version: str = "1.9.0") -> None:
+    installer_install(machine)
+    machine.write_receipt(version=version)
+    root = machine.workspace
+    runtime = root / ".runtime"
+    (runtime / "workspaces.json").write_text('[{"name":"personal","vault_root":"personal"}]')
+    (root / ".env").write_text("PWA_PORT=8443\n")
+    vault = root / "memory-vault"
+    (vault / "personal/People").mkdir(parents=True)
+    (vault / "personal/People/a.md").write_text("preserve this note")
+    (vault / ".obsidian").mkdir()
+    (root / ".gitignore").write_text("**/Logs/\n")
+    chats = {}
+    for n in range(45):
+        cid = f"chat-{n}"
+        transcript = vault / "Logs/Chats" / cid / "session.md"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_bytes(bytes([n]))
+        chats[cid] = {"project_id": "p"}
+    (runtime / "web_projects.json").write_text(json.dumps({
+        "chats": chats, "projects": {"p": {"workspace": "personal"}},
+    }))
+    if version == "1.10.0":
+        (runtime / "migration").mkdir()
+        (runtime / "migration/workspace-rooting.json").write_text(
+            '{"status":"refused","refusals":["git mv: source directory is empty"]}'
+        )
+
+
+def upgrade_plan(machine: Machine, launchd: Launchd) -> mac_takeover.TakeoverPlan:
+    result = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=launchd)
+    assert result.action == "takeover", result
+    assert len(result.upgrade_token) == 64
+    return result
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.6.1", "1.8.1", "1.9.0", "1.10.0"])
+def test_guided_upgrade_keeps_ignored_transcripts_and_defers_trash(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    legacy_install(machine, version)
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    assert not mac_takeover.state_dir().exists()
+    assert run_apply(machine, launchd)["reason"] == "upgrade_confirmation_required"
+    assert not launchd.destructive()
+    answer = run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+    assert answer["ok"], answer
+    assert "trash" not in answer
+    root = machine.workspace
+    assert (root / "personal/memory-vault/People/a.md").read_text() == "preserve this note"
+    assert not (root / "memory-vault").exists()
+    for n in range(45):
+        assert (root / f"personal/Logs/Chats/chat-{n}/session.md").read_bytes() == bytes([n])
+    assert mac_takeover.upgrade_preflight.check(root, root / ".runtime") is None
+    assert mac_takeover.finish(takeover_id=answer["id"], runner=launchd)["reason"] == "not_healthy"
+    healthy_engine(monkeypatch, machine)
+    assert mac_takeover.finish(takeover_id=answer["id"], runner=launchd)["trash"]
+    assert mac_takeover.finish(takeover_id=answer["id"], done=True, runner=launchd)["ok"]
+
+
+def test_changed_legacy_install_invalidates_confirmation(machine: Machine) -> None:
+    legacy_install(machine)
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    (machine.workspace / ".env").write_text("PWA_PORT=8443\n# changed\n")
+    assert run_apply(machine, launchd, upgrade_token=plan.upgrade_token)["reason"] == "upgrade_confirmation_required"
+    assert not launchd.destructive()
+
+
+def test_first_turn_after_upgrade_refreshes_existing_chat_context(machine: Machine) -> None:
+    from tests.test_chat_handover import _make_manager
+
+    legacy_install(machine)
+    root = machine.workspace
+    # Generate records outside the old workspace: the current manager also
+    # creates the new per-workspace directories as a side effect.
+    seed = machine.home / "chat-fixture"
+    manager = _make_manager(seed)
+    project = manager.create_project("Upgrade rehearsal", workspace="personal")
+    chat = manager.create_chat(project.project_id, model="opus", provider="claude")
+    chat.session_id = "provider-session"
+    chat.context_digest, chat.context_session_id = manager._stable_context_marker(chat)
+    manager._save()
+    shutil.copyfile(seed / ".runtime/web_projects.json", root / ".runtime/web_projects.json")
+    assert not manager._needs_stable_context(chat)
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    result = run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+    assert result["ok"], result
+    reopened = _make_manager(root)
+    migrated = reopened.get_chat(chat.chat_id)
+    assert migrated is not None
+    assert (migrated.session_id, migrated.provider, migrated.model) == ("provider-session", "claude", "opus")
+    assert reopened._needs_stable_context(migrated)
+    assert "Upgrade rehearsal" in reopened._build_prompt_prefix(migrated)
+
+
+@pytest.mark.parametrize("registry", ["dictionary", "inferred"])
+def test_older_registry_shapes_reach_guided_upgrade(
+    machine: Machine, registry: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_install(machine, "1.0.0")
+    path = machine.workspace / ".runtime/workspaces.json"
+    if registry == "dictionary":
+        path.write_text('{"personal":{"vault_root":"personal"}}')
+    else:
+        path.unlink()
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    answer = run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+    assert answer["ok"], answer
+    assert (machine.workspace / "personal/memory-vault/People/a.md").is_file()
+    healthy_engine(monkeypatch, machine)
+    assert mac_takeover.finish(takeover_id=answer["id"], runner=launchd, sleep=no_sleep)["ok"]
+    path.write_text('[{"name":"other"}]')
+    (machine.workspace / "other/memory-vault").mkdir(parents=True)
+    retry = mac_takeover.finish(takeover_id=answer["id"], runner=launchd, sleep=no_sleep)
+    assert retry["check"] == "workspace_records" and "trash" not in retry
+
+
+def test_no_partial_rehome_hidden_by_legacy_move(machine: Machine) -> None:
+    legacy_install(machine, "1.10.0")
+    migration = machine.workspace / ".runtime/migration"
+    (migration / "vault-rehome.json").write_text('{"status":"partial"}')
+    plan = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=Launchd())
+    assert plan.action == "refuse" and not plan.upgrade_token
+    assert "unrehomed-people" in plan.advice
+
+
+@pytest.mark.parametrize("version,expect", [("1.5.0", 2), ("1.6.1", 3)])
+def test_old_hosted_listener_proof_and_correct_chat_probe(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, version: str, expect: int
+) -> None:
+    legacy_install(machine, version)
+    machine.write_plist(argv=["/Applications/Ciaobot Server.app/Contents/MacOS/Ciaobot Server",
+                             "serve", "--python", str(machine.env_root / "bin/python")])
+    launchd = Launchd()
+    launchd.statuses["print"] = 0
+    launchd.print_stdout = "pid = 123\n"
+    monkeypatch.setattr(mac_takeover, "_runtime_lock_held", lambda _: True)
+    monkeypatch.setattr(mac_takeover, "read_lock_owner", lambda _: {"pid": 456})
+    monkeypatch.setattr(mac_takeover, "_parent_pid", lambda _: 123)
+    monkeypatch.setattr(mac_takeover.legacy_listener, "identify",
+                        lambda runtime, pid, kind, owner, probe: version if pid == 456 else "")
+    monkeypatch.setattr(mac_takeover.legacy_listener, "active_count", lambda *_: 2)
+    monkeypatch.setattr(mac_takeover, "restart_blockers", lambda _: [{}] * 3)
+    assert upgrade_plan(machine, launchd).active_chats == expect
+    monkeypatch.setattr(mac_takeover, "_parent_pid", lambda _: 1)
+    result = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=launchd)
+    assert result.reason == "foreign_listener"
+
+
+def test_legacy_rollback_requires_published_backup(machine: Machine) -> None:
+    legacy_install(machine)
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    answer = run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+    assert answer["ok"], answer
+    entry = newest_entry()
+    shutil.rmtree(entry / "workspace-backup")
+    (entry / "workspace-seal.json").unlink()
+    result = mac_takeover.rollback(takeover_id=answer["id"], runner=launchd, clock=ticking(), sleep=no_sleep)
+    assert result["reason"] == "workspace_restore_failed"
+    assert "bootstrap" not in launchd.destructive()
+    assert not _plist_path(machine).exists()
+
+
+@pytest.mark.parametrize("missing", ["chat", "schedule", "workspace", "bootstrap", "backup", "seal"])
+def test_legacy_upgrade_never_retires_service_after_empty_start(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    legacy_install(machine)
+    launchd = Launchd()
+    runtime = machine.workspace / ".runtime"
+    (runtime / "schedules.json").write_text('{"schedules":[{"schedule_id":"s","prompt":"check"}]}')
+    answer = run_apply(machine, launchd, upgrade_token=upgrade_plan(machine, launchd).upgrade_token)
+    assert answer["ok"], answer
+    healthy_engine(monkeypatch, machine)
+    if missing == "chat":
+        (runtime / "web_projects.json").write_text('{"projects":{"p":{}},"chats":{}}')
+    elif missing == "schedule":
+        (runtime / "schedules.json").write_text('{"schedules":[]}')
+    elif missing == "workspace":
+        (runtime / "workspaces.json").write_text('[{"name":"other"}]')
+    elif missing == "backup":
+        (newest_entry() / "workspace-backup/original/.runtime/workspaces.json").unlink()
+    elif missing == "seal":
+        (newest_entry() / "workspace-seal.json").write_text("{}")
+    else:
+        app_engine.write_ready_record(pid=77, port=8443, startup_id="abc", workspace=machine.workspace, bootstrap=True)
+    result = mac_takeover.finish(takeover_id=answer["id"], runner=launchd)
+    assert result["reason"] == "not_healthy" and "trash" not in result
+    assert result["check"] == ("bootstrap" if missing == "bootstrap" else "workspace_records")
+
+
+@pytest.mark.parametrize("registry", ["[]", "{}", "null", '[{"name":"personal"}]'])
+def test_completed_1_10_still_requires_valid_registry_and_approval(machine: Machine, registry: str) -> None:
+    installer_install(machine)
+    machine.write_receipt(version="1.10.0")
+    runtime = machine.workspace / ".runtime"
+    (runtime / "workspaces.json").write_text(registry)
+    (machine.workspace / "personal/memory-vault").mkdir(parents=True)
+    (runtime / "migration").mkdir()
+    (runtime / "migration/workspace-rooting.json").write_text('{"status":"migrated","born_per_root":true}')
+    launchd = Launchd()
+    plan = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=launchd)
+    if "personal" in registry:
+        assert plan.action == "takeover" and plan.upgrade_token
+    else:
+        assert plan.action == "refuse" and not plan.upgrade_token
+    assert not run_apply(machine, launchd)["ok"]
+    assert not launchd.destructive()
+
+
+@pytest.mark.parametrize("skeleton", [True, False])
+def test_never_prune_a_checkpoint_even_when_journal_lost(machine: Machine, skeleton: bool) -> None:
+    entry = _create_skeleton(with_journal=skeleton)
+    original = entry / "workspace-backup/original"
+    original.mkdir(parents=True)
+    (original / "important").write_text("retained")
+    mac_takeover._discard_young_entries()
+    assert mac_takeover._unfinished_journal() == entry.name
+    assert (original / "important").read_text() == "retained"
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "logs", "health"])
+def test_legacy_upgrade_restores_before_restarting(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from ciao import legacy_logs
+
+    legacy_install(machine, "1.10.0")
+    launchd = Launchd()
+    plan = upgrade_plan(machine, launchd)
+    root = machine.workspace
+
+    def contents() -> dict[Path, bytes]:
+        return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    original = contents()
+
+    def stop(*args: Any) -> None:
+        assert not (root / "memory-vault").exists()
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        raise ValueError("Cannot split logs.")
+
+    if failure != "health":
+        monkeypatch.setattr(legacy_logs, "migrate", stop)
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+        answer = run_apply(machine, launchd, sha=plan.plist_sha256)
+    else:
+        answer = run_apply(machine, launchd, upgrade_token=plan.upgrade_token)
+    if failure == "health":
+        assert answer["ok"]
+        assert not mac_takeover.finish(takeover_id=answer["id"], runner=launchd)["ok"]
+    else:
+        assert answer["reason"] == "legacy_upgrade_failed"
+    assert contents() != original
+
+    def bootstrap() -> None:
+        assert contents() == original
+        old_engine_answers(monkeypatch, machine, launchd)
+        launchd.statuses["print"] = 0
+
+    launchd.on_verb["bootstrap"] = bootstrap
+    result = mac_takeover.rollback(takeover_id=answer["id"], runner=launchd, clock=ticking(), sleep=no_sleep)
+    assert result["ok"], result
+    assert contents() == original
+    assert not app_engine.read_pointer()
 
 
 def test_apply_journals_states_and_backs_up_before_bootout(

@@ -73,7 +73,9 @@ class Machine:
             json.dumps(
                 {
                     "schema": 1,
-                    "version": "1.10.0",
+                    # Default fixtures exercise a plain service move. All
+                    # identified 1.x installations require upgrade consent.
+                    "version": "2.0.0",
                     "python": str(python or self.env_root / "bin" / "python"),
                     **extra,
                 }
@@ -122,7 +124,7 @@ def serve(
     monkeypatch: pytest.MonkeyPatch,
     machine: Machine,
     *,
-    version: str | None = "1.10.0",
+    version: str | None = "2.0.0",
     pid: int = 4242,
     lock_pid: int | None = 4242,
     lock_workspace: str | None = None,
@@ -512,6 +514,8 @@ def test_matching_listener_records_version_and_chats(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     machine.write_plist()
+    (machine.workspace / "personal/memory-vault").mkdir(parents=True)
+    (machine.workspace / ".runtime/workspaces.json").write_text('[{"name":"personal"}]')
     serve(monkeypatch, machine, version="1.10.2")
     monkeypatch.setattr(mac_takeover.ciao, "__version__", "1.11.0")
     monkeypatch.setattr(mac_takeover, "restart_blockers", lambda port: [{"chat_id": "a"}, {"chat_id": "b"}])
@@ -889,6 +893,9 @@ def test_module_keeps_its_direct_import_boundary() -> None:
         "ciao.os_support.private",
         "ciao.package_version",
         "ciao.upgrade_preflight",  # stdlib-only receipt check
+        "ciao.legacy_upgrade",
+        "ciao.legacy_backup",
+        "ciao.legacy_listener",
     }
     assert imported <= allowed, imported - allowed
 
@@ -1309,7 +1316,9 @@ def test_unprobeable_job_with_no_known_version_is_refused(machine: Machine) -> N
 
 def test_loaded_job_with_a_receipt_version_is_fine(machine: Machine) -> None:
     machine.write_plist()
-    machine.write_receipt()
+    machine.write_receipt(version="1.10.0")
+    (machine.workspace / "personal/memory-vault").mkdir(parents=True)
+    (machine.workspace / ".runtime/workspaces.json").write_text('[{"name":"personal"}]')
 
     def runner(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, "gui/501/x = {\n}\n", "")
