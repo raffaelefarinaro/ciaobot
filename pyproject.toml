@@ -104,6 +104,7 @@ namespaces = false
   "skills/**/*",
   "schedules.json",
   "provider-versions.json",
+  "voice-models.json",
   "adapters/*/package.json",
   "adapters/*/package-lock.json",
 ]
