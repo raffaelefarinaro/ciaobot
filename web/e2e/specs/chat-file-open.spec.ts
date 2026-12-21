@@ -179,6 +179,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // navigation. The index must survive a failed Settings page download;
   // the forms themselves stay lazy (also covered by the Home journey).
   expect([...assets].some(path => path.includes('SettingsView-'))).toBe(false)
+  expect([...assets].some(path => path.includes('SettingsSidebarNav-'))).toBe(false)
   expect(chatBytes).toBeLessThan(451_000)
 })
 
@@ -189,7 +190,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ArchiveTaskDialog|ArtifactView|ChatPanel|FileViewerModal|NotificationInboxList|PinnedFilePanel|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ArtifactView|ChatPanel|FileViewerModal|HomeIntakeVoice|NotificationInboxList|PinnedFilePanel|SettingsSidebarNav|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -197,6 +198,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // The sidebar can be ready before the Home composer has loaded.
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
+  expect([...homeAssets].some(path => path.includes('/voiceModels-'))).toBe(false)
   const compressedHomeBytes = compressedBytes(homeAssets)
   // 290,000 bytes (~283 KiB) since 2026-12-14. It was 285,000 earlier that
   // day, 280,000 from 2026-10-26, 270,000 earlier that day, 260,000 from 2026-10-22,
@@ -260,6 +262,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await page.getByRole('link', { name: 'settings', exact: true }).click()
   await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
   await expect(page.locator('.settings-main')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(false)
   expect(optionalRequests.some(path => path.includes('/SettingsView-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)

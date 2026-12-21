@@ -142,9 +142,13 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
-  it.each(['home', 'quick'] as const)('waits for Mac speech before sending an empty %s draft', async variant => {
+  it.each([['home', 'mac'], ['quick', 'mac'], ['home', 'ios']] as const)('waits for speech before sending an empty %s draft on %s', async (variant, platform) => {
     native()
-    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    else {
+      vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+      vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage }, ciaobotDictationModel: { postMessage: vi.fn() } } })
+    }
     const { wrapper, bar, sendMessage, submitPrompt } = await setup(variant)
     await bar().get('[aria-label="Dictate"]').trigger('click')
     const id = listenId()

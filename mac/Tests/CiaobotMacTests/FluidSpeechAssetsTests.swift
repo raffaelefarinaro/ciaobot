@@ -2,6 +2,167 @@ import XCTest
 @testable import CiaobotMac
 
 final class FluidSpeechAssetsTests: XCTestCase {
+    private let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var parent: URL { support.appendingPathComponent("Ciaobot/FluidSpeechPro") }
+    private var root: URL { parent.appendingPathComponent("fluid-speech-pro-coreml") }
+    private let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    private var fixture: String { "\(digest) 3 Encoder.mlmodelc/weight.bin\n\(digest) 3 LICENSE" }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: support)
+        super.tearDown()
+    }
+
+    private func makeStore(fetch: @escaping FluidSpeechAssets.Fetch) async -> FluidSpeechAssets.Store {
+        let store = FluidSpeechAssets.Store(support: support, manifest: fixture, fetch: fetch)
+        _ = await Task.detached { store.installedURL }.value
+        return store
+    }
+
+    func testRejectsUntrustedPathsAndDuplicateNames() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("abc".utf8).write(to: root.appendingPathComponent("LICENSE"))
+        for path in ["../LICENSE", "/LICENSE", "./LICENSE", "LICENSE/", "a//b", "%2e%2e", "x\\y",
+                     "LICENSE\n\(digest) 3 LICENSE"] {
+            XCTAssertThrowsError(try FluidSpeechAssets.Entry.parse("\(digest) 3 \(path)"), path)
+        }
+    }
+
+    func testInstallProgressExistingVerificationInvalidationRepairAndRemoval() async throws {
+        let destination = root
+        let store = await makeStore { _, target, report in
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+            report(3)
+            try Data("abc".utf8).write(to: target)
+        }
+        XCTAssertEqual(store.status["state"] as? String, "absent")
+        let before = store.generation
+        await store.download()?.value
+        XCTAssertEqual(store.installedURL?.path, root.path)
+        XCTAssertEqual(store.status["progress"] as? Double, 1)
+        XCTAssertGreaterThan(store.generation, before)
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertNil(store.download())
+
+        let existing = await makeStore { _, target, _ in
+            XCTAssertTrue(FileManager.default.fileExists(atPath: destination.path))
+            try Data("abc".utf8).write(to: target)
+        }
+        XCTAssertEqual(existing.installedURL?.path, root.path)
+        let installed = existing.generation
+        try Data("bad".utf8).write(to: root.appendingPathComponent("LICENSE"), options: .atomic)
+        XCTAssertNil(existing.installedURL)
+        XCTAssertGreaterThan(existing.generation, installed)
+        await existing.download()?.value
+        XCTAssertTrue(FluidSpeechAssets.verify(root, manifest: fixture))
+        let repaired = existing.generation
+        await existing.remove()?.value
+        XCTAssertGreaterThan(existing.generation, repaired)
+        XCTAssertNil(existing.installedURL)
+        XCTAssertEqual(existing.status["state"] as? String, "absent")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
+    }
+
+    func testCancelDuringTransfer() async throws {
+        let started = expectation(description: "partial transfer")
+        let store = await makeStore { _, target, report in
+            try Data("a".utf8).write(to: target)
+            report(1)
+            started.fulfill()
+            try await Task.sleep(for: .seconds(30))
+        }
+        let task = try XCTUnwrap(store.download())
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertEqual(store.status["state"] as? String, "downloading")
+        XCTAssertEqual(store.status["progress"] as? Double, 1.0 / 6)
+        XCTAssertNil(store.download())
+        XCTAssertNil(store.remove())
+        let observer = await makeStore { _, _, _ in XCTFail("unexpected download") }
+        XCTAssertEqual(observer.status["state"] as? String, "absent")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path).count, 1)
+        store.cancel()
+        await task.value
+        XCTAssertEqual(store.status["state"] as? String, "absent")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
+    }
+
+    func testFailedVerificationNeverPublishesAndCanRetry() async throws {
+        let flag = support.appendingPathComponent("retry")
+        let store = await makeStore { entry, target, _ in
+            let corrupt = entry.name == "LICENSE" && !FileManager.default.fileExists(atPath: flag.path)
+            try Data((corrupt ? "bad" : "abc").utf8).write(to: target)
+        }
+        await store.download()?.value
+        XCTAssertEqual(store.status["state"] as? String, "error")
+        XCTAssertEqual(store.status["canRemove"] as? Bool, false)
+        XCTAssertNil(store.installedURL)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
+        try Data().write(to: flag)
+        await store.download()?.value
+        XCTAssertEqual(store.installedURL?.path, root.path)
+    }
+
+    func testReclaimsOnlyAbandonedModelStagesOnVerificationAndRetry() async throws {
+        let files = FileManager.default
+        func stage(_ name: String = ".download-\(UUID())", file: String = "LICENSE") throws -> URL {
+            let url = parent.appendingPathComponent(name)
+            try files.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data("partial".utf8).write(to: url.appendingPathComponent(file))
+            return url
+        }
+        let abandoned = try stage()
+        let active = try stage()
+        let unrelated = try stage(file: "personal.txt")
+        let invalidName = try stage(".download-keep")
+        let link = parent.appendingPathComponent(".download-\(UUID())")
+        try files.createSymbolicLink(at: link, withDestinationURL: invalidName)
+        let fd = open(active.path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let store = await makeStore { _, _, _ in throw URLError(.notConnectedToInternet) }
+        XCTAssertFalse(files.fileExists(atPath: abandoned.path))
+        XCTAssertTrue(files.fileExists(atPath: active.path))
+        await store.download()?.value
+        XCTAssertEqual(store.status["state"] as? String, "error")
+        XCTAssertTrue(files.fileExists(atPath: active.path))
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        await store.download()?.value
+        XCTAssertFalse(files.fileExists(atPath: active.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated.appendingPathComponent("personal.txt")), Data("partial".utf8))
+        XCTAssertEqual(try Data(contentsOf: link.appendingPathComponent("LICENSE")), Data("partial".utf8))
+    }
+
+    func testDamagedInstallCanBeRemovedButUnrelatedDataBlocksRepairAndRemoval() async throws {
+        let files = FileManager.default
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: root.appendingPathComponent("LICENSE"))
+        let store = await makeStore { _, _, _ in XCTFail("unexpected download") }
+        XCTAssertEqual(store.status["state"] as? String, "error")
+        XCTAssertEqual(store.status["canRemove"] as? Bool, true)
+        let other = root.appendingPathComponent("personal.txt")
+        try Data("keep".utf8).write(to: other)
+        XCTAssertEqual(store.status["canRemove"] as? Bool, false)
+        await store.remove()?.value
+        await store.download()?.value
+        XCTAssertEqual(try Data(contentsOf: other), Data("keep".utf8))
+        try files.removeItem(at: other)
+        await store.remove()?.value
+        XCTAssertEqual(store.status["state"] as? String, "absent")
+        XCTAssertFalse(files.fileExists(atPath: root.path))
+    }
+
+    func testLinkedParentCannotRedirectInstallOrRemoval() async throws {
+        let files = FileManager.default
+        try files.createDirectory(at: support, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: support.appendingPathComponent("Ciaobot"), withDestinationURL: support)
+        let store = await makeStore { _, _, _ in XCTFail("unexpected download") }
+        await store.download()?.value
+        await store.remove()?.value
+        XCTAssertEqual(store.status["state"] as? String, "error")
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: support.path), ["Ciaobot"])
+    }
+
     func testPinnedManifestIncludesWeightsAndLicense() throws {
         let manifest = try XCTUnwrap(FluidSpeechAssets.manifest)
         XCTAssertEqual(manifest.split(separator: "\n").count, 25)

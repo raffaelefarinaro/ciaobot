@@ -116,8 +116,9 @@
       <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
-        <SettingsVoiceModels v-if="hasVoiceModels()" />
-        <p v-else class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+        <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
+        <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
       </template>
       <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
@@ -1248,6 +1249,7 @@ import {
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
 import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
+import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
@@ -1263,7 +1265,7 @@ import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
-import { hasVoiceModels } from '../lib/voiceModels'
+import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
@@ -1284,6 +1286,7 @@ const route = useRoute()
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
 const phone = isPhone()
+const dictation = dictationHandler()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()

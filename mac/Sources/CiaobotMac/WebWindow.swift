@@ -917,6 +917,7 @@ struct WebWindow: NSViewRepresentable {
         private var documentGeneration = 0
         private(set) var committedDocumentGeneration = 0
         private var voiceModels: VoiceModelBridge?
+        private var dictationModel: DictationModelBridge?
         // A provisional load obscures, but does not replace, the document.
         // Cancellation restores its token under a *new* generation, so an
         // activation from before the attempted navigation stays invalid.
@@ -1061,6 +1062,12 @@ struct WebWindow: NSViewRepresentable {
             }
             if coordinator.hasNativeVoice {
                 coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
+                if coordinator.navigationProfile == .main {
+                    coordinator.dictationModel = DictationModelBridge.install(in: controller) { [weak coordinator] view, origin in
+                        coordinator?.acceptsVoice(view: view, main: true, scheme: origin.protocol,
+                                                  host: origin.host, port: origin.port) == true
+                    }
+                }
             }
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
@@ -1126,6 +1133,7 @@ struct WebWindow: NSViewRepresentable {
             resetVoice()
             voiceBridge = nil
             voiceModels = nil
+            dictationModel = nil
             if let modelPickerKeyMonitor {
                 NSEvent.removeMonitor(modelPickerKeyMonitor)
                 self.modelPickerKeyMonitor = nil
@@ -1195,6 +1203,7 @@ struct WebWindow: NSViewRepresentable {
         }
 
         private func resetVoice() {
+            if let dictationModel { MainActor.assumeIsolated { dictationModel.reset() } }
             if let voiceModels { MainActor.assumeIsolated { voiceModels.reset() } }
             guard let voiceBridge else { return }
             MainActor.assumeIsolated { voiceBridge.reset() }

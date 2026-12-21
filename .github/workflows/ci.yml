@@ -436,12 +436,6 @@ jobs:
       with:
         path: mac/.build/engine-cache
         key: mac-engine-wheelhouse-${{ hashFiles('pyproject.toml', 'uv.lock', 'mac/engine-runtime.json', 'mac/engine-build-inputs.json') }}
-    - name: Restore pinned Fluid Speech Pro files (verified again at packaging)
-      if: needs.mac-scope.outputs.mac_changed == 'true'
-      uses: actions/cache@v6
-      with:
-        path: mac/.build/fluid-speech-3b9d38a93d606f84011e5a0a669b7ea146375a22
-        key: mac-fluid-speech-${{ hashFiles('mac/Sources/CiaobotMac/Resources/fluid-speech.sha256') }}
     - name: Swift tests
       if: needs.mac-scope.outputs.mac_changed == 'true'
       working-directory: mac

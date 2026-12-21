@@ -15,19 +15,55 @@ enum FluidSpeech {
         language == "auto" || languages.contains(String(language.prefix { $0 != "-" }))
     }
 
-    // Verification and model loading start with the bridge. Share the result
-    // (including a failed load) across windows, never a turn's decoder state.
-    private static let models = Task.detached(priority: .utility) { () throws -> AsrModels? in
-        guard let directory = FluidSpeechAssets.installedURL else { return nil }
-        return try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+    // Share weights, never a turn's decoder state. Verification may block,
+    // so resolve the installation off the main actor even on first use.
+    private final class Load {
+        let task = Task.detached(priority: .utility) { () throws -> (Int, AsrModels)? in
+            guard let directory = FluidSpeechAssets.installedURL else { return nil }
+            // Initial verification can publish a new generation while waiting.
+            let generation = FluidSpeechAssets.generation
+            try Task.checkCancellation()
+            let models = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+            return (generation, models)
+        }
+    }
+
+    @MainActor private static var cached: Load?
+
+    @MainActor static func invalidate() {
+        cached?.task.cancel()
+        cached = nil
+    }
+
+    @MainActor private static func models() async throws -> (Load, Int, AsrModels)? {
+        let load = cached ?? Load()
+        cached = load
+        do {
+            let result = try await load.task.value
+            guard cached === load else { return nil }
+            guard let (generation, models) = result, generation == FluidSpeechAssets.generation else {
+                invalidate()
+                return nil
+            }
+            return (load, generation, models)
+        } catch {
+            if cached === load { invalidate() }
+            throw error
+        }
+    }
+
+    private static var supportedDevice: Bool {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        if #available(macOS 15, *) { return true }
+        #endif
+        return false
     }
 
     static func prewarm() {
-        #if arch(arm64)
-        if #available(macOS 15, *) {
-            FluidSpeechAssets.prewarm()
-            _ = models
-        }
+        guard supportedDevice else { return }
+        FluidSpeechAssets.prewarm()
+        #if os(macOS)
+        Task { _ = try? await models() }
         #endif
     }
 
@@ -49,11 +85,17 @@ enum FluidSpeech {
         return samples
     }
 
-    static func decoder() async throws -> Decoder? {
-        guard let loaded = try await models.value else { return nil }
+    @MainActor static func decoder() async throws -> Decoder? {
+        guard supportedDevice, let (load, generation, loaded) = try await models() else { return nil }
         try Task.checkCancellation()
         let manager = AsrManager()
         try await manager.initialize(models: loaded)
+        try Task.checkCancellation()
+        guard cached === load else { return nil }
+        guard generation == FluidSpeechAssets.generation else {
+            invalidate()
+            return nil
+        }
         return { audio in
             try Task.checkCancellation()
             let samples = prepare(audio)
@@ -64,6 +106,7 @@ enum FluidSpeech {
     }
 }
 
+#if os(macOS)
 /// The first click may race background asset verification. Keep ownership
 /// and cancellation while waiting, before requesting either permission.
 @MainActor
@@ -85,7 +128,7 @@ final class PendingDictation: VoiceRecording {
         #endif
     }
 
-    init(prepare: @escaping () async throws -> FluidSpeech.Decoder?,
+    init(prepare: @escaping @MainActor () async throws -> FluidSpeech.Decoder?,
          start: @escaping (FluidSpeech.Decoder?) -> VoiceRecording,
          result: @escaping NativeVoice.RecognitionCallback) {
         self.result = result
@@ -192,3 +235,4 @@ final class FluidRecording: VoiceRecording {
         audio.cancel()
     }
 }
+#endif

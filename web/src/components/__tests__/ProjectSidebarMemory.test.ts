@@ -509,9 +509,9 @@ describe('ProjectSidebar memory section', () => {
   it('does not render the memory section for other modes', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/', component: { template: '<div />' } }],
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
     })
-    await router.push('/')
+    await router.push('/settings')
     await router.isReady()
     const wrapper = mount(ProjectSidebar, {
       attachTo: document.body,
@@ -519,7 +519,12 @@ describe('ProjectSidebar memory section', () => {
       global: { plugins: [router] },
     })
 
-    expect(wrapper.find('.mm-search').exists()).toBe(false)
+    try {
+      expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true)
+      expect(wrapper.find('.mm-search').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 
