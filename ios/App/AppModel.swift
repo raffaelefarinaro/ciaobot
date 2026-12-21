@@ -217,6 +217,7 @@ final class AppModel: ObservableObject {
     // MARK: - Sign-in
 
     func sessionChanged(_ session: SessionVault.Session?, for serverID: UUID) {
+        webViews.sessionChanged(session, for: serverID)
         if let session {
             let changed = SessionVault.session(serverID: serverID) != session
             SessionVault.save(session, serverID: serverID)
