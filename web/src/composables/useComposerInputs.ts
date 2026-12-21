@@ -128,7 +128,7 @@ export function composerInsertion(text: string, token: string, start = text.leng
 }
 
 // An empty slot has no known insertion. Only an unchanged insertion is ours
-// to delete. Losing this transient evidence (e.g. reload) defaults to review.
+// to edit. Losing this transient evidence (e.g. reload) defaults to review.
 export type ImageReservations = (string | undefined)[]
 
 /** Keep the DOM in sync so a second selection starts after the first reservation. */
@@ -155,17 +155,15 @@ export function reserveImageRefs(slots: ImageReservations, text: string, first: 
   return insertion.text
 }
 
-/** Refuse the whole edit if it could delete user text or renumber a literal.
- * A unique, manually typed reference to a survivor can still move with it. */
+/** Deletion and renumbering require the same evidence of ownership. */
 export function reconcileImageRefs(
   slots: ImageReservations, text: string, first: number, missing: number[], last: number, el?: HTMLTextAreaElement | null,
 ): string | null {
   if (!missing.length) return text
-  for (let n = first + missing[0]; n <= last; n++) {
-    const token = `[Image ${n}]`
-    if (!text.includes(token)) continue
-    if (slots[n] === undefined || text.indexOf(token) !== text.lastIndexOf(token)
-      || (missing.includes(n - first) && slots[n] !== text)) return null
+  for (const [token, digits] of text.matchAll(/\[Image (\d+)\]/g)) {
+    const n = Number(digits)
+    if (n < first + missing[0] || n > last) continue
+    if (digits !== String(n) || slots[n] !== text || text.indexOf(token) !== text.lastIndexOf(token)) return null
   }
   const updated = compactImageRefs(text, first, missing, last, el)
   for (const i of [...missing].reverse()) slots.splice(first + i, 1)
@@ -208,7 +206,7 @@ export function compactImageRefs(
     text = text.replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'),
       (match, a: string, b: string, offset: number) => edit(match, a && b ? ' ' : '', offset))
     delta = 0
-    text = text.replace(/\[Image (\d+)\]/g, (match, digits: string, offset: number) => {
+    text = text.replace(/\[Image ([1-9]\d*)\]/g, (match, digits: string, offset: number) => {
       const n = Number(digits)
       return n > removed && n <= last ? edit(match, `[Image ${n - 1}]`, offset) : match
     })

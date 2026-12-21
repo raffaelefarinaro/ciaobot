@@ -12,7 +12,7 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { clearChatDraft, needsImageReview, readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
+import { clearChatDraft, markImageUpload, needsImageReview, readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, missingImageSlots, reconcileImageRefs, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload, type ImageReservations } from './useComposerInputs'
 
@@ -151,7 +151,10 @@ async function inImageOrder<T>(
     stage(result)
   } finally {
     queue.shift()
-    if (!queue.length) imageBatches.delete(id)
+    if (!queue.length) {
+      imageBatches.delete(id)
+      markImageUpload(id, false)
+    }
     release()
   }
 }
@@ -185,7 +188,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   let settingPromptHistoryText = false
 
   const chatId = () => toValue(options.chatId)
-  const reviewImages = ref(needsImageReview(draftChatId || ''))
+  const id = draftChatId || ''
+  const reviewImages = ref(needsImageReview(id, undefined, imageBatches.has(id)))
+  // A reload lost the transfer. A later successful upload cannot resolve it.
+  if (reviewImages.value) writeChatDraft(id, draft.value, undefined, { reviewImages: true })
   watch(reviewImages, value => {
     slots.length = 0
     writeChatDraft(draftChatId, readChatDraft(draftChatId), undefined, { reviewImages: value })
@@ -370,6 +376,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     // Voice mode has no textarea. Never insert into a recovered transcript
     // or use a different selection when the request finishes.
     if (input.value && sources.length) {
+      markImageUpload(id, true)
       const editor = options.liveEditor?.() ?? draft
       editor.value = reserveImageRefs(slots, editor.value, imageCount(id) + 1, sources.length, input.value)
     }
@@ -382,7 +389,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
         options.onAttachmentFailure?.()
         return
       }
-      if (!missing.length || (target?.reviewImages.value ?? needsImageReview(id))) return
+      if (!missing.length || (target?.reviewImages.value ?? needsImageReview(id, undefined, true))) return
       const first = store.pendingImagesFor(id).length + 1
       const last = imageCount(id)
       if (target) target.compactImages(first, missing, last)

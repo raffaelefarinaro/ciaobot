@@ -7,7 +7,7 @@ const ORPHAN_DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 interface DraftEntry {
-  reviewImages?: boolean
+  reviewImages?: true | 'pending'
   text: string
   projectId: string
   updatedAt: number
@@ -60,11 +60,12 @@ function readDrafts(storage: DraftStorage): Record<string, DraftEntry> {
         }
       } else if (value && typeof value === 'object' && typeof (value as { text?: unknown }).text === 'string') {
         const entry = value as Partial<DraftEntry>
-        if (entry.text || entry.reviewImages === true) {
+        const reviewImages = entry.reviewImages === 'pending' ? 'pending' : entry.reviewImages === true
+        if (entry.text || reviewImages) {
           const hasTimestamp = typeof entry.updatedAt === 'number'
           out[chatId] = {
             text: entry.text ?? '',
-            ...(entry.reviewImages === true && { reviewImages: true }),
+            ...(reviewImages && { reviewImages }),
             projectId: typeof entry.projectId === 'string' ? entry.projectId : '',
             updatedAt: hasTimestamp ? (entry.updatedAt as number) : Date.now(),
             workspace: typeof entry.workspace === 'string' ? entry.workspace : '',
@@ -138,15 +139,25 @@ export function readChatDraft(
   return readDrafts(storage)[chatId]?.text || ''
 }
 
-export function needsImageReview(chatId: string, storage: DraftStorage | null = defaultStorage()): boolean {
-  return storage ? readDrafts(storage)[chatId]?.reviewImages === true : false
+export function needsImageReview(chatId: string, storage: DraftStorage | null = defaultStorage(), uploading = false): boolean {
+  const review = storage && readDrafts(storage)[chatId]?.reviewImages
+  return review === true || (review === 'pending' && !uploading)
+}
+
+/** The live queue owns only the temporary guard. Never clear an explicit review. */
+export function markImageUpload(chatId: string, pending: boolean): void {
+  const storage = defaultStorage()
+  if (!storage) return
+  const entry = readDrafts(storage)[chatId]
+  if (entry?.reviewImages === true || (!pending && entry?.reviewImages !== 'pending')) return
+  writeChatDraft(chatId, entry?.text ?? '', storage, { reviewImages: pending ? 'pending' : false })
 }
 
 export function writeChatDraft(
   chatId: string | null | undefined,
   text: string,
   storage: DraftStorage | null = defaultStorage(),
-  opts?: { projectId?: string; workspace?: string; reviewImages?: boolean },
+  opts?: { projectId?: string; workspace?: string; reviewImages?: boolean | 'pending' },
 ): void {
   if (!chatId || !storage) return
 

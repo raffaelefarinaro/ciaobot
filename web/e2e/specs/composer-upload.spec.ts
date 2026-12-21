@@ -104,6 +104,48 @@ test('the open preview and later selection survive confirmation at the original 
   await page.screenshot({ path: testInfo.outputPath('chat-confirmed.png') })
 })
 
+test('reload during upload holds the orphaned reservation for review', async ({ page }) => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route(`**/api/chats/${CHAT_ID}/images`, async route => {
+    await pending
+    await route.abort()
+  })
+  await boot(page, CHAT_PATH, COMPOSER)
+  const editor = page.locator(COMPOSER)
+  await editor.fill('Check')
+  await attachComposerFile(page, { name: 'pending.png', mimeType: 'image/png', buffer: PNG_1X1 })
+  await expect(page.getByRole('progressbar')).toBeVisible()
+  await expect(editor).toHaveValue('Check [Image 1] ')
+  await expect(page.locator('.image-review')).toHaveCount(0)
+  await page.reload()
+  release()
+  await expect(editor).toHaveValue('Check [Image 1] ')
+  await expect(page.locator('.image-preview')).toHaveCount(0)
+  await expect(page.locator('.image-review')).toBeVisible()
+  await expect(page.locator('.send-btn')).toBeDisabled()
+  await editor.press('Control+Enter')
+  await expect(editor).toHaveValue('Check [Image 1] ')
+  await editor.fill('Check')
+  await page.locator('.image-review button').click()
+  await page.reload()
+  await expect(editor).toHaveValue('Check')
+  await expect(page.locator('.send-btn')).toBeEnabled()
+})
+
+test('a completed upload reloads with its image and no pending review', async ({ page }) => {
+  await page.route(`**/api/chats/${CHAT_ID}/images`, route => route.fulfill({ json: [{ ref: 'done.png' }] }))
+  await page.route('**/api/images/done.png', route => route.fulfill({ contentType: 'image/png', body: PNG_1X1 }))
+  await boot(page, CHAT_PATH, COMPOSER)
+  await attachComposerFile(page, { name: 'done.png', mimeType: 'image/png', buffer: PNG_1X1 })
+  await expect(page.locator('.composer-upload-ready')).toBeVisible()
+  await page.reload()
+  await expect(page.locator(COMPOSER)).toHaveValue('[Image 1] ')
+  await expect(page.locator('.composer-upload-ready')).toBeVisible()
+  await expect(page.locator('.image-review')).toHaveCount(0)
+  await expect(page.locator('.send-btn')).toBeEnabled()
+})
+
 test('an ambiguous legacy Finder result blocks Chat until review and a separate Send', async ({ page }) => {
   await page.route('**/api/desktop-drop', route => route.fulfill({ json: { image_refs: ['b.png'] } }))
   await page.route('**/api/images/b.png', route => route.fulfill({ contentType: 'image/png', body: PNG_1X1 }))

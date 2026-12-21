@@ -636,7 +636,7 @@ describe('HomeIntake', () => {
     wrapper.unmount()
   })
 
-  it('rebases a reopened Home selection when an earlier HEIC becomes a file', async () => {
+  it('preserves a reopened Home selection and holds edited references for review on HEIC fallback', async () => {
     const store = useProjectStore()
     store.activeWorkspace = 'personal'
     store.projects = [{ project_id: 'general', workspace: 'personal' }] as typeof store.projects
@@ -658,7 +658,8 @@ describe('HomeIntake', () => {
     await field.setValue('Check [Image 2] after today')
     field.element.setSelectionRange(22, 27, 'backward')
     finish(imageResult({ files: [{ name: 'a.heic', ref: PDF_REF }] }))
-    await vi.waitFor(() => expect(field.element.value).toBe('Check [Image 1] after today'))
+    await vi.waitFor(() => expect(reopened.find('.image-review').exists()).toBe(true))
+    expect(field.element.value).toBe('Check [Image 2] after today')
     expect(field.element.value.slice(field.element.selectionStart, field.element.selectionEnd)).toBe('today')
     expect(field.element.selectionDirection).toBe('backward')
     reopened.unmount()
@@ -1174,7 +1175,7 @@ describe('HomeIntake quick variant', () => {
     { names: ['a.heic', 'b.png'], indices: [1], expected: 'A:; B: [Image 1]; C: [Image 2]', refs: ['b', 'later'] },
     { names: ['same.heic', 'info.pdf', 'same.heic'], indices: [2], expected: 'A:; B: [Image 1]; C: [Image 2]', refs: ['b', 'later'] },
     { names: ['same.heic', 'same.heic'], indices: [0], expected: 'A: [Image 1]; B:; C: [Image 2]', refs: ['b', 'later'] },
-  ])('reconciles Finder selection $names from source positions $indices', async ({ names, indices, expected, refs }) => {
+  ])('holds edits to Finder selection $names for review before sending source positions $indices', async ({ names, indices, expected, refs }) => {
     const ctx = setup()
     const file = { ref: PDF_REF, name: names[0] }
     const pending = deferred()
@@ -1187,15 +1188,44 @@ describe('HomeIntake quick variant', () => {
     ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ refs: ['later'] }))
     await ctx.drop(new File(['x'], 'later.png', { type: 'image/png' }))
     // Manually reference the surviving image; the missing token was deleted by the user.
-    await ctx.prompt().setValue(indices[0] === 0 ? 'A: [Image 1]; B:; C: [Image 3]' : 'A:; B: [Image 2]; C: [Image 3]')
+    const edited = indices[0] === 0 ? 'A: [Image 1]; B:; C: [Image 3]' : 'A:; B: [Image 2]; C: [Image 3]'
+    await ctx.prompt().setValue(edited)
     const el = ctx.prompt().element
     el.setSelectionRange(el.value.indexOf('C:'), el.value.indexOf('C:') + 2, 'backward')
     pending.resolve()
-    await vi.waitFor(() => expect(ctx.prompt().element.value).toBe(expected))
+    await vi.waitFor(() => expect(ctx.wrapper.find('.image-review').exists()).toBe(true))
+    expect(el.value).toBe(edited)
     expect(el.value.slice(el.selectionStart, el.selectionEnd)).toBe('C:')
     expect(el.selectionDirection).toBe('backward')
     await ctx.send()
+    expect(ctx.submitPrompt).not.toHaveBeenCalled()
+    await ctx.prompt().setValue(expected)
+    await ctx.wrapper.get('.image-review button').trigger('click')
+    await ctx.send()
     expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', expected, { imageRefs: refs, files: [file] })
+    ctx.wrapper.unmount()
+  })
+
+  it.each([0, 2])('compacts untouched Finder reservations and keeps the selection on survivor %i', async source => {
+    const ctx = setup()
+    const pending = deferred()
+    importDrop.mockImplementationOnce(async () => {
+      await pending.promise
+      return { imageRefs: ['kept'], imageSourceIndices: [source], files: [], notices: [], failures: [] }
+    })
+    window.dispatchEvent(new CustomEvent('ciao:native-file-drop', {
+      detail: { grantId: 'mapped', names: ['same.heic', 'info.pdf', 'same.heic'] },
+    }))
+    const el = ctx.prompt().element
+    await vi.waitFor(() => expect(el.value).toBe('[Image 1] [Image 2] '))
+    const start = source === 0 ? 0 : 10
+    el.setSelectionRange(start, start + 9, 'backward')
+    pending.resolve()
+    await vi.waitFor(() => expect(el.value).toBe('[Image 1] '))
+    expect(el.value.slice(el.selectionStart, el.selectionEnd)).toBe('[Image 1]')
+    expect(el.selectionDirection).toBe('backward')
+    await ctx.send()
+    expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', '[Image 1]', { imageRefs: ['kept'], files: [] })
     ctx.wrapper.unmount()
   })
 

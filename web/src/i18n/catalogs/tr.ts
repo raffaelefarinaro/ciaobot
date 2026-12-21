@@ -2169,7 +2169,7 @@ export default {
   "Retrying this turn every hour": "Bu tur her saat yeniden denenecek",
   "Retrying this turn shortly": "Bu tur yakında yeniden denenecek",
   "Retrying…": "Yeniden deneniyor…",
-  "Image numbers may have changed. Check the references in your message before sending.": "Görsel numaraları değişmiş olabilir. Göndermeden önce mesajınızdaki referansları kontrol edin.",
+  "Check the image numbers in your message and reattach any missing images before sending.": "Göndermeden önce mesajınızdaki görsel numaralarını kontrol edin ve eksik görselleri yeniden ekleyin.",
   "Review": "İncele",
   "Review command": "Komutu incele",
   "Review deletion again": "Silmeyi yeniden incele",
