@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useResizeObserver, useStorage } from '@vueuse/core'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
-import { useHomePinOrder } from '../composables/useHomePinOrder'
+import { useHomePinOrderStore } from '../stores/homePinOrder'
 import { artifactPreview, artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
 import { formatTime } from '../lib/time'
@@ -36,8 +37,15 @@ const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
 const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props)
-const { scope, order, keys, setPinned } = useHomePinOrder(props.workspace)
-const expanded = useStorage(`${scope}.expanded`, false)
+const pinOrder = useHomePinOrderStore()
+const { order, keys } = storeToRefs(pinOrder)
+const { setPinned } = pinOrder
+const expanded = useStorage(`${pinOrder.scope}.expanded`, false)
+watch(items, (artifacts, _, cleanup) => {
+  if (!artifacts) return
+  pinOrder.index = { workspace: props.workspace, artifacts }
+  cleanup(() => { pinOrder.index = undefined })
+})
 const options = ref('')
 const picker = ref<HTMLDialogElement>()
 const add = ref<HTMLButtonElement>()

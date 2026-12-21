@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
-import { useHomePinOrder } from '../composables/useHomePinOrder'
+import { useHomePinOrderStore } from '../stores/homePinOrder'
 import { useProjectStore } from '../stores/projects'
 import { t } from '../i18n'
 import type { ChatInfo } from '../lib/types'
@@ -9,9 +9,9 @@ import type { ChatInfo } from '../lib/types'
 const props = defineProps<{ chat: ChatInfo }>()
 const store = useProjectStore()
 const workspace = store.activeWorkspace
-const { keys, setPinned } = useHomePinOrder(workspace)
+const pins = useHomePinOrderStore()
 const key = computed(() => `chat:${props.chat.chat_id}`)
-const pinned = computed(() => keys.value.has(key.value))
+const pinned = computed(() => pins.keys.has(key.value))
 const eligible = computed(() => {
   const chat = props.chat
   return workspace && workspace === store.activeWorkspace && !chat.archived && chat.local !== false
@@ -19,7 +19,9 @@ const eligible = computed(() => {
     && store.activeChatsAll.some(c => c.chat_id === chat.chat_id)
 })
 function toggle() {
-  if (eligible.value) setPinned(key.value, !pinned.value)
+  if (!eligible.value) return
+  if (pinned.value) pins.setPinned(key.value, false)
+  else void pins.pinChat(props.chat.chat_id)
 }
 </script>
 

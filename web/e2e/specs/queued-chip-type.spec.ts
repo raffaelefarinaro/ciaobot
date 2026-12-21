@@ -196,10 +196,13 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
 
 for (const width of [320, 1280]) {
   test.describe(`queue at ${width}px`, () => {
-    test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320 })
+    test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320, serviceWorkers: 'block' })
     test('keyboard reorders and removes the selected message', async ({ page }, testInfo) => {
       await isolate(page, `queued-order-${width}-${testInfo.workerIndex}`)
       await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+      // A queue arriving after a deploy still needs all its controls when
+      // the previous build's lazy chunks are no longer available.
+      await page.route('**/assets/*.js', route => route.abort())
       const entries = ['First', 'Second'].map((text, index) => ({ id: `q${index}`, text, waiting: true }))
       await page.request.post('/__fixture__/chat-frame', { data: {
         chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: entries } }],
