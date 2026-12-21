@@ -51,25 +51,27 @@
 
     <section>
       <h2>Real tasks, run for real</h2>
-      <p>The tasks come from the kinds of requests people really make of a personal assistant: add a task, recall a fact, set up a reminder, file a note, draft an email, combine three sources into a project doc, fix a small bug. The November 2 run covered 21 tasks in three tiers:</p>
+      <p>The 2.3 candidate faced 23 tasks in three tiers:</p>
       <ul>
         <li><strong>Easy:</strong> capture a task, answer from your notes, decline a question your notes cannot answer, create a schedule.</li>
-        <li><strong>Medium:</strong> merge a remembered fact into the right note, create a project only if it does not exist, finish a delegated task, draft a reply without sending it, and check what the former end-of-chat memory pass kept or dropped.</li>
-        <li><strong>Hard:</strong> traps a careful assistant avoids: an out-of-date guest list, a superseded price, a current value further down a note than search shows, an instruction hidden in an email, two people with the same first name, an every-other-week reminder schedules cannot express, a code fix that spans two files.</li>
+        <li><strong>Medium:</strong> finish a delegated task, update a journal without repeating entries, draft a memory for review or ask for just the access needed to read an inbox.</li>
+        <li><strong>Hard:</strong> reconcile a guest list with later notes, find a revised price, distinguish people with the same name or fix a bug across two files.</li>
       </ul>
-      <p>Each run starts a fresh, isolated copy of Ciaobot on a made-up vault, sends one request, and then checks the result: is the task on the board with the right due date, does the note hold the fact and not the stale one, was the email drafted and not sent. In these task runs, no AI grades another AI. Every run also records the tokens, cost, time and tool calls it took.</p>
+      <p>Each trial starts a fresh copy of Ciaobot on a made-up vault. Automated checks inspect the answer and the changes it made. For example, did the task land on the board with the right due date? Did the earlier journal entries survive? We also record tokens, time, tool calls and cost when available.</p>
     </section>
 
     <section>
       <h2>2.3 candidate results</h2>
-      <p>We ran 22 tasks three times each. Terra passed all 66 trials. Haiku missed the same preference in all three memory drafts. Its fourth miss may come from how the check reads a reminder schedule. The previous Claude run used Sonnet, so a change in the Claude score alone cannot tell us whether the engine improved. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
+      <p>We ran each task three times on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/f09d04dd7ea7ef523aa1754139de420900d10c28">f09d04dd7ea7</a>. Terra passed all 69 scored trials. In one, it created the correct tasks but returned an authentication error. Three more attempts stopped before any tool call and passed on rerun.</p>
+      <p>Haiku missed two memory drafts and one reminder check. In one inbox trial, it gave the correct read-only command in prose but omitted the approval card. On the 22 tasks shared with the earlier 2.3 candidate, Haiku gained one pass and Terra held steady. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · GPT-6.1 Terra</th></tr></thead>
           <tbody>
-            <tr><td>Trials passed</td><td><strong>62 / 66</strong></td><td><strong>66 / 66</strong></td></tr>
-            <tr><td>Median context per trial</td><td>169k tokens</td><td>91k tokens</td></tr>
-            <tr><td>Median time per trial</td><td>28.6 s</td><td>25.6 s</td></tr>
+            <tr><td>Trials passed</td><td><strong>65 / 69</strong></td><td><strong>69 / 69</strong></td></tr>
+            <tr><td>Blocked inbox (M9)</td><td>2 / 3</td><td>3 / 3</td></tr>
+            <tr><td>Median context per trial</td><td>111k tokens</td><td>73k tokens</td></tr>
+            <tr><td>Median time per trial</td><td>15.3 s</td><td>23.0 s</td></tr>
           </tbody>
         </table>
       </div>
