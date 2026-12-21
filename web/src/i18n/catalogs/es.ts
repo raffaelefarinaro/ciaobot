@@ -1,4 +1,7 @@
 export default {
+  "Reply kept": "Respuesta conservada",
+  "Error from {provider}": "Error de {provider}",
+  "The agent reported an error": "El agente informó de un error",
   "Ciaobot for Mac did not change notifications. Try again.": "Ciaobot para Mac no ha cambiado las notificaciones. Inténtalo de nuevo.",
   "Ciaobot for Mac did not start a check. Try again.": "Ciaobot para Mac no ha iniciado la búsqueda de actualizaciones. Inténtalo de nuevo.",
   "Follow Ciaobot": "Seguir a Ciaobot",

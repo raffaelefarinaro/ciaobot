@@ -194,6 +194,36 @@ describe('ChatPanel turn footer placement', () => {
     expect(footer.text()).not.toContain('13.2%')
   })
 
+  it('keeps the reply and discloses the exact late error as plain text', async () => {
+    const { wrapper, store } = await mountPanel()
+    const warning = 'Warning: claude reported an error after the answer had finished streaming. The answer is kept. The provider reported a server error. <b>details</b>'
+    store.messages['chat-1'] = [
+      { role: 'assistant', content: 'The report is ready.', timestamp: '2026-08-30T13:23:10Z' },
+      { role: 'system', content: warning, timestamp: '2026-08-30T13:23:11Z' },
+    ]
+    await flushPromises()
+    expect(wrapper.get('.message.assistant').text()).toContain('The report is ready.')
+    const notice = wrapper.get('details.reply-warning')
+    expect(notice.attributes('open')).toBeUndefined()
+    expect(notice.attributes('data-msg-role')).toBe('system')
+    expect(notice.get('summary').text()).toContain('Reply kept')
+    expect(notice.get('summary').text()).toContain('Error from Claude')
+    expect(wrapper.get('.message[data-msg-id="msg-2026-08-30T13:23:11Z"] .message-content').text()).toBe(warning)
+    expect(notice.find('b').exists()).toBe(false)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
+  })
+
+  it('does not claim a reply was kept for other warnings or quoted text', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = [
+      { role: 'assistant', content: 'Warning: claude reported an error after the answer had finished streaming. The answer is kept.', timestamp: '2026-08-30T13:23:10Z' },
+      { role: 'system', content: 'Warning: claude reported an error.', timestamp: '2026-08-30T13:23:11Z' },
+    ]
+    await flushPromises()
+    expect(wrapper.find('.reply-warning').exists()).toBe(false)
+    expect(wrapper.get('.message.system').text()).toContain('Warning: claude reported an error.')
+  })
+
   it('shows one footer when a system notice splits the turn', async () => {
     const { wrapper, store } = await mountPanel()
     // A non-trace system row flushes the turn mid-way, so the turn is built in
