@@ -169,14 +169,6 @@ function move(key: string, to: number) {
 function projectName(a: Artifact) {
   return projects.workspaceProjects.find(p => p.project_id === a.project_id)?.name
 }
-function pinChat(id: string) {
-  const chat = projects.activeChatsAll.find(row => row.chat_id === id)
-  if (picking.value || !chat || chat.local === false || projects.activeWorkspace !== props.workspace
-    || projects.projectFor(id)?.workspace !== props.workspace) return
-  setPinned(`chat:${id}`, true, pins.value.map(row => row.key))
-  add.value?.focus()
-}
-defineExpose({ pinChat })
 </script>
 
 <template>
@@ -220,26 +212,24 @@ defineExpose({ pinChat })
             <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
           </RouterLink>
           <DropdownMenuRoot v-if="!compact" :modal="false">
-            <DropdownMenuTrigger as-child>
-              <button type="button" class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
-                </svg>
-              </button>
+            <DropdownMenuTrigger class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
+              </svg>
             </DropdownMenuTrigger>
             <DropdownMenuPortal>
               <DropdownMenuContent class="context-menu pin-menu" align="end" :side-offset="4" :collision-padding="8">
                 <DropdownMenuItem v-if="row.artifact" as-child>
                   <RouterLink :to="row.path">{{ t('Open chat') }}</RouterLink>
                 </DropdownMenuItem>
-                <DropdownMenuItem v-if="i" as-child @select="move(row.key, i - 1)">
-                  <button type="button">{{ t('Move up') }}</button>
+                <DropdownMenuItem v-if="i" as="button" type="button" @select="move(row.key, i - 1)">
+                  {{ t('Move up') }}
                 </DropdownMenuItem>
-                <DropdownMenuItem v-if="i < pins.length - 1" as-child @select="move(row.key, i + 1)">
-                  <button type="button">{{ t('Move down') }}</button>
+                <DropdownMenuItem v-if="i < pins.length - 1" as="button" type="button" @select="move(row.key, i + 1)">
+                  {{ t('Move down') }}
                 </DropdownMenuItem>
-                <DropdownMenuItem as-child :disabled="!!row.artifact && (!!busy || loading)" @select="change(row, i)">
-                  <button type="button">{{ t('Remove from Home') }}</button>
+                <DropdownMenuItem as="button" type="button" :disabled="!!row.artifact && (!!busy || loading)" @select="change(row, i)">
+                  {{ t('Remove from Home') }}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenuPortal>
