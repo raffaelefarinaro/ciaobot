@@ -151,13 +151,30 @@ describe('Artifact library', () => {
     useProjectStore().projects = [project]
     await router.push('/artifacts?project_id=one')
     vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item, project_id: 'one' }, { ...item, id: 'other', title: 'Other' }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace }, global })
+    const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '' }, global })
     await flushPromises()
     expect(wrapper.findAll('.entry')).toHaveLength(1)
     await wrapper.get('input').setValue('no match')
     expect(wrapper.text()).toContain('No matching artifacts')
     await click(wrapper, 'Clear filters')
     expect(wrapper.findAll('.entry')).toHaveLength(2)
+  })
+
+  it('keeps Home quiet until an active artifact exists, and offers Add before the first save', async () => {
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ artifacts: [{ ...item, archived: true, saved: false }] })
+      .mockResolvedValue({ artifacts: [{ ...item, saved: false }] })
+    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    expect(wrapper.find('[role=status]').exists()).toBe(true)
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('offline')
+    await click(wrapper, 'Retry')
+    expect(wrapper.find('section').exists()).toBe(false)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Add')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Create an artifact')
   })
 
   it('only loads inert thumbnails for active saved artifacts on Home and remembers list view', async () => {
