@@ -48,6 +48,7 @@ test('an image upload shows waves and holds Send until it lands', async ({ page 
   await expect(waves.first()).toHaveCSS('animation-name', 'none')
   await expect(upload.locator('.composer-upload-ready')).toHaveCount(0)
 
+  await expect(page.locator(COMPOSER)).toHaveValue('[Image 1] ')
   await page.locator(COMPOSER).fill('hi')
   await expect(page.locator('.send-btn')).toBeDisabled()
 
@@ -56,11 +57,11 @@ test('an image upload shows waves and holds Send until it lands', async ({ page 
   await expect(page.locator('.image-preview .composer-upload-ready')).toBeVisible()
   await expect(upload.locator('.image-ref-chip')).toHaveText('Image 1')
   await expect(upload.getByRole('status')).toHaveText('Image 1: Completed')
-  await expect(page.locator(COMPOSER)).toHaveValue(/hi \[Image 1\]/)
+  await expect(page.locator(COMPOSER)).toHaveValue('hi')
   await expect(page.locator('.send-btn')).toBeEnabled()
 })
 
-test('the open preview survives confirmation and the token lands at the current caret', async ({ page }, testInfo) => {
+test('the open preview and later selection survive confirmation at the original insertion point', async ({ page }, testInfo) => {
   const icon = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
   let release!: () => void
   const pending = new Promise<void>(resolve => { release = resolve })
@@ -72,12 +73,13 @@ test('the open preview survives confirmation and the token lands at the current 
   await boot(page, CHAT_PATH, COMPOSER)
   await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
   const editor = page.locator(COMPOSER)
-  await editor.fill('Review this icon')
-  await attachComposerFile(page, { name: 'icon.png', mimeType: 'image/png', buffer: icon })
-  await expect(page.getByRole('progressbar')).toBeVisible()
-  await expect(editor).toHaveValue('Review this icon')
   await editor.fill('Compare here')
   await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 8))
+  await attachComposerFile(page, { name: 'icon.png', mimeType: 'image/png', buffer: icon })
+  await expect(page.getByRole('progressbar')).toBeVisible()
+  await expect(editor).toHaveValue('Compare [Image 1] here')
+  await editor.fill('Compare [Image 1] here please')
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(18, 22, 'backward'))
   await page.screenshot({ path: testInfo.outputPath('chat-pending.png') })
   const thumbnail = await page.locator('.image-preview img').getAttribute('src')
   await page.getByRole('button', { name: 'Open image 1' }).click()
@@ -90,7 +92,8 @@ test('the open preview survives confirmation and the token lands at the current 
   await expect(page.locator('.image-preview img')).toHaveAttribute('src', '/api/images/confirmed.png')
   await expect(preview).toHaveAttribute('src', src!)
   await expect(preview).toBeVisible()
-  await expect(editor).toHaveValue('Compare [Image 1] here')
+  await expect(editor).toHaveValue('Compare [Image 1] here please')
+  expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.selectionDirection])).toEqual([18, 22, 'backward'])
   const readable = (url: string) => page.evaluate(url => fetch(url).then(r => r.ok, () => false), url)
   expect(await readable(thumbnail!)).toBe(false)
   expect(await readable(src!)).toBe(true)
@@ -99,6 +102,26 @@ test('the open preview survives confirmation and the token lands at the current 
   await expect(preview).toHaveCount(0)
   expect(await readable(src!)).toBe(false)
   await page.screenshot({ path: testInfo.outputPath('chat-confirmed.png') })
+})
+
+test('an ambiguous legacy Finder result blocks Chat until review and a separate Send', async ({ page }) => {
+  await page.route('**/api/desktop-drop', route => route.fulfill({ json: { image_refs: ['b.png'] } }))
+  await page.route('**/api/images/b.png', route => route.fulfill({ contentType: 'image/png', body: PNG_1X1 }))
+  await boot(page, CHAT_PATH, COMPOSER)
+  const editor = page.locator(COMPOSER)
+  const text = 'Compare [Image 1] with [Image 2]'
+  await editor.fill(text)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('ciao:native-file-drop', {
+    detail: { grantId: 'legacy', names: ['same.heic', 'same.heic'] },
+  })))
+  await expect(page.locator('.image-review')).toBeVisible()
+  await expect(page.locator('.send-btn')).toBeDisabled()
+  await editor.press('Control+Enter')
+  await expect(editor).toHaveValue(text)
+  await editor.fill('Review [Image 1]')
+  await page.locator('.image-review button').click()
+  await expect(page.locator('.send-btn')).toBeEnabled()
+  await expect(editor).toHaveValue('Review [Image 1]')
 })
 
 for (const [path, width] of [['/', 390], ['/quick', 680]] as const) {

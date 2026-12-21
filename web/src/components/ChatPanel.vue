@@ -1177,6 +1177,7 @@
         >
           <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+          <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1655,6 +1656,7 @@ import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
+import ImageReferenceReview from './ImageReferenceReview.vue'
 import ComposerSurface from './ComposerSurface.vue'
 // Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
@@ -1740,7 +1742,6 @@ import { revealHighlightedPickerRow, useSlashCommands } from '../composables/use
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
-import { renumberImageRefs } from '../composables/useComposerInputs'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
@@ -1891,6 +1892,7 @@ const { inputText, liveInk, startDictation, startComposition, finishComposition,
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
+const reviewImages = composer.reviewImages
 const dropHostKind = composer.dropHost
 const hoverZone = composer.hoverZone
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
@@ -1934,14 +1936,8 @@ const {
   handlePromptHistoryKey,
   pickInPlace,
   removePendingFile,
+  removePendingImage,
 } = composer
-function removePendingImage(index: number) {
-  composer.removePendingImage(index)
-  // Removal survives Cancel, but the saved draft must not acquire partial speech.
-  if (!voice.inline) return
-  const updated = renumberImageRefs(voice.caption, index + 1)
-  if (updated !== voice.caption) voice.updateTranscript(updated)
-}
 const isContinuing = ref(false)
 
 // Ticks once a second while a turn is streaming, so the live elapsed-time
@@ -1960,7 +1956,7 @@ const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPl
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 // A Mac take can supply the entire message only after Send asks for its final.
 const hasMessageOrRecording = computed(() => hasComposerContent.value || voice.inline)
-const canSend = computed(() => !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
+const canSend = computed(() => !reviewImages.value && !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
 const showStopAction = computed(() => view.isStreaming && !hasMessageOrRecording.value)
@@ -4955,7 +4951,7 @@ const voiceModeBlocked = computed(() =>
   !!chat.value?.archived || modeWritePending.value
   || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length,
 )
-const composerActionBlocked = computed(() => voiceModeBlocked.value || uploadsInFlight.value)
+const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceState = {
   get active() { return !props.inactive && !!chat.value },
@@ -5254,7 +5250,7 @@ function handleInputFocus() {
 function send() {
   if (chat.value.archived) return
   if (modeWritePending.value) return
-  if (uploadsInFlight.value) return
+  if (uploadsInFlight.value || reviewImages.value) return
   if (voice.inline) {
     voice.sendDictation()
     return

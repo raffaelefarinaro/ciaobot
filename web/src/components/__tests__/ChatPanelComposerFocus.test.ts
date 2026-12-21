@@ -514,7 +514,7 @@ describe('native composer dictation', () => {
     await flushPromises()
     expect(finish).toBeDefined()
     expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'cancel', id }))
-    expect(editor.element.value).toBe('Compare')
+    expect(editor.element.value).toBe('Compare [Image 1] ')
     expect(wrapper.get('.composer-bar .send-btn').attributes('disabled')).toBeDefined()
     finish()
     await flushPromises()

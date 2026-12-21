@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, watch } from 'vue'
 import { useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
-import { renumberImageRefs } from './useComposerInputs'
+import { compactImageRefs } from './useComposerInputs'
 import { recordSentPrompt, readChatDraft, writeChatDraft } from '../lib/chatDrafts'
 import type { FormPoster, ImageUploadResult, UploadProgressHandler } from '../lib/chatAttachments'
 
@@ -633,6 +633,35 @@ describe('useChatComposer attachments', () => {
     expect(store.removePendingImage).toHaveBeenCalledWith(CHAT_ID, 2)
   })
 
+  it.each(['finder', 'picker'])('compacts a manual reference after the first %s image falls back without disturbing later edits', async source => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const { composer, store } = makeComposer({ fetchImpl: async () => {
+      await gate
+      return jsonResponse({ image_refs: ['b'], image_source_indices: [2], file_refs: [{ ref: `drop_${'c'.repeat(32)}`, name: 'a.heic' }] })
+    } })
+    const el = attachTextarea(composer, 'Check here')
+    composer.draft.value = el.value
+    el.setSelectionRange(6, 10)
+    store.uploadImagesUnstaged.mockImplementationOnce(async () => {
+      await gate
+      return { ...uploaded('b'), imageSourceIndices: [1], failures: [{ filename: 'a.heic', error: 'refused' }] }
+    })
+    if (source === 'finder') composer.handleNativeFileDrop(new CustomEvent('ciao:native-file-drop', {
+      detail: { grantId: 'g', names: ['a.heic', 'doc.pdf', 'b.png'] },
+    }))
+    else void composer.handleDrop(dropEvent([imageFile('a.heic'), imageFile('b.png')]))
+    expect(el.value).toBe('Check [Image 1] [Image 2] here')
+    composer.draft.value = el.value = 'Use [Image 2] here, keep [Image 99]'
+    el.setSelectionRange(14, 18, 'backward')
+    release()
+    await vi.waitFor(() => expect(composer.uploads.value).toHaveLength(0))
+    expect(composer.draft.value).toBe('Use [Image 1] here, keep [Image 99]')
+    expect(el.value.slice(el.selectionStart, el.selectionEnd)).toBe('here')
+    expect(el.selectionDirection).toBe('backward')
+    expect(composer.reviewImages.value).toBe(false)
+  })
+
   it('writes each uploaded image reference into the prompt', async () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'look at'
@@ -655,7 +684,7 @@ describe('useChatComposer attachments', () => {
     const el = attachTextarea(composer, 'compare')
     // The engine stored the first image and refused the second (the store
     // names it in an error toast); only the stored one gets a reference.
-    store.uploadImagesUnstaged.mockResolvedValueOnce(uploaded('a'))
+    store.uploadImagesUnstaged.mockResolvedValueOnce({ ...uploaded('a'), imageSourceIndices: [0] })
 
     await composer.handleFileSelect({ target: pickerInput([imageFile('ok.png'), imageFile('huge.png')]) } as unknown as Event)
 
@@ -664,7 +693,7 @@ describe('useChatComposer attachments', () => {
     el.parentElement?.remove()
   })
 
-  it('inserts no reference when the chat changed during the upload', async () => {
+  it('reserves the reference only in the originating chat before switching', async () => {
     let live = CHAT_ID
     const { composer, store } = makeComposer({ chatId: () => live })
     attachTextarea(composer, '')
@@ -675,7 +704,8 @@ describe('useChatComposer attachments', () => {
 
     await composer.handleFileSelect({ target: input } as unknown as Event)
 
-    expect(composer.draft.value).toBe('')
+    expect(readChatDraft(CHAT_ID)).toBe('[Image 1] ')
+    expect(readChatDraft('other-chat')).toBe('')
   })
 
   it('does not move focus into an unfocused prompt when an upload lands', async () => {
@@ -700,15 +730,16 @@ describe('useChatComposer attachments', () => {
   it('removing an image drops its reference and renumbers the later ones', () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'see [Image 1] vs [Image 2] and [Image 3]'
+    store.pendingImagesFor(CHAT_ID).push('a', 'b', 'c')
     composer.removePendingImage(1)
     expect(store.removePendingImage).toHaveBeenCalledWith(CHAT_ID, 1)
     expect(composer.draft.value).toBe('see [Image 1] vs and [Image 2]')
   })
 
-  it('renumberImageRefs leaves lower references and surrounding text alone', () => {
-    expect(renumberImageRefs('[Image 1] hi', 1)).toBe('hi')
-    expect(renumberImageRefs('[Image 1] [Image 2]', 3)).toBe('[Image 1] [Image 2]')
-    expect(renumberImageRefs('a [Image 12] b', 2)).toBe('a [Image 11] b')
+  it('compacts only references within the reserved range', () => {
+    expect(compactImageRefs('[Image 1] hi', 1, [0], 1)).toBe('hi')
+    expect(compactImageRefs('[Image 1] [Image 2]', 3, [0], 3)).toBe('[Image 1] [Image 2]')
+    expect(compactImageRefs('a [Image 12] b [Image 13]', 2, [0], 12)).toBe('a [Image 11] b [Image 13]')
   })
 
   it('forwards a pending-file removal to the store', () => {
@@ -752,7 +783,7 @@ describe('useChatComposer attachments', () => {
     expect(composer.uploads.value.map(u => u.label)).toEqual(['Image 2', 'Image 3', 'Image 4'])
     composer.removePendingImage(0)
     expect(composer.uploads.value.map(u => u.label)).toEqual(['Image 1', 'Image 2', 'Image 3'])
-    finish(uploaded('kept'))
+    finish({ ...uploaded('kept'), imageSourceIndices: [1] })
     await Promise.all([first, second])
     expect(store.pendingImagesFor(CHAT_ID)).toEqual(['kept', 'last'])
     expect(composer.draft.value).toBe('[Image 1] [Image 2] ')
@@ -772,13 +803,17 @@ describe('useChatComposer attachments', () => {
     editor.parentElement?.remove()
     const next = effectScope()
     const reopened = next.run(() => makeComposer({ store }).composer)!
-    reopened.draft.value = 'See'
+    expect(reopened.draft.value).toBe('[Image 1] ')
+    reopened.draft.value = 'See [Image 1] again'
+    const field = attachTextarea(reopened, reopened.draft.value)
+    field.setSelectionRange(0, 3)
     expect(reopened.uploads.value.map(u => u.label)).toEqual(['Image 1'])
     finish(uploaded('new'))
     await pending
     expect(reopened.uploads.value).toEqual([])
-    expect(reopened.draft.value).toBe('See [Image 1] ')
-    expect(readChatDraft(CHAT_ID)).toBe('See [Image 1] ')
+    expect(reopened.draft.value).toBe('See [Image 1] again')
+    expect(readChatDraft(CHAT_ID)).toBe(reopened.draft.value)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 3])
     next.stop()
   })
 

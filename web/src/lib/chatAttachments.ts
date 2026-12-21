@@ -89,6 +89,8 @@ export interface AttachmentUploadResult {
 export interface ImageUploadResult {
   /** Image refs the engine stored. */
   refs: string[]
+  /** Original multipart positions, parallel to refs, including gaps for failures. */
+  imageSourceIndices?: number[]
   /** Photos the engine kept as plain files because it could not convert them. */
   files: AttachedFile[]
   notices: UploadNotice[]
@@ -99,12 +101,14 @@ export interface ImageUploadResult {
 
 /** Read `POST /api/chats/{id}/images`: one entry per file, with a `ref`, or a
  *  `file_ref` and a `notice` for a HEIC photo kept as a file, or an `error`. */
-export function parseImageUploadResults(body: unknown): ImageUploadResult {
+export function parseImageUploadResults(body: unknown, expectedCount?: number): ImageUploadResult {
   const entries = Array.isArray(body)
     ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string; error?: unknown }[])
     : []
+  const imageSourceIndices = entries.flatMap((entry, index) => typeof entry.ref === 'string' && entry.ref ? [index] : [])
   return {
-    refs: entries.filter(e => typeof e.ref === 'string' && e.ref).map(e => e.ref as string),
+    refs: imageSourceIndices.map(index => entries[index].ref!),
+    imageSourceIndices: expectedCount == null || expectedCount === entries.length ? imageSourceIndices : undefined,
     files: attachedFiles(entries.flatMap(e => (e.file_ref ? [e.file_ref] : []))),
     notices: entries
       .filter(e => e.file_ref && typeof e.notice === 'string')

@@ -6653,7 +6653,7 @@ export const useProjectStore = defineStore('projects', () => {
     // The status lets a caller tell a 401 (sign-in) or 404 (chat gone) apart:
     // XHR uploads never pass through api.ts's 401 handler.
     if (status < 200 || status >= 300) throw Object.assign(new Error('Image upload failed'), { status })
-    return parseImageUploadResults(body)
+    return parseImageUploadResults(body, files.length)
   }
 
   /** Deliver a chat's first message over HTTP so the caller knows the engine

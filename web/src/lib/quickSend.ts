@@ -17,7 +17,7 @@ import {
   type UploadProgressHandler,
 } from './chatAttachments'
 import { QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
-import { draftImages, renumberImageRefs } from '../composables/useComposerInputs'
+import { compactImageRefs, draftImages, missingImageSlots } from '../composables/useComposerInputs'
 import type { NewChatRuntime, useProjectStore } from '../stores/projects'
 
 /** Uploads belong to a single chat and are keyed by stable draft item id. */
@@ -25,7 +25,7 @@ export interface QuickRetry {
   chatId: string
   projectId: string
   runtimeKey: string
-  uploaded: Record<number, { imageRefs: string[]; imageSourceIndices?: number[]; files: AttachedFile[] }>
+  uploaded: Record<number, { imageRefs: string[]; imageSourceIndices?: number[]; files: AttachedFile[]; failures?: unknown[] }>
 }
 
 /** A staged composer item (`HomeIntake`'s StagedItem). */
@@ -44,7 +44,11 @@ type TrackUpload = <T>(item: QuickItem, total: number, run: (onProgress: UploadP
 export interface QuickSendContext {
   store: ReturnType<typeof useProjectStore>
   /** The submitting workspace's Home draft. */
-  draft: { prompt: string; staged: QuickItem[]; quickRetry: QuickRetry | null; attachmentSequence: number }
+  draft: {
+    prompt: string; staged: QuickItem[]; quickRetry: QuickRetry | null; attachmentSequence: number
+    reviewImages?: boolean
+    editor?: HTMLTextAreaElement
+  }
   projectId: string
   runtime: NewChatRuntime | undefined
   trackUpload: TrackUpload
@@ -121,7 +125,7 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
         else if (!upload.imageRefs.length && !upload.files.length) failed(item.name || 'images', 'Drop the files again.')
-        else retry.uploaded[item.id] = upload
+        if (upload.imageRefs.length || upload.files.length) retry.uploaded[item.id] = upload
       } else failed(item.name, 'Drop the files again.')
     } catch (error) {
       noteStatus((error as { status?: number } | null)?.status)
@@ -141,6 +145,12 @@ export async function prepareDraftItems(
   const items = draft.staged.slice()
   const result = await uploadDraftItems(ctx, items, retry)
   if (draft.quickRetry !== retry) return result
+  function compact(item: QuickItem, missing: number[] | null) {
+    if (missing === null) draft.reviewImages = true
+    if (!missing?.length || draft.reviewImages) return
+    const images = draftImages(draft.staged)
+    draft.prompt = compactImageRefs(draft.prompt, images.indexOf(item) + 1, missing, images.length, draft.editor)
+  }
   for (const item of items) {
     const uploaded = retry.uploaded[item.id]
     if (!uploaded || !draft.staged.includes(item)) continue
@@ -148,26 +158,13 @@ export async function prepareDraftItems(
       // A Finder grant is single-use. Replace it with independently removable chips.
       let position = draft.staged.indexOf(item)
       const reserved = item.grantImages ?? []
-      const sources = uploaded.imageSourceIndices
-      // Only the original grant positions identify survivors. Repeated names
-      // and HEIC fallbacks make filename matching and count-based guesses unsafe.
-      // If an older engine omits the mapping, clear this grant's reservations
-      // and append its images after all other numbered references.
-      const mapped = Array.isArray(sources) && sources.length === uploaded.imageRefs.length
-        && sources.every((source, i) => Number.isInteger(source) && source >= 0 && (!i || source > sources[i - 1]))
-      const retained = new Set(mapped ? sources : [])
-      const first = draftImages(draft.staged).indexOf(item)
-      for (let i = reserved.length - 1; i >= 0; i--) {
-        if (!retained.has(reserved[i])) draft.prompt = renumberImageRefs(draft.prompt, first + i + 1)
-      }
+      compact(item, missingImageSlots(reserved, uploaded.imageRefs.length, uploaded.imageSourceIndices))
+      if (uploaded.failures?.length) draft.reviewImages = true
       draft.staged.splice(position, 1)
       delete retry.uploaded[item.id]
-      for (const [index, ref] of uploaded.imageRefs.entries()) {
+      for (const ref of uploaded.imageRefs) {
         const id = ++draft.attachmentSequence
-        // An unnamed grant reserved no positions. Append unexpected refs
-        // after already numbered images to preserve their prompt tokens.
-        const at = mapped && reserved.includes(sources[index]) ? position++ : draft.staged.length
-        draft.staged.splice(at, 0, { id, name: ref, image: true, preview: `/api/images/${ref}` })
+        draft.staged.splice(position++, 0, { id, name: ref, image: true, preview: `/api/images/${ref}` })
         retry.uploaded[id] = { imageRefs: [ref], files: [] }
       }
       for (const file of uploaded.files) {
@@ -176,8 +173,7 @@ export async function prepareDraftItems(
         retry.uploaded[id] = { imageRefs: [], files: [file] }
       }
     } else if (item.image && uploaded.files.length) {
-      const index = draftImages(draft.staged).indexOf(item)
-      draft.prompt = renumberImageRefs(draft.prompt, index + 1)
+      compact(item, [0])
       item.image = false
     }
   }
@@ -209,6 +205,7 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
     if (upload.chatGone && reused && attempt === 0) { draft.quickRetry = null; continue }
     if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
     if (!upload.ok) return ctx.fail(upload.error)
+    if (draft.reviewImages) return ctx.fail('Review the attachments and try again.')
     const items = draft.staged.slice()
     const text = draft.prompt
     const attachments = items.map(item => retry.uploaded[item.id])

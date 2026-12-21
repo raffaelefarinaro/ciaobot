@@ -118,14 +118,6 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   }
 }
 
-/** Remove `[Image removed]` (with one adjoining space) and shift every higher
- *  `[Image N]` down by one. */
-export function renumberImageRefs(text: string, removed: number): string {
-  return text
-    .replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'), (_m, a: string, b: string) => (a && b ? ' ' : ''))
-    .replace(/\[Image (\d+)\]/g, (m, n: string) => (Number(n) > removed ? `[Image ${Number(n) - 1}]` : m))
-}
-
 export function composerInsertion(text: string, token: string, start = text.length, end = start) {
   const before = text.slice(0, start)
   const prefix = before && !/\s$/.test(before) ? ' ' : ''
@@ -133,6 +125,69 @@ export function composerInsertion(text: string, token: string, start = text.leng
   const after = text.slice(end)
   const separator = /^\s/.test(after) ? '' : ' '
   return { text: inserted + separator + after, caret: inserted.length + 1 }
+}
+
+/** Insert once at selection time. Keep the DOM in sync synchronously so a
+ * second selection in the same tick starts after the first reservation. */
+export function reserveImageRefs(text: string, first: number, count: number, el?: HTMLTextAreaElement | null): string {
+  const tokens = Array.from({ length: count }, (_, i) => `[Image ${first + i}]`).filter(token => !text.includes(token))
+  if (!tokens.length) return text
+  const at = el?.value === text ? el.selectionStart : text.length
+  // Attaching an image must not delete the selected words even on failure.
+  const insertion = composerInsertion(text, tokens.join(' '), at, at)
+  if (el && el.value === text) {
+    el.value = insertion.text
+    el.setSelectionRange(insertion.caret, insertion.caret)
+  }
+  return insertion.text
+}
+
+/** A full legacy result is ordered. A partial result needs positions:
+ * neither filenames (which may repeat) nor a count identifies survivors. */
+export function missingImageSlots(reserved: number[], count: number, sources?: number[]): number[] | null {
+  if (sources === undefined && count === reserved.length) return []
+  if (!count) return reserved.map((_, i) => i)
+  if (!Array.isArray(sources) || sources.length !== count ||
+    !sources.every((n, i) => reserved.includes(n) && (i === 0 || n > sources[i - 1]))) return null
+  return reserved.flatMap((n, i) => sources.includes(n) ? [] : [i])
+}
+
+/** Only touch actual reservations. Map both ends of the current selection
+ * through the token edits before Vue synchronizes the textarea. */
+export function compactImageRefs(
+  text: string, first: number, missing: number[], last: number, el?: HTMLTextAreaElement | null,
+): string {
+  if (!missing.length) return text
+  const field = el?.value === text ? el : null
+  const direction = field?.selectionDirection
+  const range = [field?.selectionStart ?? 0, field?.selectionEnd ?? 0]
+  const original = text
+  for (const slot of [...missing].reverse()) {
+    const removed = first + slot
+    let delta = 0
+    function edit(match: string, replacement: string, offset: number) {
+      const start = offset + delta
+      const difference = replacement.length - match.length
+      range.forEach((p, i) => {
+        if (p > start) range[i] = p >= start + match.length ? p + difference : Math.min(p, start + replacement.length)
+      })
+      delta += difference
+      return replacement
+    }
+    text = text.replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'),
+      (match, a: string, b: string, offset: number) => edit(match, a && b ? ' ' : '', offset))
+    delta = 0
+    text = text.replace(/\[Image (\d+)\]/g, (match, digits: string, offset: number) => {
+      const n = Number(digits)
+      return n > removed && n <= last ? edit(match, `[Image ${n - 1}]`, offset) : match
+    })
+    last--
+  }
+  if (field && original !== text) {
+    field.value = text
+    field.setSelectionRange(range[0], range[1], direction)
+  }
+  return text
 }
 
 export function resizeComposerInput(input?: HTMLTextAreaElement): void {

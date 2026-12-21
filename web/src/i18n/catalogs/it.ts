@@ -2169,6 +2169,7 @@ export default {
   "Retrying this turn every hour": "Nuovo tentativo ogni ora",
   "Retrying this turn shortly": "Nuovo tentativo a breve",
   "Retrying…": "Nuovo tentativo…",
+  "Image numbers may have changed. Check the references in your message before sending.": "I numeri delle immagini potrebbero essere cambiati. Controlla i riferimenti nel messaggio prima di inviarlo.",
   "Review": "Verifica",
   "Review command": "Verifica comando",
   "Review deletion again": "Rivedi eliminazione",
