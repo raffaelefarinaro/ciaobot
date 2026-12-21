@@ -1102,6 +1102,14 @@ def plan(
             return _refuse("downgrade", label, old_version=old_version, **known)
     too_old = bool(old_version and _version_key(old_version) < _version_key(MIN_TAKEOVER_VERSION))
     unfinished = upgrade_preflight.check(workspace, runtime_root)
+    # A completed migration receipt proves history, never the engine version.
+    # A stopped, unidentified 1.x service must not skip guided validation.
+    if not old_version and unfinished is None and os.path.lexists(runtime_root / "migration"):
+        return _refuse(
+            upgrade_preflight.REFUSAL_CODE, label,
+            advice="Start your existing Ciaobot so the app can verify its version, then try again.",
+            **known,
+        )
     try:
         active_chats = (
             legacy_listener.active_count(runtime.port, _get_json)

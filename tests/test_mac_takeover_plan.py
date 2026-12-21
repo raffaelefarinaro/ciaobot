@@ -1608,13 +1608,31 @@ def test_old_vault_layout_without_receipt_refuses_takeover(machine: Machine) -> 
     assert run_plan(machine).reason == "unfinished_migration"
 
 
-def test_migrated_install_is_not_refused_by_the_preflight(machine: Machine) -> None:
+@pytest.mark.parametrize("overlap", [False, True])
+def test_stopped_unversioned_migrated_install_needs_version_proof(machine: Machine, overlap: bool) -> None:
     machine.write_plist()
+    if overlap:
+        (machine.workspace / "work").mkdir()
+        (machine.workspace / "notes/adopted/sub").mkdir(parents=True)
+        (machine.workspace / ".runtime/workspaces.json").write_text(json.dumps([
+            {"name": "personal", "vault_root": "notes/adopted"},
+            {"name": "work", "vault_root": "notes/adopted/sub"},
+        ]))
     migration = machine.workspace / ".runtime" / "migration"
     migration.mkdir()
     (migration / "workspace-rooting.json").write_text(json.dumps({"status": "migrated"}))
     (migration / "logs-split.json").write_text(json.dumps({"status": "migrated"}))
-    assert run_plan(machine).reason != "unfinished_migration"
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("refuse", "unfinished_migration")
+    assert "verify its version" in result.advice
+    machine.write_receipt(version="1.10.0")
+    if not overlap:
+        (machine.workspace / "personal/memory-vault").mkdir()
+    result = run_plan(machine)
+    if overlap:
+        assert result.action == "refuse"
+    else:
+        assert result.action == "takeover" and result.upgrade_token
 
 
 def test_version_refusals_win_over_the_migration_preflight(machine: Machine) -> None:
