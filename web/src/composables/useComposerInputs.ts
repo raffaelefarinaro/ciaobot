@@ -194,7 +194,7 @@ export function compactImageRefs(
   for (const slot of [...missing].reverse()) {
     const removed = first + slot
     let delta = 0
-    function edit(match: string, replacement: string, offset: number) {
+    const edit = (match: string, replacement: string, offset: number) => {
       const start = offset + delta
       const difference = replacement.length - match.length
       range.forEach((p, i) => {
