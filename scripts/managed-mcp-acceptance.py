@@ -176,19 +176,20 @@ def opencode_smoke_display(summary):
     return None
 
 
+def unique_tool_arguments(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate tool argument")
+    return fields
+
+
 def normal_smoke_tool_display(name, args, provider=None):
     """Reject conflicting display facts. Only engine telemetry proves the operation."""
-    def unique_object(pairs):
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            raise ValueError("duplicate tool argument")
-        return fields
-
     if not isinstance(name, str) or not isinstance(args, str):
         return None
     name = name.strip().casefold()
     try:
-        fields = json.loads(args, object_pairs_hook=unique_object)
+        fields = json.loads(args, object_pairs_hook=unique_tool_arguments)
     except (ValueError, RecursionError):
         return None
     if name not in _CONTEXT_DISPLAYS and name not in ("tool", "other", "execute"):
@@ -206,7 +207,22 @@ def normal_smoke_tool_display(name, args, provider=None):
     return None
 
 
-def normal_smoke_exchange(events, chat, prompt, session, model, provider=None):
+def smoke_argument_matches(summary, delta):
+    """Mirror conversation_events._arguments, allowing history's JSON reserialization."""
+    if not isinstance(summary, str) or not isinstance(delta, str):
+        return False
+    try:
+        parsed = json.loads(summary, object_pairs_hook=unique_tool_arguments)
+    except json.JSONDecodeError:
+        parsed = None
+    except (ValueError, RecursionError):
+        return False
+    if isinstance(parsed, dict):
+        return delta == summary or delta == json.dumps(parsed, ensure_ascii=False)
+    return delta == json.dumps({"input": summary} if summary else {}, ensure_ascii=False)
+
+
+def normal_smoke_exchange(events, chat, prompt, session, model, provider=None, tool_uses=None):
     """Consume the broker's chronological AG-UI run, never migrated history or partial runs."""
     def require(condition):
         if not condition:
@@ -304,10 +320,28 @@ def normal_smoke_exchange(events, chat, prompt, session, model, provider=None):
         require(parts)
         return "".join(parts)
 
+    exhausted = object()
+    journal = iter(tool_uses) if tool_uses is not None else None
+
     def take_display(call):
-        name = take("TOOL_CALL_START", toolCallId=call).get("toolCallName")
+        start = take("TOOL_CALL_START", toolCallId=call)
+        name = start.get("toolCallName")
         args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
         take("TOOL_CALL_END", toolCallId=call)
+        require(isinstance(start.get("ciao"), dict))
+        meta = start["ciao"]
+        if journal is not None:
+            # The signed history projection removes tool_input. Match the
+            # original ACP facts one-for-one, including empty announcements.
+            source = next(journal, None)
+            require(isinstance(source, dict) and source.get("type") == "tool_use"
+                    and source.get("tool_use_id") == call and source.get("tool_name") == name
+                    and not source.get("shell") and not source.get("is_error"))
+            summary = source.get("tool_input", "")
+            require(meta.get("tool_input", summary) == summary)
+        else:
+            summary = meta.get("tool_input", "")
+        require(smoke_argument_matches(summary, args))
         display = normal_smoke_tool_display(name, args, provider)
         require(display is not None)
         return name, display
@@ -343,6 +377,7 @@ def normal_smoke_exchange(events, chat, prompt, session, model, provider=None):
                 get_seen = True
 
     require(discovery is None or get_seen)
+    require(journal is None or next(journal, exhausted) is exhausted)
     mid = new_message(take("TEXT_MESSAGE_START", role="assistant"))
     content = deltas("TEXT_MESSAGE_CONTENT", mid)
     take("TEXT_MESSAGE_END", messageId=mid)
@@ -350,7 +385,8 @@ def normal_smoke_exchange(events, chat, prompt, session, model, provider=None):
     return content.strip()
 
 
-def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved, model=None):
+def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved,
+                                   model=None, tool_uses=None):
     """Evaluate only the isolated fresh-chat, single-turn context_get smoke."""
     if provider not in ("claude", "codex", "opencode") or expected_surface != "mcp":
         raise ValueError("invalid smoke selection")
@@ -376,7 +412,8 @@ def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detai
             or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
             or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
         raise ValueError("smoke turn or session did not complete successfully")
-    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session, model, provider)
+    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session,
+                                    model, provider, tool_uses)
     if (not isinstance(saved.get("last_response"), str) or content != f"{chat} {provider}"
             or saved["last_response"].strip() != content):
         raise ValueError("smoke persisted response does not contain the expected chat and provider")
@@ -1011,24 +1048,45 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
             raise NormalSmokeBlocked("operation evidence unavailable") from None
         if after[:len(before)] != before:
             raise NormalSmokeBlocked("operation evidence unavailable")
+
+        def read_tool_uses():
+            if isinstance(messages, list) and any(isinstance(e, dict) and e.get("type") == "TOOL_CALL_START"
+                                                   for e in messages):
+                return normal_smoke_tool_uses(runtime, provider, saved.get("session_id"))
+            return None
+
         try:
+            tool_uses = read_tool_uses()
             normal_provider_smoke_evidence(after[len(before):], provider, chat_id,
-                                           smoke["expect_surface"], detail, messages, saved, model=model)
+                                           smoke["expect_surface"], detail, messages, saved, model=model,
+                                           tool_uses=tool_uses)
         except NormalSmokeBlocked:
             raise
-        except ValueError:
+        except (OSError, ValueError):
             raise NormalSmokeBlocked("operation evidence unavailable") from None
         final = authenticated_request("GET", f"/api/chats/{chat_id}")
         if final != detail:
             raise ValueError("synthetic chat changed during evidence collection")
         if (normal_saved_chat(runtime, chat_id) != saved
-                or normal_smoke_telemetry(telemetry) != after):
+                or normal_smoke_telemetry(telemetry) != after or read_tool_uses() != tool_uses):
             raise ValueError("synthetic evidence changed during collection")
         def check_after_cleanup():
             if (normal_saved_chat(runtime, chat_id) != saved
-                    or normal_smoke_telemetry(telemetry) != after):
+                    or normal_smoke_telemetry(telemetry) != after or read_tool_uses() != tool_uses):
                 raise ValueError("synthetic evidence changed during shutdown")
         return check_after_cleanup
+
+
+def normal_smoke_tool_uses(runtime, provider, session):
+    """Only the disposable session's ACP journal (providers/acp/session.py:journal_file)."""
+    if provider not in ("opencode", "claude", "codex") or not isinstance(session, str) or not session:
+        raise ValueError("invalid scratch provider session")
+    directory = runtime / "acp-journal" / provider
+    if directory.resolve() != directory:
+        raise ValueError("invalid scratch journal directory")
+    digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+    rows = normal_smoke_telemetry(directory / f"{digest}.jsonl")
+    return [row for row in rows if row.get("type") == "tool_use"]
 
 
 def normal_smoke_telemetry(path, missing_ok=False):

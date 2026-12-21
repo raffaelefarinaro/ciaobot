@@ -202,6 +202,7 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     from ciao.transcripts import TranscriptStore
     from ciao.providers.acp.agents import OPENCODE
     from ciao.providers.acp.normalize import UpdateNormalizer
+    from ciao.providers.acp.session import journal_file
     from ciao.web.chat_broker import ChatStream, event_to_json
     from ciao.web.project_chats import ProjectChatManager
     from ciao.web.routes_api import chat_messages
@@ -222,13 +223,18 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     stream.publish(dict(type="user_echo", text=acceptance.NORMAL_SMOKE_PROMPTS["mcp"], turn_index=0))
     stream.publish(dict(type="thinking", text="Checking"))
     normalizer = UpdateNormalizer(OPENCODE, "session1")
+    journal = journal_file(runtime, "opencode", "session1")
+    journal.parent.mkdir(parents=True, exist_ok=True)
     for update in (
         dict(sessionUpdate="tool_call", name="ciaobot_context", kind="other", status="pending"),
         dict(sessionUpdate="tool_call_update", status="in_progress", rawInput={"action": "get"}),
         dict(sessionUpdate="tool_call_update", status="completed"),
     ):
         for event in normalizer.feed(dict(update, toolCallId="call1")):
-            stream.publish(event_to_json(event))
+            payload = event_to_json(event)
+            with journal.open("a") as f:
+                f.write(json.dumps(payload) + "\n")
+            stream.publish(payload)
     stream.publish(dict(type="text_delta", text=cid))
     stream.publish(dict(type="token_usage", input_tokens=10))
     stream.publish(dict(type="text_delta", text=" opencode"))
@@ -245,9 +251,17 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     detail = dict(chat_id=cid, provider="opencode", user_turn_count=1, session_id="session1",
                   last_error="", actions=[], model=model)
     saved = dict(detail, turn_owner="", last_response_status="success", last_response=f"{cid} opencode")
-    args = ([row], "opencode", cid, "mcp", detail, events, saved, model)
+    uses = acceptance.normal_smoke_tool_uses(runtime, "opencode", "session1")
+    args = ([row], "opencode", cid, "mcp", detail, events, saved, model, uses)
     if terminal == "success":
         acceptance.normal_provider_smoke_evidence(*args)
+        assert all("tool_input" not in e["ciao"] for e in events if e["type"] == "TOOL_CALL_START")
+        for invalid in (None, [], uses[:1], uses[::-1], uses + uses,
+                        [uses[0], dict(uses[1], tool_input="set")],
+                        [uses[0], dict(uses[1], tool_use_id="different")],
+                        [uses[0], dict(uses[1], tool_name="bash")]):
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(*args[:-1], invalid)
         assert [json.loads(e["delta"]) for e in events if e["type"] == "TOOL_CALL_ARGS"] == [
             {}, {"input": "get"}]
         call = next(i for i, e in enumerate(events) if e["type"] == "TOOL_CALL_START")
@@ -256,16 +270,17 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
             conflicting[i] = dict(events[i], toolCallName="bash")
             with pytest.raises(ValueError):
                 acceptance.normal_provider_smoke_evidence(
-                    [row], "opencode", cid, "mcp", detail, conflicting, saved, model)
+                    [row], "opencode", cid, "mcp", detail, conflicting, saved, model, uses)
         duplicate = events[:call] + events[call:call + 3] + events[call:]
         with pytest.raises(ValueError):
-            acceptance.normal_provider_smoke_evidence([row], "opencode", cid, "mcp", detail, duplicate, saved, model)
+            acceptance.normal_provider_smoke_evidence(
+                [row], "opencode", cid, "mcp", detail, duplicate, saved, model, uses)
         reply = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")
         for change in ({"toolCallId": "other"}, {"ciao": {"is_error": True}}):
             with pytest.raises(ValueError):
                 acceptance.normal_provider_smoke_evidence(
                     [row], "opencode", cid, "mcp", detail,
-                    [dict(e, **change) if e is reply else e for e in events], saved, model)
+                    [dict(e, **change) if e is reply else e for e in events], saved, model, uses)
     else:
         with pytest.raises(ValueError):
             acceptance.normal_provider_smoke_evidence(*args)
@@ -404,6 +419,38 @@ def test_normal_smoke_discovery_requires_two_distinct_complete_clean_calls():
             with pytest.raises(ValueError):
                 changed = events[:i] + replacement + events[i + 1:]
                 acceptance.normal_provider_smoke_evidence(*case[:5], changed, case[6])
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2, 3])
+def test_normal_smoke_checks_every_start_and_refinement(offset):
+    case = opencode_smoke_case(DISCOVER_CONTEXT, CAPPED_CONTEXT)
+    events = case[5]
+    start = [e for e in events if e["type"] == "TOOL_CALL_START"][offset]
+    for meta in (None, {"tool_input": "other()"}, {"tool_input": None},
+                 {"tool_input": DISCOVER_CONTEXT if offset != 1 else CAPPED_CONTEXT}):
+        changed = start.copy()
+        if meta is None:
+            del changed["ciao"]
+        else:
+            changed["ciao"] = meta
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(
+                *case[:5], [changed if e is start else e for e in events], case[6])
+    if offset in (1, 3):
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(
+                *case[:5], [dict(e, ciao={}) if e is start else e for e in events], case[6])
+
+
+@pytest.mark.parametrize("summary", ["", "get", '{"action":"get"}', '{"input":"get"}'])
+def test_smoke_input_matches_broker_and_history_encoding(summary):
+    from ciao.web.conversation_events import Conversation
+
+    events = Conversation("chat1").publish(dict(type="tool_use", tool_name="context", tool_input=summary))
+    delta = next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
+    assert acceptance.smoke_argument_matches(summary, delta)
+    assert acceptance.smoke_argument_matches(summary, json.dumps(json.loads(delta), ensure_ascii=False))
+    assert not acceptance.smoke_argument_matches('{"action":"set","action":"get"}', '{"action": "get"}')
 
 
 def test_normal_smoke_rejects_incomplete_or_ambiguous_events():

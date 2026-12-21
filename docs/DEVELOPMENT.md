@@ -1282,7 +1282,11 @@ normal packaged default may not offer MCP; selecting MCP does not enable it.
 OpenCode may display one lookup of `context` in the `ciaobot` namespace before
 the context call. The verifier checks these displays in order, with separate
 call IDs and completed results. It never executes display text. ACP summaries
-are capped at 100 characters. The verifier recognizes the observed capped
+are checked against each argument event, including same-ID refinements.
+History omits `ciao.tool_input`, so the helper matches the disposable ACP
+session's journal by call ID, name and order, then checks that the tool rows
+remain unchanged through shutdown. Missing or conflicting input blocks the run.
+Display summaries are capped at 100 characters. The verifier recognizes the observed capped
 serialization form only after that lookup; it cannot attest to undisplayed
 text. The engine must still record exactly one successful `context_get`.
 
