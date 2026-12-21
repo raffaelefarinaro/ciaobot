@@ -1228,6 +1228,9 @@ modes use `/usr/bin/sandbox-exec` to deny reads and execution of the Tailscale
 CLI and app in the engine and its descendants, preventing automatic Serve
 setup during the probe. The supervisor keeps its existing permissions for
 shutdown checks. A failed sandbox launch blocks the run without a retry.
+If process inspection fails after launch, the supervisor attempts to stop
+only its own unreaped session group and still fails the run. It keeps the
+leader's PID reserved until it has finished signalling the group.
 The pipe, ready record and pinned HTTPS startup response must agree on the
 process and generation. Readiness-only mode sends no credentials. Both modes
 tear down the owned process group before returning, including on SIGTERM or

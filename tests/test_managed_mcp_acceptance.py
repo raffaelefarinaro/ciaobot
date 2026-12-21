@@ -1204,8 +1204,7 @@ def prepare(root, *args):
 a.prepare = prepare
 def launch(*args):
     reader, writer = os.pipe()
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
-                             start_new_session=True, pass_fds=(writer,))
+    child = a.spawn_owned_group([sys.executable, "-c", "import time; time.sleep(60)"], pass_fds=(writer,))
     os.close(writer)
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(str(child.pid))
@@ -1414,14 +1413,87 @@ def test_cleanup_failure_never_marks_stopped(tmp_path, monkeypatch):
     assert not (tmp_path / "ready").exists()
 
 
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_inspection_refusal_cleans_only_owned_group_and_still_fails(monkeypatch, fail_at):
+    import os
+    import signal
+    calls = []
+    inspections = []
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    def spawn(*args, **kwargs):
+        assert kwargs["start_new_session"] is True
+        return child
+    def inspect(pgid):
+        inspections.append(pgid)
+        if len(inspections) >= fail_at:
+            raise PermissionError("inspection refused")
+        return True
+    def wait(timeout):
+        calls.append("wait")
+        child.returncode = -signal.SIGKILL
+    child.wait = wait
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(acceptance, "group_has_live_members", inspect)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: calls.append((pid, sig)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    launched = acceptance.spawn_owned_group(["synthetic"])
+    with pytest.raises(PermissionError, match="inspection refused"):
+        acceptance.terminate_owned_group(launched)
+    assert calls == [(900001, signal.SIGTERM), (900001, signal.SIGKILL), "wait"]
+    with pytest.raises(RuntimeError):
+        acceptance.terminate_owned_group(launched)
+    assert calls[-1] == "wait"
+
+
+def test_inspection_failure_rechecks_ownership_before_escalation(monkeypatch):
+    import os
+    import signal
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    signals = []
+    def denied(_):
+        raise PermissionError("inspection refused")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(acceptance, "group_has_live_members", denied)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    monkeypatch.setattr(time, "sleep", lambda _: setattr(child, "returncode", 0))
+    launched = acceptance.spawn_owned_group(["synthetic"])
+    with pytest.raises(RuntimeError, match="invalid owned"):
+        acceptance.terminate_owned_group(launched)
+    assert signals == [(900001, signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("invalid", ["caller", "reaped", "changed", "unowned", "other_parent", "reserved"])
+def test_failed_inspection_never_signals_unowned_groups(monkeypatch, invalid):
+    import os
+    child = types.SimpleNamespace(pid=900001, returncode=None)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("unexpected signal"))
+    def denied(_):
+        raise PermissionError("inspection refused")
+    monkeypatch.setattr(acceptance, "group_has_live_members", denied)
+    if invalid == "caller":
+        child.pid = os.getpgrp()
+    elif invalid == "reserved":
+        child.pid = 1
+    if invalid != "unowned":
+        acceptance.spawn_owned_group(["synthetic"])
+    if invalid == "reaped":
+        child.returncode = 0
+    elif invalid == "changed":
+        child.pid += 1
+    elif invalid == "other_parent":
+        monkeypatch.setattr(os, "getpid", lambda: 900002)
+    with pytest.raises((RuntimeError, PermissionError)):
+        acceptance.terminate_owned_group(child)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="real Mac supervisor uses kqueue process notifications")
 def test_real_group_cleanup_after_leader_exit(tmp_path):
     marker = tmp_path / "spawned"
     code = ("import subprocess,sys; "
             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
             "open(sys.argv[1], 'w').close()")
-    child = subprocess.Popen([sys.executable, "-c", code, str(marker)],
-                             start_new_session=True)
+    child = acceptance.spawn_owned_group([sys.executable, "-c", code, str(marker)])
     try:
         deadline = time.monotonic() + 10
         while not acceptance.process_exited(child) and time.monotonic() < deadline:

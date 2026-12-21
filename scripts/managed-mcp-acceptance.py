@@ -761,6 +761,15 @@ NORMAL_ENGINE_PROFILE = r"""(version 1)
 """
 
 
+def spawn_owned_group(argv, **kwargs):
+    """Only this supervisor may reap the session leader, after the last signal."""
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise RuntimeError("cannot reserve child process group")
+    child = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    child._ciao_owner = (os.getpid(), child.pid)
+    return child
+
+
 def launch_normal(root, engine, port, env):
     if not group_has_live_members(os.getpgrp()):
         raise RuntimeError("cannot verify supervisor process group")
@@ -769,12 +778,12 @@ def launch_normal(root, engine, port, env):
         with (root / "engine.log").open("w", encoding="utf-8") as log:
             # sandbox-exec replaces itself with the launcher. Keep the session
             # leader PID and readiness fd; never retry without the profile.
-            child = subprocess.Popen(
+            child = spawn_owned_group(
                 ["/usr/bin/sandbox-exec", "-p", NORMAL_ENGINE_PROFILE,
                  str(engine / "bin/ciao"), "run", "--app-engine",
                  "--app-engine-ready-fd", str(writer)],
                 cwd=root / "home", env=env, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True, pass_fds=(writer,))
+                pass_fds=(writer,))
     except BaseException:
         os.close(reader)
         raise
@@ -1245,18 +1254,47 @@ def group_has_live_members(pgid):
 
 def terminate_owned_group(child):
     """The unreaped session leader reserves the group ID throughout cleanup."""
-    if child.pid <= 1 or child.pid == os.getpgrp():
-        raise RuntimeError("invalid owned process group")
+    pgid = child.pid
+    last_signal = None
+
+    def require_owner():
+        if (pgid <= 1 or pgid in (os.getpid(), os.getpgrp()) or child.pid != pgid
+                or getattr(child, "_ciao_owner", None) != (os.getpid(), pgid)
+                or child.returncode is not None):
+            raise RuntimeError("invalid owned process group")
+
+    def send(sig):
+        nonlocal last_signal
+        require_owner()
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        last_signal = sig
+
+    def live():
+        require_owner()
+        try:
+            return group_has_live_members(pgid)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            # Inspection failed. Do not poll/wait between signals: on macOS
+            # even an exited leader must stay unreaped to pin the group ID.
+            # Never promote best-effort cleanup to verified shutdown.
+            if last_signal is None:
+                send(signal.SIGTERM)
+            if last_signal != signal.SIGKILL:
+                time.sleep(1)
+                send(signal.SIGKILL)
+            child.wait(timeout=5)
+            raise
+
     for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-        if group_has_live_members(child.pid):
-            try:
-                os.killpg(child.pid, sig)
-            except ProcessLookupError:
-                pass
+        if live():
+            send(sig)
         deadline = time.monotonic() + wait
-        while group_has_live_members(child.pid) and time.monotonic() < deadline:
+        while live() and time.monotonic() < deadline:
             time.sleep(0.1)
-        if not group_has_live_members(child.pid):
+        if not live():
             child.wait(timeout=5)
             return
     raise RuntimeError("owned process group still has live members")
@@ -1270,9 +1308,8 @@ def supervise(root, engine, port, lifetime, env, account=None, listener=None):
     cmd = [str(python), "-I", "-B", "-c",
            candidate_bootstrap(*(account or (None, None)), listener.fileno())]
     with (root / "engine.log").open("w", encoding="utf-8") as log:
-        child = subprocess.Popen(cmd, cwd=root / "workspace", env=env, stdout=log,
-                                 stderr=subprocess.STDOUT, start_new_session=True,
-                                 pass_fds=(listener.fileno(),))
+        child = spawn_owned_group(cmd, cwd=root / "workspace", env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, pass_fds=(listener.fileno(),))
         deadline = time.monotonic() + lifetime
         ready = False
         try:
