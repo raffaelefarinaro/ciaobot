@@ -1884,6 +1884,7 @@ class ChatStreaming:
             # Aggregate the terminal state before yielding: a consumer that
             # inspects the outcome the moment this event is delivered (the
             # boundary contract) must already see response/usage/error flags.
+            resolved_model = ""
             if isinstance(event, ResultEvent):
                 outcome.response_text = event.result
                 outcome.had_error = bool(event.is_error)
@@ -1898,8 +1899,7 @@ class ChatStreaming:
                     and not chat.model
                     and outcome.effective_model
                 ):
-                    chat.model = outcome.effective_model
-                    self._host._save()
+                    resolved_model = outcome.effective_model
                 outcome.usage = event.usage
                 outcome.quota = event.quota
                 outcome.cost_usd = event.cost_usd or 0.0
@@ -1944,38 +1944,52 @@ class ChatStreaming:
             sdk_sid = provider.current_session_id
             result_sid = (event.session_id or sdk_sid) if isinstance(event, ResultEvent) else None
             expected = (stream.opening_scope or stream.followup_scope) if stream is not None else None
-            if (
-                stream is not None and expected is not None
-                # A result can be the first and only event. Bind the opening
-                # scope before rotating the chat so a self-reload can resume it.
-                and (stream.opening_scope or not isinstance(event, ResultEvent) or event.prompt_not_sent)
-                and (stream.opening_scope or sdk_sid != chat.session_id or result_sid and result_sid != chat.session_id)
+            if stream is not None and expected is not None and (
+                stream.opening_scope or resolved_model or sdk_sid != chat.session_id
+                or (result_sid and result_sid != chat.session_id)
             ):
-                # Neither a setup diagnostic nor the live SDK id can overwrite a
-                # concurrent change. Only ACP can attest a missing-resume fallback.
+                # Check the original snapshot before writing either field. A
+                # terminal result may resolve both, or just the model after a
+                # nonterminal update already bound the session.
                 owned = (
                     self._host._chats.get(chat_id) is chat
                     and self._host._providers.get(chat_id) is provider
                     and self._host._broker.get(chat_id) is stream
                     and expected == self._host._background_followup_scope(chat, opening=True)
                 )
-                candidate = sdk_sid or result_sid
+                sent_result = isinstance(event, ResultEvent) and not event.prompt_not_sent
+                # A completed prompt on a bound session can rotate it (e.g.
+                # compaction). Opening and setup still require ACP attestation.
+                can_rotate = sent_result and stream.opening_scope is None
+                candidate = result_sid if can_rotate else sdk_sid or result_sid
                 replaced = request.resume_session == expected.session_id and request.replacement_session_id == candidate
-                if (
-                    not owned or (result_sid and sdk_sid and result_sid != sdk_sid)
+                session_conflict = (
+                    (result_sid and sdk_sid and result_sid != sdk_sid)
                     or (expected.session_id and candidate and expected.session_id != candidate and not replaced)
-                ):
+                )
+                if not owned or (session_conflict and not can_rotate):
                     sdk_sid = result_sid = None
-                elif candidate and (sdk_sid or (isinstance(event, ResultEvent) and not event.prompt_not_sent)):
-                    stream.followup_scope = expected._replace(session_id=candidate)
-                    stream.opening_scope = None
-            if sdk_sid:
-                changed = False
-                if sdk_sid != chat.session_id:
-                    self._host._rotate_session_id(chat, sdk_sid)
-                    changed = True
-                if changed:
-                    self._host._save()
+                    resolved_model = ""
+                else:
+                    if resolved_model:
+                        expected = expected._replace(model=resolved_model)
+                    if candidate and (sdk_sid or sent_result):
+                        stream.followup_scope = expected._replace(session_id=candidate)
+                        stream.opening_scope = None
+                    elif stream.opening_scope:
+                        stream.opening_scope = expected
+                    else:
+                        stream.followup_scope = expected
+            changed = False
+            if resolved_model:
+                chat.model = resolved_model
+                changed = True
+            session_id = result_sid or sdk_sid
+            if session_id and session_id != chat.session_id:
+                self._host._rotate_session_id(chat, session_id)
+                changed = True
+            if changed:
+                self._host._save()
             # A compaction marks the turn on its own event, so the marker is not
             # re-committed even when no status line precedes it. The status
             # line is still honoured for providers that report only that.
@@ -1999,9 +2013,6 @@ class ChatStreaming:
                 ):
                     changed = chat.helper.pop("require_selected_model", None) is True
                 if result_sid:
-                    if event.session_id and event.session_id != chat.session_id:
-                        self._host._rotate_session_id(chat, event.session_id)
-                        changed = True
                     # Only a turn that completed proves the session holds the
                     # stable context: a rejected prompt never reached it.
                     if not event.is_error and not compacted_this_turn:

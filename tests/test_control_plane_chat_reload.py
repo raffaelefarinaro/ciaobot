@@ -261,3 +261,46 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
     assert observed[0] == ["OK"] * MAX_TURN_STARTS_PER_RUN + ["OK"], observed
     assert resumes == [None, "sess-native"] and chat.session_id == "sess-native"
     assert observed[1:] == [["turn_start_limit"]], observed
+
+
+@pytest.mark.parametrize("early_update", [False, True])
+@pytest.mark.parametrize("change", [None, "model", "session_id", "thinking_level"])
+async def test_self_reload_with_agent_resolved_model(tmp_path, monkeypatch, early_update, change):
+    from ciao.models import ResultEvent, SystemStatusEvent
+    from tests.test_chat_stop_force_close import _RealPathProviderService
+
+    pcm, plane, project = _setup(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    pcm._mcp_service.bind(plane)
+    chat = pcm.create_chat(project.project_id, provider="claude", mode="auto", title="Reload")
+    chat.model = ""
+    resumes = []
+
+    async def execute(request):
+        resumes.append((request.resume_session, chat.model))
+        if len(resumes) == 1:
+            assert pcm.arm_reload_continuation(chat.chat_id)
+            if early_update:
+                yield SystemStatusEvent(type="system", status="Ready")
+                assert chat.session_id == "sess-native"
+            if change:
+                setattr(chat, change, "concurrent")
+        yield ResultEvent(type="result", result="Done", session_id="sess-native", effective_model="sonnet")
+
+    pcm._providers[chat.chat_id] = _RealPathProviderService(chat, execute, asyncio.Event())
+
+    async def reload_provider(chat_id):
+        return "reloaded"
+
+    monkeypatch.setattr(pcm, "reload_provider", reload_provider)
+    pcm.start_stream(chat.chat_id, "Reload your tools.")
+    await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 5)
+    if change:
+        assert resumes == [(None, "")]
+        assert getattr(chat, change) == "concurrent"
+        assert chat.model == ("concurrent" if change == "model" else "")
+        if change != "session_id":
+            assert chat.session_id == ("sess-native" if early_update else "")
+    else:
+        assert resumes == [(None, ""), ("sess-native", "sonnet")]
+        assert chat.session_id == "sess-native" and chat.model == "sonnet"
