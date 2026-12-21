@@ -3,6 +3,23 @@ import { boot, isolate } from '../support/app'
 
 test.use({ hasTouch: true })
 
+test('iPhone identifies where installed Fluid transcribes', async ({ page }, info) => {
+  await isolate(page, `dictation-location-${info.project.name}`)
+  await page.setViewportSize({ width: 430, height: 932 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)' })
+    Object.assign(window, { ciaobotNative: { platform: 'ios' }, webkit: { messageHandlers: {
+      ciaobotDictationModel: { postMessage: async () => ({ state: 'installed', engine: 'fluid', macSource: true, progress: 1 }) },
+    } } })
+  })
+  await boot(page, '/settings/advanced#voice-models', '#dictation-title')
+  const card = page.locator('[aria-labelledby="dictation-title"].card')
+  await expect(card).toContainText('transcribes offline on your iPhone')
+  await expect(card).not.toContainText('Download models')
+  await card.screenshot({ path: info.outputPath('iphone-transcription.png') })
+})
+
 test('dictation switches locally without removing Fluid or changing playback', async ({ page }, info) => {
   await isolate(page, `dictation-choice-${info.project.name}`)
   await page.emulateMedia({ colorScheme: 'dark' })

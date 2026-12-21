@@ -1,4 +1,5 @@
 export default {
+  "Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.": "Fluid Speech Pro, {device} üzerinde çevrimdışı olarak konuşmayı metne dönüştürür. Sesiniz cihazda kalır. Desteklenmeyen dilleri ve ses modunu Apple yönetir.",
   "To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.": "Dikte modeli seçmek için bu Mac’te Ciaobot’u güncelleyin. Apple çip ve macOS 15 veya sonraki bir sürüm gerekir.",
   "Apple Dictation": "Apple Dikte",
   "Remove Fluid Speech Pro": "Fluid Speech Pro’yu kaldır",
