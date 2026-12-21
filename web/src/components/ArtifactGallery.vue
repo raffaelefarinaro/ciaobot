@@ -1,109 +1,50 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
-import { useEventListener, useStorage } from '@vueuse/core'
+import { computed, ref } from 'vue'
+import { useStorage } from '@vueuse/core'
 import { t } from '@/i18n'
-import { api } from '../lib/api'
-import { artifactPreview, artifactRefreshFailed, artifactUrl, type Artifact } from '../lib/artifacts'
+import { useArtifactIndex } from '../composables/useArtifactIndex'
+import { artifactPreview, artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
 import { formatTime } from '../lib/time'
 import { useProjectStore } from '../stores/projects'
 import AppIcon from './AppIcon.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 
-const HomeArtifactPicker = defineAsyncComponent({
-  loader: () => import('./HomeArtifactPicker.vue'),
-  delay: 0,
-  loadingComponent: () => h(SkeletonLoader, { label: t('Loading artifacts…'), count: 2 }),
-  errorComponent: () => h('p', { role: 'alert' }, t('Could not load artifacts.')),
-})
-
-const props = defineProps<{ workspace: string; home?: boolean; query?: string; project?: string }>()
+const props = defineProps<{ workspace: string; query?: string; project?: string }>()
 defineEmits<{ clear: [] }>()
 const projects = useProjectStore()
 const projectNames = computed(() => new Map(projects.workspaceProjects.map(p => [p.project_id, p.name])))
 const list = useStorage('ciao.artifacts.list', false)
-const items = ref<Artifact[] | null>(null)
 const archived = ref(false)
-const loading = ref(false)
-const loadError = ref('')
 const actionError = ref('')
-const busy = ref('')
-const picker = ref<HTMLDialogElement>()
-const add = ref<HTMLButtonElement>()
-const picking = ref<symbol>()
-function openPicker() {
-  picking.value = Symbol()
-  picker.value?.showModal()
-}
-function dismiss() {
-  if (!picking.value || projects.activeWorkspace !== props.workspace || !add.value?.isConnected) return
-  picking.value = undefined
-  actionError.value = ''
-  picker.value?.close()
-  add.value.focus()
-}
-const available = computed(() => items.value?.filter(a => !a.archived && !a.saved) ?? [])
 const visible = computed(() => {
   const term = props.query?.trim().toLocaleLowerCase()
-  return items.value?.filter(a => props.home
-    ? a.saved && !a.archived
-    : a.archived === archived.value && (!props.project || props.project === a.project_id)
+  return items.value?.filter(a => a.archived === archived.value && (!props.project || props.project === a.project_id)
       && (!term || `${a.title} ${a.summary}`.toLocaleLowerCase().includes(term))) ?? []
 })
 function failed(item: Artifact) {
   return item.schedules?.some(schedule => artifactRefreshFailed(schedule.status))
 }
 
-async function load() {
-  if (!projects.bootstrapped || loading.value || busy.value) return
-  loading.value = true
-  loadError.value = ''
-  try {
-    const result = await api.get<{ artifacts: Artifact[] }>(artifactUrl(props.workspace))
-    items.value = result.artifacts
-  } catch (e) {
-    loadError.value = apiErrorMessage(e)
-  } finally { loading.value = false }
-}
-watch(() => projects.bootstrapped, ready => { if (ready) void load() }, { immediate: true })
-function refreshVisible() {
-  if (!document.hidden) void load()
-}
-useEventListener(window, 'focus', refreshVisible)
-useEventListener(document, 'visibilitychange', refreshVisible)
-
+const { items, loading, loadError, busy, load, toggle: save } = useArtifactIndex(props)
 async function toggle(item: Artifact) {
-  if (busy.value || loading.value) return
-  const session = picking.value
-  const currentPicker = () => session === picking.value && picker.value?.open && projects.activeWorkspace === props.workspace
-  busy.value = item.id
   actionError.value = ''
-  try {
-    const updated = await api.patch<Artifact>(artifactUrl(props.workspace, item.id), { saved: !item.saved })
-    const current = items.value?.find(a => a.id === item.id)
-    if (current) Object.assign(current, updated)
-    // Persist the result across dismiss/reopen, but only its owner can close or report an error.
-    if (currentPicker()) dismiss()
-  } catch (e) {
-    if (!props.home || currentPicker()) actionError.value = apiErrorMessage(e)
-  } finally { busy.value = '' }
+  try { await save(item) } catch (e) { actionError.value = apiErrorMessage(e) }
 }
 </script>
 
 <template>
-  <section v-if="!home || !items || visible.length || available.length || picking || loadError" class="art-gallery" :aria-label="home ? t('Saved to Home') : t('Artifacts')">
+  <section class="art-gallery" :aria-label="t('Artifacts')">
     <header>
-      <h2>{{ home ? t('Saved to Home') : t('Artifacts') }}</h2>
-      <button v-if="!home" class="btn-small" :aria-pressed="archived" @click="archived = !archived">
+      <h2>{{ t('Artifacts') }}</h2>
+      <button class="btn-small" :aria-pressed="archived" @click="archived = !archived">
         {{ archived ? t('Show active') : t('Archived') }}
       </button>
       <button v-if="visible.length || (!items && !loadError)" class="btn-icon" :title="list ? t('Grid view') : t('List view')"
         :aria-label="list ? t('Grid view') : t('List view')" @click="list = !list">
         <AppIcon :name="list ? 'grid' : 'list'" :size="18" />
       </button>
-      <button v-if="home && items" ref="add" class="btn-small btn-primary" aria-haspopup="dialog"
-        @click="openPicker"><span aria-hidden="true">＋</span>{{ t('Add') }}</button>
-      <slot v-else-if="!archived" name="create" :disabled="!!busy || !projects.bootstrapped" />
+      <slot v-if="!archived" name="create" :disabled="!!busy || !projects.bootstrapped" />
     </header>
     <slot name="filters" />
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
@@ -120,20 +61,12 @@ async function toggle(item: Artifact) {
         </div>
       </SkeletonLoader>
     </slot>
-    <p v-else-if="!home && !visible.length && (query || project)" class="hint">
+    <p v-else-if="!visible.length && (query || project)" class="hint">
       {{ t('No matching artifacts.') }} <button class="btn-small" @click="$emit('clear')">{{ t('Clear filters') }}</button>
     </p>
-    <p v-else-if="!visible.length && !home" class="hint">{{ archived ? t('No archived artifacts.') : t('Create an artifact here or open an HTML file in chat and choose Create artifact.') }}</p>
+    <p v-else-if="!visible.length" class="hint">{{ archived ? t('No archived artifacts.') : t('Create an artifact here or open an HTML file in chat and choose Create artifact.') }}</p>
     <slot name="create-error" />
-    <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
-    <dialog v-if="home && items" ref="picker" :aria-label="t('Add to Home')" @keydown.stop @cancel.prevent="dismiss">
-      <header>
-        <h2>{{ t('Add to Home') }}</h2>
-        <button class="btn-icon" :aria-label="t('Close')" @click="dismiss"><AppIcon name="close" /></button>
-      </header>
-      <p v-if="actionError" role="alert">{{ actionError }}</p>
-      <HomeArtifactPicker v-if="picking" :items="available" :busy="!!busy || loading" @save="toggle" />
-    </dialog>
+    <p v-if="actionError" role="alert">{{ actionError }}</p>
     <div v-if="visible.length" :class="list ? 'rows' : 'tiles'">
       <div v-for="item in visible" :key="item.id" class="entry">
         <RouterLink class="open" :to="`/artifacts/${item.id}`" :title="item.title">
@@ -152,9 +85,9 @@ async function toggle(item: Artifact) {
           :to="`/project/${item.project_id}`" :title="projectNames.get(item.project_id)">
           <span><AppIcon name="folder" :size="14" /><span>{{ projectNames.get(item.project_id) }}</span></span>
         </RouterLink>
-        <RouterLink v-if="!home && !item.archived" class="manage"
+        <RouterLink v-if="!item.archived" class="manage"
           :to="{ path: `/artifacts/${item.id}`, query: { manage: '1' } }">{{ t('Manage') }}</RouterLink>
-        <button v-if="!home && !item.archived" class="save" :disabled="!!busy || loading" :aria-pressed="item.saved"
+        <button v-if="!item.archived" class="save" :disabled="!!busy || loading" :aria-pressed="item.saved"
           :aria-label="`${item.saved ? t('Remove from Home') : t('Save to Home')}: ${item.title}`"
           @click="toggle(item)">
           <AppIcon v-if="item.saved" name="check" />{{ item.saved ? t('Saved') : t('Save to Home') }}
@@ -167,8 +100,6 @@ async function toggle(item: Artifact) {
 <style scoped src="./artifactLayout.css"></style>
 <style scoped>
 .art-gallery { container-type: inline-size; }
-dialog { margin: auto; width: min(30rem, 92vw); max-height: 75dvh; padding: var(--space-4); background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 header, .save { display: flex; align-items: center; gap: var(--space-2); }
 header { flex-wrap: wrap; margin-bottom: var(--space-2); }
 h2 { font-size: var(--text-lg); margin: 0 auto 0 0; }

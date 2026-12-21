@@ -1,4 +1,8 @@
 export default {
+  "Answer not confirmed. Check the chat before trying again.": "Respuesta sin confirmar. Revisa el chat antes de volver a intentarlo.",
+  "Pinned": "Fijados",
+  "Search items": "Buscar elementos",
+  "No matching items.": "No hay elementos coincidentes.",
   "Appearance & language": "Apariencia e idioma",
   "Connections (MCP)": "Conexiones (MCP)",
   "Chats & models": "Chats y modelos",
@@ -1108,6 +1112,8 @@ export default {
   "Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.": "Se encontraron notas: Ciaobot se adapta y deja los archivos donde están. No reorganizará ni subirá nada.",
   "Exit plan mode": "Salir del modo de planificación",
   "Expand": "Expandir",
+  "Expand pinned previews": "Expandir vistas previas fijadas",
+  "Collapse pinned previews": "Contraer vistas previas fijadas",
   "Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.": "Despliega un grupo para ver sus atajos. La app para Mac usa Comando y los navegadores mantienen sus propias teclas.",
   "Expected to run but didn't": "No se ejecutó según lo previsto",
   "Explore": "Explorar",

@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { config, flushPromises, mount, TeleportStub } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
@@ -130,6 +130,7 @@ vi.mock('../../lib/api', () => {
     '/api/projects': [],
     '/api/chats': [],
     '/api/tasks': { tasks: [] },
+    '/api/artifacts': { artifacts: [] },
     '/api/schedules': [],
     // The Automations overview reads the webhook triggers section on mount, so
     // the shared fixture answers it. A bare `[]` would break `triggers.map`.
@@ -240,6 +241,7 @@ function makeRouter() {
       { path: '/tasks', name: 'tasks', component: Stub },
       { path: '/stats', name: 'stats', component: Stub },
       { path: '/memory', name: 'memory', component: Stub },
+      { path: '/memory/queue', component: Stub },
       { path: '/settings', name: 'settings', component: Stub },
       { path: '/settings/:tab', name: 'settings-tab', component: Stub },
       { path: '/login', name: 'login', component: Stub },
@@ -254,7 +256,8 @@ function makeRouter() {
 beforeEach(() => {
   setActivePinia(createPinia())
   config.global.stubs = {
-    Teleport: true,
+    // Keep teleported children mounted across renders like the real Home rail.
+    Teleport: TeleportStub,
   }
 })
 
@@ -330,7 +333,6 @@ describe('component mount smoke', () => {
     const wrapper = mount(mod.default as never, {
       global: {
         plugins: [router],
-        stubs: { Teleport: true },
       },
     })
     await flushPromises()
@@ -369,7 +371,7 @@ describe('component mount smoke', () => {
     await router.isReady()
     const mod = await import('../ChatLayout.vue')
     const wrapper = mount(mod.default as never, {
-      global: { plugins: [router], stubs: { Teleport: true } },
+      global: { plugins: [router] },
     })
     await flushPromises()
     const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -424,19 +426,20 @@ describe('component mount smoke', () => {
     await router.isReady()
     const mod = await import('../ChatLayout.vue')
     const wrapper = mount(mod.default as never, {
-      global: { plugins: [router], stubs: { Teleport: true } },
+      global: { plugins: [router] },
     })
     await flushPromises()
     await nextTick()
 
     // The shared api mock answers [] for /api/stats: every value reads as a dash and nothing throws.
-    expect(wrapper.find('.usage-view').exists()).toBe(true)
+    await vi.waitFor(() => expect(wrapper.find('.usage-view').exists()).toBe(true))
     expect(wrapper.text()).toContain('Chats opened')
 
     const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     esc()
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/')
+    await vi.waitFor(() => expect(wrapper.find('.home-pins').exists()).toBe(true))
     wrapper.unmount()
   })
 

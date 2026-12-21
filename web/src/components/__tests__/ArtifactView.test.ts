@@ -9,8 +9,11 @@ import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { pendingConfirm } from '../../lib/confirm'
 import { pendingPrompt } from '../../lib/prompt'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import ArtifactView from '../ArtifactView.vue'
+import HomePins from '../HomePins.vue'
+import HomeArtifactPicker from '../HomeArtifactPicker.vue'
 import ArtifactGallery from '../ArtifactGallery.vue'
 import CreateArtifact from '../CreateArtifact.vue'
 
@@ -37,6 +40,8 @@ const project: ProjectInfo = { project_id: 'one', workspace, name: 'Budget', con
 beforeEach(async () => {
   vi.resetAllMocks()
   localStorage.removeItem('ciao.artifacts.list')
+  localStorage.removeItem('ciao.home.personal.expanded')
+  localStorage.removeItem('ciao.home.personal.pins')
   setActivePinia(createPinia())
   useProjectStore().bootstrapped = true
   await router.push('/artifacts/weekly')
@@ -138,8 +143,9 @@ describe('Artifact library', () => {
   it('refreshes Home on return and keeps the last summary visible alongside failures', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] })
       .mockResolvedValue({ artifacts: [{ ...item, summary: 'Previous figures', schedules: [schedule] }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
+    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
     expect(wrapper.text()).toContain('Added totals')
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
@@ -160,16 +166,16 @@ describe('Artifact library', () => {
     expect(wrapper.findAll('.entry')).toHaveLength(2)
   })
 
-  it('keeps Home quiet until an active artifact exists, and offers Add before the first save', async () => {
+  it('offers Add even with no active artifacts', async () => {
     vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ artifacts: [{ ...item, archived: true, saved: false }] })
       .mockResolvedValue({ artifacts: [{ ...item, saved: false }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     expect(wrapper.find('[role=status]').exists()).toBe(true)
     await flushPromises()
     expect(wrapper.get('[role=alert]').text()).toContain('offline')
     await click(wrapper, 'Retry')
-    expect(wrapper.find('section').exists()).toBe(false)
+    expect(wrapper.find('article').exists()).toBe(false)
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
     expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Add')
@@ -177,18 +183,81 @@ describe('Artifact library', () => {
     expect(wrapper.text()).not.toContain('Create an artifact')
   })
 
-  it('only loads inert thumbnails for active saved artifacts on Home and remembers list view', async () => {
+  it('keeps loaded picker sources usable and scopes loading, errors and empty states by filter', async () => {
+    const wrapper = mount(HomeArtifactPicker, { props: {
+      items: [
+        { kind: 'Chat', key: 'chat:a', title: 'Chat title', meta: '', path: '', detail: '' },
+        { kind: 'Task', key: 'task:b', title: 'Task title', meta: '', path: '', detail: '' },
+      ],
+      busy: false, artifactsLoading: true,
+    } })
+    for (const result of wrapper.findAll('button[aria-disabled]')) {
+      expect(result.attributes('aria-disabled')).toBe('false')
+      await result.trigger('click')
+    }
+    expect(wrapper.emitted('save')).toHaveLength(2)
+    await wrapper.setProps({ items: [], tasksLoading: true })
+    await click(wrapper, 'Task')
+    expect(wrapper.get('[role=status]').text()).toBe('Loading tasks')
+    expect(wrapper.text()).not.toContain('No matching items.')
+    await wrapper.setProps({ tasksLoading: false, taskError: true })
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not load tasks.')
+    expect(wrapper.text()).not.toContain('No matching items.')
+    await click(wrapper, 'Retry')
+    expect(wrapper.emitted('retry-tasks')).toHaveLength(1)
+    await click(wrapper, 'Chat')
+    expect(wrapper.text()).toContain('No matching items.')
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    await click(wrapper, 'Artifact')
+    expect(wrapper.get('[role=status]').text()).toBe('Loading artifacts…')
+    await wrapper.setProps({ artifactsLoading: false, artifactError: true })
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not load artifacts.')
+    expect(wrapper.text()).not.toContain('No matching items.')
+  })
+
+  it('keeps a mixed order across missing reads without resolving another workspace’s ids', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = workspace
+    store.projects = [project, { ...project, project_id: 'two', workspace: 'work' }]
+    store.chats = [
+      { chat_id: 'one', project_id: 'one', title: 'Budget chat', created_at: item.updated_at, archived: false },
+      { chat_id: 'two', project_id: 'two', title: 'Foreign chat', created_at: item.updated_at, archived: false },
+    ] as ChatInfo[]
+    const tasks = useTaskSignalsStore()
+    tasks.loadedWorkspace = 'work'
+    tasks.tasks = [{ id: 'shared', title: 'Foreign task' }] as typeof tasks.tasks
+    const key = 'ciao.home.personal.pins'
+    localStorage.setItem(key, JSON.stringify(['task:shared', 'chat:one', 'chat:two']))
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [item] })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
+    await flushPromises()
+    const titles = () => wrapper.findAll('article strong').map(el => el.text())
+    expect(titles()).toEqual(['Budget chat', 'Weekly budget'])
+    await wrapper.get('.dots').trigger('click')
+    await click(wrapper, 'Move down')
+    expect(titles()).toEqual(['Weekly budget', 'Budget chat'])
+    expect(JSON.parse(localStorage.getItem(key)!)).toContain('task:shared')
+    tasks.tasks = [{ id: 'shared', title: 'Personal task' }] as typeof tasks.tasks
+    tasks.loadedWorkspace = workspace
+    await flushPromises()
+    expect(titles()).toEqual(['Personal task', 'Weekly budget', 'Budget chat'])
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('only loads inert thumbnails for active saved artifacts on Home after expanding previews', async () => {
     vi.mocked(api.get).mockResolvedValue({ artifacts: [item, { ...item, id: 'hidden', saved: false }, { ...item, id: 'old', archived: true }] })
-    const wrapper = mount(ArtifactGallery, { props: { workspace, home: true }, global })
+    const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
     expect(api.get).toHaveBeenCalledWith('/api/artifacts?workspace=personal')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
     expect(wrapper.findAll('iframe')).toHaveLength(1)
     expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
     expect(wrapper.get('iframe').attributes('src')).toContain('thumbnail=1')
-    expect(wrapper.get('.entry a').attributes('href')).toBe('/artifacts/weekly')
-    await wrapper.get('[aria-label="List view"]').trigger('click')
+    expect(wrapper.get('article a').attributes('href')).toBe('/artifacts/weekly')
+    await wrapper.get('[aria-label="Collapse pinned previews"]').trigger('click')
     expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(localStorage.getItem('ciao.artifacts.list')).toBe('true')
+    expect(localStorage.getItem('ciao.home.personal.expanded')).toBe('false')
   })
 
   it('keeps failed reads distinct from an empty library and saves to Home', async () => {

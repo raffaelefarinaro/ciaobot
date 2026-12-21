@@ -36,6 +36,7 @@ function seedLoaded(pinia: Pinia): void {
     },
     {
       chat_id: 'story-chat-2', project_id: 'story-project', title: 'Trim the memory guide',
+      last_snippet: 'The shorter guide keeps the examples and removes repeated instructions.',
       archived: false, local: true, created_at: '2026-11-26T09:00:00Z', last_activity_at: '2026-11-26T16:00:00Z',
     },
   ] as never
@@ -69,6 +70,7 @@ export const Loaded: Story = {
   play: async ({ canvas }) => {
     expect(await canvas.findByText('Sketch the provider cards')).toBeTruthy()
     expect(canvas.getByText('Trim the memory guide')).toBeTruthy()
+    expect(canvas.getByText(/The shorter guide keeps/)).toBeTruthy()
     expect(canvas.queryByRole('status', { name: 'Loading chats' })).toBeNull()
   },
 }

@@ -209,7 +209,7 @@ async function restore(row: ArtifactRevision) {
     <main class="artifact-main">
       <PaneHeader page-tag="Artifacts" compact-desktop @open-sidebar="$emit('open-sidebar')" />
       <section v-if="!artifactId" class="library">
-        <ArtifactGallery :workspace="workspace" :query="query" :project="project" @clear="query = ''; project = ''">
+        <ArtifactGallery :key="workspace" :workspace="workspace" :query="query" :project="project" @clear="query = ''; project = ''">
           <template #filters>
             <div class="filters">
               <input v-model="query" type="search" :aria-label="t('Search artifacts')" :placeholder="t('Search artifacts')" />

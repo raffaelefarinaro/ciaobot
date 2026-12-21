@@ -212,13 +212,19 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Every page must reserve its layout during both code and data loading. Match
   the selected view and pane width. For Artifacts, keep the filters in place
   above square previews or rows, with separate detail and history shapes.
-- **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
-  between the composer and recent chats. Square, scriptless previews link to the
-  full artifact; list view keeps titles and timestamps and loads no frames.
-  **Add** opens **Add to Home** in place. Show only unsaved active artifacts
-  from this workspace. Keep the heading and Add when the first shortcut is
-  available, and omit the section when there are no active artifacts.
-  Return focus to Add after saving or dismissing the picker.
+- **Artifacts** lives in the workspace sidebar. Home puts New chat first,
+  then decisions, failures and unread replies. Keep pinned chats in these
+  attention groups and omit them from ordinary recents. **Pinned** lists
+  saved active artifacts, chats and tasks in manual order above **At a glance**
+  in the right column. Both docked headings fold independently. Keep **Add**
+  available when Pinned is folded and separate preview expansion from folding.
+  At 940px of pane width or less, show one row with an overflow count before
+  ordinary recents. Only expanded previews load inert artifact frames.
+  **Add** searches unpinned items in this workspace with type filters.
+  Offer move buttons alongside drag and keep removal separate from deletion.
+  Keep the picker modal, its search focused and the filter intact when the pane
+  resizes. Escape closes it even with a query. Return focus to the visible
+  Add button after saving or dismissing the picker.
   The library shares this browser preference and separates archived work.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.
@@ -249,7 +255,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer below Today, scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 
