@@ -188,9 +188,10 @@ def rehearse(root, version, backend_tree, shared, revision):
     (workspace / NOTE).write_bytes(CONTENT)
     (runtime / "workspaces.json").write_text('[{"name":"personal","vault_root":"personal"}]')
     (runtime / "app_settings.json").write_text('{"pwa_host":"127.0.0.1"}')
-    password = secrets.token_urlsafe(32)
+    # The engines manage their private session secret. The rehearsal only
+    # probes startup status and never needs a login password.
     (workspace / ".env").write_text(
-        f"PWA_PORT={port}\nPWA_HOST=127.0.0.1\nPWA_AUTH_TOKEN={password}\n"
+        f"PWA_PORT={port}\nPWA_HOST=127.0.0.1\n"
         f"CIAO_MEMORY_DIR={root / 'memory'}\nCIAO_VAULT_ROOT=memory-vault\n"
     )
     # The old engine attempts a git snapshot and re-root at startup. Rehearse
@@ -310,14 +311,6 @@ def rehearse(root, version, backend_tree, shared, revision):
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.wait(timeout=10)
-    except Exception:
-        for name in ("legacy.err", "app.log"):
-            path = root / name
-            if path.is_file():
-                for line in path.read_text(errors="replace").splitlines()[-40:]:
-                    if re.search(r"Error:|Exception:|Permission denied|Operation not permitted|ERROR", line):
-                        print(line.replace(password, "[redacted]")[:300], file=sys.stderr)
-        raise
     finally:
         if launchctl("print", job).returncode != 113:
             launchctl("bootout", job)
