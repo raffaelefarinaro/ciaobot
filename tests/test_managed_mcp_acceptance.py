@@ -315,11 +315,95 @@ def test_normal_smoke_blocks_contradictory_broker_activity(name, summary, start_
     ("execute", {"input": 'await tools["ciaobot"]["context"]({"action":"get"});'}),
 ])
 def test_normal_smoke_context_display_summaries(name, fields):
-    assert acceptance.normal_smoke_tool_display(name, json.dumps(fields))
+    assert acceptance.normal_smoke_tool_display(name, json.dumps(fields), "opencode") == "get"
 
 
 def test_normal_smoke_rejects_ambiguous_display_arguments():
     assert not acceptance.normal_smoke_tool_display("context", '{"action":"set","action":"get"}')
+
+
+DISCOVER_CONTEXT = 'return search({namespace:"ciaobot",query:"context"})'
+SERIALIZE_CONTEXT = 'const x=await tools.ciaobot.context({action:"get"});return JSON.stringify(x)'
+CAPPED_CONTEXT = SERIALIZE_CONTEXT + r""".replaceAll('\\"','"').m"""
+
+
+def opencode_smoke_case(*summaries):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    events = run.publish(dict(type="user_echo", text=acceptance.NORMAL_SMOKE_PROMPTS["mcp"], turn_index=0))
+    for i, summary in enumerate(summaries):
+        call = f"call{i}"
+        for display in ("", summary):
+            events.extend(run.publish(dict(type="tool_use", tool_name="execute",
+                                           tool_use_id=call, tool_input=display)))
+        events.extend(run.publish(dict(type="tool_result", tool_use_id=call, tool_name="")))
+    events.extend(run.publish(dict(type="text_delta", text="chat1 ")))
+    events.extend(run.publish(dict(type="text_delta", text="opencode")))
+    events.extend(run.publish(dict(type="result", text="chat1 opencode", session_id="session1")))
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id="chat1", token_id="t1")
+    detail = dict(chat_id="chat1", provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[])
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response="chat1 opencode")
+    return [row], "opencode", "chat1", "mcp", detail, events, saved
+
+
+@pytest.mark.parametrize("summaries", [
+    (DISCOVER_CONTEXT, CAPPED_CONTEXT),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT, 'return await tools.ciaobot.context({action:"get"})'),
+    ("const answer = await tools.ciaobot.context({action:'get'}); return JSON.stringify(answer);",),
+])
+def test_normal_smoke_opencode_discovery_and_one_get(summaries):
+    assert len(CAPPED_CONTEXT) == 100
+    case = opencode_smoke_case(*summaries)
+    acceptance.normal_provider_smoke_evidence(*case)
+    for receipts in ([], case[0] * 2):
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(receipts, *case[1:])
+
+
+@pytest.mark.parametrize("summaries", [
+    (DISCOVER_CONTEXT,), (CAPPED_CONTEXT,), (SERIALIZE_CONTEXT, DISCOVER_CONTEXT),
+    (DISCOVER_CONTEXT, DISCOVER_CONTEXT, SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT, SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT.replace("ciaobot", "other"), SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT.replace("context", "task"), SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT + ";other()", SERIALIZE_CONTEXT),
+    (DISCOVER_CONTEXT, CAPPED_CONTEXT[:-1]), (DISCOVER_CONTEXT, CAPPED_CONTEXT + "ore()"),
+    (DISCOVER_CONTEXT, CAPPED_CONTEXT.replace(".m", ".x")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("get", "set")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("(x)", "(y)")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace("(x)", "(x,other())")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT.replace(";return", ";other();return")),
+    (DISCOVER_CONTEXT, SERIALIZE_CONTEXT + ";other()"),
+])
+def test_normal_smoke_refuses_other_code_or_call_sequences(summaries):
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence(*opencode_smoke_case(*summaries))
+
+
+def test_normal_smoke_discovery_requires_two_distinct_complete_clean_calls():
+    case = opencode_smoke_case(DISCOVER_CONTEXT, CAPPED_CONTEXT)
+    events = case[5]
+    with pytest.raises(ValueError):
+        acceptance.normal_smoke_exchange(events, "chat1", acceptance.NORMAL_SMOKE_PROMPTS["mcp"],
+                                         "session1", None, "claude")
+    for change in (
+        {"toolCallId": "call0"}, {"ciao": {"shell": True}}, {"ciao": {"is_error": True}},
+    ):
+        changed = [dict(e, **change) if e.get("toolCallId") == "call1" else e for e in events]
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(*case[:5], changed, case[6])
+    for call in ("call0", "call1"):
+        reply = next(e for e in events if e.get("toolCallId") == call and e["type"] == "TOOL_CALL_RESULT")
+        for replacement in ([], [reply, reply], [dict(reply, ciao={"is_error": True})],
+                            [dict(reply, ciao={"tool_name": "context" if call == "call0" else "bash"})]):
+            i = events.index(reply)
+            with pytest.raises(ValueError):
+                changed = events[:i] + replacement + events[i + 1:]
+                acceptance.normal_provider_smoke_evidence(*case[:5], changed, case[6])
 
 
 def test_normal_smoke_rejects_incomplete_or_ambiguous_events():

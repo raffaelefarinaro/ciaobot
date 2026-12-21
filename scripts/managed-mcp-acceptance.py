@@ -144,9 +144,39 @@ _CONTEXT_DISPLAYS = frozenset({
     "context", "context_get", "ciaobot_context", "ciaobot/context",
     "tool: ciaobot/context", "mcp__ciaobot__context", "ciaobot.context",
 })
+_GET_CALL = (
+    r'''tools(?:\.ciaobot|\[(?:"ciaobot"|'ciaobot')\])'''
+    r'''(?:\.context|\[(?:"context"|'context')\])\( *\{ *(?:action|"action"|'action')'''
+    r''' *: *(?:"get"|'get') *\} *\)'''
+)
+_DISCOVER_CONTEXT = (
+    r'''return +search\( *\{ *namespace *: *(?:"ciaobot"|'ciaobot') *, *'''
+    r'''query *: *(?:"context"|'context') *\} *\) *;?'''
+)
 
 
-def normal_smoke_tool_display(name, args):
+def opencode_smoke_display(summary):
+    """Classify bounded display text only. Never interpret or execute provider input."""
+    if not isinstance(summary, str) or not 0 < len(summary) <= 100:
+        return None
+    if re.fullmatch(_DISCOVER_CONTEXT, summary):
+        return "discovery"
+    if re.fullmatch(r"(?:return +)?(?:await +)?" + _GET_CALL + r" *;?", summary):
+        return "get"
+    if re.fullmatch(r"const +(?P<var>[A-Za-z]|ctx|context|answer|result|response|data|res) *= *await +"
+                    + _GET_CALL + r" *; *return +JSON\.stringify\((?P=var)\) *;?", summary):
+        return "get"
+    # tool_summary.py caps the display at 100 characters. Match only the
+    # observed boundary, including the quote replacement and final ".m".
+    # This says nothing about text beyond the cap; require discovery as well.
+    if len(summary) == 100 and re.fullmatch(
+            r'const ([a-z])=await tools\.ciaobot\.context\(\{action:"get"\}\);return JSON\.stringify\(\1\)'
+            + re.escape(r""".replaceAll('\\"','"').m"""), summary):
+        return "capped_get"
+    return None
+
+
+def normal_smoke_tool_display(name, args, provider=None):
     """Reject conflicting display facts. Only engine telemetry proves the operation."""
     def unique_object(pairs):
         fields = dict(pairs)
@@ -155,30 +185,28 @@ def normal_smoke_tool_display(name, args):
         return fields
 
     if not isinstance(name, str) or not isinstance(args, str):
-        return False
+        return None
     name = name.strip().casefold()
     try:
         fields = json.loads(args, object_pairs_hook=unique_object)
     except (ValueError, RecursionError):
-        return False
+        return None
     if name not in _CONTEXT_DISPLAYS and name not in ("tool", "other", "execute"):
-        return False
+        return None
     # ACP can announce a placeholder, then send the action as a one-line
     # summary (wrapped by Conversation._arguments) or a structured object.
-    if fields in ({}, {"action": "get"}, {"input": "get"}):
-        return True
+    if fields == {}:
+        return "placeholder"
+    if fields in ({"action": "get"}, {"input": "get"}):
+        return "get"
     if name == "tool: ciaobot/context" and fields == {"input": "ciaobot"}:
-        return True
-    if name != "execute" or not isinstance(fields, dict) or set(fields) != {"input"}:
-        return False
-    summary = fields["input"]
-    return isinstance(summary, str) and bool(re.fullmatch(
-        r'''(?:return\s+)?(?:await\s+)?tools(?:\.ciaobot|\[(?:"ciaobot"|'ciaobot')\])'''
-        r'''(?:\.context|\[(?:"context"|'context')\])\(\s*\{\s*(?:action|"action"|'action')'''
-        r'''\s*:\s*(?:"get"|'get')\s*\}\s*\)\s*;?''', summary.strip()))
+        return "get"
+    if name == "execute" and provider == "opencode" and isinstance(fields, dict) and set(fields) == {"input"}:
+        return opencode_smoke_display(fields["input"])
+    return None
 
 
-def normal_smoke_exchange(events, chat, prompt, session, model):
+def normal_smoke_exchange(events, chat, prompt, session, model, provider=None):
     """Consume the broker's chronological AG-UI run, never migrated history or partial runs."""
     def require(condition):
         if not condition:
@@ -276,8 +304,17 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
         require(parts)
         return "".join(parts)
 
+    def take_display(call):
+        name = take("TOOL_CALL_START", toolCallId=call).get("toolCallName")
+        args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
+        take("TOOL_CALL_END", toolCallId=call)
+        display = normal_smoke_tool_display(name, args, provider)
+        require(display is not None)
+        return name, display
+
     # Tool display is optional; only the independent managed receipt proves dispatch.
-    tool_seen = False
+    discovery = None
+    get_seen = False
     while at("REASONING_START") or at("TOOL_CALL_START"):
         if at("REASONING_START"):
             mid = new_message(take("REASONING_START"))
@@ -286,23 +323,26 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
             take("REASONING_MESSAGE_END", messageId=mid)
             take("REASONING_END", messageId=mid)
         else:
-            require(not tool_seen)
-            tool_seen = True
-            # ACP can refine a pending call's display name/input under the
-            # same ID. It still has exactly one result and one receipt.
+            require(not get_seen)
             call = identifier(stream[index].get("toolCallId"))
-            displays = set()
-            while at("TOOL_CALL_START"):
-                name = take("TOOL_CALL_START", toolCallId=call).get("toolCallName")
-                args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
-                require(normal_smoke_tool_display(name, args))
-                require((name, args) not in displays)
-                displays.add((name, args))
-                take("TOOL_CALL_END", toolCallId=call)
+            require(call != discovery)
+            # A call may have one empty announcement followed by the
+            # concrete display under the same ID. Each has one result.
+            initial_name, display = take_display(call)
+            if display == "placeholder":
+                name, display = take_display(call)
+                require(initial_name in (name, "tool", "other"))
             reply = take("TOOL_CALL_RESULT", toolCallId=call, role="tool")
             new_message(reply)
             require(isinstance(reply.get("content"), str))
+            if display == "discovery":
+                require(discovery is None and reply.get("ciao", {}).get("tool_name", "") in ("", "execute"))
+                discovery = call
+            else:
+                require(display == "get" or (display == "capped_get" and discovery is not None))
+                get_seen = True
 
+    require(discovery is None or get_seen)
     mid = new_message(take("TEXT_MESSAGE_START", role="assistant"))
     content = deltas("TEXT_MESSAGE_CONTENT", mid)
     take("TEXT_MESSAGE_END", messageId=mid)
@@ -336,7 +376,7 @@ def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detai
             or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
             or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
         raise ValueError("smoke turn or session did not complete successfully")
-    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session, model)
+    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session, model, provider)
     if (not isinstance(saved.get("last_response"), str) or content != f"{chat} {provider}"
             or saved["last_response"].strip() != content):
         raise ValueError("smoke persisted response does not contain the expected chat and provider")

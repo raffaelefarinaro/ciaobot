@@ -1279,6 +1279,13 @@ blocks the run. The successful result is **only this isolated smoke**, not a
 general operation-to-wire attribution or full managed-MCP acceptance. The
 normal packaged default may not offer MCP; selecting MCP does not enable it.
 
+OpenCode may display one lookup of `context` in the `ciaobot` namespace before
+the context call. The verifier checks these displays in order, with separate
+call IDs and completed results. It never executes display text. ACP summaries
+are capped at 100 characters. The verifier recognizes the observed capped
+serialization form only after that lookup; it cannot attest to undisplayed
+text. The engine must still record exactly one successful `context_get`.
+
 Scratch logs and setup files remain private and should
 be removed by the operator when no longer needed. Abrupt supervisor death
 cannot guarantee cleanup. No signer identity or Developer ID attestation is
