@@ -4,12 +4,11 @@
     data-haptic="none"
     type="button"
     class="server-chip touch-hit"
-    :class="{ 'server-chip--compact': compact }"
+    :class="{ 'server-chip--compact': compact, 'server-chip--home': homePicker && !compact }"
     :aria-label="label"
     @click="openNativeServerSwitcher()"
   >
-    <span v-if="server" class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
-    <span v-else-if="savedName" class="server-tile server-monogram" aria-hidden="true">{{ [...savedName][0].toUpperCase() }}</span>
+    <span v-if="server && (!homePicker || compact)" class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
     <template v-if="!compact">
       <span class="server-name">{{ server?.label ?? (savedName || 'Servers') }}</span>
       <span v-if="server" class="server-dot" :class="`server-dot--${server.status}`" aria-hidden="true" />
@@ -95,10 +94,8 @@ const label = computed(() => {
   font-size: 13px;
   font-weight: 700;
 }
-.server-monogram {
-  background: var(--bg3);
-  color: var(--fg);
-}
+.server-chip--home { padding-inline: 10px; }
+.server-chip--home .server-others { left: 1px; }
 .server-name {
   min-width: 0;
   overflow: hidden;

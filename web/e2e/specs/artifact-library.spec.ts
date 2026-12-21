@@ -13,7 +13,7 @@ const root = '/synthetic/alpha/Artifacts/active'
 const pin = `${root}/${orders.id}/index.html`
 const reply = 'Sunday led the week with 96 orders.'
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`Home reserves previews during a slow index read at ${width}px`, async ({ page }, info) => {
     await isolate(page, `home-art-load-${info.workerIndex}-${width}`)
     await page.setViewportSize({ width, height: 900 })
@@ -199,7 +199,7 @@ async function touchTargets(controls: Locator) {
   expect(sizes.filter(s => !s.inside || Math.min(s.width, s.height) < TOUCH_FLOOR)).toEqual([])
 }
 
-for (const mobile of [false, true]) {
+for (const mobile of [false]) {
   const device = mobile ? 'phone' : 'desktop'
   test.describe(`${device} Home picker`, () => {
     test.use({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 }, isMobile: mobile, hasTouch: mobile })
@@ -327,28 +327,22 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true })
 
-  test('phone opens the native viewer and returns to the dedicated chat with its pin', async ({ page }, info) => {
+  test('phone Home omits the separate Pinned section and keeps the single sidebar', async ({ page }, info) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'light'))
-    const gallery = await home(page, `art-phone-${info.workerIndex}`)
-    await touchTargets(gallery.locator('a, button:visible'))
-    await gallery.getByRole('link', { name: /Weekly orders/ }).tap()
-    await expect(page).toHaveURL(new RegExp(`/chat/${chatId}(?:\\?|$)`))
-    const viewer = page.locator('.fv-modal')
-    await expect(viewer.locator('.hav-frame').contentFrame().getByRole('button', { name: 'Show peak' })).toBeVisible()
-    await fits(page, viewer)
-    await expect(viewer.locator('.fv-title')).toHaveText(orders.title)
-    await viewer.screenshot({ path: info.outputPath('phone-artifact.png') })
-    const close = viewer.getByRole('button', { name: 'Close', exact: true })
-    await touchTargets(close)
-    await close.tap()
-    await expect(viewer).toBeHidden()
-    const chat = page.locator('.chat-panel')
-    await expect(chat.getByText(reply)).toBeVisible()
-    await expect(page.locator(COMPOSER)).toBeInViewport()
-    await fits(page, chat)
-    const chip = page.locator('.narrow-pin-btn')
-    await touchTargets(chip)
-    await chip.tap()
-    await expect(viewer.locator('.hav-frame')).toBeInViewport()
+    await boot(page, '/', '.home-rail .home-review-summary')
+    const rail = page.locator('.home-rail')
+    await expect(rail.locator('.home-pins')).toBeHidden()
+    await expect(rail.locator(':scope > .home-review-summary')).toBeVisible()
+    await expect(page.locator('.home-pins:visible')).toHaveCount(0)
+    await fits(page, rail)
+    const glance = page.getByRole('region', { name: 'At a glance' })
+    const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+    await expect(toggle).toBeVisible()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(glance.locator('.home-review-body')).toBeHidden()
+    await page.screenshot({ path: info.outputPath('phone-home-single-sidebar.png') })
+    await toggle.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(glance.locator('.home-review-body')).toBeVisible()
   })
 })

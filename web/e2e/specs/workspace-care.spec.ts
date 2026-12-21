@@ -368,16 +368,22 @@ test.describe('Workspace care on a phone', () => {
     await isolate(page, `care-phone-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
-  test('the stacked rail keeps Workspace Care on a phone', async ({ page }) => {
+  test('the stacked rail keeps Workspace Care on a phone after expanding At a glance', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
     await expect(page.locator('.needs-you-row', { hasText: 'Care did not finish' })).toHaveCount(0)
+    const glance = page.getByRole('region', { name: 'At a glance' })
+    const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.home-review-item--care')).toBeHidden()
+    await toggle.press('Enter')
     await expect(page.locator('.home-review-item--care')).toBeVisible()
   })
 
   test('the Care row is touch-sized without horizontal overflow', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)
+    await page.getByRole('button', { name: 'At a glance', exact: true }).press('Enter')
     const row = page.locator('.home-review-item--care')
     await expect(row).toBeVisible()
     const open = await row.boundingBox()

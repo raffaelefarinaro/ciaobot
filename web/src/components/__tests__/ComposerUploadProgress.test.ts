@@ -7,6 +7,20 @@ describe('ComposerUploadProgress', () => {
   const name = 'brief.pdf'
   const upload = { id: 1, itemId: 4, label: name, loaded: 42, total: 100 }
 
+  it('never drains on stale progress or shows completion before confirmation', async () => {
+    const w = mount(ComposerAttachmentChip, { props: { name, upload } })
+    const fill = () => w.get<HTMLElement>('.upload-water').element.style.getPropertyValue('--fill')
+    await w.setProps({ upload: { ...upload, loaded: 25 } })
+    expect(fill()).toBe('42%')
+    await w.setProps({ upload: { ...upload, loaded: 100 } })
+    expect(fill()).toBe('100%')
+    await w.setProps({ upload })
+    expect(fill()).toBe('100%')
+    expect(w.get('[role="status"]').text()).toBe('Processing brief.pdf…')
+    await w.setProps({ upload: { ...upload, id: 2, total: 0, loaded: 0 } })
+    expect(fill()).toBe('0%')
+  })
+
   it('keeps the staged file removable and updates its own pill until settled', async () => {
     const w = mount(ComposerAttachmentChip, { props: { name, upload } })
     expect(w.get('.file-chip-name').text()).toBe(name)

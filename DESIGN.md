@@ -216,10 +216,12 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   then decisions, failures and unread replies. Keep pinned chats in these
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
-  in the right column. Both docked headings fold independently. Keep **Add**
-  available when Pinned is folded and separate preview expansion from folding.
-  At 940px of pane width or less, show one row with an overflow count before
-  ordinary recents. Only expanded previews load inert artifact frames.
+  inside one Home sidebar card. On desktop neither section has a collapse
+  control. Keep **Add** available and separate preview expansion from window
+  folding. On phones hide Pinned, show pinned chats in ordinary recents
+  instead, and keep a collapse chevron on the remaining At a glance sidebar
+  that starts collapsed by default. Only expanded previews load inert
+  artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
   Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
   possible moves alongside drag. **Remove from Home** keeps the item itself.
@@ -304,7 +306,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - In Home and Quick Entry, give each pending Finder drop one **Remove Finder drop** action. Offer individual removal once the engine returns the attachments. Keep an open image preview visible through confirmation.
 - Reserve image references at selection time. Preserve later edits, selections and literal examples. Remove or renumber only references the composer can identify as its own. If ownership or image order is unclear, or a reload interrupted an upload, keep the prompt intact and require confirmation before sending.
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
-- Show measured transfer progress as a left-to-right mint wave behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. From selection through send, show a thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
+- Grow the mint fill from the right edge toward the left behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
 - Home chat rows use the full column. Pin a chat through **Pinned → Add → Chat**. In Recent chats, keep the rounded hover fill clear of the dividers and the title and time stationary on hover and keyboard focus.
 - In Home’s **Needs you**, a single suggested command has one target: the chat row. Show **Review command →** on the right or below the project in narrow panes. Opening the row only reveals the suggestion in chat.
@@ -324,7 +326,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Lead the sidebar chat menu and the narrow chat header’s ⋯ menu with **Pin to Home** or **Unpin from Home** for chats available in Home’s picker. Update Pinned immediately, keep the draft and current page, and return focus to the menu trigger.
 - The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
 - In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
-- In chat, keep Model, active Loop, Attach, Dictate and Start voice mode or Send on one row. When space runs out, collapse Model then Loop to icons with full tooltips and accessible names. Allow extra controls for running work and recording to wrap.
+- In chat, keep Model, active Loop, Attach, running work, Dictate and Start voice mode or Send on one row while they fit. Shrink Model and Loop before wrapping, collapse them to icons with full tooltips and accessible names when labels no longer fit, and keep every touch target at least 44px. Only wrap when even the icon row no longer fits (very narrow phones and narrow splits).
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
 - Keep a chat in Working while the agent or its subagents are still working. Progress updates do not count as unread or trigger reply notifications. Independent background shells can run for hours, so they do not hold up a finished reply. Questions, approvals and actionable problems still get attention.

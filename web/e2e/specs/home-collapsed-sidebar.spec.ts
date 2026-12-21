@@ -113,6 +113,8 @@ test('iOS Home centers the saved server name and keeps switching out of the side
   await boot(page)
   const chip = page.locator('[data-ios-home-switcher] .header-center .server-chip')
   await expect(chip.locator('.server-name')).toHaveText('Studio')
+  await expect(chip.locator('.server-tile')).toHaveCount(0)
+  await expect(chip.locator('.server-chevron')).toBeVisible()
   await expect.poll(() => chip.evaluate(el => {
     const box = el.getBoundingClientRect()
     return Math.abs(box.x + box.width / 2 - innerWidth / 2)

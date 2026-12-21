@@ -42,6 +42,7 @@
  */
 import { computed, ref, useId } from 'vue'
 import AppIcon from './AppIcon.vue'
+import './dockedWindowRows.css'
 
 const props = defineProps<{
   /** The window's title, its accessible name. */
@@ -120,121 +121,4 @@ const closed = computed(() => props.collapsible && !props.inline && folded.value
   font-variant-numeric: tabular-nums;
 }
 
-</style>
-
-<!-- The rows are the host's own elements, often inside a RouterLink, where a
-     scoped :slotted() rule does not reach; these rules are scoped by the
-     window's class instead. -->
-<style>
-/* Hairline rows, not cards: a short list, not a second inbox to clear. */
-.docked-window .docked-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: var(--touch);
-  padding: 13px 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-/* A list that ends the window drops the last rule: the window's edge closes it. */
-.docked-window .docked-list--end > .docked-row:last-child {
-  border-bottom: 0;
-}
-
-.docked-window .docked-row--static {
-  cursor: default;
-}
-
-.docked-window .docked-row:not(.docked-row--static):hover .docked-row-title {
-  color: var(--accent);
-}
-
-.docked-window .docked-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
-}
-
-/* Two lines at most: a long automation title wraps once, then ellipsises. */
-.docked-window .docked-row-title {
-  display: -webkit-box;
-  min-width: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  font-size: calc(13px * var(--font-scale));
-  font-weight: 650;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-  transition: color 120ms var(--ease);
-}
-
-.docked-window .docked-row-detail {
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-/* Definition facts and supporting copy use the same hairlines and measure as link rows. */
-.docked-window .docked-facts {
-  margin: 0;
-}
-.docked-window .docked-fact {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  box-sizing: border-box;
-  min-height: 40px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg2);
-  line-height: 1.4;
-}
-.docked-window .docked-fact > dt {
-  min-width: 0;
-  color: var(--fg2);
-  overflow-wrap: anywhere;
-}
-.docked-window .docked-fact > dd {
-  min-width: 0;
-  max-width: 62%;
-  margin: 0;
-  color: var(--fg);
-  font-weight: 600;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-.docked-window .docked-facts--end > .docked-fact:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-.docked-window .docked-window-note,
-.docked-window .docked-window-empty {
-  margin: 10px 0 0;
-  color: var(--fg3);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.docked-window .docked-window-empty { color: var(--fg2); }
-.docked-window .docked-fact > .docked-attention,
-.docked-window .docked-window-note.docked-attention { color: var(--warning); }
-
-@media (prefers-reduced-motion: reduce) {
-  .docked-window .docked-row-title {
-    transition: none;
-  }
-}
 </style>

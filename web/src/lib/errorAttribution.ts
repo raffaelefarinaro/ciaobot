@@ -1,4 +1,4 @@
-type ErrorAttributionKind = 'auth' | 'quota' | 'timeout' | 'blocked' | 'remote-http' | 'provider' | 'unknown'
+type ErrorAttributionKind = 'auth' | 'quota' | 'network' | 'timeout' | 'blocked' | 'remote-http' | 'provider' | 'unknown'
 
 export interface ErrorAttribution {
   kind: ErrorAttributionKind
@@ -74,6 +74,9 @@ export function classifyError(errorText: string): ErrorAttribution {
     return isTerminalUsageLimit(text)
       ? { kind: 'quota', label: 'Usage limit reached', copy: 'The AI provider\'s usage limit is used up and won\'t reset for a while. Its message above says when, or how to upgrade or add credits.' }
       : { kind: 'quota', label: 'Usage limit reached', copy: 'The AI provider\'s usage limit was reached. Its message above says when it resets.' }
+  }
+  if (/\bnetwork (?:is )?unreachable\b|\bnetwork unavailable\b|\bfailed to fetch\b/.test(text)) {
+    return { kind: 'network', label: 'Network unavailable', copy: 'This device could not reach the network or the remote service.' }
   }
   if (/\b(timeout|timed out|deadline exceeded)\b/.test(text)) {
     return { kind: 'timeout', label: 'Timed out', copy: 'The operation took too long to finish.' }
