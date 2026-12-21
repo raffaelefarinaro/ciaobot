@@ -1119,6 +1119,10 @@ class ChatInfo:
     # that must not decide from the 280-character display snippet.
     last_response: str = ""
     last_response_status: str = ""
+    # A later turn starting must not resurrect a resolved loop warning.
+    # Loop turns themselves can return text even when the dispatcher grades
+    # them as failures (e.g. a denied tool).
+    last_successful_turn: dict[str, str] = field(default_factory=dict)
     # One-line snippet of the error that ended the last turn. Empty when the
     # last turn did not fail; cleared when a new turn starts.
     last_error: str = ""
@@ -1374,6 +1378,22 @@ class ChatInfo:
     def turn_reference(self, index: int) -> TurnReference | None:
         turn_id = self.user_turn_ids.get(str(index))
         return (index, turn_id) if 0 <= index < self.user_turn_count and turn_id else None
+
+    def successful_turn(self) -> dict[str, str]:
+        """Older chats only have a verdict for the most recent turn."""
+        if self.last_successful_turn:
+            return self.last_successful_turn
+        key = str(self.user_turn_count - 1)
+        if (self.last_response_status != "success" or self.last_error or self.turn_owner
+                or self.user_turn_origin.get(key) == "loop" or self.retry_status == "pending"):
+            return {}
+        timing = self.user_turn_timings.get(key)
+        if not isinstance(timing, dict):
+            return {}
+        sent, done = timing.get("sent_at"), timing.get("completed_at")
+        if not isinstance(sent, str) or not isinstance(done, str) or not chat_service._parse_iso(done):
+            return {}
+        return {"sent_at": sent}
 
     def can_resend_failure(self, *, confirm_replay: bool) -> bool:
         key = "replay_prompt" if confirm_replay else "prompt"
@@ -1919,6 +1939,7 @@ class ProjectChatManager:
                 last_snippet=cd.get("last_snippet", ""),
                 last_response=cd.get("last_response", ""),
                 last_response_status=cd.get("last_response_status", ""),
+                last_successful_turn=dict(cd.get("last_successful_turn") or {}),
                 last_error=cd.get("last_error", ""),
                 failure_id=cd.get("failure_id", ""),
                 failure_resend=_stored_failure_resend(cd.get("failure_resend")),
@@ -2006,6 +2027,11 @@ class ProjectChatManager:
             len(self._chats),
         )
         self._last_local_payload = _copy_payload(self._state_payload())
+        # Recover the last known success before another turn replaces its
+        # verdict. Stage after the diff baseline so the next save keeps it.
+        for cid, cd in data.get("chats", {}).items():
+            if "last_successful_turn" not in cd and not self._chats[cid].archived:
+                self._chats[cid].last_successful_turn = self._chats[cid].successful_turn()
         # The data-root grant is gone. It is not a field this process owns, so
         # the merge would otherwise keep the stored key forever. Putting it on
         # the baseline makes the next save delete it.
@@ -2153,6 +2179,7 @@ class ProjectChatManager:
                     "last_snippet": c.last_snippet,
                     "last_response": c.last_response,
                     "last_response_status": c.last_response_status,
+                    "last_successful_turn": c.last_successful_turn,
                     "last_error": c.last_error,
                     "failure_id": c.failure_id,
                     "failure_resend": c.failure_resend,

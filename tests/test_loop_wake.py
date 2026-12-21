@@ -240,10 +240,12 @@ async def test_loop_waits_for_native_reply(tmp_path, monkeypatch, timing):
             entry, entry.prompt, model, mode, provider, target_chat_id=target_chat_id,
         )
 
+    changes = []
     manager = ScheduleManager(
         store, dispatch_to_web=dispatch, prepare_chat=pcm.prepare_schedule_chat,
         chat_busy=pcm.chat_stream_active, chat_awaiting_answer=pcm.chat_needs_person,
         owner_alive=pcm.loop_owner_alive,
+        on_change=lambda: changes.append(store.get(loop.schedule_id).last_status),
     )
 
     injected = False
@@ -285,6 +287,7 @@ async def test_loop_waits_for_native_reply(tmp_path, monkeypatch, timing):
         await tick(0)
         row = store.get(loop.schedule_id)
         assert row.last_status == "busy", [job.error for job in jobs]
+        assert changes == ["busy"]
         assert row.run_count == row.fail_streak == chat.user_turn_count == 0
         assert row.last_dispatched_at == loop.last_dispatched_at
         assert row.last_dispatch_id == loop.last_dispatch_id

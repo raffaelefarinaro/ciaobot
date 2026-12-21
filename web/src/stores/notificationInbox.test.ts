@@ -490,6 +490,16 @@ describe('notification inbox store', () => {
       expect(inbox.rows).toHaveLength(0)
     })
 
+    it('drops the superseded loop warning while keeping an ordinary failure', () => {
+      const { inbox, setSchedules } = seed()
+      const loop = schedule('loop', { frequency: 'interval', owner_chat_id: 'pc', last_status: 'error' })
+      const fixed = schedule('fixed', { web_chat_id: 'pc', last_status: 'error' })
+      setSchedules([loop, fixed])
+      expect(inbox.rows).toHaveLength(2)
+      setSchedules([{ ...loop, loop_error_superseded: true }, fixed])
+      expect(inbox.rows.map(r => r.key)).toEqual(['schedule:fixed'])
+    })
+
     it('schedule_in_other_workspace_excluded', () => {
       const { projects, inbox, setSchedules } = seed()
       setChats(projects, [makeChat('wc', { project_id: 'p-work' }), makeChat('pc')])
