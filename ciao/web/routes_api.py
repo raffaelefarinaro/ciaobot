@@ -4195,25 +4195,30 @@ async def workspace_html(request: Request) -> Response:
     # a fragment without <head> still gets the bridge prepended. Injecting
     # model-authored text is not a concern: we append our own markup, never
     # user content.
-    from ciao.web.artifact_bridge import inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge, inject_managed_bridge
 
     # Decode leniently rather than with the default strict codec: a workspace
     # can hold a cp1252/latin-1 HTML export, and a strict decode raises inside
     # the handler for a file that used to stream fine as a FileResponse. A
     # replacement char in one artifact beats a 500 for the whole page.
+    template_headers: dict[str, str] = {}
     if store is None:
         source = resolved.read_bytes().decode("utf-8", errors="replace")
+        content = inject_bridge(source)
     else:
         from ciao.file_kernel import QueueLockError
         try:
             source = await asyncio.to_thread(store.render, resolved.parent.name)
+            content, template = await asyncio.to_thread(inject_managed_bridge, source)
+            template_headers["X-Artifact-Template"] = template
         except (OSError, ValueError, QueueLockError):
             return _artifact_error_page(409, "Could not load this artifact. Check its files and try again.")
 
     return Response(
-        content=inject_bridge(source),
+        content=content,
         media_type="text/html; charset=utf-8",
         headers={
+            **template_headers,
             "Content-Security-Policy": _ARTIFACT_CSP,
             # SecurityHeadersMiddleware sets X-Frame-Options: DENY through
             # setdefault, so an explicit value here wins and lets the PWA

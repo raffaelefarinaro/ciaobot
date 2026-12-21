@@ -2257,6 +2257,8 @@ export default {
   "Select model": "Model seç",
   "Self-update unavailable": "Kendi kendine güncelleme kullanılamıyor",
   "Send": "Gönder",
+  "Review message": "Mesajı gözden geçir",
+  "Send failed. Try again.": "Gönderilemedi. Tekrar deneyin.",
   "Send a message with": "Mesaj gönderme tuşu",
   "Send all now": "Hepsini şimdi gönder",
   "Send answer": "Yanıtı gönder",

@@ -1,6 +1,6 @@
 ---
 name: html-artifact
-description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
+description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use for two-way interfaces that send reviewed requests to the agent, show progress or receive data updates in place. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
 ---
 
 # HTML artifacts
@@ -17,6 +17,40 @@ Use the managed `artifact` tool for a saved dashboard or interactive page the us
 The preview injects `data.json` as an `application/json` script with id `artifact-data`. Read it with `JSON.parse(document.getElementById('artifact-data').textContent)`. A new artifact starts with `{}`; handle missing values. Render untrusted labels via `textContent`. The app handles archiving and deletion.
 
 Home thumbnails disable JavaScript. Give the initial HTML a useful static heading or illustration and include a short, factual change summary when publishing. Avoid hardcoding old readings in the markup. For an alert rule, put the exact threshold, comparison period and action in the routine prompt. Report a missing source explicitly; never substitute estimated readings. A check with unchanged inputs should leave the existing revision alone.
+
+## Two-way interactions
+
+Keep filters and calculations local. For a task that needs the agent, use
+`window.ciao` in the chat preview. Call `send` only from a deliberate action.
+It opens an editable request in Ciaobot. The user reviews the text and data
+and presses Send or Queue. `setContext(selection)` opens the same editor
+with just the selection so the user can add a question. Keep each proposal
+under 8,192 characters including JSON and the artifact reference. Use short,
+plain JSON values, at most 12 levels deep, with no secrets or shared objects.
+
+```js
+const initial = JSON.parse(document.getElementById('artifact-data').textContent)
+renderResults(initial)
+document.getElementById('replan').onclick = () => {
+  window.ciao.send('Find cheaper hotels and update this artifact.', {
+    budget: Number(document.getElementById('budget').value)
+  })
+}
+window.ciao.onProgress(status => {
+  document.getElementById('status').textContent = status
+})
+window.ciao.onUpdate(renderResults)
+```
+
+Both subscriptions return unsubscribe functions. Progress reports `review`,
+`cancelled`, `accepted`, `working`, `idle`, `unavailable` or `error`.
+`accepted` means the app accepted a send; `idle` does not guarantee success.
+There is no transcript access. Render agent results through published data.
+For a request to update a saved artifact, get the named artifact and publish
+only `data_json` when possible. At chat refresh the subscribed page receives
+the complete JSON, including unchanged data. Update the results region and
+keep local inputs intact. Changes to HTML or images reload the page.
+Loose HTML files can propose messages but do not receive managed data.
 
 ## One-off files
 

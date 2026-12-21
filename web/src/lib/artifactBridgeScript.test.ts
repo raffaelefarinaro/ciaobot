@@ -15,6 +15,7 @@
 // If the extraction below stops finding the script, the marker in
 // artifact_bridge.py changed — fix the marker, do not delete the test.
 import { readFileSync } from 'node:fs'
+import { MessageChannel, type MessagePort } from 'node:worker_threads'
 import { JSDOM } from 'jsdom'
 import { beforeEach, describe, expect, it } from 'vitest'
 
@@ -116,6 +117,84 @@ function boot(options: { html?: string; highlightApi?: boolean } = {}): Harness 
 function selections(h: Harness): Posted[] {
   return h.posted.filter((p) => p.action === 'selection')
 }
+
+interface FrameChat {
+  send(message: string, context: unknown): void
+  setContext(context: unknown): void
+  onUpdate(callback: (data: unknown) => void): () => void
+  onProgress(callback: (status: string) => void): () => void
+}
+
+describe('artifact bridge: chat', () => {
+  it('posts exact envelopes, ignores unmanaged subscriptions and accepts only parent progress strings', () => {
+    const { window: w, posted } = boot()
+    const api = w.eval('window.ciao') as FrameChat
+    const context = { range: [1, 2] }
+    api.send('Compare', context)
+    api.setContext(context)
+    api.onUpdate(() => { throw new Error('unmanaged update') })
+    expect(posted).toEqual([
+      { type: 'ciao:send', message: 'Compare', context },
+      { type: 'ciao:context', context },
+    ])
+    const seen: string[] = []
+    const off = api.onProgress((status: string) => seen.push(status))
+    function progress(source: Window, status: unknown) {
+      const event = new w.MessageEvent('message', { data: { type: 'ciao:progress', status } })
+      Object.defineProperty(event, 'source', { value: source })
+      w.dispatchEvent(event)
+    }
+    progress(w, 'other frame')
+    progress(w.parent, 42)
+    progress(w.parent, 'working')
+    off()
+    progress(w.parent, 'done')
+    expect(seen).toEqual(['working'])
+  })
+
+  it('subscribes once and updates the data script before notifying listeners only over the port', async () => {
+    const template = 'a'.repeat(64)
+    const { window: w } = new JSDOM(
+      `<script type="application/json" id="artifact-data">{}</script>
+       <script data-template="${template}">${SCRIPT}</script>`,
+      { runScripts: 'dangerously' },
+    )
+    const sent: Posted[] = []
+    const ports: MessagePort[] = []
+    Object.assign(w, { MessageChannel, postMessage(payload: Posted, _: string, transfer: MessagePort[]) {
+      sent.push(payload)
+      if (transfer) ports.push(...transfer)
+    } })
+    const data = w.document.getElementById('artifact-data')!
+    const seen: unknown[] = []
+    const api = w.eval('window.ciao') as FrameChat
+    const off = api.onUpdate((value) => seen.push([value, data.textContent]))
+    const notify = () => new Promise<void>((resolve) => {
+      const stop = api.onUpdate(() => { stop(); resolve() })
+    })
+    const first = notify()
+    expect(sent).toEqual([{ type: 'ciao:subscribe', template }])
+    expect(ports).toHaveLength(1)
+    try {
+      w.dispatchEvent(new w.MessageEvent('message', {
+        source: w, data: { type: 'ciao:update', data: 'ignore' },
+      }))
+      expect(data.textContent).toBe('{}')
+      ports[0].postMessage({ type: 'ciao:update' })
+      ports[0].postMessage({ type: 'ciao:update', data: { count: 2 } })
+      await first
+      off()
+      const second = notify()
+      ports[0].postMessage({ type: 'ciao:update', data: null })
+      await second
+      expect(seen).toEqual([[{ count: 2 }, '{"count":2}']])
+      expect(data.textContent).toBe('null')
+    } finally {
+      ports[0].close()
+      w.close()
+    }
+  })
+})
 
 describe('artifact bridge: ready handshake', () => {
   it('defers ready until the DOM is parsed', async () => {

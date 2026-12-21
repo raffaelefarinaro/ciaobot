@@ -186,6 +186,7 @@
             <HtmlArtifactViewer
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
+              :chat-id="store.chatId"
               :file-path="store.path"
               :reload-token="store.loadToken"
               :view="store.htmlView"

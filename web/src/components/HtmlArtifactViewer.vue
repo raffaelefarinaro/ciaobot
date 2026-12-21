@@ -36,6 +36,9 @@ import { t } from '../i18n'
 // too large to read as text still renders fine, so a source failure must not
 // replace the frame with an error string.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useProjectStore } from '../stores/projects'
+import { artifactRequest, MAX_ARTIFACT_REQUEST, refreshedData } from '../lib/artifactActions'
+import { managedArtifactId } from '../lib/artifacts'
 import {
   isArtifactCommentEvent,
   MAX_ARTIFACT_TYPE_TEXT,
@@ -45,6 +48,7 @@ import {
 } from '../lib/artifactBridge'
 
 const props = defineProps<{
+  chatId?: string
   filePath: string
   reloadToken: number | string
   view: 'preview' | 'code'
@@ -86,9 +90,82 @@ const emit = defineEmits<{
 
 const frameEl = ref<HTMLIFrameElement>()
 
-const frameSrc = computed(
+const requestedSrc = computed(
   () => `/api/workspace-html?path=${encodeURIComponent(props.filePath)}&t=${props.reloadToken}`,
 )
+const frameSrc = ref(requestedSrc.value)
+const projects = computed(() => props.chatId ? useProjectStore() : undefined)
+const available = computed(() => {
+  const store = projects.value
+  if (!props.chatId || !store || store.activeChatId !== props.chatId) return false
+  const chat = store.chatById(props.chatId)
+  return !!chat && !chat.archived && chat.local !== false
+})
+const working = computed(() => available.value && !!projects.value?.isChatStreaming(props.chatId!))
+const modePending = computed(() => !!projects.value?.pendingChatModeWrites[props.chatId!])
+const draft = ref<string | null>(null)
+const failed = ref(false)
+let subscription: { port: MessagePort; template: string } | undefined
+let refresh: AbortController | undefined
+
+function resetFrame() {
+  refresh?.abort()
+  subscription?.port.close()
+  subscription = undefined
+  failed.value = false
+}
+
+// A data-only publish keeps controls, scroll position and local selections.
+// A changed template, failed read or legacy page gets the ordinary reload.
+watch([requestedSrc, () => props.view, () => props.chatId, () => props.filePath], async (
+  [url, view, chat, path], [, oldView, oldChat, oldPath],
+) => {
+  refresh?.abort()
+  if (view !== oldView || chat !== oldChat || path !== oldPath) draft.value = null
+  else if (subscription) {
+    const current = subscription
+    const controller = refresh = new AbortController()
+    try {
+      const data = await refreshedData(url, current.template, controller.signal)
+      if (controller.signal.aborted || current !== subscription) return
+      if (data !== undefined) {
+        current.port.postMessage({ type: 'ciao:update', data })
+        return
+      }
+    } catch {
+      if (controller.signal.aborted) return
+    }
+  }
+  resetFrame()
+  frameSrc.value = url
+})
+
+function progress(status: string) {
+  postToFrame({ type: 'ciao:progress', status })
+}
+watch(working, running => {
+  if (available.value) progress(running ? 'working' : 'idle')
+})
+watch(available, enabled => {
+  if (!enabled) draft.value = null
+})
+
+function sendRequest() {
+  const text = draft.value?.trim()
+  if (!available.value || modePending.value || !props.chatId || !text || text.length > MAX_ARTIFACT_REQUEST) return
+  // A separate prepared message never takes files, annotations or images
+  // staged for the ordinary chat composer.
+  failed.value = !projects.value?.sendMessage(props.chatId, text, {
+    composed: text, fileComments: [], chatComments: [],
+  })
+  if (!failed.value) draft.value = null
+  progress(failed.value ? 'error' : 'accepted')
+}
+
+function cancelRequest() {
+  draft.value = null
+  progress('cancelled')
+}
 
 const sourceLines = computed(() => props.source.split('\n'))
 
@@ -102,6 +179,20 @@ function isFrameSource(e: MessageEvent): boolean {
 
 function onMessage(e: MessageEvent): void {
   if (!isFrameSource(e)) return
+  if (e.data?.type === 'ciao:subscribe' && managedArtifactId(props.filePath) &&
+      !subscription && e.ports[0] && typeof e.data.template === 'string' && /^[a-f0-9]{64}$/.test(e.data.template)) {
+    subscription = { port: e.ports[0], template: e.data.template }
+    return
+  }
+  if (e.data?.type === 'ciao:send' || e.data?.type === 'ciao:context') {
+    if (!available.value || draft.value !== null) return progress('unavailable')
+    const text = artifactRequest(e.data, props.filePath)
+    if (!text) return progress('error')
+    failed.value = false
+    draft.value = text
+    progress('review')
+    return
+  }
   if (!isArtifactCommentEvent(e.data)) return
   const data = e.data
   if (data.action === 'ready') {
@@ -185,6 +276,7 @@ watch(
 
 onMounted(() => window.addEventListener('message', onMessage))
 onBeforeUnmount(() => {
+  resetFrame()
   window.removeEventListener('message', onMessage)
   emit('selection-cleared')
 })
@@ -197,7 +289,8 @@ function setBusy(value: boolean): void {
   postToFrame({ type: 'ciao:comments-busy', busy: value })
 }
 
-defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl })
+const reviewing = computed(() => draft.value !== null)
+defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl, reviewing })
 </script>
 
 <template>
@@ -224,6 +317,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
          artifact's script running (timers, listeners) behind the Code view. -->
     <iframe
       v-if="view === 'preview'"
+      :key="JSON.stringify([filePath, chatId, frameSrc])"
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
@@ -242,10 +336,53 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
         class="hav-code-line"
       >{{ line || ' ' }}</span></code></pre>
     </template>
+    <div v-if="draft !== null" class="hav-request">
+      <label>
+        {{ t('Review message') }}
+        <textarea v-model="draft" rows="5" :maxlength="MAX_ARTIFACT_REQUEST" @keydown.esc.stop="cancelRequest" />
+      </label>
+      <div class="hav-actions">
+        <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
+        <span v-else-if="failed" role="alert" class="hav-note-error">{{ t('Send failed. Try again.') }}</span>
+        <button type="button" class="btn-small" @click="cancelRequest">{{ t('Cancel') }}</button>
+        <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending" @click="sendRequest">
+          {{ working ? t('Queue') : t('Send') }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.hav-request {
+  padding: var(--space-1);
+  max-height: 55%;
+  overflow: auto;
+  font-size: var(--text-sm);
+  color: var(--fg2);
+}
+.hav-request textarea {
+  display: block;
+  margin-block: var(--space-2);
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: inherit;
+  font-size: max(16px, var(--text-base));
+  background: var(--bg2);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+}
+.hav-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.hav-actions button { min-width: var(--touch); min-height: var(--touch); }
 .hav {
   display: flex;
   flex-direction: column;

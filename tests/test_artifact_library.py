@@ -202,6 +202,9 @@ def test_regular_chat_pin_loads_managed_data_and_comments(library):
     assert response.is_success
     assert 'id="artifact-data"' in response.text and '"trials": 24' in response.text
     assert "data-ciao-artifact-bridge" in response.text
+    template = response.headers["X-Artifact-Template"]
+    assert len(template) == 64
+    assert f'data-template="{template}"' in response.text
     assert "connect-src 'none'" in response.headers["content-security-policy"]
     pcm._apply_pin(chat, "", manual=True)
     assert client.post(url + "/chat" + WS).json() == opened

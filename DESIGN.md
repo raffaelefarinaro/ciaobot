@@ -199,6 +199,10 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   project when one is assigned. Open active artifacts in their dedicated
   chat with the ordinary pinned HTML viewer. Use the existing full-screen
   viewer on narrow screens. Keep management accessible from the library.
+- An artifact can propose a message. Show the editable message and selection
+  together below the preview, outside the sandbox. Keep Cancel and Send
+  (Queue during a turn) in the app. Preserve the chat composer's draft and
+  attachments. Refresh subscribed data in place when the layout is unchanged.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.

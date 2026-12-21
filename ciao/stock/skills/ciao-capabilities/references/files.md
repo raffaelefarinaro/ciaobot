@@ -2,6 +2,8 @@
 
 **Saved HTML artifacts** can be updated across chats in the same workspace. Ask to save a dashboard, change its layout, or refresh its data on a schedule. A data-only refresh keeps the layout. Publishing checks the revision to avoid overwriting a newer edit. Archive or delete an artifact in the app.
 
+**Ask from a preview.** An HTML artifact can offer actions such as “Find cheaper hotels.” The preview shows the proposed message and selected data in an editable box. Review it, then choose Send, Queue or Cancel. Your ordinary chat draft stays separate. Ask for a saved artifact that subscribes to updates to keep controls and selections in place when the agent publishes new data at the end of a turn.
+
 ## Files
 
 - Create, preview, edit, and **restore** workspace and vault files from the PWA, with history — no terminal needed.

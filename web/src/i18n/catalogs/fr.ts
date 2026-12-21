@@ -2257,6 +2257,8 @@ export default {
   "Select model": "Sélectionner un modèle",
   "Self-update unavailable": "Mise à jour autonome indisponible",
   "Send": "Envoyer",
+  "Review message": "Vérifier le message",
+  "Send failed. Try again.": "Échec de l’envoi. Réessayez.",
   "Send a message with": "Envoyer un message avec",
   "Send all now": "Tout envoyer maintenant",
   "Send answer": "Envoyer la réponse",
