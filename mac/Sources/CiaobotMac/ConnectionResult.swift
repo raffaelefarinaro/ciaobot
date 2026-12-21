@@ -24,6 +24,7 @@ struct ConnectionResult: Equatable, Identifiable {
     let reason: String
     /// What to do next when the reason alone does not say it.
     let nextStep: String?
+    private(set) var upgradeGuide: URL?
     /// True when another run of the same check can get past this result.
     let canTryAgain: Bool
     /// The existing Ciaobot's address, when it answered.
@@ -70,6 +71,9 @@ struct ConnectionResult: Equatable, Identifiable {
         self.init(kind: detail.kind, title: detail.title, reason: reason, nextStep: detail.nextStep,
                   canTryAgain: detail.retry, existingAddress: origin?.url.absoluteString, checkedAt: now,
                   succeeded: { if case .done = outcome { return true } else { return false } }())
+        if case .refused("engine_too_old", _, _) = outcome {
+            upgradeGuide = URL(string: "https://www.raffaelefarinaro.com/ciaobot/migrate.html#bridge")
+        }
     }
 
     private init(kind: Kind, title: String, reason: String, nextStep: String?,
@@ -111,7 +115,7 @@ struct ConnectionResult: Equatable, Identifiable {
             return Detail(.info, "Your Ciaobot on this Mac is newer", nextStep: keepUsing)
         case "engine_too_old":
             return Detail(.attention, "Your Ciaobot on this Mac is too old to move",
-                          retry: true, nextStep: "Update it to Ciaobot 1.10.0 first, then try again, or keep using it below.")
+                          retry: true, nextStep: "Update the engine to 1.10.0, then try again. You can keep using your current version in the meantime.")
         case "custom_data_location":
             return Detail(.info, "Your data is in a custom location", nextStep: keepUsing)
         case "port_mismatch":
@@ -232,6 +236,9 @@ struct ConnectionResultCard: View {
                 if result.kind != .checking {
                     Text(result.reason).foregroundStyle(.secondary)
                     if let nextStep = result.nextStep { Text(nextStep) }
+                    if let guide = result.upgradeGuide {
+                        Link("How to upgrade to 1.10.0", destination: guide)
+                    }
                     if let address = result.existingAddress {
                         Text("Your existing Ciaobot: \(address)").foregroundStyle(.secondary)
                     }
