@@ -1053,11 +1053,12 @@
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
           <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+          <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
           <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
         </div>
         <div class="queued-actions">
           <button
-            v-if="!q.settling && (q.waiting || !view.isStreaming)"
+            v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
             type="button"
             class="queued-send-now"
             :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
@@ -1065,8 +1066,10 @@
           >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
           <QueuedMessageMenu
             :streaming="view.isStreaming && !q.settling"
+            :can-send-next="sendNextInMenu"
             :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
             :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+            @next="store.sendQueuedNow(chat.chat_id, [q.id])"
             @edit="startEditQueue(q)"
             @up="store.reorderQueued(chat.chat_id, i, i - 1)"
             @down="store.reorderQueued(chat.chat_id, i, i + 1)"
@@ -2124,6 +2127,10 @@ const queueEditNotice = ref('')
 
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
+const sendNextInMenu = computed(() => {
+  const [entry] = view.currentQueued
+  return view.isStreaming && view.currentQueued.length === 1 && !!entry.waiting && !entry.settling
+})
 
 // When the chip that holds focus leaves the queue (it was sent or
 // removed), focus would fall to <body>. Hand it to the composer instead.

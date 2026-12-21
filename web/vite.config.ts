@@ -44,11 +44,11 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       rollupOptions: e2e ? { input: { harness: resolve(root, 'index.html') } } : {
         output: {
-          // Direct chat always needs all three. Keep them synchronous there
-          // and share one compressed attachment chunk with Home's lazy imports.
+          // Direct chat imports these controls synchronously. Compress them
+          // together while keeping the chunk lazy on Home.
           onlyExplicitManualChunks: true,
           manualChunks(id) {
-            if (/\/components\/Composer(AttachmentChip|ImageChip|DropOverlay)\.vue/.test(id)) return 'composer-attachments'
+            if (/\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/.test(id)) return 'composer-tools'
           },
         },
       },

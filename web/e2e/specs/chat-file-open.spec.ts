@@ -191,7 +191,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ArchiveTaskDialog|ArtifactView|ChatPanel|FileViewerModal|HomeIntakeVoice|NotificationInboxList|PinnedFilePanel|SettingsSidebarNav|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ArtifactView|ChatPanel|FileViewerModal|HomeIntakeVoice|NotificationInboxList|PinnedFilePanel|SettingsSidebarNav|SettingsView|ModelSelector|NewChatPicker|SlashCommandPicker|composer-tools)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
