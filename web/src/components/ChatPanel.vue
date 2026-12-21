@@ -1649,6 +1649,9 @@ import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
+// Native quick actions can start capture synchronously after this render.
+import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import './chatDetails.css'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
@@ -1747,8 +1750,6 @@ const TaskHandoverCard = defineAsyncComponent({
 })
 
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
-// Like Home, only bridge-enabled clients need the native toolbar buttons.
-const ChatVoiceButtons = defineAsyncComponent(() => import('./ChatVoiceButtons.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
@@ -2588,13 +2589,16 @@ useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
   onEscape: () => { inspectorOpen.value = false },
 })
-// Chat details opened from the ⋯ menu return focus to ⋯ however they close (the
-// close button or Escape). Registered after useModalFocus, so this runs after
-// its restore of the opener, which is the menu item that has already gone.
+// The menu item is gone. After useModalFocus restores the opener, return to
+// whichever control is visible now: resizing can replace ⋯ with the info button.
 watch(drawerShown, (open) => {
   if (open || !detailsFromMenu) return
   detailsFromMenu = false
-  void nextTick(() => moreMenu.value?.focusTrigger())
+  void nextTick(() => {
+    if (inspectorTrigger.value?.getClientRects().length) inspectorTrigger.value.focus()
+    else if (railShown.value) railHideButton.value?.focus()
+    else moreMenu.value?.focusTrigger()
+  })
 })
 
 // The browser terminal takes the screen on a narrow pane, and the chat
@@ -8701,4 +8705,3 @@ onMounted(() => {
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
 <style scoped src="./railMotion.css"></style>
-<style scoped src="./chatDetails.css"></style>

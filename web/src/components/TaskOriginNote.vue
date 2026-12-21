@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import './chatDetails.css'
 /**
  * Where a chat's tasks come from: the board task it works on, and the board
  * tasks it is linked to.
@@ -317,4 +318,3 @@ function submitNote(): void {
   .task-origin-actions .btn-small { min-height: 44px; }
 }
 </style>
-<style scoped src="./chatDetails.css"></style>

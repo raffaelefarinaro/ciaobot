@@ -615,7 +615,8 @@ The chat toolbar responds to `chat-composer` width. It drops the send hint,
 then reduces Model and an active Loop to icons as space runs out. Both keep
 their full accessible names and tooltips. The normal five controls share one
 row; extra controls for recording, files or background work may wrap.
-Chat loads `ChatVoiceButtons` only when the native bridge offers voice.
+Chat imports `ChatVoiceButtons` eagerly so native quick actions have recording
+controls mounted as soon as the empty composer advertises readiness.
 `composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
 
 ### Native chat voice

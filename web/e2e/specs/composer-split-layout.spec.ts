@@ -189,13 +189,29 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
   await expect(page.locator('.message.user')).toContainText('Keep the draft in the chat composer')
 })
 
+test('closing Chat details after widening the split focuses the visible header button', async ({ page }, info) => {
+  await isolate(page, `details-resize-${info.project.name}-${info.workerIndex}`)
+  await page.setViewportSize({ width: 990, height: 800 })
+  await boot(page, '/chat/beta-chat-1', COMPOSER)
+  await expect(page.locator('.pinned-file-panel')).toBeVisible()
+  const more = page.getByRole('button', { name: /^More chat actions/ })
+  await more.press('Enter')
+  await page.getByRole('menuitem', { name: 'Chat details' }).press('Enter')
+  await expect(page.getByRole('button', { name: 'Hide chat details' })).toBeFocused()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.locator('.work-inspector-trigger--header')).toBeVisible()
+  await expect(page.locator('.chat-more')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Show chat details' })).toBeFocused()
+})
+
 for (const layout of ['split', 'touch split', 'phone']) {
   const phone = layout === 'phone'
   const touch = layout !== 'split'
   test.describe(`active loop in a ${layout} chat`, () => {
     test.use({ isMobile: phone, hasTouch: touch })
     test('the title stays readable and five controls fit one row', async ({ page }, info) => {
-      await isolate(page, `compact-${info.project.name}-${info.workerIndex}`)
+      await isolate(page, `compact-${layout.replace(' ', '-')}-${info.project.name}-${info.workerIndex}`)
       await page.addInitScript(theme => {
         localStorage.setItem('ciao-theme', theme)
         if (theme === 'light') localStorage.setItem('ciao-font-scale', '1.5')

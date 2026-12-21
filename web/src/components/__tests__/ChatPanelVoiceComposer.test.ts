@@ -59,7 +59,7 @@ class FakeSocket {
   close() {}
 }
 
-async function mountPanel() {
+async function mountPanel(onMount?: (bar: Element) => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
@@ -83,7 +83,7 @@ async function mountPanel() {
     attachTo: document.body,
     global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
   })
-  await vi.dynamicImportSettled()
+  onMount?.(wrapper.get('.composer-bar').element)
   await flushPromises()
   return { wrapper, store }
 }
@@ -162,6 +162,14 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('mounts native controls in the first composer render, before any lazy imports settle', async () => {
+    const { wrapper } = await mountPanel(bar => {
+      expect(bar.querySelector('[aria-label="Dictate"]')).not.toBeNull()
+      expect(bar.querySelector('[aria-label="Start voice mode"]')).not.toBeNull()
+    })
+    wrapper.unmount()
+  })
+
   it('keeps pre-existing text editable during Mac preparation and ignores preparation in Voice', async () => {
     vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
     const { wrapper } = await mountPanel()
