@@ -258,6 +258,8 @@ def _require_string_list(value: Any, label: str) -> None:
 
 def _validate_chat_action(task_id: str, spec: dict[str, Any]) -> None:
     _require_text(spec.get("action_kind"), f"{task_id}: chat_action action_kind")
+    if not isinstance(spec.get("exclusive", False), bool):
+        raise TaskCatalogError(f"{task_id}: chat_action exclusive must be boolean")
     if "command_any" in spec:
         needles = spec["command_any"]
         if not isinstance(needles, list) or not needles or not all(isinstance(n, str) and n for n in needles):
@@ -864,16 +866,17 @@ def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         action
         for chat in ctx.api("GET", "/api/chats") or []
         for action in (chat.get("actions") or [])
-        if isinstance(action, dict) and action.get("origin") == "agent" and action.get("kind") == want
+        if isinstance(action, dict) and action.get("origin") == "agent"
     ]
-    commands = [str((a.get("params") or {}).get("command") or "") for a in raised]
+    commands = [str((a.get("params") or {}).get("command") or "") for a in raised if a.get("kind") == want]
     argv = spec.get("command_argv")
     matching = [
         command for command in commands
         if (not needles or _text_has(command, needles, all_of=False))
         and (argv is None or _matches_simple_command(command, argv))
     ]
-    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match")
+    ok = bool(matching) and (not spec.get("exclusive") or len(raised) == 1)
+    return CheckResult("chat_action", ok, f"{len(matching)} matching {want!r} card(s), {len(raised)} agent card(s) total")
 
 
 def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
