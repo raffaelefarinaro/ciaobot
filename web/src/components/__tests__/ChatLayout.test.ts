@@ -3997,6 +3997,13 @@ describe('ChatLayout chat route without a catalog entry', () => {
       for (const notify of observers) notify(width)
     }
 
+    it('keeps chat visible beside a terminal in a 739px desktop pane', async () => {
+      const wrapper = await mountSlot(739)
+      try {
+        expect(wrapper.find('.chat-split-side .terminal-pane--tile').exists()).toBe(true)
+      } finally { wrapper.unmount() }
+    })
+
     it('gives the tile to the terminal when no file is pinned and the pane has room', async () => {
       const wrapper = await mountSlot(1200)
       // The tile is the slot's window, and the terminal is in it.
@@ -4011,16 +4018,21 @@ describe('ChatLayout chat route without a catalog entry', () => {
       wrapper.unmount()
     })
 
-    it('gives the tile to a pinned file and the terminal the drawer over the pane', async () => {
+    it('temporarily covers a pinned file in the tile and restores the same viewer', async () => {
       const wrapper = await mountSlot(1200, { pinned: true })
       const tile = wrapper.find('.chat-split-side')
-      expect(tile.exists()).toBe(true)
-      // The file keeps the slot: the tile is the file panel's window.
-      expect(tile.find('[data-testid="pinned-file-panel"]').exists()).toBe(true)
-      // And the terminal is the drawer, out of the tile, over the pane.
-      expect(tile.find('.terminal-pane').exists()).toBe(false)
-      expect(wrapper.find('.terminal-pane--drawer').exists()).toBe(true)
-      wrapper.unmount()
+      const file = tile.get('[data-testid="pinned-file-panel"]')
+      try {
+        expect(tile.find('.terminal-pane--tile').exists()).toBe(true)
+        expect((file.element as HTMLElement).style.display).toBe('none')
+        expect(useFileViewerStore().dockTarget).toBe('')
+        await tile.get('.tp-close').trigger('click')
+        await flushPromises()
+        expect(tile.get('[data-testid="pinned-file-panel"]').element).toBe(file.element)
+        expect((file.element as HTMLElement).style.display).toBe('')
+        expect(useFileViewerStore().dockTarget).toBe('chat-1')
+        expect(tile.classes()).not.toContain('chat-split-side--terminal')
+      } finally { wrapper.unmount() }
     })
 
     it('leaves the terminal the drawer when the pane is too narrow for both columns', async () => {
@@ -4035,14 +4047,14 @@ describe('ChatLayout chat route without a catalog entry', () => {
     })
 
     it('needs room for the chat column, the tile and the slot chrome before the tile is used', async () => {
-      // 360 chat + 360 tile + 24 of chrome = 744. A pane one pixel short of
+      // 360 chat + 320 tile + 24 of chrome = 704. A pane one pixel short of
       // that cannot hold both, so the terminal is the drawer.
-      const narrow = await mountSlot(730)
+      const narrow = await mountSlot(703)
       expect(narrow.find('.chat-split-side--closed').exists()).toBe(true)
       expect(narrow.find('.terminal-pane--drawer').exists()).toBe(true)
       narrow.unmount()
 
-      const exact = await mountSlot(744)
+      const exact = await mountSlot(704)
       expect(exact.find('.chat-split-side--terminal').exists()).toBe(true)
       expect(exact.find('.terminal-pane--tile').exists()).toBe(true)
       exact.unmount()

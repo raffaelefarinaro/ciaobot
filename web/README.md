@@ -754,22 +754,23 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
 - **One slot, two occupants.** The right-hand slot is the file panel's tile
   (`.chat-split-side`): the same inset, radius, border and shadow, behind the
   same `chat-split-resizer` divider, and the same remembered ratio
-  (`ciao:chat-split-ratio`). A pinned file owns the slot. A terminal takes it
-  when no file has and the pane is wide enough for both columns, and falls
-  back to the full-screen drawer over the pane when it cannot — a phone, a
-  pane too narrow, or a file that has the slot. The tile keeps the terminal
+  (`ciao:chat-split-ratio`). On a desktop with room for both columns, the
+  terminal temporarily hides a pinned file in place. Closing the terminal
+  restores the same viewer and any unsaved edits. Phones and narrow panes
+  use the full-screen drawer. The tile keeps the terminal
   mounted behind it, so the shell survives a hide; the drawer is the same
   overlay the phone has always had.
 - **The shape comes from the room, not from the window.** The terminal's
-  slot needs 360px for the chat column, 360px for the tile and its 24px of
-  inset and grip, so a pane narrower than 744px cannot hold both and gets
+  slot needs 360px for the chat column, 320px for the tile and its 24px of
+  inset and grip, so a pane narrower than 704px cannot hold both and gets
   the drawer instead.
   `ChatLayout` measures the pane with a `ResizeObserver` and tells the pane
   which shape it is in; the pane draws the shape it is told. The phone rule
   still wins over both, so a phone-sized pane is always a drawer. The
   divider's drag clamps belong to the occupant: a file keeps the widths it
   has always had, and the terminal holds the chat column at 360px and the
-  tile at 360px.
+  tile at 320px. On an explicit open, wait for xterm’s input to mount before
+  moving focus from Close. Respect a focus change during loading.
 - `stores/terminal.ts` owns the wire — the HTTP actions, the socket, the
   bounded renderer backpressure and the replay offsets. It also owns the
   grant: it asks for one with an empty body when the browser holds none,

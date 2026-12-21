@@ -3303,7 +3303,7 @@ async function confirmDeleteChat(chatId: string) {
   font-size: var(--text-base);
 }
 
-@media (max-width: 768px) {
+@media (width < 768px) {
   .sidebar {
     position: fixed;
     top: 0; left: 0;
