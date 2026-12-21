@@ -191,6 +191,7 @@ from ciao.web.routes_terminal_sessions import (
     terminal_sessions_list,
 )
 from ciao.web.routes_terminal_ws import terminal_stream
+from ciao.web.routes_voice_models import voice_model_file, voice_models
 from ciao.web.routes_welcome import (
     welcome_dismiss,
     welcome_open_folder,
@@ -576,6 +577,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/onboarding", patch_onboarding, methods=["PATCH"]),
         Route("/api/onboarding/complete", complete_onboarding, methods=["POST"]),
         Route("/api/addresses", addresses_endpoint, methods=["GET"]),
+        Route("/api/voice-models", voice_models, methods=["GET"]),
+        Route("/api/voice-models/{model_id}/files/{index}", voice_model_file, methods=["GET"]),
         Route("/api/package/status", package_status_endpoint, methods=["GET"]),
         Route("/api/package/changelog", package_changelog_endpoint, methods=["GET"]),
         Route("/api/package/update", package_update_endpoint, methods=["POST"]),

@@ -1,0 +1,142 @@
+{
+  "fluid-speech-pro": [
+    ["Decoder.mlmodelc/analytics/coremldata.bin", 243, "d172cb80cbf3a2cd768952557164db1b50b9c6aef16af3653d2fd7c03d9fe8e5"],
+    ["Decoder.mlmodelc/coremldata.bin", 491, "5059c27aa8cc44eb735247d335e18da599d15e30d67b3d2d5633679fc5806f8a"],
+    ["Decoder.mlmodelc/metadata.json", 3311, "47ee2ad3514945b6ee3ccd4171ed3b2318e38f3b929e4398ce33b50aca606083"],
+    ["Decoder.mlmodelc/model.mil", 11823, "9d605291dfdaef07ef88b8d3dbf0702766f1ceea5649d5d6dee4d2322d8fa678"],
+    ["Decoder.mlmodelc/weights/weight.bin", 23604992, "7b3e3a4e3fbb580ae990613915f8ea2309226d85999ae37120912b8352d1df9e"],
+    ["Encoder.mlmodelc/analytics/coremldata.bin", 243, "ac53d09c1b1f7f00fd1a07a630d57c4193089b19fe0d3b1571a3ecf91be62aa4"],
+    ["Encoder.mlmodelc/coremldata.bin", 427, "abfbc09cc0b8aba7911e38390390f1c5850e3665862238035052e015659ebb74"],
+    ["Encoder.mlmodelc/metadata.json", 2758, "cc74be4442be9fe7d6428aa238364d40e91d3c0ca4ce3cfa2f4fef4ad7a42cee"],
+    ["Encoder.mlmodelc/model.mil", 621903, "f71d68afe10e227c39d43af07c1aa1a88dd0eb2f63109a3e03711066e38a2e9d"],
+    ["Encoder.mlmodelc/weights/weight.bin", 613088448, "4abdc3b4af2ff9b2843105f29677f0e674d2b08638b1ce6feac60876c235c659"],
+    ["JointDecision.mlmodelc/analytics/coremldata.bin", 243, "3dd0d66c51f69d683c587d5c88f3256d5e1690105ecf9d8ca4b0c2b8e1c883c7"],
+    ["JointDecision.mlmodelc/coremldata.bin", 462, "febdb37a5ad1a119539c33cf68fac1c51f80f40f82c90b6ef312033191ff4063"],
+    ["JointDecision.mlmodelc/metadata.json", 2728, "36fa268dd3c132c7305bbe1f17b5891a00f91caf0a883782375c35a97e2f4ada"],
+    ["JointDecision.mlmodelc/model.mil", 7178, "618bc532db01d5d80da27d0137e4b50cf2f56dde54e0686a4a1e732d74c1a55c"],
+    ["JointDecision.mlmodelc/weights/weight.bin", 12642764, "f0939e8807dded497926a7c3634af698557ec8b155d804f8f40e367e97f90849"],
+    ["LICENSE", 18657, "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"],
+    ["NOTICE", 451, "fb46bca8b337792a755ec6c77e0e33ebd27d181f46540e4b88382d179942625c"],
+    ["Preprocessor.mlmodelc/analytics/coremldata.bin", 243, "886396da81b6b29d60d79d903bd5d1f00077a7a4323f40cd2e9214d4205d8e6b"],
+    ["Preprocessor.mlmodelc/coremldata.bin", 429, "38f130eac9ffde8c684043d76e3eecdd3b6f9564d9efa59f7a87a34a272a4901"],
+    ["Preprocessor.mlmodelc/metadata.json", 2606, "c25d98c19a181b7fa65ee50c34f5066f67172c22f0bf116a42b59443ee4bc37d"],
+    ["Preprocessor.mlmodelc/model.mil", 11891, "71d4ad016334b3ad73ea7b69b6813feefe3b81f59e0b5e924f90f088cb02a7c9"],
+    ["Preprocessor.mlmodelc/weights/weight.bin", 2150580, "44180071e400951080786feb46452bffc4fb26363a703655ebadb760c8ad4030"],
+    ["config.json", 646, "b688c4d174c4fb043b368dad402ae91d4ae68cf2a53db42ff663340913c907db"],
+    ["parakeet_v3_vocab.json", 151122, "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735"],
+    ["parakeet_vocab.json", 151122, "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735"]
+  ],
+  "phonon-4.5m-en-9voices": [
+    ["config.json", 2723, "e12e5174dd19900fbbf22446e57fd6cfad7724e8"],
+    ["tokenizer.json", 277967, "70d39980cb2154bd364dbed8424b1343923a03e2"],
+    ["model.q8.gguf", 11505152, "655374cc3af17bd2f1e1e49960ae68900ed7dc146114ca2674ca84b1f6ee505c"]
+  ],
+  "phonon-6.8m-en": [
+    ["config.json", 4314, "afb08850c7f07554c2f90ce6c40b00891d193c5c"],
+    ["tokenizer.json", 275519, "d7b767c0524c9d18622e04e5c860917e74d3dbaf"],
+    ["model.q8.gguf", 14625440, "7cb8106a65d662086a93111cc144b01daee5d264626bb481aa788f699f370183"],
+    ["default-voice.safetensors", 256136, "97c7f8c253413574406ab80dd23f49c3ebb2517163b00a9bf86b9c4cf43e7e23"]
+  ],
+  "phonon-13.3m-en": [
+    ["config.json", 4342, "d0c48f0aa2af1b483a26f0f00528fd0b2e51c2ea"],
+    ["tokenizer.json", 275519, "d7b767c0524c9d18622e04e5c860917e74d3dbaf"],
+    ["model.q8.gguf", 22149792, "76451f2ac8c4657c77ecb6001ac8679e36fb1c3b443081edda525a59c9be0923"],
+    ["default-voice.safetensors", 256136, "6b3da6e2d796a20c51af892c482bd6509fb88267a221aff83c870843dee2a123"]
+  ],
+  "phonon-40m-multilingual": [
+    ["config.json", 4674, "5ddd955511e851a1f8c744ac23b69eb6000565d5"],
+    ["tokenizer.json", 277749, "e2d7bebf27916234f26883ad8e55c5219d0ae148"],
+    ["model.q8.gguf", 74553568, "96fa067813244e0c6c5997b98ec2596b65ec8574b14916b48e97db056ff97e27"],
+    ["default-voice.safetensors", 256136, "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a"]
+  ],
+  "phonon-40m-ar": [
+    ["config.json", 4241, "36ab08c3e46e4732980dece8ad40c074f3fff0fc"],
+    ["tokenizer.json", 285221, "82f0682f7cfa594660d7fd86ca9c635b05f2b572"],
+    ["model.q8.gguf", 74553568, "116cf5247d91a9183950552a6f82ecfcbbec6ee1d2b10c4afce3bc9cfaa91385"],
+    ["default-voice.safetensors", 256136, "5e7ab363c3cc115106192eaa89e54e4f4be3a9d2e3f74036d8e7edf8cf50e452"]
+  ],
+  "phonon-40m-de": [
+    ["config.json", 4241, "49789ddfb7be95a4a022d75ce4955ef63b43c304"],
+    ["tokenizer.json", 278111, "72c0dcacaa598164a35a3d5b9918865342dbb955"],
+    ["model.q8.gguf", 74553568, "9539ea17382814d94894b419a13a4329b0a3af38f217e98c406161f9ae542bb0"],
+    ["default-voice.safetensors", 256136, "28af62a4ed8af73b560dd5f78f48045969a74306f2d85aedcb4c820025f74870"]
+  ],
+  "phonon-40m-en": [
+    ["config.json", 4634, "f6852aa041b306de1f34bbe6dc38f17073cc332e"],
+    ["tokenizer.json", 277967, "70d39980cb2154bd364dbed8424b1343923a03e2"],
+    ["model.q8.gguf", 74553568, "f6acc8f43cb296be31341b4428a6f01b6402659cd0039b624c4aea224936cf95"],
+    ["default-voice.safetensors", 256136, "0de1098d1051686a138d068e83ff09deb5053328bc74ec9541a1fdb90bfc24da"]
+  ],
+  "phonon-40m-es": [
+    ["config.json", 4634, "eb971fe8e5150119e927209dcbba5a7124f58a68"],
+    ["tokenizer.json", 278837, "731a051ef2b816bf148443f6f18056fecbdafad7"],
+    ["model.q8.gguf", 74553568, "b90d5897e5e663c56a8975a8b2d6f7db557b9bad59ad82a82361ac56614c2a5c"],
+    ["default-voice.safetensors", 256136, "be8c5f329070f40c39007bea13cee9503fe71599704cfe55c67d6eb51f5e6eb2"]
+  ],
+  "phonon-40m-fi": [
+    ["config.json", 4241, "0953713e824f0035c5047ec8444be5957e0a7535"],
+    ["tokenizer.json", 278854, "418778c6981f2392fc1acab3e875fc4b43315643"],
+    ["model.q8.gguf", 74553568, "e1741457d1f6173e252e1791c7bab97031d72801e4805cf499faea1c1a7f898a"],
+    ["default-voice.safetensors", 256136, "614ce7d89f700ac80e0f218f99d02ddaf4adc88781e5783f5ee038b61d169e6c"]
+  ],
+  "phonon-40m-fr": [
+    ["config.json", 4241, "1dea1b999c441ebfdbf2f88a0f655636daabb09e"],
+    ["tokenizer.json", 277749, "e2d7bebf27916234f26883ad8e55c5219d0ae148"],
+    ["model.q8.gguf", 74553568, "5582f05aae9bd8fffcdf19782e5ca4c14a9c15c2233d9be6bd98e656762f5c97"],
+    ["default-voice.safetensors", 256136, "a8c97074fdb4044fc8da2873bdccd8b2a64beeedab859d241d5fc11c0c400aad"]
+  ],
+  "phonon-40m-hi": [
+    ["config.json", 4241, "a9152e8298e57ebc3a00973d1424aff0b5e74699"],
+    ["tokenizer.json", 295103, "0fed58be9ddb3c1b430d6d0d9dd1f8bca6bc982f"],
+    ["model.q8.gguf", 74553568, "8c4f4ebd57b30003033bfb8734de8fbdb293594440148d8e5136a20e8ffb2baa"],
+    ["default-voice.safetensors", 256136, "af8452079ab3e69f60509e8d7467129c7a883abff54fdea822f1811880e07b80"]
+  ],
+  "phonon-40m-it": [
+    ["config.json", 4241, "5a1a85eea733a54eb08159b64bdd7a71ef3be6ea"],
+    ["tokenizer.json", 278330, "645f1937d2ebdf488f86a52eb7b2816b32025aab"],
+    ["model.q8.gguf", 74553568, "1d20a3c3d5443f2aa8f0cd60a1f02d9ed8f52f37ee09d0d0e969139718937dcb"],
+    ["default-voice.safetensors", 256136, "008eb371f8ffba5d539f86bc8d802f0edc285f8b61be6d8d7cb0a585346bb107"]
+  ],
+  "phonon-40m-ja": [
+    ["config.json", 4241, "b160fd49b31d753bd89ecb40f422b025197187d0"],
+    ["tokenizer.json", 274199, "62325a1d11dc01a66feab5352bc1f96573662f2c"],
+    ["model.q8.gguf", 74553568, "c791ed85beb759c55c408d9669c0539a2db44ba8238edbbe1c2d5ecc5dee9a6a"],
+    ["default-voice.safetensors", 256136, "d78325a8091467452e3fa10c0e645e4aa555ebbb524c5a0932fb466a9358e977"]
+  ],
+  "phonon-40m-ko": [
+    ["config.json", 4241, "b71ec4ed93696461d3f1c9453d821cc1a8a5ff5f"],
+    ["tokenizer.json", 276637, "d7b7e3bd0471f444612e18b0d137d0fa62b8b836"],
+    ["model.q8.gguf", 74553568, "d873673cb6e17503d4f64e4ce42454075b8ff661954233c397894f0e976d6151"],
+    ["default-voice.safetensors", 256136, "4a76e3455ff366269fa6f9ea7ba0863f1da29bee12cfc2db7b639d3ebeef6736"]
+  ],
+  "phonon-40m-nl": [
+    ["config.json", 4241, "c6fe0318dc732f7c255b2b95437d68fdedf85e15"],
+    ["tokenizer.json", 277918, "1dfdf63675f2b4e23db823fb59efa55838bf4706"],
+    ["model.q8.gguf", 74553568, "3174501e34eaf3445b1faa953c65b93deb5b9d00c9939ac01c59c87efca21d3a"],
+    ["default-voice.safetensors", 256136, "5ee0a158f794a2046a64d40e32ba8cbc43f28f18a8407583f4905d2564599c30"]
+  ],
+  "phonon-40m-no": [
+    ["config.json", 4240, "2606cd2f5bf5a84c1fc4b560d8ed930372d0a8e7"],
+    ["tokenizer.json", 278225, "8c25d6c62bbf7872176f08e8e05e7298509e7863"],
+    ["model.q8.gguf", 74553568, "ad52a1c6327d5d4e35e26f0c583360877a973b9521ccdea5eb10871fb23e2282"],
+    ["default-voice.safetensors", 256136, "6251b70a74add25e6259b39d6976696df5665f29428f01c2363f120e01be6fcd"]
+  ],
+  "phonon-40m-pl": [
+    ["config.json", 4241, "6f34c50853ec345505acd7f298801f4e1d231bd1"],
+    ["tokenizer.json", 278753, "d5b469fa4547448ed34fb8577c9bb3061959d5a1"],
+    ["model.q8.gguf", 74553568, "6a074e442fd108a0c2bcb02d3b4aab6c7f7dd18bba2efa7f537a6c3d21de6e1d"],
+    ["default-voice.safetensors", 256136, "a9e4d879b4b0c603526e1ab1cf7505203bf686622e63f84db2584c8ad5bab1d2"]
+  ],
+  "phonon-40m-pt": [
+    ["config.json", 4634, "b45c9e49061f36c362e69aaf94fbd3be8bc5e63c"],
+    ["tokenizer.json", 279034, "d24831c796c012ecb6f013e0d4d5292b23c20d40"],
+    ["model.q8.gguf", 74553568, "e1ab3d6a1a6835ab73ac1fc1b326c9a8238292c101d2050296413ab30dba7681"],
+    ["default-voice.safetensors", 256136, "842930df459e1d636cdd3414cd60ab2631ebfdff29460a922415e506b1cc5ed1"]
+  ],
+  "phonon-40m-sv": [
+    ["config.json", 4241, "037299c82f8e2169754a0b4ee16058e3b4421546"],
+    ["tokenizer.json", 278374, "be0773449b095bc48bd908808cb106eeadf311ed"],
+    ["model.q8.gguf", 74553568, "f984704038ee06eed82f028cc831d92ce17b2fa5e87ae5efa48e3414e5839ab3"],
+    ["default-voice.safetensors", 256136, "6953a55b8c8572aa157cd15e53b08c0617c2ba41e1c07001f271f7f13e42e846"]
+  ]
+}
