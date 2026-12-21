@@ -13,7 +13,7 @@
       <aside class="home-rail home-sidebar docked-window" :aria-label="t('Home')">
         <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
           :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" @pins="chatPins = $event" />
-        <HomeReviewSummary />
+        <HomeReviewSummary :phone="phone" />
       </aside>
     </div>
   </div>

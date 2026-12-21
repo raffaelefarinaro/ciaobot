@@ -108,7 +108,7 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the always-open summary without a collapse toggle', async () => {
+  it('keeps Memory and Today in the always-open desktop summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     const root = wrapper.get('.home-review-summary')
@@ -121,6 +121,29 @@ describe('HomeReviewSummary', () => {
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
+    wrapper.unmount()
+  })
+
+  it('collapses the phone summary by default and expands from its chevron', async () => {
+    useTaskStore().schedules = []
+    const wrapper = mountSummary({ props: { phone: true } })
+    const root = wrapper.get('.home-review-summary')
+    const toggle = root.get('.home-sidebar-toggle')
+    const body = root.get('.home-review-body')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
+    expect(body.attributes('hidden')).toBeDefined()
+    expect(root.classes()).toContain('home-review-summary--closed')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(body.attributes('hidden')).toBeUndefined()
+    expect(root.classes()).not.toContain('home-review-summary--closed')
+    await wrapper.setProps({ phone: false })
+    expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
+    expect(body.attributes('hidden')).toBeUndefined()
+    await wrapper.setProps({ phone: true })
+    expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
+    expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()
   })
 
