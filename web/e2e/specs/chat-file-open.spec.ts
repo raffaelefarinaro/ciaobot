@@ -175,6 +175,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
   expect([...assets].some(path => path.includes('TaskHandoverCard'))).toBe(false)
   expect([...assets].some(path => path.includes('TaskOriginNote'))).toBe(false)
+  expect([...assets].filter(path => /\/(TaskSidebarList|TaskBoardView|taskBoard)-/.test(path))).toEqual([])
   // Node 22.23.4: 445,983 on 23219ec3a, 449,835 with searchable Settings
   // navigation. The index must survive a failed Settings page download;
   // the forms themselves stay lazy (also covered by the Home journey).
@@ -199,6 +200,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // The sidebar can be ready before the Home composer has loaded.
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
+  expect([...homeAssets].filter(path => /\/(TaskSidebarList|TaskBoardView|taskBoard)-/.test(path))).toEqual([])
   expect([...homeAssets].some(path => path.includes('/voiceModels-'))).toBe(false)
   expect([...homeAssets].some(path => path.includes('/webhooks-'))).toBe(false)
   const compressedHomeBytes = compressedBytes(homeAssets)

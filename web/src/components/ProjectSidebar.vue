@@ -305,60 +305,9 @@
       </div>
     </template>
 
-    <!-- Tasks lists the board's lanes the way Automations lists its groups:
-         SidebarRows under each lane's label, the create action on To do's
-         label. Rows open the task as a page, the same as its card. -->
-    <template v-if="!collapsed && mode === 'tasks'">
-      <div class="schedules-list task-sidebar-list">
-        <SidebarListSkeleton v-if="!tasksLoaded && !taskBoard.loadError" :label="t('Loading tasks')" :groups="2" :rows="2" />
-        <!-- The first read failed: the server's sentence and a Retry, never an
-             empty list that reads as "no tasks". -->
-        <div v-else-if="!tasksLoaded" class="task-sidebar-error" role="alert">
-          <p class="sidebar-empty-note">{{ taskBoard.loadError }}</p>
-          <button type="button" class="sidebar-label-link" @click="retryTasks">{{ t('Retry') }}</button>
-        </div>
-        <template v-else>
-          <div
-            v-for="lane in sidebarTaskLanes"
-            :key="lane.status"
-            class="schedule-group"
-            role="group"
-            :aria-labelledby="`task-lane-heading-${lane.status}`"
-          >
-            <div v-if="lane.status === 'backlog'" class="sidebar-label-row">
-              <h2 :id="`task-lane-heading-${lane.status}`" class="schedule-group-header">{{ t(lane.label) }}</h2>
-              <button
-                type="button"
-                class="sidebar-label-link"
-                :aria-label="t('New task')"
-                :title="t('New task')"
-                @click="emit('new-task')"
-              ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>{{ t('New') }}</button>
-            </div>
-            <h2 v-else :id="`task-lane-heading-${lane.status}`" class="schedule-group-header">{{ t(lane.label) }}</h2>
-            <p v-if="!lane.tasks.length" class="sidebar-empty-note">{{ t('Nothing to do yet.') }}</p>
-            <div v-else class="schedule-group-items">
-              <SidebarRow
-                v-for="task in lane.tasks"
-                :key="task.id"
-                :to="`/tasks/${task.id}`"
-                class="task-sidebar-item"
-                :text="task.title"
-                :meta="formatCardDue(task.due)"
-                :muted="lane.status === 'done'"
-                :active="routeTaskId === task.id"
-                :aria-current="routeTaskId === task.id ? 'page' : undefined"
-              >
-                <!-- The rail's marks (taskRailMark), so the two always agree. -->
-                <span v-if="taskRailMark(task) === 'working'" class="schedule-mark" :title="t('The agent is working on this task')"><ActivityGlyph kind="working" /></span>
-                <span v-else-if="taskRailMark(task) === 'needs'" class="schedule-mark" :title="t('The agent needs you')"><ActivityGlyph kind="alert" /></span>
-                <span v-else-if="taskRailMark(task) === 'unread'" class="schedule-mark task-review-mark" :title="t('Ready to review')"><span class="task-review-dot" aria-hidden="true" /><span class="sr-only">{{ t('Ready to review') }}</span></span>
-              </SidebarRow>
-            </div>
-          </div>
-        </template>
-      </div>
-    </template>
+    <div v-if="mode === 'tasks'" class="schedules-list task-sidebar-list">
+      <TaskSidebarList :workspace="store.activeWorkspace" @new-task="emit('new-task')" />
+    </div>
 
     <SettingsSidebarNav
       v-if="!collapsed && mode === 'settings' && width >= 768"
@@ -975,7 +924,7 @@
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
 import DictationField from './DictationField.vue'
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -991,8 +940,7 @@ import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
-import { useTaskBoardStore } from '../stores/taskBoard'
-import { formatCardDue, readableTasks, taskLanes, taskRailMark } from '../lib/taskBoard'
+import { chunkError } from './chunkError'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
@@ -1497,21 +1445,14 @@ function nextUpWorking(s: Schedule): boolean {
   return lastRunState(s, id => store.isChatStreaming(id)) === 'working'
 }
 
-// ── Tasks: the board's lanes, read from the board's own store ────────────
-const taskBoard = useTaskBoardStore()
-const tasksLoaded = computed(() => taskBoard.loadedWorkspace === store.activeWorkspace)
-// To do always shows (its label carries New); the other lanes only when they
-// hold something. Done keeps the board's rule: today's completions only.
-const sidebarTaskLanes = computed(() => {
-  if (!tasksLoaded.value) return []
-  return taskLanes(readableTasks(taskBoard.rows), { status: 'all', order: taskBoard.order })
-    .filter(lane => lane.status === 'backlog' || lane.tasks.length > 0)
+// Badges use taskSignals. Only the expanded Tasks list needs the editor store.
+const TaskSidebarList = defineAsyncComponent({
+  loader: () => import('./TaskSidebarList.vue'),
+  loadingComponent: () => h(SidebarListSkeleton, { label: t('Loading tasks'), groups: 2, rows: 2 }),
+  delay: 0,
+  errorComponent: chunkError('Tasks'),
 })
-const routeTaskId = computed(() => (typeof route.params.taskId === 'string' ? route.params.taskId : ''))
 const contextListEl = ref<HTMLElement | null>(null)
-function retryTasks(): void {
-  void taskBoard.reload(store.activeWorkspace)
-}
 
 // ── Keyboard navigation for the schedules list: one flat list, the same
 // roaming as Home's chats and the Automations overview (lib/listRoaming.ts). ──
@@ -3144,6 +3085,7 @@ async function confirmDeleteChat(chatId: string) {
 }
 
 /* List actions sit beside the heading and expand to full touch size on coarse pointers. */
+.task-sidebar-list :deep(.sidebar-label-row),
 .sidebar-label-row {
   display: flex;
   align-items: center;
@@ -3151,6 +3093,7 @@ async function confirmDeleteChat(chatId: string) {
   margin-top: 4px;
   padding-right: 4px;
 }
+.task-sidebar-list :deep(.sidebar-label-row .schedule-group-header),
 .sidebar-label-row .sidebar-list-label,
 .sidebar-label-row .schedule-group-header { flex: 1; min-width: 0; margin: 0; }
 .project-list-heading { flex-wrap: wrap; }
@@ -3158,6 +3101,7 @@ async function confirmDeleteChat(chatId: string) {
 .project-list-heading .sidebar-label-icon { flex-shrink: 0; }
 /* A ghost action: muted at rest, a fill on hover. Never the accent, which in
    the sidebar marks only the current row and the workspace. */
+.task-sidebar-list :deep(.sidebar-label-link),
 .sidebar-label-link {
   display: inline-flex;
   align-items: center;
@@ -3171,6 +3115,7 @@ async function confirmDeleteChat(chatId: string) {
   font: 600 var(--text-xs)/1 var(--font);
   cursor: pointer;
 }
+.task-sidebar-list :deep(.sidebar-label-link:hover),
 .sidebar-label-link:hover { background: var(--bg3); color: var(--fg); }
 .sidebar-label-icon {
   width: 28px;
@@ -3185,12 +3130,15 @@ async function confirmDeleteChat(chatId: string) {
   cursor: pointer;
 }
 .sidebar-label-icon:hover { background: var(--bg3); color: var(--fg); }
+.task-sidebar-list :deep(.sidebar-label-link:focus-visible),
 .sidebar-label-link:focus-visible,
 .sidebar-label-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (pointer: coarse) {
+  .task-sidebar-list :deep(.sidebar-label-link),
   .sidebar-label-link { min-height: var(--touch); padding: 0 12px; }
   .sidebar-label-icon { width: var(--touch); height: var(--touch); }
 }
+.task-sidebar-list :deep(.sidebar-empty-note),
 .sidebar-empty-note {
   margin: 0;
   padding: 4px 10px 8px;
@@ -3371,6 +3319,7 @@ async function confirmDeleteChat(chatId: string) {
 
 /* Grouped schedule sections: a sentence-case label over the sidebar's chat
    rows (SidebarRow) - title on the left, the muted time or cadence on the right. */
+.task-sidebar-list :deep(.schedule-group),
 .schedule-group {
   display: flex;
   flex-direction: column;
@@ -3378,33 +3327,20 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
   flex-shrink: 0;
 }
+.task-sidebar-list :deep(.schedule-group-header),
 .schedule-group-header {
   margin: 4px 0 0;
   padding: 6px 10px 5px;
   color: var(--fg3);
   font: 600 var(--text-xs)/1.2 var(--font);
 }
+.task-sidebar-list :deep(.schedule-group-items),
 .schedule-group-items {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-/* Automation rows are SidebarRows, the same row as a chat's; only their marks
-   need a rule here. */
-.task-review-dot {
-  display: block;
-  width: 6px;
-  height: 6px;
-  margin: 0 4px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.task-sidebar-error {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-}
+.task-sidebar-list :deep(.schedule-mark),
 .schedule-mark {
   display: inline-flex;
   flex-shrink: 0;

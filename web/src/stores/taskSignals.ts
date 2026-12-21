@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../lib/api'
 import { checkingHealth, failedHealth, readyHealth, type SourceHealth } from '../lib/sourceHealth'
-import { readableTasks, taskRowsFrom } from '../lib/taskBoard'
+import { readableTasks, taskRowsFrom } from '../lib/taskRows'
 import type { ChatInfo, Task } from '../lib/types'
 
 /** Title then id, so the same set of tasks always reads the same way. */

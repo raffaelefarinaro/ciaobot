@@ -355,6 +355,10 @@ web/
                            /memory, /stats, /settings, /settings/:tab, /quick
     components/           one Vue SFC per feature pane (including HomeIntake, HomeReviewSummary, UsageView (the /stats Usage page; data from lib/usageStats.ts),
                            CommandPaletteModal, FileViewerModal, NotificationBell (the inbox bell and its popover or phone sheet), NotificationInboxList (the inbox body), HomeNoticeWindow, HousekeepingStrip (Home's single "Needs you" list above the composer: workspace-health errors and operator notices, one title, one line and one primary button per row) with NeedsYouRow (the row and its ⋯ menu), and WebhookTriggers)
+    components/TaskSidebarList.vue  the expanded Tasks sidebar loads the board's
+                           lanes on demand. The page owns the read; the list shares
+                           its store. Home and chat get badges from taskSignals
+                           and the shared task list reader in lib/taskRows.ts.
     components/TaskBoardView.vue  the `/tasks` route entry point: a thin wrapper that
                            renders `TaskWorkspaceSurface.vue` and forwards its
                            `open-sidebar` request and the open task's pull-to-close, and

@@ -131,8 +131,16 @@ test.describe('the task page, desktop', () => {
 
   test('the sidebar lists the lanes as rows, opens a task, and offers New on To do', async ({ page, request }, ti) => {
     await seed(page, request, `task-page-sidebar-${ti.workerIndex}`)
-    await boot(page, '/tasks', '.task-card')
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/TaskSidebarList-*.js', async route => { await held; await route.continue() })
     const list = page.locator('.task-sidebar-list')
+    try {
+      await boot(page, '/tasks', '.task-card')
+      await expect(list.locator('.sidebar-skeleton')).toHaveText('Loading tasks…')
+    } finally {
+      release()
+    }
     await expect(list.locator('.schedule-group-header')).toHaveText(['To do', 'In progress'])
     const rows = list.locator('.sidebar-row')
     await expect(rows).toHaveCount(3)
