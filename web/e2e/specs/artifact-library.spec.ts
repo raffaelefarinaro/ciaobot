@@ -224,7 +224,7 @@ for (const mobile of [false, true]) {
       expect(requested).toBe(false)
       await add.press('Enter')
       try {
-      await expect(dialog.getByRole('status')).toBeVisible()
+        await expect(dialog.getByRole('status')).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(add).toBeFocused()
         await add.click()
