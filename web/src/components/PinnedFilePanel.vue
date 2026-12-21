@@ -167,7 +167,7 @@
           @type-comment="onArtifactTypeComment"
         >
           <template #actions>
-            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @artifact-title="artifactTitle = $event" @published="refreshAfterWrite" />
+            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @artifact-title="artifactTitle = $event" @published="checkPreview(true)" />
           </template>
         </HtmlArtifactViewer>
         <pre v-else-if="plainTextDisplay" class="pfp-pre">{{ content }}</pre>
@@ -399,7 +399,7 @@ import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
 import { router } from '../router'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
 import CreateArtifact from './CreateArtifact.vue'
-import { managedArtifactId } from '../lib/artifacts'
+import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 
@@ -481,7 +481,10 @@ const editSaving = ref(false)
 const editError = ref('')
 const editTextAreaEl = ref<HTMLTextAreaElement>()
 const dictatingEdit = ref(false)
-const imageTimestamp = ref(Date.now())
+const imageTimestamp = ref(0)
+function bumpPreviewToken() {
+  imageTimestamp.value = Math.max(Date.now(), imageTimestamp.value + 1)
+}
 
 // .pptx preview needs LibreOffice (soffice) server-side to convert to PDF.
 // Checked proactively so a missing install shows guidance instead of the
@@ -628,7 +631,40 @@ function displayAnyway(): void {
   void load()
 }
 
-async function load(): Promise<void> {
+// The original's FileResponse supplies an ETag even for formats whose preview
+// is streamed or converted. Managed HTML also depends on data.json and images.
+async function previewVersion(path: string): Promise<string | null> {
+  try {
+    const id = managedArtifactId(path)
+    if (id) return (await api.get<Artifact>(artifactUrl(projectsStore.activeWorkspace, id))).revision || null
+    const response = await fetch(workspaceDownloadHref(path), {
+      method: 'HEAD', credentials: 'same-origin', cache: 'no-store',
+    })
+    if (response.status === 404) return 'missing'
+    return response.ok ? response.headers.get('ETag') : null
+  } catch {
+    return null
+  }
+}
+
+let baseline: Promise<string | null> | undefined
+let checkSeq = 0
+async function checkPreview(writeReported: boolean): Promise<void> {
+  if (!baseline) return
+  const seq = ++checkSeq
+  const chat = projectsStore.activeChatId
+  const [before, after] = await Promise.all([baseline, previewVersion(approvedDisplayPath || cleanPath.value)])
+  if (seq !== checkSeq || chat !== projectsStore.activeChatId) return
+  // A transient probe failure alone shouldn't tear down a working preview.
+  if (after === null && !writeReported) return
+  if (after !== null && after === before && !error.value && !imageError.value) return
+  if (isBusyAuthoring.value) deferredReload.value = true
+  else void load(after)
+}
+
+async function load(version?: string | null): Promise<void> {
+  ++checkSeq
+  baseline = undefined
   const seq = ++textLoadSeq
   const target = approvedDisplayPath || cleanPath.value
   const large = Boolean(approvedDisplayPath)
@@ -654,20 +690,20 @@ async function load(): Promise<void> {
     return
   }
   const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(props.filePath)
+  kind.value = isImg ? 'image' : fileViewerKindForPath(cleanPath.value)
+  if (kind.value !== 'video') baseline = version ? Promise.resolve(version) : previewVersion(target)
   if (isImg) {
-    kind.value = 'image'
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
-  kind.value = fileViewerKindForPath(cleanPath.value)
   if (kind.value === 'pdf') {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     pptxNeedsLibreoffice.value = false
     libreofficeInstallError.value = ''
     if (/\.pptx$/i.test(cleanPath.value)) void checkLibreofficeStatus()
@@ -678,7 +714,7 @@ async function load(): Promise<void> {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
   loading.value = true
@@ -777,12 +813,14 @@ async function saveEdits(): Promise<void> {
       editError.value = t('Save failed (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
+    ++checkSeq
+    baseline = previewVersion(cleanPath.value)
     content.value = editBuffer.value
     isEditingText.value = false
     editBuffer.value = ''
     // Artifacts render from a URL, so the frame needs a new token to pick up
     // the save; adopting the buffer only updates Code view.
-    if (kind.value === 'html') imageTimestamp.value = Date.now()
+    if (kind.value === 'html') bumpPreviewToken()
   } catch (e) {
     editError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -823,23 +861,6 @@ watch(() => props.filePath, () => {
   approvedDisplayPath = ''
   void load()
 }, { immediate: true })
-
-watch(
-  () => [props.filePath, projectsStore.activeChatId, projectsStore.activeChatId ? projectsStore.streaming[projectsStore.activeChatId] : false] as const,
-  ([filePath, chatId, isStreaming], oldValues) => {
-    const wasStreaming = oldValues ? oldValues[2] : false
-    // Reload the file so the panel shows the model's latest version once its
-    // turn ends. Never while the user is mid-edit or mid-comment: `load()`
-    // resets the edit session, and wiping half-typed work the moment the model
-    // stops is the same class of loss the fileViewer store guards with
-    // canReplaceOpenFile. The reload is deferred until they save or cancel.
-    // Leave video playback alone; the panel's Refresh action reloads it.
-    if (filePath && chatId && kind.value !== 'video' && wasStreaming && !isStreaming) {
-      if (isBusyAuthoring.value) deferredReload.value = true
-      else load()
-    }
-  }
-)
 
 // ── Comments ─────────────────────────────────────────────────────────
 // Mirrors FileViewerModal's comment system on a smaller scale: shows
@@ -1389,6 +1410,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  ++checkSeq
   clearHoverClose()
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', comments.onSelectionChange)
@@ -1446,17 +1468,11 @@ const isModifiedInLastTurn = computed(() => {
 })
 
 watch(
-  [() => projectsStore.isStreaming, () => isModifiedInLastTurn.value],
-  ([isStreaming, isModified], [wasStreaming, wasModified]) => {
-    if (isStreaming) return
-    const justStoppedStreaming = wasStreaming && !isStreaming
-    const justFlippedModified = !wasModified && isModified
-    // Same guard as the stream-end reload above: the modified-file refresh must
-    // not clobber an edit — or a comment the user is mid-way through writing
-    // while the model works — so it waits for them to finish.
-    if (isModified && (justStoppedStreaming || justFlippedModified)) {
-      refreshAfterWrite()
-    }
+  [() => projectsStore.activeChatId, cleanPath, () => projectsStore.isStreaming, isModifiedInLastTurn],
+  ([chat, path, streaming, modified], [oldChat, oldPath, wasStreaming, wasModified]) => {
+    if (!chat || chat !== oldChat || path !== oldPath || streaming) return
+    // Shell writes can lack a file card, and cards can arrive after stream end.
+    if (wasStreaming || (modified && !wasModified)) void checkPreview(modified)
   }
 )
 

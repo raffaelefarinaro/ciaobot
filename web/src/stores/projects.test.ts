@@ -4135,6 +4135,47 @@ describe('server-owned chat pins', () => {
     expect(apiPatch).not.toHaveBeenCalled()
   })
 
+  test.each(['older pin', 'missing chat'])('a late reconnect snapshot (%s) cannot undo a close', async (scenario) => {
+    const store = useProjectStore()
+    const path = '/workspace/preview.png'
+    const rows = () => [
+      chatInfo('c-pin', { pinned_file_path: path, pin_revision: 1 }),
+      chatInfo('c-other'),
+    ]
+    store.connectEventsWs()
+    store.reconcileChatList(rows())
+    store.activeChatId = 'c-pin'
+    apiPatch.mockResolvedValueOnce(chatInfo('c-pin', {
+      pinned_file_path: '', dismissed_pin_paths: [path], pin_revision: 2,
+    }))
+    await store.unpinFile('c-pin')
+    store.activeChatId = 'c-other'
+    store.reconcileChatList(rows())
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+
+    fakeSockets[fakeSockets.length - 1].onmessage?.({
+      data: JSON.stringify({
+        type: 'snapshot', active_streams: [],
+        chat_pins: scenario === 'missing chat' ? {} : { 'c-pin': { path, dismissed_paths: [], revision: 1 } },
+      }),
+    })
+    store.activeChatId = 'c-pin'
+    store.reconcileChatList(rows())
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+    expect(store.chatPinRevision('c-pin')).toBe(2)
+  })
+
+  test('a reconnect still drops a deleted chat seen only in a stale list', () => {
+    const store = useProjectStore()
+    store.connectEventsWs()
+    store.reconcileChatList([chatInfo('c-pin', { pinned_file_path: '/workspace/old.png', pin_revision: 1 })])
+    expect(store.pinnedFileFor('c-pin')).toBe('/workspace/old.png')
+    fakeSockets[fakeSockets.length - 1].onmessage?.({
+      data: JSON.stringify({ type: 'snapshot', active_streams: [], chat_pins: {} }),
+    })
+    expect(store.pinnedFileFor('c-pin')).toBeUndefined()
+  })
+
   test('snapshot clears missed closed pins', () => {
     const store = useProjectStore()
     store.chats = [chatInfo('c-pin')]
