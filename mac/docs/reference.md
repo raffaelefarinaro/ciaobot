@@ -536,6 +536,19 @@ Four more DEBUG-only controls run the bundled engine against an isolated home (c
 
 ## Connecting safely
 
+The title bar shows the connected server beside **Manage servers** (the gear).
+Above 800 points, two to four short names appear as segments, with **This Mac**
+first when available. Narrow windows, longer names and larger lists use a
+dropdown with a checkmark. Before connection the dropdown says **Servers**
+and has no checked row. A single connected server shows its name alone beside
+the gear. The gear opens the Servers sheet for adding, renaming, forgetting
+and managing the local engine.
+
+Both layouts use the same choices and switch path as the tray. The highlight
+stays on the current connection while a saved server is checked, and stays
+there if verification fails. The controls are disabled during connection
+checks and sign-in removal. Picking the current server does nothing.
+
 The address and connection checks below apply to external servers. **Ciaobot on This Mac** takes its origin and certificate pin from the supervised bundled engine. See [Bundled engine](#bundled-engine).
 
 The address you enter is not proof of identity. Enter an origin without a path, query, fragment, or credentials; one ordinary trailing slash (`https://example.com/`) is accepted and normalised to the same canonical origin. HTTP is accepted only for `localhost`, `127.0.0.1`, and `::1`; all other hosts require HTTPS. Hosts are compared literally, so `localhost` and `127.0.0.1` are different origins. The app checks `/api/startup-status` without credentials, rejects redirects, and requires a successful JSON response with a nonempty `startup_id`. This checks protocol shape **not server identity**; verify that you trust the address before signing in. TLS uses the system's normal certificate validation.

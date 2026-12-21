@@ -4,6 +4,41 @@ import XCTest
 
 @testable import CiaobotMac
 
+@MainActor
+final class ServerSwitcherTests: XCTestCase {
+    private func switcher(_ labels: [String], wide: Bool = true, connected: Bool = true) -> ServerSwitcher {
+        let rows: [ServerSwitchChoices.Row] = [.thisMac(checked: connected)] + labels.enumerated().map {
+            .host(origin: Origin("https://server\($0.offset).example")!, label: $0.element, checked: false)
+        }
+        return ServerSwitcher(rows: rows, wide: wide, busy: false, select: { _ in XCTFail() }, manage: { XCTFail() })
+    }
+
+    func testSegmentsRequireRoomAndAConnectedChoice() {
+        XCTAssertTrue(switcher(["Mac mini"]).showsSegments)
+        XCTAssertTrue(switcher(["Home", "Work", "Lab"]).showsSegments)
+        XCTAssertFalse(switcher([]).showsSegments)
+        XCTAssertFalse(switcher(["Mac mini"], wide: false).showsSegments)
+        XCTAssertFalse(switcher(["Mac mini"], connected: false).showsSegments)
+        XCTAssertFalse(switcher(["A", "B", "C", "D"]).showsSegments)
+        XCTAssertFalse(switcher(["A very long saved server name"]).showsSegments)
+        XCTAssertFalse(switcher(["WWWWWW", "WWWWWWW", "WWWWWWWW"]).showsSegments)
+    }
+
+    func testRequestsFollowTheVerifiedOriginEvenWithDuplicateNames() throws {
+        let remote = try XCTUnwrap(Origin("https://mini.example"))
+        let rows = ServerSwitchChoices.rows(
+            hosts: [HostRecord(origin: remote.canonicalKey, label: "This Mac")],
+            connected: remote, localMode: false, localAvailable: true, ownPorts: []
+        )
+        XCTAssertNil(rows[1].switchRequest)
+        XCTAssertEqual(rows[1].serverHelp, remote.canonicalKey)
+        XCTAssertEqual(rows[0].switchRequest, .thisMac)
+        XCTAssertNil(ServerSwitchChoices.Row.thisMac(checked: true).switchRequest)
+        XCTAssertEqual(ServerSwitchChoices.Row.host(origin: remote, label: "This Mac", checked: false).switchRequest,
+                       .host(remote))
+    }
+}
+
 /// The pure rules behind the tray's Servers section: which rows exist, which
 /// one is checked, and when the section is shown at all.
 final class ServerSwitchChoicesTests: XCTestCase {

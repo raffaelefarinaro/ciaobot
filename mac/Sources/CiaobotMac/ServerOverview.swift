@@ -115,9 +115,8 @@ struct ServerOverview: View {
     private func row(_ item: ServerSwitchChoices.Row) -> some View {
         HStack {
             Button {
-                if item.current { dismiss() }
-                else if case .host(let target, _, _) = item { open(.host(target)) }
-                else { open(.thisMac) }
+                if let request = item.switchRequest { open(request) }
+                else { dismiss() }
             } label: {
                 HStack {
                     Image(systemName: "server.rack").foregroundStyle(.secondary)
