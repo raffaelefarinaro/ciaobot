@@ -55,6 +55,20 @@ struct TakeoverPlan: Decodable, Equatable {
     let resumeId: String
     /// What to do next, for the refusals that carry it (absent from older engines).
     let advice: String?
+    let upgradeToken: String?
+
+    /// A resume can restore a workspace backed up by an earlier launch.
+    var mayCopyWorkspace: Bool {
+        action == "resume" || (action == "takeover" && upgradeToken?.isEmpty == false)
+    }
+
+    var refusalAdvice: String {
+        switch reason {
+        case "engine_too_old", "unfinished_migration", "service_missing":
+            return TakeoverCopy.cleanedAdvice(advice)
+        default: return ""
+        }
+    }
 
     static func decode(_ data: Data) -> TakeoverPlan? {
         let decoder = JSONDecoder()
@@ -72,6 +86,7 @@ struct TakeoverAnswer: Decodable, Equatable {
     let reason: String?
     let id: String?
     let state: String?
+    let message: String?
     let trash: [TakeoverPlan.Candidate]?
     let leftInPlace: [String]?
 
@@ -84,7 +99,7 @@ struct TakeoverAnswer: Decodable, Equatable {
 
 /// Runs one `mac-takeover` command and returns its exit status and stdout.
 protocol TakeoverRunning: AnyObject {
-    func run(_ arguments: [String]) async throws -> (status: Int32, json: Data)
+    func run(_ arguments: [String], allowBackup: Bool) async throws -> (status: Int32, json: Data)
 }
 
 /// Moves one item to the Trash (`FileManager.trashItem` in production).
@@ -104,24 +119,27 @@ extension EngineSupervisor: TakeoverEngine {}
 
 /// The per-command limits. Each is above the engine's own worst case for that
 /// command: apply and rollback each may wait out a 45 s teardown, a 60 s
-/// bootstrap wait and the launchctl calls between them, so they get 180 s; plan
-/// and finish are read-mostly and get 30 s.
+/// bootstrap wait and the launchctl calls between them. Allow time to copy,
+/// verify or restore backups even on a resume, which has no upgrade token.
 enum TakeoverTimeouts {
-    static let plan: TimeInterval = 30
+    // The first plan must inspect the workspace before it knows whether it
+    // needs upgrading. Ordinary apply/rollback retain their existing limits.
+    static let plan: TimeInterval = 300
     static let apply: TimeInterval = 180
     static let finish: TimeInterval = 30
     static let rollback: TimeInterval = 180
+    static let backup: TimeInterval = 900
     /// Between SIGTERM and SIGKILL when a command's process group is reaped.
     static let reapGrace: TimeInterval = 2
     /// How long a command may keep running after it closed its stdout before its
     /// process group is SIGKILLed and the command reaped.
     static let exitGrace: TimeInterval = 5
 
-    static func forCommand(_ arguments: [String]) -> TimeInterval {
+    static func forCommand(_ arguments: [String], allowBackup: Bool = false) -> TimeInterval {
         switch arguments.first {
-        case "apply": return apply
-        case "rollback": return rollback
-        case "finish": return finish
+        case "apply": return allowBackup ? backup : apply
+        case "rollback": return allowBackup ? backup : rollback
+        case "finish": return allowBackup && !arguments.contains("--done") ? backup : finish
         default: return plan
         }
     }
@@ -184,12 +202,12 @@ final class ProcessGroupWatchdog {
 /// wrapper whose child engine would otherwise survive `terminate()`.
 final class FoundationTakeoverRunner: TakeoverRunning {
     private let commandLine: ([String]) -> TakeoverCommandLine
-    private let timeout: ([String]) -> TimeInterval
+    private let timeout: ([String], Bool) -> TimeInterval
     private let exitWait: TimeInterval
 
     init(
         commandLine: @escaping ([String]) -> TakeoverCommandLine,
-        timeout: @escaping ([String]) -> TimeInterval = TakeoverTimeouts.forCommand,
+        timeout: @escaping ([String], Bool) -> TimeInterval = TakeoverTimeouts.forCommand,
         exitWait: TimeInterval = TakeoverTimeouts.exitGrace
     ) {
         self.commandLine = commandLine
@@ -197,9 +215,9 @@ final class FoundationTakeoverRunner: TakeoverRunning {
         self.exitWait = exitWait
     }
 
-    func run(_ arguments: [String]) async throws -> (status: Int32, json: Data) {
+    func run(_ arguments: [String], allowBackup: Bool = false) async throws -> (status: Int32, json: Data) {
         let line = commandLine(arguments)
-        let limit = timeout(arguments)
+        let limit = timeout(arguments, allowBackup)
         let wait = exitWait
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -356,8 +374,9 @@ enum TakeoverRefusal {
 enum TakeoverCopy {
     static let rolledBack = "Ciaobot could not finish moving into the app, so your existing Ciaobot was restarted unchanged. Use Ciaobot on This Mac to try again."
     static let connected = "You are connected to your existing Ciaobot as before."
-    static let rollbackFailed = "Ciaobot could not move into the app and could not restore your existing Ciaobot. Its state is kept for support."
-    static let stateUnknown = "Ciaobot could not confirm the state of your existing Ciaobot, so it was not moved into the app. Nothing was deleted. Use Ciaobot on This Mac to check again."
+    static let rollbackFailed = "Keep your existing installation and any backups in place. Contact support for help recovering your workspace."
+    static let stateUnknown = "Ciaobot could not confirm whether the move finished. Keep your existing installation and any backups in place. Use Ciaobot on This Mac to check again."
+    static let checkFailed = "Ciaobot couldn’t verify the installation or any previous upgrade. Keep your existing installation and backups in place."
     /// A refusal that changed nothing and that a later try may get past.
     static let retry = "Ciaobot could not be moved into the app just now. Your existing Ciaobot was not changed. Use Ciaobot on This Mac to try again."
     /// The journal says the move had already completed before this apply.
@@ -379,13 +398,18 @@ enum TakeoverCopy {
     /// The engine's advice can name several paths; anything longer is cut.
     static let adviceLimit = 1200
 
-    /// The `service_missing` next step: the engine's advice, which names each
-    /// leftover and the command that removes it, or the fallback without one.
-    static func serviceMissingNextStep(advice: String) -> String {
-        let cleaned = String(advice.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
-            .trimmingCharacters(in: .whitespaces)
-        guard !cleaned.isEmpty else { return serviceMissingFallback }
-        return cleaned.count > adviceLimit ? String(cleaned.prefix(adviceLimit)) + "…" : cleaned
+    /// Limit scalars, not graphemes (one grapheme can contain unbounded marks).
+    static func cleanedAdvice(_ advice: String?) -> String {
+        guard let advice else { return "" }
+        var result = String.UnicodeScalarView()
+        for scalar in advice.unicodeScalars {
+            let printable: Unicode.Scalar = CharacterSet.newlines.contains(scalar) || scalar == "\t" ? " " : scalar
+            guard !CharacterSet.controlCharacters.contains(printable),
+                  !result.isEmpty || !CharacterSet.whitespaces.contains(printable) else { continue }
+            if result.count == adviceLimit { return String(result) + "…" }
+            result.append(printable)
+        }
+        return String(result).trimmingCharacters(in: .whitespaces)
     }
 
     /// The user stopped Ciaobot on This Mac after the Trash step was offered: the
@@ -398,7 +422,7 @@ enum TakeoverCopy {
         case "downgrade":
             return "The Ciaobot on this Mac is newer than this app's engine, so it stays in place."
         case "engine_too_old":
-            return "The Ciaobot on this Mac is older than this app can take over. It stays in place."
+            return "Your existing installation stays in place."
         case "custom_data_location":
             return "Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place."
         case "port_mismatch":
@@ -408,7 +432,11 @@ enum TakeoverCopy {
         case "no_workspace":
             return "The existing Ciaobot's data could not be found by this app. It stays in place."
         case "unfinished_migration":
-            return "The existing Ciaobot has a 1.10 update that is not finished. Open Ciaobot 1.10 and finish its update task, then use Ciaobot on This Mac to try again. Nothing was changed."
+            return "Ciaobot paused the move to protect your workspace."
+        case "legacy_upgrade_failed":
+            return "Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support."
+        case "upgrade_confirmation_required":
+            return "Your setup or active chats changed. Use Ciaobot on This Mac to review the upgrade again."
         case "service_missing":
             return serviceMissing
         case "already_settled":
@@ -445,15 +473,19 @@ enum TakeoverCopy {
             return doneNotice(left: left)
         case .refused(let code, let origin, _):
             let text: String
-            if code == "rollback_failed" {
+            if code == "rollback_failed" || code == "rollback_unconfirmed" {
                 text = rollbackFailed
+            } else if code == "plan_failed" {
+                text = checkFailed
             } else if TakeoverRefusal.stateUnknown.contains(code) {
                 text = stateUnknown
             } else {
                 text = refused(code: code)
             }
             return withConnection(text, origin)
-        case .rolledBack(_, let origin):
+        case .rolledBack("legacy_upgrade_failed", let origin, _):
+            return withConnection("Ciaobot restored your previous setup.", origin)
+        case .rolledBack(_, let origin, _):
             return withConnection(rolledBack, origin)
         }
     }
@@ -479,11 +511,11 @@ final class EngineTakeover: ObservableObject {
         case deferred(origin: Origin?)
         /// The plan or the apply refused, or the answer was lost and nothing was
         /// journalled. The old engine is as it was.
-        /// `advice` is the plan's own next step, carried only for `service_missing`.
+        /// `advice` is a display-only next step from the engine.
         case refused(code: String, oldOrigin: Origin?, advice: String = "")
         /// The old install was restored after the bundled engine failed, or the
         /// user stopped Ciaobot on This Mac mid-move. The old service is back.
-        case rolledBack(code: String, oldOrigin: Origin?)
+        case rolledBack(code: String, oldOrigin: Origin?, message: String = "")
     }
 
     struct Settled {
@@ -496,6 +528,15 @@ final class EngineTakeover: ObservableObject {
 
     /// Set when a takeover settles. A connection screen that appears later still reads it.
     @Published private(set) var settled: Settled?
+    @Published private(set) var checkStatus: String?
+    /// A login check found an upgrade but had no window for consent. Never
+    /// retain the token: opening the window must get a fresh plan and count.
+    private(set) var awaitingUpgradeWindow = false
+
+    func checkPendingUpgrade() {
+        guard awaitingUpgradeWindow, !isRunning, windowVisible() else { return }
+        startLocal()
+    }
 
     /// How long the bundled engine may take to report ready (matches the supervisor's own bound).
     nonisolated static let readyTimeout: TimeInterval = 90
@@ -510,7 +551,7 @@ final class EngineTakeover: ObservableObject {
     private let trashing: Trashing
     private let home: EngineHome
     private let scope: [String]
-    private let confirmMove: @MainActor (Int) -> Bool
+    private let confirmMove: @MainActor (Confirmation) -> Bool
     private let windowVisible: @MainActor () -> Bool
     private let probe: (Origin) async -> Bool
     /// The saved hosts. A completed takeover drops the ones that point at the
@@ -530,7 +571,7 @@ final class EngineTakeover: ObservableObject {
         trash: Trashing,
         home: EngineHome,
         labelOverride: String?,
-        confirmMove: @escaping @MainActor (Int) -> Bool = EngineTakeover.presentMoveNow,
+        confirmMove: @escaping @MainActor (Confirmation) -> Bool = { $0.present() },
         windowVisible: @escaping @MainActor () -> Bool,
         readyTimeout: TimeInterval = EngineTakeover.readyTimeout,
         pollInterval: TimeInterval = EngineTakeover.pollInterval,
@@ -578,6 +619,7 @@ final class EngineTakeover: ObservableObject {
     /// generation and `inFlight` are set before any caller can run again.
     private func beginRun() -> Task<Outcome, Never> {
         let previous = inFlight
+        awaitingUpgradeWindow = false
         generation += 1
         let run = generation
         let task = Task { () -> Outcome in
@@ -591,6 +633,7 @@ final class EngineTakeover: ObservableObject {
     }
 
     private func settle(_ run: Int, _ outcome: Outcome) {
+        checkStatus = nil
         if generation == run { inFlight = nil }
         serial += 1
         settled = Settled(serial: serial, generation: run, outcome: outcome)
@@ -610,6 +653,7 @@ final class EngineTakeover: ObservableObject {
     // MARK: Flow
 
     private func perform(_ run: Int) async -> Outcome {
+        checkStatus = ConnectionResult.checkingTitle
         guard let plan = await readPlan() else {
             // Plan is read-only, but an earlier unfinished journal may be what it
             // could not read, so the state is not known.
@@ -621,26 +665,40 @@ final class EngineTakeover: ObservableObject {
             supervisor.start()
             return .notNeeded
         case "refuse":
-            let advice = plan.reason == "service_missing" ? plan.advice ?? "" : ""
-            return .refused(code: plan.reason, oldOrigin: oldOrigin(plan), advice: advice)
+            return .refused(code: plan.reason, oldOrigin: oldOrigin(plan), advice: plan.refusalAdvice)
         case "takeover", "resume":
             // Chats running, or an old engine whose chats cannot be counted (-1):
             // asked once in a window the user can see. With no window (a login
             // launch) the move waits, silently. A resume gets the same question,
             // because its old engine may still be serving chats.
-            if plan.activeChats != 0 {
-                guard windowVisible(), confirmMove(plan.activeChats) else {
+            var approvedToken: String?
+            if plan.action == "takeover", let token = plan.upgradeToken, !token.isEmpty {
+                guard token.utf8.count == 64, token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    return .refused(code: "plan_failed", oldOrigin: oldOrigin(plan))
+                }
+                guard !isCancelled(run) else { return .deferred(origin: oldOrigin(plan)) }
+                guard windowVisible() else {
+                    awaitingUpgradeWindow = true
+                    return .deferred(origin: oldOrigin(plan))
+                }
+                guard confirmMove(Confirmation(activeChats: plan.activeChats, upgradeFrom: plan.oldVersion)) else {
+                    return .deferred(origin: oldOrigin(plan))
+                }
+                approvedToken = token
+                checkStatus = "Backing up and upgrading Ciaobot…"
+            } else if plan.activeChats != 0 {
+                guard !isCancelled(run), windowVisible(), confirmMove(Confirmation(activeChats: plan.activeChats)) else {
                     return .deferred(origin: oldOrigin(plan))
                 }
             }
             guard !isCancelled(run) else { return .deferred(origin: oldOrigin(plan)) }
-            return await move(plan, run: run)
+            return await move(plan, run: run, approvedToken: approvedToken)
         default:
             return .refused(code: "unknown_action", oldOrigin: nil)
         }
     }
 
-    private func move(_ plan: TakeoverPlan, run: Int) async -> Outcome {
+    private func move(_ plan: TakeoverPlan, run: Int, approvedToken: String?) async -> Outcome {
         let expect: String
         if plan.action == "resume" {
             // The plan does not carry the hash of a resumed takeover; the
@@ -652,7 +710,9 @@ final class EngineTakeover: ObservableObject {
         } else {
             expect = plan.plistSha256
         }
-        guard let applied = await call(["apply", "--json", "--expect-sha256", expect] + scope) else {
+        let upgrade = approvedToken.map { ["--upgrade-token", $0] } ?? []
+        let arguments = ["apply", "--json", "--expect-sha256", expect] + upgrade + scope
+        guard let applied = await call(arguments, allowBackup: plan.mayCopyWorkspace) else {
             // Lost, timed out or unreadable: the engine may have moved already.
             return await stateUnknown(plan, run: run)
         }
@@ -675,11 +735,12 @@ final class EngineTakeover: ObservableObject {
         // start's resume finishes the move. This is not a bundled-engine failure,
         // so it gets its own code and copy.
         if pastTrash, isCancelled(run) { return .refused(code: "cancelled_past_trash", oldOrigin: nil) }
+        if plan.mayCopyWorkspace { checkStatus = "Verifying Ciaobot and your workspace…" }
         supervisor.start()
         guard await awaitRunning(run), readyWorkspaceMatches(plan) else {
             return await bundledFailed(id: id, plan: plan, run: run, code: "engine_not_ready", pastTrash: pastTrash)
         }
-        guard let found = await finishAnswer(id: id) else {
+        guard let found = await finishAnswer(id: id, allowBackup: plan.mayCopyWorkspace) else {
             return await bundledFailed(id: id, plan: plan, run: run, code: "not_healthy", pastTrash: pastTrash)
         }
 
@@ -703,14 +764,15 @@ final class EngineTakeover: ObservableObject {
     /// journal got, so it is read, not assumed.
     private func refusedApply(_ answer: TakeoverAnswer, plan: TakeoverPlan, run: Int) async -> Outcome {
         let code = answer.reason ?? "takeover_failed"
+        let message = code == "legacy_upgrade_failed" ? TakeoverCopy.cleanedAdvice(answer.message) : ""
         guard let id = answer.id, !id.isEmpty else {
             // Nothing was journalled, so the old install is as the plan saw it.
-            return .refused(code: code, oldOrigin: oldOrigin(plan))
+            return .refused(code: code, oldOrigin: oldOrigin(plan), advice: message)
         }
         switch answer.state {
         case "rolled_back":
             // The engine already restored the old service and said so.
-            return .rolledBack(code: code, oldOrigin: restoredOrigin(plan))
+            return .rolledBack(code: code, oldOrigin: restoredOrigin(plan), message: message)
         case "finished":
             // Settled by someone else; there is nothing left to undo or to move.
             return .refused(code: "already_settled", oldOrigin: nil)
@@ -728,7 +790,7 @@ final class EngineTakeover: ObservableObject {
             if plan.oldRunning { return .refused(code: "plist_changed", oldOrigin: oldOrigin(plan)) }
             return .refused(code: "plist_changed_stopped", oldOrigin: nil)
         default:
-            return await rollBack(id: id, plan: plan, code: code, run: run)
+            return await rollBack(id: id, plan: plan, code: code, run: run, message: message)
         }
     }
 
@@ -744,7 +806,7 @@ final class EngineTakeover: ObservableObject {
         case "resume":
             return await rollBack(id: again.resumeId, plan: again, code: "takeover_failed", run: run)
         case "refuse":
-            return .refused(code: again.reason, oldOrigin: oldOrigin(again))
+            return .refused(code: again.reason, oldOrigin: oldOrigin(again), advice: again.refusalAdvice)
         case "takeover", "none":
             // Nothing is journalled: a plain refusal is the true answer.
             return .refused(code: "takeover_failed", oldOrigin: oldOrigin(again))
@@ -759,23 +821,31 @@ final class EngineTakeover: ObservableObject {
     /// refuses with `trash_offered` is not a failure to restore: the Trash list was
     /// already handed out, so the old install cannot be made whole, and the bundled
     /// engine is taken forward instead.
-    private func rollBack(id: String, plan: TakeoverPlan, code: String, run: Int) async -> Outcome {
+    private func rollBack(id: String, plan: TakeoverPlan, code: String, run: Int, message: String = "") async -> Outcome {
+        if plan.mayCopyWorkspace { checkStatus = "Restoring your previous setup…" }
         await stopEngine()
         // A lost answer is asked once more, as finish is. Still lost, the state is
         // unknown: the next launch's resume repairs it, and nothing was trashed,
         // since the Trash step runs only after a finish answer.
-        var answered = await call(["rollback", "--json", "--id", id])
-        if answered == nil { answered = await call(["rollback", "--json", "--id", id]) }
+        let arguments = ["rollback", "--json", "--id", id]
+        let allowBackup = plan.mayCopyWorkspace
+        var answered = await call(arguments, allowBackup: allowBackup)
+        if answered == nil { answered = await call(arguments, allowBackup: allowBackup) }
+        // Apply guidance may recommend retrying. Only a confirmed restoration
+        // makes that guidance safe to surface.
         guard let answer = answered else {
-            return .refused(code: "state_unknown", oldOrigin: nil)
+            return .refused(code: "rollback_unconfirmed", oldOrigin: nil)
         }
         if answer.ok {
-            return .rolledBack(code: code, oldOrigin: restoredOrigin(plan))
+            return .rolledBack(code: code, oldOrigin: restoredOrigin(plan), message: message)
         }
         if answer.reason == "trash_offered" {
             return await bundledTakeover(id: id, plan: plan, run: run, pastTrash: true)
         }
-        return .refused(code: "rollback_failed", oldOrigin: await answeringOrigin(restoredOrigin(plan)))
+        let detail = answer.reason == "workspace_restore_failed"
+            ? "Ciaobot could not restore the workspace backup."
+            : ""
+        return .refused(code: "rollback_failed", oldOrigin: await answeringOrigin(restoredOrigin(plan)), advice: detail)
     }
 
     /// A bundled-engine failure before the finish is answered. Past the Trash
@@ -791,10 +861,10 @@ final class EngineTakeover: ObservableObject {
     /// more before anything is concluded: finish is idempotent through the
     /// journal (what was already trashed drops out, and a repeated offer is
     /// re-checked here). A refusal (`ok: false`) is an answer and is not retried.
-    private func finishAnswer(id: String) async -> TakeoverAnswer? {
+    private func finishAnswer(id: String, allowBackup: Bool) async -> TakeoverAnswer? {
         let arguments = ["finish", "--json", "--id", id]
-        var answer = await call(arguments)
-        if answer == nil { answer = await call(arguments) }
+        var answer = await call(arguments, allowBackup: allowBackup)
+        if answer == nil { answer = await call(arguments, allowBackup: allowBackup) }
         guard let answer, answer.ok else { return nil }
         return answer
     }
@@ -915,12 +985,12 @@ final class EngineTakeover: ObservableObject {
     // MARK: Helpers
 
     private func readPlan() async -> TakeoverPlan? {
-        guard let result = try? await runner.run(["plan", "--json"] + scope) else { return nil }
+        guard let result = try? await runner.run(["plan", "--json"] + scope, allowBackup: false) else { return nil }
         return TakeoverPlan.decode(result.json)
     }
 
-    private func call(_ arguments: [String]) async -> TakeoverAnswer? {
-        guard let result = try? await runner.run(arguments) else { return nil }
+    private func call(_ arguments: [String], allowBackup: Bool = false) async -> TakeoverAnswer? {
+        guard let result = try? await runner.run(arguments, allowBackup: allowBackup) else { return nil }
         return TakeoverAnswer.decode(result.json)
     }
 
@@ -973,7 +1043,7 @@ final class EngineTakeover: ObservableObject {
             // The old install changed while stopped: the move cannot resume, and a
             // launch that tries again would only repeat the same refusal.
             return isDeliberateRefusal(code) || code == "plist_changed_stopped"
-        case .rolledBack(let code, _): return TakeoverRefusal.bundledFailure.contains(code)
+        case .rolledBack(let code, _, _): return TakeoverRefusal.bundledFailure.contains(code)
         case .notNeeded, .done, .deferred: return false
         }
     }
@@ -991,7 +1061,7 @@ final class EngineTakeover: ObservableObject {
         switch outcome {
         case .done:
             return (0, false)
-        case .rolledBack(let code, _) where code != "cancelled" && !savesExternalChoice(outcome):
+        case .rolledBack(let code, _, _) where code != "cancelled" && !savesExternalChoice(outcome):
             let count = previous + 1
             return (count, count >= rolledBackStreakLimit)
         case .rolledBack, .refused, .notNeeded, .deferred:
@@ -1025,22 +1095,37 @@ final class EngineTakeover: ObservableObject {
         a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
     }
 
-    /// The one question for chats that are working: Move Now or Later.
-    @MainActor
-    static func presentMoveNow(activeChats: Int) -> Bool {
-        let working: String
-        if activeChats < 0 {
-            working = "Chats may be working in the old Ciaobot and would be interrupted."
-        } else {
-            let count = activeChats == 1 ? "1 chat is" : "\(activeChats) chats are"
-            working = "\(count) working and will be interrupted."
+    struct Confirmation {
+        let activeChats: Int
+        let title: String
+        let body: String
+        let confirm: String
+
+        init(activeChats: Int, upgradeFrom version: String? = nil) {
+            self.activeChats = activeChats
+            let warning: String
+            switch activeChats {
+            case 0: warning = ""
+            case 1: warning = "This will interrupt 1 active chat."
+            case 2...: warning = "This will interrupt \(activeChats) active chats."
+            default: warning = "Any active chats will be interrupted."
+            }
+            if let version {
+                let safe = version.range(of: #"^1\.[0-9]{1,2}\.[0-9]{1,3}\z"#, options: .regularExpression) != nil
+                title = safe ? "Upgrade Ciaobot \(version)?" : "Upgrade Ciaobot on this Mac?"
+                confirm = "Upgrade now"
+                body = "Ciaobot will back up your workspace, move your setup into this app and verify that it works. If the upgrade fails, Ciaobot will try to restore your previous setup.\n\nYou don’t need to download another version first."
+                    + (warning.isEmpty ? "" : "\n\n" + warning)
+            } else {
+                title = "Move Ciaobot into the app now?"
+                confirm = "Move Now"
+                body = warning + " Your workspaces, chats, schedules and settings stay where they are."
+            }
         }
-        return EngineLifecycle.presentConfirmation(
-            title: "Move Ciaobot into the app now?",
-            body: working + " Your workspaces, chats, schedules and settings stay where they are.",
-            confirm: "Move Now",
-            cancel: "Later"
-        )
+
+        @MainActor func present() -> Bool {
+            EngineLifecycle.presentConfirmation(title: title, body: body, confirm: confirm, cancel: "Later")
+        }
     }
 
     #if DEBUG

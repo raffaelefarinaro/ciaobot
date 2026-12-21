@@ -38,7 +38,8 @@ Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the comp
 
 ### Existing installs
 
-- **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
+- **Moving from 1.x on Mac:** open the new Mac app and choose **Use Ciaobot on This Mac**. If offered **Upgrade now**, finish active chats first. The app backs up the workspace, converts supported older layouts locally and checks the new engine before retiring the old service. Choose **Later** to keep using the old installation. Leave the old installation in place until the move succeeds. You can skip the old Settings updater.
+- **Other platforms and special cases:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html).
 - **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
 - **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 

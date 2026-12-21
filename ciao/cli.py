@@ -3821,6 +3821,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     takeover_apply_parser.add_argument("--json", action="store_true", dest="as_json")
     takeover_apply_parser.add_argument(
+        "--upgrade-token", default="", help="Plan token confirmed by the user for a legacy upgrade."
+    )
+    takeover_apply_parser.add_argument(
         "--expect-sha256",
         required=True,
         help="The plist sha256 the plan reported, which must still match.",
