@@ -126,6 +126,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.
+- **Download Anyway.** Tap the oversized HTML viewer's link to save the original
+  `.html` or `.htm` in Files. An isolated main-frame listener checks for a real
+  click. The active server's web view streams the attachment to a temporary
+  directory using its existing session. Redirects are refused. Saving, cancelling,
+  leaving the page or a transfer error clears the temporary copy.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No

@@ -96,6 +96,7 @@ final class WebViewPool: NSObject {
                 && page.window?.windowScene?.activationState == .foregroundActive
                 && page.url.map(server.origin.matches) == true
         }
+        delegate.downloads = ViewerDownload(controller: controller, origin: server.origin, paired: paired)
         delegate.voiceModels = IOSVoiceModelBridge.install(on: controller, server: server, paired: paired)
         delegate.dictationModel = DictationModelBridge.install(in: controller) { page, origin in
             paired(page) && server.origin.allowsBridge(mainFrame: true, scheme: origin.protocol, host: origin.host, port: origin.port)
@@ -156,6 +157,7 @@ final class WebViewPool: NSObject {
         if let view = views.removeValue(forKey: serverID) {
             let controller = view.configuration.userContentController
             let delegate = view.navigationDelegate as? NavigationDelegate
+            delegate?.downloads?.cancel()
             delegate?.dictationModel?.reset()
             delegate?.voiceModels?.reset()
             IOSVoiceModelBridge.uninstall(from: controller)
@@ -385,6 +387,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     weak var dictationModel: DictationModelBridge?
     weak var voiceModels: IOSVoiceModelBridge?
     weak var launch: QuickActionLaunch?
+    var downloads: ViewerDownload?
     init(origin: ServerOrigin, serverID: UUID) {
         self.origin = origin
         self.serverID = serverID
@@ -392,6 +395,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
+        if ViewerDownload.isOriginal(url) { return .cancel }
         if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return .allow }
         if origin.matches(url) { return .allow }
         if action.targetFrame?.isMainFrame == false && action.navigationType == .other { return .allow }
@@ -401,6 +405,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url {
+            guard !ViewerDownload.isOriginal(url) else { return nil }
             if origin.matches(url) { webView.load(action.request) } else { open(url) }
         }
         return nil
@@ -419,6 +424,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        downloads?.cancel()
         launch?.started(navigation)
         dictationModel?.reset()
         voiceModels?.reset()
