@@ -88,8 +88,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   servers on this device. Removing Fluid resets dictation to Apple.
   When the app opens or returns to the foreground, it starts loading the selected,
   verified Fluid model locally. Installing or selecting Fluid also starts a load.
-  This uses neither the microphone nor the network. An early tap waits for that
-  same load. Each recording gets its own decoder. A memory warning drops the
+  This uses neither the microphone nor the network. After microphone permission,
+  standalone dictation waits up to two seconds for the Fluid decoder, sharing
+  any pending load. If it takes longer, that recording uses Apple on-device
+  recognition. A late Fluid result cannot start or switch the recording.
+  Each recording gets its own decoder. A memory warning drops the
   cached weights, so the next recording may spend longer in `preparing`.
   Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
