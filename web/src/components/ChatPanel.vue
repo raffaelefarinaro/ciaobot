@@ -1188,6 +1188,7 @@
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
               :source="`/api/images/${ref}`"
+              uploaded
               :label="`Image ${i + 1}`"
               :title="ref"
               :chat-id="chat.chat_id"
@@ -1197,6 +1198,7 @@
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
               :name="f.name"
+              :uploaded="!f.inPlace"
               :in-place="f.inPlace"
               :outside="f.outside"
               @remove="removePendingFile(i)"

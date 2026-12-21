@@ -582,6 +582,7 @@ describe('HomeIntake', () => {
       expect(wrapper.get('.image-preview').attributes('title')).toBe('shot.png')
     })
     await vi.waitFor(() => expect(uploadImages).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(wrapper.findAll('.composer-upload-ready')).toHaveLength(2))
     expect(xhrUrls).toHaveLength(1)
     expect(send).not.toHaveBeenCalled()
     expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value.trim()).toBe('[Image 1]')
@@ -1080,6 +1081,8 @@ describe('HomeIntake quick variant', () => {
       .mockResolvedValueOnce(imageResult({ failures: [{ filename: 'b.png', error: 'too large' }] }))
     await ctx.drop(first, second)
     await vi.waitFor(() => expect(ctx.alertText()).toContain('Could not attach b.png'))
+    expect(ctx.wrapper.findAll('.composer-upload-ready')).toHaveLength(1)
+    expect(ctx.wrapper.get('.composer-upload-ready').text()).toContain('a.png')
     await ctx.prompt().setValue('Compare these')
     expect(ctx.submitPrompt).not.toHaveBeenCalled()
 
