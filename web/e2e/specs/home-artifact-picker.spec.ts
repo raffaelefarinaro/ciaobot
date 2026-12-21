@@ -5,6 +5,31 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 // both the service worker and page routes intercept this fixture's requests.
 test.use({ serviceWorkers: 'block' })
 
+test('keyboard entry focuses the first enabled pin action even in the mount millisecond', async ({ page }, info) => {
+  await isolate(page, `pin-entry-${info.workerIndex}`)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao.home.alpha.pins', '["chat:alpha-chat-1","chat:alpha-chat-2"]')
+  })
+  await boot(page, '/', '.home-rail .home-pins .dots')
+  const trigger = page.locator('.home-pins .dots').last()
+  const menu = page.getByRole('menu')
+  // Force the focus event and the menu's Vue listeners to share a timestamp.
+  // Browser timers and rendering continue to run.
+  let now = Date.now()
+  for (const key of ['Enter', 'Space', 'ArrowDown']) {
+    await page.clock.setFixedTime(new Date(++now))
+    await trigger.press(key)
+    await expect(menu.getByRole('menuitem', { name: 'Move up' })).toBeFocused()
+    // Subsequent physical key presses occur after the mount millisecond.
+    await page.clock.setFixedTime(new Date(++now))
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.getByRole('menuitem', { name: 'Remove from Home' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+  }
+})
+
 test('pin actions close across the dock breakpoint and return focus to visible controls', async ({ page }, info) => {
   await isolate(page, `pin-breakpoint-${info.workerIndex}`)
   const resize = (width: number) => page.setViewportSize({ width, height: 900 })

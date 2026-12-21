@@ -54,6 +54,17 @@ const actionError = ref('')
 const strip = ref<HTMLElement>()
 const capacity = ref(1)
 const dragging = ref('')
+let keyboardOpen = false
+function onPinMenuOpen(event: Event) {
+  if (!keyboardOpen) return
+  keyboardOpen = false
+  // Vue can skip Reka's roving-focus listener when the capture listener
+  // stamps the focus event in the same millisecond as the menu mounted.
+  const first = (event.target as HTMLElement).querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])')
+  if (!first) return
+  event.preventDefault()
+  first.focus({ preventScroll: true })
+}
 // The dock keeps its folded body mounted. Re-key only the dropdown roots
 // when moving the strip so a portalled menu cannot outlive its visible anchor.
 watch(() => props.wide, async () => {
@@ -227,13 +238,15 @@ function projectName(a: Artifact) {
             <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
           </RouterLink>
           <DropdownMenuRoot v-if="!compact" :key="wide ? 'rail' : 'inline'" :modal="false">
-            <DropdownMenuTrigger class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)">
+            <DropdownMenuTrigger class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)"
+              @keydown.enter.space.down="keyboardOpen = true" @pointerdown="keyboardOpen = false">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
               </svg>
             </DropdownMenuTrigger>
             <DropdownMenuPortal>
-              <DropdownMenuContent class="context-menu pin-menu" align="end" :side-offset="4" :collision-padding="8">
+              <DropdownMenuContent class="context-menu pin-menu" align="end" :side-offset="4" :collision-padding="8"
+                @open-auto-focus="onPinMenuOpen">
                 <DropdownMenuItem v-if="row.artifact" as-child>
                   <RouterLink :to="row.path">{{ t('Open chat') }}</RouterLink>
                 </DropdownMenuItem>
