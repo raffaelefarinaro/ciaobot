@@ -204,7 +204,8 @@ async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> 
     gate.set()
 
 
-async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("result_only", [False, True])
+async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path: Path, monkeypatch, result_only) -> None:
     """The hidden continuation after a self-reload gets a new grant but the same turn's budget."""
     from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
     from ciao.models import ResultEvent
@@ -219,6 +220,7 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
     service.bind(plane)
     dispatcher = AgentDispatcher(service)
     observed: list[list[str]] = []
+    resumes = []
 
     async def no_pop(_chat_id: str) -> str:
         return "reloaded"  # the scripted provider stays; the next turn still gets a fresh grant
@@ -226,11 +228,14 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
     monkeypatch.setattr(pcm, "reload_provider", no_pop)
 
     async def execute(request):
+        resumes.append(request.resume_session)
         attachment = request.managed_mcp
         assert attachment is not None and not request.unattended
         token = attachment.bearer
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=False)
+        if request.on_prompt_written:
+            request.on_prompt_written()
 
         async def call(name, args):
             result = (await dispatcher.dispatch(token, name, args))[1]
@@ -243,13 +248,16 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
         else:
             codes = [await call("chat_retry", arm)]
         observed.append(codes)
-        yield ResultEvent(type="result", result="Done")
+        yield ResultEvent(type="result", result="Done", session_id="sess-native" if result_only else "")
 
     pcm._providers[chat.chat_id] = _RealPathProviderService(chat, execute, asyncio.Event())
+    if result_only:
+        pcm._providers[chat.chat_id].provider.current_session_id = ""
     stream = pcm.start_stream(chat.chat_id, "Reload your tools and carry on.")
     for _ in range(200):
         if len(observed) >= 2 and stream.done:
             break
         await asyncio.sleep(0.01)
     assert observed[0] == ["OK"] * MAX_TURN_STARTS_PER_RUN + ["OK"], observed
-    assert observed[1] == ["turn_start_limit"], observed
+    assert resumes == [None, "sess-native"] and chat.session_id == "sess-native"
+    assert observed[1:] == [["turn_start_limit"]], observed

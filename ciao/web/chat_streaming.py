@@ -1946,7 +1946,9 @@ class ChatStreaming:
             expected = (stream.opening_scope or stream.followup_scope) if stream is not None else None
             if (
                 stream is not None and expected is not None
-                and (not isinstance(event, ResultEvent) or event.prompt_not_sent)
+                # A result can be the first and only event. Bind the opening
+                # scope before rotating the chat so a self-reload can resume it.
+                and (stream.opening_scope or not isinstance(event, ResultEvent) or event.prompt_not_sent)
                 and (stream.opening_scope or sdk_sid != chat.session_id or result_sid and result_sid != chat.session_id)
             ):
                 # Neither a setup diagnostic nor the live SDK id can overwrite a
@@ -1964,8 +1966,8 @@ class ChatStreaming:
                     or (expected.session_id and candidate and expected.session_id != candidate and not replaced)
                 ):
                     sdk_sid = result_sid = None
-                elif sdk_sid:
-                    stream.followup_scope = expected._replace(session_id=sdk_sid)
+                elif candidate and (sdk_sid or (isinstance(event, ResultEvent) and not event.prompt_not_sent)):
+                    stream.followup_scope = expected._replace(session_id=candidate)
                     stream.opening_scope = None
             if sdk_sid:
                 changed = False
