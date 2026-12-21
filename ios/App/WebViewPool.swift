@@ -3,6 +3,14 @@ import SwiftUI
 import WebKit
 
 extension ServerOrigin {
+    func webSession(in cookies: [HTTPCookie]) -> SessionVault.Session? {
+        let match = cookies.first {
+            $0.name == SessionVault.cookieName && $0.domain.lowercased() == host
+                && ($0.expiresDate.map { $0 > Date() } ?? true)
+        }
+        return match.map { SessionVault.Session(value: $0.value, expires: $0.expiresDate) }
+    }
+
     func allowsBridge(mainFrame: Bool, scheme: String, host: String, port: Int) -> Bool {
         let standard = isSecure ? 443 : 80
         return mainFrame && scheme == self.scheme && host.lowercased() == self.host
@@ -51,6 +59,9 @@ final class WebViewPool: NSObject {
         }
     }
     func loadedView(for id: UUID) -> WKWebView? { views[id] }
+    func sessionChanged(_ session: SessionVault.Session?, for id: UUID) {
+        (views[id]?.navigationDelegate as? NavigationDelegate)?.downloads?.sessionChanged(session)
+    }
     private var observers: [UUID: CookieObserver] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
     func webView(for server: Server) -> WKWebView {
@@ -114,8 +125,11 @@ final class WebViewPool: NSObject {
         let store = configuration.websiteDataStore.httpCookieStore
         delegate.onFinish = { [weak observer] in observer?.read(from: store) }
 
-        urlObservations[server.id] = view.observe(\.url, options: [.new]) { view, _ in
+        urlObservations[server.id] = view.observe(\.url, options: [.new]) { view, change in
+            // Preserve intermediate pushState changes even if the page immediately goes back.
+            let route = change.newValue ?? nil
             Task { @MainActor in
+                delegate.downloads?.locationChanged(to: route)
                 voice.locationChanged(to: view.url)
                 guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
                 AppModel.shared.visibleChatID = Self.chatID(in: view.url)
@@ -259,11 +273,7 @@ private final class CookieObserver: NSObject, WKHTTPCookieStoreObserver {
     func read(from cookieStore: WKHTTPCookieStore) {
         cookieStore.getAllCookies { [server] cookies in
             ciaoLog.debug("Cookies for \(server.origin.host, privacy: .public): \(cookies.map { "\($0.name)@\($0.domain)" }.joined(separator: ","), privacy: .public)")
-            let match = cookies.first {
-                $0.name == SessionVault.cookieName && $0.domain.lowercased() == server.origin.host
-                    && ($0.expiresDate.map { $0 > Date() } ?? true)
-            }
-            let session = match.map { SessionVault.Session(value: $0.value, expires: $0.expiresDate) }
+            let session = server.origin.webSession(in: cookies)
             Task { @MainActor in AppModel.shared.sessionChanged(session, for: server.id) }
         }
     }

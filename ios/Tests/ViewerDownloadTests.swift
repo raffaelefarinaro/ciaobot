@@ -60,13 +60,42 @@ final class ViewerDownloadTests: XCTestCase {
         try await exerciseTransfer(.truncated)
     }
 
-    private enum Response { case success, redirect, truncated }
+    func testRouteChangeCancelsStagedTransferEvenAfterReturning() async throws {
+        try await exerciseTransfer(.routeChange)
+    }
+
+    func testSessionLossCancelsStagedTransfer() async throws {
+        try await exerciseTransfer(.logout)
+    }
+
+    func testSessionReplacementCancelsStagedTransfer() async throws {
+        try await exerciseTransfer(.replacement)
+    }
+
+    func testLateCompletionChecksCookieBeforeObserverDelivery() async throws {
+        try await exerciseTransfer(.lateReplacement)
+    }
+
+    func testLateCompletionAfterCookieDeletion() async throws {
+        try await exerciseTransfer(.lateLogout)
+    }
+
+    func testLateCompletionChecksRouteBeforeObserverDelivery() async throws {
+        try await exerciseTransfer(.lateRoute)
+    }
+
+    private enum Response {
+        case success, redirect, truncated, routeChange, logout, replacement, lateReplacement, lateRoute, lateLogout
+        var delayed: Bool { self != .success && self != .redirect && self != .truncated }
+    }
 
     private func exerciseTransfer(_ scenario: Response) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
         defer { listener.cancel() }
+        var pending: NWConnection?
+        defer { pending?.cancel() }
         listener.newConnectionHandler = { connection in
             connection.start(queue: .main)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
@@ -81,7 +110,12 @@ final class ViewerDownloadTests: XCTestCase {
                 let response = scenario == .redirect
                     ? "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     : headers.joined(separator: "\r\n") + "\r\n\r\nhello"
-                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                if scenario.delayed {
+                    pending = connection
+                    connection.send(content: Data(response.utf8.dropLast()), completion: .idempotent)
+                } else {
+                    connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
             }
         }
         listener.start(queue: .main)
@@ -94,6 +128,8 @@ final class ViewerDownloadTests: XCTestCase {
                                                           .name: "ciao_session", .value: "test"]))
         await config.websiteDataStore.httpCookieStore.setCookie(cookie)
         let bridge = ViewerDownload(controller: config.userContentController, origin: origin) { _ in true }
+        let session = SessionVault.Session(value: cookie.value, expires: cookie.expiresDate)
+        bridge.sessionChanged(session)
         let page = WKWebView(frame: .zero, configuration: config)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -107,8 +143,43 @@ final class ViewerDownloadTests: XCTestCase {
         try await waitUntil { !page.isLoading }
         // Exercise the privileged side of the isolated listener without faking a DOM tap.
         page.evaluateJavaScript("""
-            window.webkit.messageHandlers.viewerDownload.postMessage('\(origin.description + route)')
+            window.webkit.messageHandlers.viewerDownload.postMessage({url: '\(origin.description + route)', route: location.href})
             """, in: nil, in: ViewerDownload.world)
+        if scenario.delayed {
+            try await waitUntil { bridge.stagedURL != nil }
+            let directory = try XCTUnwrap(bridge.stagedURL).deletingLastPathComponent()
+            let connection = try XCTUnwrap(pending)
+            bridge.sessionChanged(session)
+            bridge.locationChanged(to: viewer)
+            XCTAssertNotNil(bridge.stagedURL)
+            switch scenario {
+            case .routeChange, .lateRoute:
+                _ = try await page.evaluateJavaScript("history.pushState({}, '', '/viewer?chat=other')")
+                if scenario == .routeChange {
+                    bridge.locationChanged(to: page.url)
+                    _ = try await page.evaluateJavaScript("history.replaceState({}, '', '/viewer')")
+                    bridge.locationChanged(to: page.url)
+                }
+            case .logout: bridge.sessionChanged(nil)
+            case .replacement: bridge.sessionChanged(.init(value: "next", expires: nil))
+            case .lateLogout:
+                await config.websiteDataStore.httpCookieStore.deleteCookie(cookie)
+            case .lateReplacement:
+                let next = try XCTUnwrap(HTTPCookie(properties: [.domain: origin.host, .path: "/",
+                                                                .name: "ciao_session", .value: "next"]))
+                await config.websiteDataStore.httpCookieStore.setCookie(next)
+            default: XCTFail("Unexpected delayed scenario")
+            }
+            if [.logout, .replacement, .routeChange].contains(scenario) {
+                XCTAssertNil(bridge.stagedURL)
+                bridge.sessionChanged(session)
+            }
+            connection.send(content: Data("o".utf8), completion: .contentProcessed { _ in connection.cancel() })
+            try await waitUntil { bridge.stagedURL == nil }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+            XCTAssertNil(root.presentedViewController)
+            return
+        }
         try await waitUntil { root.presentedViewController != nil }
         XCTAssertEqual(page.url, viewer)
         if scenario != .success {

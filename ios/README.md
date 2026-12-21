@@ -133,7 +133,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   `.html` or `.htm` in Files. An isolated main-frame listener checks for a real
   click. The active server's web view streams the attachment to a temporary
   directory using its existing session. Redirects are refused. Saving, cancelling,
-  leaving the page or a transfer error clears the temporary copy.
+  changing routes, losing or replacing the sign-in cookie, or a transfer error
+  clears the temporary copy. The app rechecks the session before opening Files.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No
