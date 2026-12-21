@@ -459,7 +459,104 @@ def recent_chats(t):
 
 
 # Stable page anchor / file stem: (scene, poster time in seconds).
+def artifact_chat(t):
+    saved = t >= 3.86
+    window("Weekend in Lisbon")
+    line([(417, 146), (417, 490)], edge, 2)
+    box(108, 182, 280, 94, 21, "#353859")
+    txt(128, 210, "Make a budget", 29)
+    txt(128, 247, "for two days.", 29)
+    mark(125, 325, 20)
+    txt(158, 325, "Here’s the plan.", 26, paper, 0)
+    txt(109, 376, "Lisbon.html", 27, violet)
+    txt(448, 194, "Lisbon" if saved else "Lisbon.html", 28)
+    width = 136 if saved else 208
+    box(862 - width, 167, width, 54, 16, gold)
+    mid(862 - width / 2, 194, "Manage" if saved else "Create artifact", 25, ink, 1)
+    box(445, 241, 417, 219, 18, paper)
+    txt(470, 279, "Two days", 31, ink)
+    txt(835, 279, "€300", 34, ink, 1, "rm")
+    for i, (label, value, color) in enumerate(
+        [("Hotel", 160, edge), ("Meals", 100, violet), ("Travel", 40, gold)]
+    ):
+        y = 332 + i * 46
+        txt(470, y, label, 25, ink)
+        box(568, y - 9, value, 18, 6, color)
+        txt(835, y, f"€{value}", 25, ink, 1, "rm")
+    if t < 1.55:
+        u = ease((t - 0.35) / 0.8)
+        pointer(645 + 136 * u, 335 - 131 * u)
+        pulse(781, 204, t - 1.27)
+    elif not saved:
+        box(68, 52, 824, 440, 38, panel, edge)
+        box(135, 102, 690, 337, 25, ink, edge, 3)
+        txt(171, 149, "Create artifact", 35)
+        txt(171, 206, "Save a copy to Home and pin it in this chat.", 29, paper, 0)
+        txt(171, 244, "The original file stays unchanged.", 29, paper, 0)
+        box(170, 278, 620, 57, 12, panel, violet)
+        txt(190, 306, "Lisbon", 28)
+        txt(525, 386, "Cancel", 26, faint)
+        box(646, 357, 144, 58, 16, gold)
+        mid(718, 386, "Create", 27, ink, 1)
+        u = ease((t - 2.57) / 0.83)
+        pointer(781 - 50 * u, 204 + 192 * u)
+        pulse(731, 396, t - 3.54)
+    else:
+        u = ease((t - 4) / 0.85)
+        pointer(731 + 81 * u, 396 - 192 * u)
+
+
+def mobile_voice(t):
+    fluid = t >= 1.35
+    phonon = t >= 4.1
+    model = "Phonon 31M · English"
+    box(68, 10, 396, 520, 48, "#10101b", "#9495b2", 3)
+    box(81, 23, 370, 494, 36, panel)
+    box(218, 34, 96, 17, 9, "#10101b")
+    txt(109, 81, "‹ Settings", 24, violet)
+    mid(266, 81, "Voice", 29, paper, 1)
+    line([(82, 109), (450, 109)], edge, 2)
+    txt(105, 143, "Dictation", 27)
+    for i, (label, detail) in enumerate(
+        [("Apple Dictation", "Built in"), ("Fluid Speech Pro", "Installed")]
+    ):
+        y = 194 + 59 * i
+        selected = fluid if i else not fluid
+        box(101, y - 26, 330, 52, 14, ink, gold if selected else edge)
+        dot(121, y, 9, gold if selected else faint)
+        dot(121, y, 4 if selected else 7, ink)
+        txt(140, y, label, 22, gold if selected else paper)
+        txt(417, y, detail, 19, faint, 0, "rm")
+    txt(105, 318, "Voice models", 27)
+    txt(105, 358, "Model", 22, faint)
+    box(101, 378, 330, 53, 14, ink, gold if phonon else edge)
+    txt(115, 404, model if phonon else "Apple", 24, gold if phonon else paper)
+    line([(391, 400), (400, 409), (409, 400)], faint)
+    if phonon:
+        txt(106, 462, "Voice", 21, faint)
+        txt(427, 462, "Toby · " + model, 19, paper, 1, "rm")
+    elif t >= 2.75:
+        box(101, 340, 330, 132, 18, paper)
+        txt(133, 377, "Apple", 25, ink)
+        line([(102, 408), (430, 408)], faint, 2)
+        if t >= 3.83:
+            box(107, 411, 318, 55, 13, gold)
+        txt(133, 439, model, 25, ink)
+    box(204, 497, 124, 5, 2, paper)
+    pulse(324, 253, t - 1.1)
+    pulse(400, 404, t - 2.48)
+    pulse(344, 439, t - 3.83)
+    mic(534, 164)
+    txt(580, 164, "Dictation", 37)
+    txt(513, 222, "Fluid Speech Pro" if fluid else "Apple Dictation", 43, gold)
+    wave(534, 323, violet)
+    txt(580, 323, "Spoken replies", 37)
+    txt(513, 381, model if phonon else "Apple", 39, violet)
+
+
 SCENES = {
+    "artifact-chat": (artifact_chat, 5.3),
+    "mobile-voice": (mobile_voice, 5.3),
     "recent-chats": (recent_chats, 3.25),
     "shortcut": (shortcut, 4.4),
     "dictation": (dictation, 2.8),
