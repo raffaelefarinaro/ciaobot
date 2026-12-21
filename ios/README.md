@@ -90,7 +90,9 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
   Both engines send microphone levels while recording. Apple keeps its incremental
   recognition results on device. After Stop the page receives one transcript to
-  insert at the saved caret. Finish a Fluid recording
+  insert at the saved caret. If Apple takes longer than eight seconds to finalize
+  standalone dictation, the app cancels any pending Send and keeps your text and
+  manual edits. The eight-second timeout does not apply to Fluid. Finish a Fluid recording
   before 30 minutes to stay within the audio buffer limit. Unsupported languages,
   missing models, initialization failures and Simulator use Apple on-device
   recognition. A failure after capture starts reports an error without replaying audio.

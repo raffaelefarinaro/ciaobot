@@ -249,6 +249,35 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
     }
 
+    func testAppleTimeoutNeverPromotesStandalonePartialsToFinal() {
+        let now = ContinuousClock.now
+        var standalone = DictationPhase.continuous
+        XCTAssertEqual(standalone.finish(at: now), .endAudio)
+        XCTAssertEqual(standalone.deadline, now + .seconds(8))
+        XCTAssertNil(standalone.timeoutTranscript("unfinished replacement"))
+        XCTAssertNil(standalone.timeoutTranscript(""))
+
+        var conversation = DictationPhase.recording(started: now)
+        XCTAssertEqual(conversation.finish(at: now), .endAudio)
+        XCTAssertEqual(conversation.timeoutTranscript("visible caption"), "visible caption")
+        XCTAssertNil(conversation.timeoutTranscript(""))
+    }
+
+    func testFailedAppleTaskCannotFinalizeAPartialAfterACompletedPhrase() {
+        let now = ContinuousClock.now
+        var phase = DictationPhase.continuous
+        var words = DictationWords()
+        _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: now), .rearm("one"))
+        XCTAssertEqual(phase.finish(at: now), .endAudio)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .finish("one"))
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: false)), "one two")
+        XCTAssertEqual(words.terminal(final: false, phase: .continuous, at: now, noSpeech: true), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .failure)
+    }
+
     func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
         let start = ContinuousClock.now
         var phase = DictationPhase.continuous

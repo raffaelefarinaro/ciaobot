@@ -239,6 +239,13 @@ enum DictationPhase {
         }
     }
 
+    // Only conversation may finish with a caption the user has already seen.
+    // A standalone final can replace a selection and authorize a pending Send.
+    func timeoutTranscript(_ caption: String) -> String? {
+        guard case .finalizing(_, true) = self, !caption.isEmpty else { return nil }
+        return caption
+    }
+
     var deadline: Instant? {
         switch self {
         case .authorizing, .continuous: return nil
@@ -302,9 +309,13 @@ struct DictationWords {
         let canRearm: Bool
         switch phase {
         case .continuous:
-            guard final || noSpeech else { return .failure }
+            guard final || (noSpeech && text == committed) else { return .failure }
             canRearm = true
         case .recording: canRearm = final && (phase?.deadline.map { now < $0 } ?? false)
+        case .finalizing(_, false) where !final:
+            // A failed replacement task may have appended an unconfirmed suffix.
+            // Only a silent task with the preceding final intact is complete.
+            return noSpeech && !committed.isEmpty && text == committed ? .finish(committed) : .failure
         default: canRearm = false
         }
         if canRearm {
@@ -1007,9 +1018,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             switch self.dictation {
             case .recording: self.finish()
             case .finalizing:
-                let text = self.analyzer == nil ? self.transcript.text : self.caption
-                if text.isEmpty { self.complete("error", text: "Dictation timed out.") }
-                else { self.complete("final", text: text) }
+                let caption = self.analyzer == nil ? self.transcript.text : self.caption
+                if let text = self.dictation?.timeoutTranscript(caption) {
+                    self.complete("final", text: text)
+                } else {
+                    self.complete("error", text: "Dictation timed out.")
+                }
             case .authorizing, .continuous, nil: break
             }
         }

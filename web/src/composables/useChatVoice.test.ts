@@ -821,6 +821,27 @@ test('Cancel disarms Send before a late final', async () => {
   p.close()
 })
 
+test.each([false, true])('iOS Apple timeout cancels pending Send and preserves the selection (edited: %s)', edited => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const p = pane('apple-timeout')
+  const text = 'Keep this wording'
+  p.state.hasDraft = true
+  p.voice.start(true, { text, start: 5, end: 9 })
+  const id = last().id
+  event('recording', '', id)
+  if (edited) p.voice.updateTranscript(text + ' please')
+  p.voice.sendDictation()
+  expect(last()).toEqual({ op: 'finish', id })
+  event('error', 'Dictation timed out.', id)
+  event('final', 'late replacement', id)
+  expect(p.voice.open).toBe(false)
+  expect(p.voice.inlineFinal).toBe(false)
+  expect(p.voice.error).toBe('Dictation timed out.')
+  expect(draft.mock.calls).toEqual(edited ? [[text + ' please', 'recover']] : [])
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
 test('a failed finish drops partial words without sending', () => {
   const p = pane('failed-finish')
   p.voice.start(true)
