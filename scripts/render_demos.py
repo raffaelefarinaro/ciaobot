@@ -462,7 +462,19 @@ def home_desktop(t):
     box(12, 10, 936, 520, 16, ink, edge)
     for i, c in enumerate(["#ff6862", "#ffbf4c", "#61ce85"]):
         dot(33 + i * 17, 29, 5, c)
-    mid(480, 29, "Ciaobot", 16, paper, 1)
+    txt(94, 29, "Ciaobot", 16, faint)
+    # The wide, two-server title bar uses a segmented switch.
+    box(730, 15, 168, 28, 8, "#343750")
+    box(733, 18, 81, 22, 6, ink)
+    mid(773, 29, "This Mac", 14, paper, 0)
+    mid(855, 29, "Mac mini", 14, paper, 0)
+    gear = []
+    for i in range(8):
+        for offset, radius in [(-0.32, 7), (-0.16, 9), (0.16, 9), (0.32, 7)]:
+            angle = (i + offset) * pi / 4
+            gear.append((922 + radius * cos(angle), 29 + radius * sin(angle)))
+    line(gear + gear[:1], faint, 1)
+    box(919, 26, 6, 6, 3, None, faint, 1)
     box(14, 48, 180, 480, 13, panel)
     line([(14, 48), (946, 48)], edge, 1)
     mark(38, 73, 15)
@@ -500,8 +512,9 @@ def home_desktop(t):
     for left, width, label in [(215, 81, "Travel"), (305, 154, "Client expenses")]:
         box(left, 290, width, 33, 8, "#2b3056")
         mid(left + width / 2, 306, label, 15, paper, 1)
-    txt(215, 365, "Recent chats", 20)
-    txt(635, 365, "See all", 15, faint, 0, "rm")
+    txt(215, 361, "Recent chats", 18)
+    rule = "#303453"
+    line([(215, 379), (635, 379)], rule, 1)
     for i, (title, when, detail) in enumerate(
         [
             ("Lunch spots", "09:30", "Three cafés near the river serve lunch."),
@@ -509,10 +522,10 @@ def home_desktop(t):
         ]
     ):
         y = 402 + i * 62
-        txt(215, y, title, 17)
-        txt(635, y, when, 15, faint, 0, "rm")
-        txt(215, y + 23, detail, 16, faint, 0)
-        line([(215, y + 39), (635, y + 39)], edge, 1)
+        txt(227, y, title, 17)
+        txt(623, y, when, 15, faint, 0, "rm")
+        txt(227, y + 23, detail, 16, faint, 0)
+        line([(215, y + 39), (635, y + 39)], rule, 1)
 
 
 def home_panel(y, title, height, folded):
