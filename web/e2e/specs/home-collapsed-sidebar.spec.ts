@@ -31,8 +31,7 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await boot(page)
   const line = page.locator('.home-tier--quiet .chat-line').first()
   const row = line.locator('.home-chat-item')
-  const pin = line.locator('.pin-chat')
-  await expect(pin).toBeVisible()
+  await expect(line.getByRole('button')).toHaveCount(1)
   await line.scrollIntoViewIfNeeded()
   await settled(line)
   const positions = () => Promise.all([
@@ -41,20 +40,19 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   const before = await positions()
   const box = (await row.boundingBox())!
   const bounds = (await line.boundingBox())!
-  const pinBox = (await pin.boundingBox())!
   expect(box.y).toBeGreaterThan(bounds.y)
   expect(box.y + box.height).toBeLessThan(bounds.y + bounds.height - 1)
   expect(before[0]!.x - box.x).toBeGreaterThanOrEqual(8)
   expect(box.x + box.width - before[1]!.x - before[1]!.width).toBeGreaterThanOrEqual(8)
-  expect(pinBox.x).toBeGreaterThanOrEqual(box.x + box.width)
-  expect(Math.min(pinBox.width, pinBox.height, box.height)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+  expect(box.width).toBe(bounds.width)
+  expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   const fill = () => row.evaluate(el => getComputedStyle(el).backgroundColor)
   const idle = await fill()
   await row.hover()
   await expect.poll(fill).not.toBe(idle)
   expect(await row.evaluate(el => parseFloat(getComputedStyle(el).borderRadius))).toBeGreaterThan(0)
   expect(await positions()).toEqual(before)
-  await pin.hover()
+  await page.mouse.move(0, 0)
   await expect.poll(fill).toBe(idle)
   await row.focus()
   await page.keyboard.press('Shift+Tab')
@@ -64,7 +62,7 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await expect(row).toHaveCSS('outline-style', 'solid')
   expect(await positions()).toEqual(before)
   await page.keyboard.press('Tab')
-  await expect(pin).toBeFocused()
+  await expect(page.locator('.home-tier--quiet .home-chat-item').nth(1)).toBeFocused()
 })
 
 test('Home keeps its mobile drawer toggle', async ({ page }) => {

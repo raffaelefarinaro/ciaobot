@@ -78,6 +78,9 @@ describe('HomeRecentChats lanes and tiers', () => {
 
   it('filters ordinary pins while retaining questions and later unread replies', async () => {
     const wrapper = await mountHome()
+    await wrapper.setProps({ pinned: [] })
+    expect(wrapper.get('.home-tier--quiet .chat-line').findAll('button')).toHaveLength(1)
+    expect(wrapper.find('[aria-label^="Save to Home:"]').exists()).toBe(false)
     await wrapper.setProps({ pinned: ['needs', 'quiet'] })
     expect(wrapper.findAll('.home-chat-title').map(el => el.text())).toEqual(['Needs an answer'])
     const store = useProjectStore()

@@ -163,13 +163,6 @@
                     <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                   </template>
                 </ListRow>
-                <button v-if="pinned && isActiveLane(lane) && entry.key === 'quiet' && chat.local !== false"
-                  class="btn-icon pin-chat" :aria-label="`${t('Save to Home')}: ${chat.title}`"
-                  :title="t('Save to Home')" @click="emit('pin', chat.chat_id)">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="m14 3 7 7m-8-6-4 6-4 1 8 8 1-4 6-6M9 15l-6 6" />
-                  </svg>
-                </button>
                 <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
                   class="home-answer" @vue:before-unmount="reviewCommand(chat) && returnAnswerFocus($event)">
                   <HomeAnswer :chat-id="chat.chat_id" />
@@ -249,7 +242,6 @@ const props = defineProps<{ pinned?: string[] }>()
 
 const emit = defineEmits<{
   'choose-new-chat': [workspace: string]
-  pin: [id: string]
 }>()
 
 const store = useProjectStore()
@@ -866,10 +858,8 @@ defineExpose({ onArrow })
   flex-direction: column;
   min-width: 0;
 }
-.chat-line { display: grid; grid-template-columns: minmax(0,1fr) auto; }
-.home-answer { display: grid; grid-column: 1 / -1; min-width: 0; }
+.home-answer { display: grid; min-width: 0; }
 .home-answer:empty, .home-chat-status:empty { display: none; }
-.pin-chat { align-self: center; min-width: var(--touch); min-height: var(--touch); }
 .home-tier .home-tier-label {
   align-items: center;
   color: var(--fg);
@@ -907,8 +897,8 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
-/* Keep the rule straight across both targets. The chat's inset and rounded
-   corners are present at rest too, so hover never shifts the text. */
+/* Keep the rule straight across the full row. The inset and rounded corners
+   are present at rest too, so hover never shifts the text. */
 .home-tier--quiet .chat-line {
   padding-block: var(--space-1);
   border-bottom: 1px solid var(--border);
