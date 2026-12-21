@@ -167,14 +167,67 @@ def test_imports_share_source_chat_and_client_selects_pin(library):
     assert pcm.list_chats() == [origin]
     assert client.patch(url + WS, json={"title": "Renamed"}).is_success
     assert client.patch(url + WS, json={"archived": True}).is_success
+    assert not manager(config).get_chat(origin.chat_id).pinned_file_path
+    assert origin.pin_revision == 5
     assert client.post(url + "/chat" + WS).status_code == 409
     assert client.patch(url + WS, json={"archived": False}).is_success
     assert client.post(url + "/chat" + WS).json()["chat_id"] == origin.chat_id
     assert client.patch(url + WS, json={"archived": True}).is_success
+    # Simulate a stale active pin persisted by an older archive.
+    pcm.set_chat_pin(origin.chat_id, path, expected_revision=5)
     assert client.delete(url + WS + "&confirm=" + first["id"]).is_success
     persisted = manager(config).get_chat(origin.chat_id)
+    assert not persisted.pinned_file_path and persisted.pin_revision == 7
     assert persisted.title == "Source" and persisted.project_id == project.project_id
     assert not persisted.archived and not persisted.artifact_id
+
+
+@pytest.mark.parametrize("operation", ["archive", "delete"])
+@pytest.mark.parametrize("selection", ["entry", "other", "race", "reselect", "failure"])
+def test_source_pin_cleanup(library, monkeypatch, operation, selection):
+    client, pcm, _, config = library
+    project = pcm.find_project("General", "studio")
+    origin = pcm.create_chat(project.project_id)
+    other = pcm.create_chat(project.project_id)
+    source = config.workspace_vault_root("studio") / "report.html"
+    source.write_text("<main>Report</main>")
+    item = create(client, path=str(source), origin_chat_id=origin.chat_id)
+    url = "/api/artifacts/" + item["id"] + WS
+    if operation == "delete":
+        item = client.patch(url, json={"archived": True}).json()
+    entry = (config.workspace_root / item["folder"] / "index.html").resolve().as_posix()
+    unrelated = source.resolve().as_posix()
+    initial = unrelated if selection == "other" else entry
+    pcm.set_chat_pin(origin.chat_id, initial, expected_revision=0)
+    pcm.set_chat_pin(other.chat_id, entry, expected_revision=0)
+
+    if selection in ("race", "reselect", "failure"):
+        method = "delete" if operation == "delete" else "update"
+        original = getattr(ArtifactStore, method)
+
+        def interleave(store, *args, **kwargs):
+            if selection == "failure":
+                raise OSError("storage unavailable")
+            pcm.set_chat_pin(origin.chat_id, unrelated, expected_revision=1)
+            if selection == "reselect":
+                pcm.set_chat_pin(origin.chat_id, entry, expected_revision=2)
+            return original(store, *args, **kwargs)
+
+        monkeypatch.setattr(ArtifactStore, method, interleave)
+
+    response = (client.delete(url + "&confirm=" + item["id"]) if operation == "delete"
+                else client.patch(url, json={"archived": True}))
+    if selection == "failure":
+        assert response.status_code == (500 if operation == "delete" else 409)
+    else:
+        assert response.is_success, response.text
+    persisted = manager(config)
+    chat = persisted.get_chat(origin.chat_id)
+    assert (chat.pinned_file_path, chat.pin_revision) == {
+        "entry": ("", 2), "other": (unrelated, 1), "race": (unrelated, 2), "reselect": (entry, 3),
+        "failure": (entry, 1),
+    }[selection]
+    assert persisted.get_chat(other.chat_id).pinned_file_path == entry
 
 
 @pytest.mark.parametrize("reason", ["archived", "missing", "moved", "nonlocal"])

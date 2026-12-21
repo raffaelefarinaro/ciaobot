@@ -15,7 +15,7 @@ from ciao.config import CiaoConfig
 from ciao.file_kernel import QueueLockError
 from ciao.schedules import ScheduleConflict, ScheduleEntry, ScheduleStoreCorrupt, compute_next_run
 from ciao.web.memory_pass import is_memory_pass_project
-from ciao.web.project_chats import ChatInfo, ProjectChatManager, RecoveryLifecycleConflict
+from ciao.web.project_chats import ChatInfo, ChatPinConflictError, ProjectChatManager, RecoveryLifecycleConflict
 from ciao.web.routes_api import (
     _ARTIFACT_CSP, _WORKSPACE_FILE_MAX_BYTES, _artifact_error_page,
     _workspace_archive_lock, _workspace_registry_claim,
@@ -206,7 +206,31 @@ class _Library:
             await asyncio.to_thread(self.store.update, self.key, chat_id=chat.chat_id)
         return {"chat_id": chat.chat_id, "path": path}
 
+    def source_pin_revision(self, item: dict) -> int | None:
+        if not item["origin_chat_id"]:
+            return None
+        chat = self.pcm.get_chat(item["origin_chat_id"])
+        if not chat or not self.usable_origin(chat, ""):
+            return None
+        # A project relink can leave the original pin behind. Deletion also
+        # retires active paths left stale by an earlier archive.
+        root = self.vault.resolve() / "Artifacts"
+        areas = ("active", "archived") if item["archived"] else ("active",)
+        if any(chat.pinned_file_path == (root / area / self.key / "index.html").as_posix()
+               for area in areas):
+            return chat.pin_revision
+        return None
+
+    def clear_source_pin(self, item: dict, revision: int | None) -> None:
+        if revision is None or self.source_pin_revision(item) != revision:
+            return
+        try:
+            self.pcm.set_chat_pin(item["origin_chat_id"], "", expected_revision=revision)
+        except ChatPinConflictError:
+            pass  # A newer selection wins, even if it returned to the same path.
+
     async def archive(self, item: dict) -> dict:
+        revision = self.source_pin_revision(item)
         chats = self.chats()
         busy = set(self.pcm.workspace_busy_chat_ids(self.workspace))
         if any(c.chat_id in busy for c in chats):
@@ -224,8 +248,10 @@ class _Library:
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(chat.chat_id, outcome, chat, project)
             shared = item["chat_id"] == item["origin_chat_id"]
-            return await asyncio.to_thread(self.store.update, self.key, archived=True,
-                                           chat_id=item["chat_id"] if shared else "")
+            archived = await asyncio.to_thread(self.store.update, self.key, archived=True,
+                                               chat_id=item["chat_id"] if shared else "")
+            self.clear_source_pin(item, revision)
+            return archived
         except (OSError, RecoveryLifecycleConflict, QueueLockError) as exc:
             raise _Conflict("Archive interrupted. Some chats may be archived and schedules paused. "
                             "Retry Archive to finish.") from exc
@@ -299,7 +325,9 @@ class _Library:
                 raise _Conflict("Archive the artifact first and confirm its ID.")
             if self.links.get(self.key):
                 raise _Conflict("Remove the linked schedules in Automations first.")
+            revision = self.source_pin_revision(item)
             await asyncio.to_thread(self.store.delete, self.key)
+            self.clear_source_pin(item, revision)
             return JSONResponse({"ok": True})
         return JSONResponse(self.public(item))
 

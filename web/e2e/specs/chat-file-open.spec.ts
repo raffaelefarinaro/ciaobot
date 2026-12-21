@@ -180,6 +180,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // the forms themselves stay lazy (also covered by the Home journey).
   expect([...assets].some(path => path.includes('SettingsView-'))).toBe(false)
   expect([...assets].some(path => path.includes('SettingsSidebarNav-'))).toBe(false)
+  expect([...assets].some(path => path.includes('/webhooks-'))).toBe(false)
   expect(chatBytes).toBeLessThan(451_000)
 })
 
@@ -199,6 +200,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
   expect([...homeAssets].some(path => path.includes('/voiceModels-'))).toBe(false)
+  expect([...homeAssets].some(path => path.includes('/webhooks-'))).toBe(false)
   const compressedHomeBytes = compressedBytes(homeAssets)
   // 290,000 bytes (~283 KiB) since 2026-12-14. It was 285,000 earlier that
   // day, 280,000 from 2026-10-26, 270,000 earlier that day, 260,000 from 2026-10-22,
