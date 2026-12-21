@@ -42,7 +42,7 @@ import { t } from '@/i18n'
   .boot-pins { flex-direction: column; }
   .boot-pins span { flex: none; height: 4rem; }
 }
-@container chat-pane (max-width: 700px) {
+@media (max-width: 767px) {
   .boot-pins { display: none; }
 }
 </style>

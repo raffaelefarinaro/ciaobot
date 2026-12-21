@@ -1,5 +1,5 @@
 <template>
-  <div ref="pane" class="empty-state">
+  <div class="empty-state">
     <div class="home-workbench">
       <div class="home-main">
         <HomeIntake />
@@ -47,12 +47,12 @@ const HomeWelcomeCard = defineAsyncComponent({
 })
 const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
-const pane = ref<HTMLElement>()
-const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 700)
+const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 767)
 const chatPins = ref<string[]>([])
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
-let observer: ResizeObserver | undefined
-onBeforeUnmount(() => observer?.disconnect())
+let phoneMedia: MediaQueryList | undefined
+function onPhoneMedia(event: MediaQueryListEvent) { phone.value = event.matches }
+onBeforeUnmount(() => phoneMedia?.removeEventListener('change', onPhoneMedia))
 const route = useRoute()
 const { pendingReveal } = useHomeNoticeWindows()
 // Keep the strip mounted after the last action so it can announce its outcome
@@ -60,14 +60,11 @@ const { pendingReveal } = useHomeNoticeWindows()
 const needsStrip = computed<boolean>(shown => shown || route.query.notice !== undefined || !!pendingReveal.value
   || housekeeping.actions.length > 0 || housekeeping.healthErrors.length > 0)
 const { status: welcome, ensureStatus } = useWelcome()
-function measure(width: number) { if (width > 0) phone.value = width <= 700 }
 onMounted(() => {
-  if (pane.value) {
-    measure(pane.value.getBoundingClientRect().width)
-    if (typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(([entry]) => { measure(entry.contentRect.width) })
-      observer.observe(pane.value)
-    }
+  if (typeof window.matchMedia === 'function') {
+    phoneMedia = window.matchMedia('(max-width: 767px)')
+    phone.value = phoneMedia.matches
+    phoneMedia.addEventListener('change', onPhoneMedia)
   }
   housekeeping.init()
   void ensureStatus()
@@ -188,6 +185,8 @@ defineExpose({
   .home-workbench {
     padding-top: var(--space-3);
   }
+}
+@media (max-width: 767px) {
   .home-rail > :deep(.home-pins) { display: none; }
   .home-rail > :deep(.home-pins + .home-review-summary) {
     margin-top: 0;
