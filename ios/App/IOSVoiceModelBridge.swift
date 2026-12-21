@@ -174,7 +174,7 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
             : "This voice will apply to all servers on this device. Apple handles unsupported languages."
         if action == "download", let model = VoiceModel.catalog.first(where: { $0.id == id }) {
             let bytes = model.files.reduce(Int64(0)) { $0 + Int64($1.size) }
-            detail += "\n\nDownload \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) from \(server.origin.host)."
+            detail += "\n\nDownload \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) from \(server.origin.description)."
         }
         if id != "apple" && action != "remove" {
             detail += "\n\n" + Self.attribution(for: id)

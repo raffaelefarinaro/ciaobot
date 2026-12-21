@@ -33,6 +33,15 @@ it('keeps removal but never calls the legacy iOS vendor download, including retr
   expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'remove', 'status'])
 })
 
+it('shows progress without offering to cancel another server’s download', async () => {
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce({ ...status('downloading', 0.4), macSource: true, canCancel: false })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.get('progress').attributes('value')).toBe('0.4')
+  expect(wrapper.find('[data-dictation-op="cancel"]').exists()).toBe(false)
+})
+
 it('requires explicit Mac availability before an iOS dictation download', async () => {
   vi.stubGlobal('ciaobotNative', { platform: 'ios' })
   const { render, postMessage } = setup()

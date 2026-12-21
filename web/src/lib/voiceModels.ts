@@ -8,6 +8,7 @@ export interface DictationStatus {
   macSource?: boolean
   available?: boolean
   canRemove?: boolean
+  canCancel?: boolean
   state: 'checking' | 'absent' | 'downloading' | 'installed' | 'error' | 'removing'
   progress: number
 }

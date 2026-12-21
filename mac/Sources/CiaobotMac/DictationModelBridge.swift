@@ -38,6 +38,10 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     private var confirming = false
     #if os(iOS)
     var source: MacVoiceSource?
+    private var cancelIntent: UUID?
+    private var cancellationToken: UUID? {
+        source.flatMap { FluidSpeechAssets.cancellationToken(for: $0.server.id) }
+    }
     private var available = false
     private var inventory: Task<Bool, Never>?
     private func refresh(_ source: MacVoiceSource) -> Task<Bool, Never> {
@@ -58,6 +62,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         var status = FluidSpeechAssets.status
         #if os(iOS)
         status["macSource"] = true
+        status["canCancel"] = cancellationToken != nil
         status["available"] = available
         #endif
         return status
@@ -99,6 +104,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         gesture = nil
         #if os(iOS)
         inventory?.cancel()
+        cancelIntent = nil
         inventory = nil
         available = false
         #endif
@@ -122,6 +128,9 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         gesture = nil
         guard message.name == Self.intent, message.webView?.window?.isKeyWindow == true,
               let op = operation(message), op != .status, !confirming else { return }
+        #if os(iOS)
+        cancelIntent = op == .cancel ? cancellationToken : nil
+        #endif
         gesture = (op, ProcessInfo.processInfo.systemUptime)
     }
 
@@ -159,7 +168,15 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             return
         }
         if op == .cancel {
+            #if os(iOS)
+            guard let source, let token = cancelIntent, token == cancellationToken else {
+                replyHandler(nil, refusal)
+                return
+            }
+            FluidSpeechAssets.cancel(owner: source.server.id, token: token)
+            #else
             FluidSpeechAssets.cancel()
+            #endif
             replyHandler(snapshot, nil)
             return
         }
