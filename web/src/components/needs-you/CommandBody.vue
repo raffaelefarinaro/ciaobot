@@ -36,6 +36,9 @@ function commandText(): string {
 }
 
 async function typeIt(): Promise<void> {
+  // Keep the opener focusable until the lazy pane takes the keyboard.
+  // A native disabled button drops focus to body in Chromium.
+  if (props.disabled || typing.value || busy.value) return
   error.value = ''
   message.value = ''
   const id = props.action.id
@@ -100,7 +103,8 @@ async function copy(): Promise<void> {
         v-if="action.state !== 'working'"
         type="button"
         class="needs-you-btn needs-you-btn--primary"
-        :disabled="disabled || typing || busy"
+        :disabled="disabled"
+        :aria-disabled="typing || busy"
         @click="typeIt"
       >{{ t('Type it in a terminal') }}</button>
       <button
