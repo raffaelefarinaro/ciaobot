@@ -1,3 +1,6 @@
+import { voiceModelHandler } from './voiceModelBridge'
+export { dictationHandler, hasVoiceModels } from './voiceModelBridge'
+
 export const includedModel = 'phonon-31m-en'
 
 export type DictationOp = 'status' | 'download' | 'cancel' | 'remove'
@@ -8,12 +11,6 @@ export interface DictationStatus {
 }
 export interface DictationHandler {
   postMessage(message: { op: DictationOp }): Promise<DictationStatus>
-}
-
-export function dictationHandler() {
-  const bridge = (globalThis as { webkit?: { messageHandlers?: { ciaobotDictationModel?: DictationHandler } } })
-    .webkit?.messageHandlers?.ciaobotDictationModel
-  return typeof bridge?.postMessage === 'function' ? bridge : undefined
 }
 
 export interface VoiceModel {
@@ -50,21 +47,12 @@ const errors = {
 }
 
 type Reply = (VoiceLibrary | { models?: never }) & { error?: keyof typeof errors }
-interface Handler { postMessage(request: VoiceRequest): Promise<Reply> }
-
-function handler() {
-  return (globalThis as { webkit?: { messageHandlers?: { ciaobotVoiceModels?: Handler } } })
-    .webkit?.messageHandlers?.ciaobotVoiceModels
-}
-
-export function hasVoiceModels() {
-  return typeof handler()?.postMessage === 'function'
-}
+export interface VoiceModelHandler { postMessage(request: VoiceRequest): Promise<Reply> }
 
 export async function voiceRequest(request: VoiceRequest) {
   const unavailable = 'Could not reach the voice library on this Mac. Recheck and try again.'
   try {
-    const reply = await handler()?.postMessage(request)
+    const reply = await voiceModelHandler()?.postMessage(request)
     if (reply && (reply.models || reply.error || ['terminal', 'preview', 'stop'].includes(request.action))) {
       return { library: reply.models ? reply : undefined, error: reply.error ? errors[reply.error] ?? unavailable : '' }
     }
