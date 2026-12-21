@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { boot, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
 test('Home has a 48px collapsed rail and no visible desktop header', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -29,18 +29,42 @@ test('Home has a 48px collapsed rail and no visible desktop header', async ({ pa
 test('Home highlights the whole chat row on hover and keyboard focus', async ({ page }) => {
   await isolate(page, 'home-chat-highlight')
   await boot(page)
-  const row = page.locator('.home-chat-item:not(.home-chat-item--insight)').first()
+  const line = page.locator('.home-tier--quiet .chat-line').first()
+  const row = line.locator('.home-chat-item')
+  const pin = line.locator('.pin-chat')
+  await expect(pin).toBeVisible()
+  await line.scrollIntoViewIfNeeded()
+  await settled(line)
+  const positions = () => Promise.all([
+    row.locator('.home-chat-title').boundingBox(), row.locator('.home-chat-time').boundingBox(),
+  ])
+  const before = await positions()
+  const box = (await row.boundingBox())!
+  const bounds = (await line.boundingBox())!
+  const pinBox = (await pin.boundingBox())!
+  expect(box.y).toBeGreaterThan(bounds.y)
+  expect(box.y + box.height).toBeLessThan(bounds.y + bounds.height - 1)
+  expect(before[0]!.x - box.x).toBeGreaterThanOrEqual(8)
+  expect(box.x + box.width - before[1]!.x - before[1]!.width).toBeGreaterThanOrEqual(8)
+  expect(pinBox.x).toBeGreaterThanOrEqual(box.x + box.width)
+  expect(Math.min(pinBox.width, pinBox.height, box.height)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   const fill = () => row.evaluate(el => getComputedStyle(el).backgroundColor)
   const idle = await fill()
   await row.hover()
   await expect.poll(fill).not.toBe(idle)
-  await page.mouse.move(0, 0)
+  expect(await row.evaluate(el => parseFloat(getComputedStyle(el).borderRadius))).toBeGreaterThan(0)
+  expect(await positions()).toEqual(before)
+  await pin.hover()
   await expect.poll(fill).toBe(idle)
   await row.focus()
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Tab')
   await expect(row).toBeFocused()
   await expect.poll(fill).not.toBe(idle)
+  await expect(row).toHaveCSS('outline-style', 'solid')
+  expect(await positions()).toEqual(before)
+  await page.keyboard.press('Tab')
+  await expect(pin).toBeFocused()
 })
 
 test('Home keeps its mobile drawer toggle', async ({ page }) => {

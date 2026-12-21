@@ -907,14 +907,26 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
+/* Keep the rule straight across both targets. The chat's inset and rounded
+   corners are present at rest too, so hover never shifts the text. */
+.home-tier--quiet .chat-line {
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.home-chat-item.home-chat-item--quiet {
+  --row-highlight: color-mix(in srgb, var(--bg3) 60%, transparent);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 0;
+  border-radius: var(--radius);
+}
 @media (hover: hover) {
   .home-chat-item:hover:not(:disabled):not(:active) {
-    background: var(--bg3);
+    background: var(--row-highlight, var(--bg3));
     opacity: 1;
   }
 }
 .home-chat-item:focus-visible {
-  background: var(--bg3);
+  background: var(--row-highlight, var(--bg3));
   opacity: 1;
 }
 
