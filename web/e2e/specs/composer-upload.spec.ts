@@ -51,12 +51,14 @@ test('an image upload shows waves and holds Send until it lands', async ({ page 
   await expect(page.locator(COMPOSER)).toHaveValue('[Image 1] ')
   await page.locator(COMPOSER).fill('hi')
   await expect(page.locator('.send-btn')).toBeDisabled()
+  const pendingWidth = await upload.evaluate(el => el.getBoundingClientRect().width)
 
   release()
   await expect(page.locator('.composer-upload')).toHaveCount(0)
   await expect(page.locator('.image-preview .composer-upload-ready')).toBeVisible()
   await expect(upload.locator('.image-ref-chip')).toHaveText('Image 1')
   await expect(upload.getByRole('status')).toHaveText('Image 1: Completed')
+  expect(await upload.evaluate(el => el.getBoundingClientRect().width)).toBeCloseTo(pendingWidth, 0)
   await expect(page.locator(COMPOSER)).toHaveValue('hi')
   await expect(page.locator('.send-btn')).toBeEnabled()
 })
@@ -187,6 +189,10 @@ for (const [path, width] of [['/', 390], ['/quick', 680]] as const) {
     })))
     const group = page.locator('.finder-drop')
     await expect(group.getByRole('progressbar')).toHaveCount(3)
+    await expect(group.locator('.composer-upload')).toHaveCount(3)
+    for (const progress of await group.locator('.composer-upload').all()) {
+      await expect(progress).toHaveCSS('margin-right', '0px')
+    }
     await expect(group.getByRole('button')).toHaveCount(1)
     const cancel = group.getByRole('button', { name: 'Remove Finder drop: Image 1, Image 2, brief.pdf' })
     await cancel.focus()

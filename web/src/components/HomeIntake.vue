@@ -915,7 +915,6 @@ defineExpose({
 
 <style scoped>
 .finder-drop {
-  --remove-space: 0px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
