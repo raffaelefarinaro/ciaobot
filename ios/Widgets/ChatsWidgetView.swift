@@ -162,7 +162,6 @@ struct ChatsWidgetView: View {
     @ViewBuilder private var rectangular: some View {
         switch entry.state {
         case .feed(let server, let rows, _, _, _):
-            let c = counts
             let top = rows.first(where: { $0.tier != .earlier }) ?? rows.first
             VStack(alignment: .leading, spacing: 0) {
                 Text(accessoryWords)
