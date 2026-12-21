@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
+import { ref, shallowReactive, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
 import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
@@ -756,7 +756,7 @@ export const useProjectStore = defineStore('projects', () => {
   // A native form blocks the turn until the server acknowledges its response.
   // Keep the complete frame outside reactive card state so a reconnect can
   // flush it without persisting potentially sensitive answers to localStorage.
-  const queuedQuestionResponses = new Map<string, QuestionResponse>()
+  const queuedQuestionResponses = shallowReactive(new Map<string, QuestionResponse>())
   const questionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const permissionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const RESPONSE_ACK_TIMEOUT_MS = 15_000
@@ -6531,10 +6531,21 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Home never opens a conversation socket or queues an answer for later.
+  // The replay queue can outlive the card after an acknowledgement timeout.
+  // An ordinary answer still owns this request until replay or resolution.
+  function chatAnswerQueued(chatId: string) {
+    const questions = activeQuestions.value[chatId]
+    if (!questions?.length) return false
+    for (const [key, frame] of queuedQuestionResponses) {
+      if (key.startsWith(`${chatId}\u0000`) && questions.some(q => q.requestId === frame.requestId
+        && (!q.sessionId || !frame.sessionId || q.sessionId === frame.sessionId))) return true
+    }
+    return false
+  }
+
   function canAnswerHere(chatId: string) {
     return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN && !nativeQuestionIsDead(chatId)
-      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length
+      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length && !chatAnswerQueued(chatId)
   }
 
   function respondQuestion(

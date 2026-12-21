@@ -129,6 +129,31 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it('replaces Home answers with Open chat while ordinary replay owns the question', async () => {
+    const store = seedChats()
+    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
+    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+    const respond = vi.spyOn(store, 'respondQuestion')
+    vi.spyOn(store, 'canAnswerHere').mockReturnValue(true)
+    store.activeQuestions.needs = [{
+      id: 'choice', question: 'Choose?', header: '', allowOther: true, multiSelect: false,
+      isSecret: false, requestId: 'form', sessionId: 'session', options: [{ label: 'Monday' }],
+    }]
+    const wrapper = mount(HomeAnswer, { props: { chatId: 'needs' } })
+    await wrapper.get('input').setValue('Tuesday')
+    store.questionSubmissions.needs = {
+      requestId: 'form', sessionId: 'session', action: 'reply', answers: { choice: ['Monday'] },
+      queued: true, pending: false, error: 'No acknowledgement arrived; try again.', retryable: true,
+    }
+    await nextTick()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.get('button').text()).toBe('Open chat')
+    await wrapper.get('button').trigger('click')
+    expect(open).toHaveBeenCalledWith('needs')
+    expect(respond).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('uses revision-checked input and leaves trusted actions to the chat', async () => {
     const store = seedChats()
     const { default: HomeAnswer } = await import('../HomeAnswer.vue')

@@ -61,6 +61,8 @@ function send() {
     <span role="alert">{{ t(submission.error) }}</span>
     <button class="btn-small" @click="store.switchChat(chatId)">{{ t('Open chat') }}</button>
   </div>
+  <button v-else-if="store.activeQuestions[chatId]?.length && (!question || submission?.queued)"
+    class="btn-small review" @click="store.switchChat(chatId)">{{ t('Open chat') }}</button>
   <div v-else-if="question" class="answers" role="group" :aria-label="question.question" @keydown.stop>
     <button v-for="option in question.options" :key="option.value ?? option.label"
       class="btn-small" :disabled="submission?.pending" :aria-pressed="selected === (option.value ?? option.label)"
