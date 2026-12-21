@@ -63,6 +63,28 @@ final class FluidSpeechAssetsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
     }
 
+    func testOnlyInitiatingServerCanCancelItsCurrentTransfer() async throws {
+        let owner = UUID(), other = UUID()
+        let store = await makeStore { _, _, _ in try await Task.sleep(for: .seconds(30)) }
+        let first = try XCTUnwrap(store.download(owner: owner))
+        let token = try XCTUnwrap(store.cancellationToken(for: owner))
+        XCTAssertNil(store.cancellationToken(for: other))
+        store.cancel(owner: other, token: token)
+        store.cancel()
+        XCTAssertFalse(first.isCancelled)
+        store.cancel(owner: owner, token: token)
+        await first.value
+        XCTAssertNil(store.cancellationToken(for: owner))
+        let next = try XCTUnwrap(store.download(owner: owner))
+        let fresh = try XCTUnwrap(store.cancellationToken(for: owner))
+        XCTAssertNotEqual(fresh, token)
+        store.cancel(owner: owner, token: token)
+        XCTAssertFalse(next.isCancelled)
+        store.cancel(owner: owner, token: fresh)
+        await next.value
+        XCTAssertEqual(store.status["state"] as? String, "absent")
+    }
+
     func testCancelDuringTransfer() async throws {
         let started = expectation(description: "partial transfer")
         let store = await makeStore { _, target, report in

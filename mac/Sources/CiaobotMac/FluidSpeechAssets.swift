@@ -14,7 +14,7 @@ enum FluidSpeechAssets {
     #if os(iOS)
     @MainActor static func download(from source: MacVoiceSource) {
         guard let manifest, let entries = try? Entry.parse(manifest) else { return }
-        store.download(using: { entry, target, progress in
+        store.download(owner: source.server.id, using: { entry, target, progress in
             guard let index = entries.firstIndex(where: { $0.name == entry.name }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -22,10 +22,14 @@ enum FluidSpeechAssets {
                                       to: target, progress: progress)
         })
     }
+    @MainActor static func cancellationToken(for server: UUID) -> UUID? {
+        store.cancellationToken(for: server)
+    }
+    @MainActor static func cancel(owner: UUID, token: UUID) { store.cancel(owner: owner, token: token) }
     #else
     @MainActor static func download() { store.download() }
-    #endif
     @MainActor static func cancel() { store.cancel() }
+    #endif
     @MainActor static func remove() { store.remove() }
 
     static var manifest: String? {
@@ -258,8 +262,17 @@ enum FluidSpeechAssets {
             }
         }
 
+        private var transferOwner: UUID?
+        private var transferToken: UUID?
+
+        func cancellationToken(for server: UUID) -> UUID? {
+            lock.withLock { state == .downloading && transferOwner == server ? transferToken : nil }
+        }
+
         private func finish(_ result: State, stamps: [Entry.Stamp] = []) {
             lock.withLock {
+                transferOwner = nil
+                transferToken = nil
                 self.stamps = stamps
                 if result == .installed || (state == .removing && result == .absent) { version += 1 }
                 state = result
@@ -269,11 +282,13 @@ enum FluidSpeechAssets {
         }
 
         @discardableResult
-        func download(using override: Fetch? = nil) -> Task<Void, Never>? {
+        func download(owner: UUID? = nil, using override: Fetch? = nil) -> Task<Void, Never>? {
             lock.withLock {
                 guard state == .absent || state == .error else { return nil }
                 let previous = state
                 state = .downloading
+                transferOwner = owner
+                transferToken = owner.map { _ in UUID() }
                 let task = Task.detached(priority: .utility) { [self] in
                     do {
                         let verified = try await install(fetch: override ?? fetch)
@@ -285,8 +300,10 @@ enum FluidSpeechAssets {
             }
         }
 
-        func cancel() {
-            let task = lock.withLock { state == .downloading ? operation : nil }
+        func cancel(owner: UUID? = nil, token: UUID? = nil) {
+            let task = lock.withLock {
+                state == .downloading && owner == transferOwner && token == transferToken ? operation : nil
+            }
             task?.cancel()
         }
 

@@ -27,7 +27,7 @@
         <button v-if="!failed && needsDownload && (canDownload || macSource)" class="btn-secondary btn-small" :class="{ unavailable: !canDownload }" data-dictation-op="download" :disabled="!!busy || !canDownload" @click="run('download')">
           {{ state === 'error' ? t('Retry') : t('Download') }}
         </button>
-        <button v-else-if="!failed && state === 'downloading'" class="btn-secondary btn-small" data-dictation-op="cancel" :disabled="!!busy" @click="run('cancel')">{{ t('Cancel') }}</button>
+        <button v-else-if="!failed && state === 'downloading' && canCancel" class="btn-secondary btn-small" data-dictation-op="cancel" :disabled="!!busy" @click="run('cancel')">{{ t('Cancel') }}</button>
         <button v-if="!failed && (state === 'installed' || (state === 'error' && canRemove))" class="set-link set-link--quiet" data-dictation-op="remove" :disabled="!!busy" @click="run('remove')">{{ t('Remove') }}</button>
       </div>
       <progress v-if="!failed && state === 'downloading'" :value="progress" max="1" aria-label="Fluid Speech Pro" />
@@ -46,6 +46,7 @@ const props = defineProps<{ handler: DictationHandler }>()
 const state = ref<DictationStatus['state']>('checking')
 const progress = ref(0)
 const canRemove = ref(false)
+const canCancel = ref(false)
 const macSource = ref(false)
 const available = ref(false)
 const mobile = computed(() => isIosClient() || macSource.value)
@@ -73,6 +74,7 @@ async function run(op: DictationOp, retries = 2) {
     state.value = reply.state
     progress.value = reply.progress
     canRemove.value = reply.canRemove === true
+    canCancel.value = reply.canCancel !== false
     macSource.value = reply.macSource === true
     available.value = reply.available === true
     failed.value = false
