@@ -247,6 +247,9 @@ def test_managed_mcp_is_not_a_user_configured_connector() -> None:
 
 def test_system_prompt_raises_user_steps_as_needs_action_cards() -> None:
     text = mi.managed_mcp_core()
+    assert "request_action {action:'command', params:{command:'…', note:'why'}}" in text
+    assert "in the same turn" in text
+    assert "only the access the task needs" in text
     for fact in ("`request_action`", "action:'provider_settings', destination:'cli_mcp'", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
         assert fact in text
 
