@@ -38,7 +38,7 @@ class _Stamp(NamedTuple):
 
 _CATALOG = {
     key: tuple(Asset(*row) for row in rows)
-    for key, rows in json.loads(files("ciao.stock").joinpath("voice-models.json").read_text("utf-8")).items()
+    for key, rows in json.loads(files("ciao.stock").joinpath("voice-models.json").read_text(encoding="utf-8")).items()
 }
 _CHUNK = 256 * 1024
 _HEADERS = {"Cache-Control": "no-store, no-transform"}
