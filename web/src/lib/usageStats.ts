@@ -1,8 +1,7 @@
 import { formatLocale, t } from '../i18n'
 
-// Client and formatters for GET /api/stats (the Usage page and Home's Today rows).
-// Every numeric field may be null, so every response goes through normalizeUsageStats.
-import { api } from './api'
+import { DASH, formatCount, normalizeToday, num, obj, pickCounts, usagePayload, type UsageToday } from './usageToday'
+export { formatCount } from './usageToday'
 import { modelDisplayName } from './modelLabels'
 
 import type { StatsRange } from './usageRanges'
@@ -16,19 +15,6 @@ export interface UsageCounts {
   projects_worked_on: number | null
   automation_runs: number | null
   tokens: number | null
-}
-
-export interface UsageToday {
-  chats_opened: number | null
-  messages_sent: number | null
-  chats_archived: number | null
-  projects_worked_on: number | null
-  tasks_completed: number | null
-  avg_chats_opened_30d: number | null
-  avg_messages_sent_30d: number | null
-  avg_chats_archived_30d: number | null
-  avg_projects_worked_on_30d: number | null
-  avg_tasks_completed_30d: number | null
 }
 
 export interface UsageDay { date: string; count: number | null }
@@ -49,19 +35,10 @@ export interface UsageStats {
 }
 
 const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
-const TODAY_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'projects_worked_on', 'tasks_completed', 'avg_chats_opened_30d', 'avg_messages_sent_30d', 'avg_chats_archived_30d', 'avg_projects_worked_on_30d', 'avg_tasks_completed_30d'] as const
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
-export const DASH = '—'
-
-function num(v: unknown): number | null { return typeof v === 'number' && Number.isFinite(v) ? v : null }
-function obj(v: unknown): Record<string, unknown> { return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {} }
 function str(v: unknown): string { return typeof v === 'string' ? v : '' }
 function list(v: unknown): unknown[] { return Array.isArray(v) ? v : [] }
-function pick<K extends string>(src: unknown, keys: readonly K[]): Record<K, number | null> {
-  const o = obj(src)
-  return Object.fromEntries(keys.map(k => [k, num(o[k])])) as Record<K, number | null>
-}
 
 export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats {
   const o = obj(raw)
@@ -70,9 +47,9 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
   return {
     range_days: num(o.range_days) ?? (typeof range === 'number' ? range : 1),
     generated_at: str(o.generated_at),
-    today: pick(o.today, TODAY_KEYS),
-    totals: pick(o.totals, COUNT_KEYS),
-    previous: pick(o.previous, COUNT_KEYS),
+    today: normalizeToday(o),
+    totals: pickCounts(o.totals, COUNT_KEYS),
+    previous: pickCounts(o.previous, COUNT_KEYS),
     managed_note_count: num(obj(o.managed_notes).user),
     daily_messages: list(o.daily_messages).map(obj)
       .filter(d => typeof d.date === 'string' && DATE_RE.test(d.date) && Number.isFinite(Date.parse(d.date)))
@@ -87,15 +64,7 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
 }
 
 export async function fetchUsageStats(workspace: string, range: StatsRange): Promise<UsageStats> {
-  return normalizeUsageStats(await api.get<unknown>(`/api/stats?workspace=${encodeURIComponent(workspace)}&range=${range}`), range)
-}
-
-export function formatCount(v: number | null): string { return v === null ? DASH : Math.round(v).toLocaleString(formatLocale.value) }
-
-/** A daily average: one decimal below 10, so a quiet row reads 0.4 rather than 0. */
-export function formatAverage(v: number | null): string {
-  if (v === null) return DASH
-  return Math.abs(v) < 10 ? (Math.round(v * 10) / 10 || 0).toLocaleString(formatLocale.value) : formatCount(v)
+  return normalizeUsageStats(await usagePayload(workspace, range), range)
 }
 
 export function formatCompact(v: number | null): string {

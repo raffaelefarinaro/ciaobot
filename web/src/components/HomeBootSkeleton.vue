@@ -15,6 +15,7 @@ import { t } from '@/i18n'
           <span class="sk-line sk-line--sub" style="width: 68%" />
         </div>
       </div>
+      <div class="sk-block boot-glance" />
     </div>
   </div>
 </template>
@@ -31,8 +32,11 @@ import { t } from '@/i18n'
 .boot-row { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
 .boot-pins { display: flex; gap: var(--space-2); }
 .boot-pins span { flex: 1; min-height: var(--touch); }
+.boot-glance { height: 16rem; }
 @container chat-pane (min-width: 941px) {
-  .boot-grid { grid-template-columns: minmax(0,1fr) 256px; column-gap: 32px; }
-  .boot-pins { grid-area: 1 / 2 / 3; flex-direction: column; align-self: start; }
+  .boot-grid { grid-template-columns: minmax(0,1fr) 256px; grid-template-rows: auto auto 1fr; column-gap: 32px; }
+  .boot-pins { grid-area: 1 / 2 / 3; flex-direction: column; align-self: start; padding: var(--space-4); background: var(--bg2); border-radius: var(--radius-lg); }
+  .boot-pins span { flex: none; height: 4rem; }
+  .boot-glance { grid-area: 3 / 2; }
 }
 </style>

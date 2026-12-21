@@ -154,7 +154,7 @@ async function home(page: Page, session: string) {
     { role: 'assistant', content: reply, turn_index: 0 },
   ]) }))
   await boot(page, '/', '.home-pins article')
-  await page.locator('.home-pins [aria-label="Expand"]').click()
+  await page.locator('.home-pins [aria-label="Expand pinned previews"]').click()
   const gallery = page.getByRole('region', { name: 'Pinned' })
   await expect(gallery.locator('iframe')).toHaveCount(samples.length)
   const entries = gallery.locator('article')

@@ -450,7 +450,7 @@ test.describe('workbench layout', () => {
     }
 
     await expect(page.locator('.home-rail .home-pins')).toBeVisible()
-    await expect(page.locator('.home-today')).toHaveCount(0)
+    await expect(page.locator('.home-rail .home-today')).toBeVisible()
   })
 
   test('the sidebar keeps navigation above the context and workspace footer', async ({ page }) => {
@@ -563,11 +563,11 @@ test.describe('workbench layout', () => {
     const rail = await measure('.home-rail')
 
     // "Needs you" is in the request column below the composer at every width;
-    // the rail holds the pinned items.
+    // the rail holds pinned items above At a glance.
     expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
     expect(main.names.indexOf('needs-you')).toBeGreaterThan(main.names.indexOf('home-intake'))
-    expect(rail.names).toEqual(['home-pins'])
+    expect(rail.names).toEqual(['home-pin-slot', 'docked-window'])
     // Every boundary is the one token, not just the two ends being equal, which
     // a leftover section margin in the middle would still pass.
     for (const column of [main, rail]) {

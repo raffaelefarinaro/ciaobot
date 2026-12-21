@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 // Let Playwright own the delayed PATCH. WebKit can stall at startup when
 // both the service worker and page routes intercept this fixture's requests.
@@ -11,16 +11,23 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 940 })
     const id = 'a'.repeat(32)
     await page.addInitScript(task => {
+      localStorage.setItem('ciao-theme', window.innerWidth > 940 ? 'dark' : 'light')
       localStorage.setItem('ciao-setup-card-dismissed', '1')
       localStorage.setItem('ciao.home.alpha.pins', JSON.stringify(['artifact:weekly', `task:${task}`, 'chat:alpha-chat-2']))
     }, id)
+    await page.route('**/api/memory/unsure?workspace=alpha', route => route.fulfill({ json: {
+      workspace: 'alpha', path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting: 2, ticked: 0 },
+    } }))
     await page.route('**/api/tasks?workspace=alpha', route => route.fulfill({ json: {
       tasks: [{ id, title: 'Check the launch plan', status: 'in_review', project_id: 'alpha-general', revision: '1' }],
     } }))
     await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
       artifacts: [{ id: 'weekly', title: 'Weekly orders', saved: true, updated_at: new Date().toISOString() }],
     } }))
+    let releaseChats!: () => void
+    const chatsHeld = new Promise<void>(resolve => { releaseChats = resolve })
     await page.route(/\/api\/chats(?:\?.*)?$/, async route => {
+      await chatsHeld
       const response = await route.fetch()
       const rows = await response.json()
       const first = rows.find((row: { chat_id: string }) => row.chat_id === 'alpha-chat-1')
@@ -36,8 +43,13 @@ for (const width of [1440, 390]) {
     const held = new Promise<void>(resolve => { release = resolve })
     await page.route('**/HomeSurface-*.js', async route => { await held; await route.continue() })
     try {
-      await boot(page, '/', '.boot-pins')
-      await expect(page.locator('.boot-tile')).toBeVisible()
+      try {
+        await boot(page, '/', '.empty-shell[aria-busy=true] .boot-pins')
+        await expect(page.locator('.boot-glance')).toBeVisible()
+      } finally { releaseChats() }
+      // The catalog is ready, but HomeSurface is still downloading.
+      await expect(page.locator('.empty-shell:not([aria-busy]) .boot-tile')).toBeVisible()
+      await expect(page.locator('.boot-glance')).toBeVisible()
     } finally { release() }
     const pins = page.locator('.home-pins')
     await expect(pins.locator('article').first()).toContainText('Weekly orders')
@@ -52,7 +64,57 @@ for (const width of [1440, 390]) {
     } else {
       await expect(page.locator('.home-rail article')).toHaveCount(3)
     }
+    const glance = page.getByRole('region', { name: 'At a glance' })
+    const summary = glance.getByRole('button', { name: 'At a glance' })
+    const fold = pins.getByRole('button', { name: 'Pinned', exact: true })
+    const usage = glance.getByRole('link', { name: 'Usage' })
+    await expect(usage).toHaveAttribute('href', '/stats')
+    await expect(page.locator('.home-review-item--care')).toHaveCount(1)
+    await expect(glance.locator('[data-glance="queue"]')).toBeVisible()
+    await expect(page.locator('.home-today')).toHaveCount(1)
+    for (const button of width === 1440 ? [fold, summary] : [summary]) {
+      const box = await button.boundingBox()
+      expect(box!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(box!.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    }
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     await page.screenshot({ path: info.outputPath(`home-${width}.png`) })
+    if (width === 1440) {
+      const composerTop = () => draft.evaluate(el => el.getBoundingClientRect().top)
+      const initialTop = await composerTop()
+      await fold.press('Enter')
+      await expect(fold).toHaveAttribute('aria-expanded', 'false')
+      await expect(pins.locator('article').first()).toBeHidden()
+      await expect(pins.getByRole('button', { name: 'Expand pinned previews' })).toBeHidden()
+      await expect(usage).toBeVisible()
+      const add = pins.getByRole('button', { name: 'Add', exact: true })
+      await add.click()
+      await page.getByRole('dialog', { name: 'Add to Home' }).press('Escape')
+      await expect(add).toBeFocused()
+      await summary.press('Space')
+      await expect(usage).toBeHidden()
+      await expect(glance.locator('[data-glance="queue"]')).toBeHidden()
+      expect(await composerTop()).toBe(initialTop)
+      await page.screenshot({ path: info.outputPath('home-folded.png') })
+      await draft.focus()
+      await page.setViewportSize({ width: 1100, height: 940 })
+      await expect(page.locator('.home-main .home-pins.bar')).toBeVisible()
+      await expect(pins.locator('article').first()).toBeVisible()
+      await expect(draft).toBeFocused()
+      await page.setViewportSize({ width, height: 940 })
+      await expect(fold).toHaveAttribute('aria-expanded', 'false')
+      await expect(draft).toHaveValue('Review this week’s orders')
+      await fold.press('Enter')
+      await expect(pins.locator('article').first()).toBeVisible()
+      await expect(summary).toHaveAttribute('aria-expanded', 'false')
+      await summary.press('Enter')
+      await expect(usage).toBeVisible()
+    } else {
+      await expect(fold).toHaveCount(0)
+      await usage.scrollIntoViewIfNeeded()
+      await expect(usage).toBeInViewport()
+      await page.screenshot({ path: info.outputPath('home-mobile-review.png') })
+    }
     if (width === 390) {
       const count = await pins.locator('article').count()
       await pins.locator('.more').press('Enter')
@@ -87,6 +149,9 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width: width === 390 ? 1440 : 320, height: 850 })
     await expect(page.locator(width === 390 ? '.home-rail .home-pins' : '.home-main .home-pins')).toBeVisible()
     await expect(draft).toBeFocused()
+    await expect(draft).toHaveValue('Review this week’s orders')
+    await expect(usage).toBeVisible()
+    await expect(page.locator('.home-review-summary')).toHaveCount(1)
     await page.evaluate(() => { document.documentElement.style.fontSize = '24px' })
     expect(await pins.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   })

@@ -301,11 +301,11 @@ describe('ChatLayout', () => {
       },
     )
 
-    it('keeps review links in the main column', async () => {
+    it('keeps one review summary with Today in the rail', async () => {
       const wrapper = await mountHome(1200)
       const rail = wrapper.get('.home-rail')
-      expect(wrapper.find('.home-main .home-review-summary').exists()).toBe(true)
-      expect(wrapper.find('.home-today').exists()).toBe(false)
+      expect(wrapper.findAll('.home-review-summary')).toHaveLength(1)
+      expect(rail.find('.home-review-summary .home-today').exists()).toBe(true)
       expect(rail.find('.needs-you').exists()).toBe(false)
       expect(rail.find('.home-notice-reopen').exists()).toBe(false)
       wrapper.unmount()

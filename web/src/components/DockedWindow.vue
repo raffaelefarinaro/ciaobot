@@ -1,10 +1,17 @@
 <template>
-  <section class="docked-window" :aria-labelledby="headingId">
-    <div class="docked-window-head">
-      <h2 :id="headingId" class="rail-title">{{ title }}</h2>
-      <span v-if="$slots.head" class="docked-window-head-end"><slot name="head" /></span>
+  <section :class="{ 'docked-window': !inline, 'docked-window--closed': closed }" :aria-labelledby="headingId">
+    <div :class="inline ? 'inline-head' : 'docked-window-head'">
+      <h2 :id="headingId" class="rail-title">
+        <button v-if="collapsible && !inline" type="button" class="dock-toggle"
+          :aria-expanded="!closed" :aria-controls="`${headingId}-body`" @click="folded = !folded">
+          <AppIcon name="chevron" :size="15" />{{ title }}
+        </button>
+        <template v-else>{{ title }}</template>
+      </h2>
+      <span v-if="$slots.head" class="docked-window-head-end"><slot name="head" :closed="closed" /></span>
     </div>
-    <slot />
+    <div v-if="collapsible" :hidden="closed" :id="`${headingId}-body`" class="dock-body"><slot /></div>
+    <slot v-else />
   </section>
 </template>
 
@@ -33,16 +40,22 @@
  *   `docked-window-note` and `docked-window-empty` for quiet supporting copy.
  * Host classes land on the root.
  */
-import { useId } from 'vue'
+import { computed, ref, useId } from 'vue'
+import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   /** The window's title, its accessible name. */
   title: string
   /** The heading's id, when a caller or test needs a stable one. */
   id?: string
+  collapsible?: boolean
+  /** Keep the same controls and body mounted when moving into a compact row. */
+  inline?: boolean
 }>()
 
 const headingId = props.id || `docked-${useId()}`
+const folded = ref(false)
+const closed = computed(() => props.collapsible && !props.inline && folded.value)
 </script>
 
 <style scoped>
@@ -76,6 +89,26 @@ const headingId = props.id || `docked-${useId()}`
 .docked-window-head .rail-title {
   margin: 0;
 }
+
+.dock-body:not([hidden]) { display: contents; }
+.dock-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--touch);
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.dock-toggle:hover { color: var(--accent); }
+.dock-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.docked-window--closed { padding-bottom: 0; }
+.docked-window--closed .docked-window-head { margin-bottom: 0; border-bottom: 0; }
 
 .docked-window-head-end {
   display: flex;

@@ -1,10 +1,11 @@
 <template>
-  <section :aria-label="t('Review')" class="home-review-summary">
+  <DockedWindow id="home-review-title" :title="t('At a glance')" class="home-review-summary" collapsible>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
          out instead of holding a row that says "nothing here". -->
     <div v-if="visibleItems.length || careLine" class="home-review-list">
+      <!-- Workspace care stays with At a glance when the rail stacks. -->
       <button
         v-if="careLine"
         type="button"
@@ -37,13 +38,14 @@
       </button>
     </div>
     <HomeMemoryGlance />
+    <HomeTodayStats />
     <div role="status" aria-atomic="true">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
         <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
     </div>
-  </section>
+  </DockedWindow>
 </template>
 
 <script setup lang="ts">
@@ -55,11 +57,13 @@ import { useTaskStore } from '../stores/tasks'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
+import HomeTodayStats from './HomeTodayStats.vue'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import { activeInsightSummary } from '../lib/memoryInsights'
+import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
@@ -228,27 +232,7 @@ function openItem(key: ReviewItem['key']) {
 </script>
 
 <style scoped>
-.home-review-summary :deep(.docked-row) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: var(--touch);
-  border: 0;
-  border-top: 1px solid var(--border);
-  padding: var(--space-2) 0;
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  text-decoration: none;
-  overflow-wrap: anywhere;
-  background: transparent;
-  color: var(--fg2);
-  cursor: pointer;
-}
-.home-review-summary :deep(.docked-row-title) { color: var(--fg); font-weight: 600; }
-.home-review-summary :deep(.docked-row:hover) { background: var(--bg2); }
+/* The window and its rows are DockedWindow's; only Home's own registers here. */
 .home-archiving {
   display: flex;
   align-items: center;

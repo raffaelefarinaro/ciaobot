@@ -22,9 +22,9 @@ vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ fullP
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
-vi.mock('../../lib/usageStats', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/usageStats')>()),
-  fetchUsageStats: vi.fn(() => new Promise(() => {})),
+vi.mock('../../lib/usageToday', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/usageToday')>()),
+  usagePayload: vi.fn(() => new Promise(() => {})),
 }))
 
 const get = vi.mocked(api.get)
@@ -75,7 +75,7 @@ describe('HomeReviewSummary', () => {
 
   it('counts only the active workspace and refreshes on scope changes', async () => {
     const wrapper = mountSummary()
-    expect(wrapper.get('.home-review-summary').attributes('aria-label')).toBe('Review')
+    expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
     // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
     expect(titles).toEqual([])
@@ -108,11 +108,29 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps the Memory links without the statistics window', () => {
+  it('folds Memory and Today together without remounting the usage view', async () => {
+    useTaskStore().schedules = []
     const wrapper = mountSummary()
-    expect(wrapper.find('.home-memory').exists()).toBe(true)
-    expect(wrapper.find('.docked-window').exists()).toBe(false)
-    expect(wrapper.find('.home-today').exists()).toBe(false)
+    // The shared docked window (DockedWindow.vue): a title bar and no close.
+    const root = wrapper.get('.home-review-summary')
+    expect(root.classes()).toContain('docked-window')
+    const title = root.get('.docked-window-head #home-review-title')
+    expect(title.text()).toBe('At a glance')
+    expect(title.classes()).toContain('rail-title')
+    const toggle = title.get('button')
+    const body = root.get(`#${toggle.attributes('aria-controls')}`)
+    const today = root.get('.home-today').element
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(body.attributes('hidden')).toBeDefined()
+    await toggle.trigger('click')
+    expect(body.attributes('hidden')).toBeUndefined()
+    expect(root.get('.home-today').element).toBe(today)
+    expect(root.find('.home-memory').exists()).toBe(true)
+    expect(root.find('.home-today').exists()).toBe(true)
+    const html = wrapper.html()
+    expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
     wrapper.unmount()
   })
 
@@ -386,7 +404,7 @@ describe('HomeReviewSummary', () => {
     store.archivingChats = { one: true, other: true }
     const wrapper = mountSummary()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
-    expect(wrapper.get('.home-archiving').element.parentElement?.getAttribute('role')).toBe('status')
+    expect(wrapper.get('.home-today').element.nextElementSibling?.getAttribute('role')).toBe('status')
     store.activeWorkspace = 'work'
     await nextTick()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')

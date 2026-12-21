@@ -10,6 +10,7 @@ import { TASK_COLUMNS } from '../lib/taskBoard'
 import { useProjectStore } from '../stores/projects'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import AppIcon from './AppIcon.vue'
+import DockedWindow from './DockedWindow.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 
@@ -168,16 +169,16 @@ defineExpose({ pinChat })
 </script>
 
 <template>
-  <section class="home-pins" :class="{ bar: compact && pins.length && !loadError && !taskError && items }"
-    :aria-label="t('Pinned')" @keydown.esc="options = ''">
-    <header>
-      <h2>{{ t('Pinned') }}</h2>
-      <button v-if="pins.length" class="btn-icon" :aria-label="expanded ? t('Collapse') : t('Expand')"
+  <DockedWindow class="home-pins" :class="{ bar: compact && pins.length && !loadError && !taskError && items }"
+    :title="t('Pinned')" collapsible :inline="!wide" @keydown.esc="options = ''">
+    <template #head="{ closed }">
+      <button v-if="pins.length && !closed" class="btn-icon"
+        :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
         :aria-expanded="expanded" @click="expanded = !expanded; options = ''">
         <AppIcon :name="expanded ? 'list' : 'grid'" />
       </button>
       <button ref="add" class="btn-small" :aria-label="t('Add')" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ t('Add') }}</span></button>
-    </header>
+    </template>
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
       <button class="btn-small" @click="load">{{ t('Retry') }}</button>
     </p>
@@ -188,7 +189,7 @@ defineExpose({ pinChat })
     <SkeletonLoader v-if="!items && !loadError" :label="t('Loading artifacts…')" variant="custom">
       <div class="sk-block" />
     </SkeletonLoader>
-    <div ref="strip" :class="{ compact, expanded }">
+    <div ref="strip" :class="{ compact, expanded, list: wide && !expanded }">
       <article v-for="(row, i) in visible" :key="row.key" draggable="true"
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
         @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
@@ -220,27 +221,32 @@ defineExpose({ pinChat })
         {{ t('+{n} more').replace('{n}', String(pins.length - visible.length)) }}
       </button>
     </div>
-    <dialog ref="picker" :aria-label="t('Add to Home')" @keydown.stop @cancel.prevent="dismiss">
-      <header>
-        <h2>{{ t('Add to Home') }}</h2>
-        <button class="btn-icon" :aria-label="t('Close')" @click="dismiss"><AppIcon name="close" /></button>
-      </header>
-      <p v-if="actionError" role="alert">{{ actionError }}</p>
-      <HomeArtifactPicker v-if="picking" :items="available" :busy="!!busy"
-        :artifacts-loading="loading" :artifact-error="!!loadError"
-        :tasks-loading="tasksLoading" :task-error="!!taskError"
-        @retry-artifacts="load" @retry-tasks="tasks.reload(workspace)" @save="change" />
-    </dialog>
-  </section>
+  </DockedWindow>
+  <dialog ref="picker" :aria-label="t('Add to Home')" @keydown.stop @cancel.prevent="dismiss">
+    <header>
+      <h2>{{ t('Add to Home') }}</h2>
+      <button class="btn-icon" :aria-label="t('Close')" @click="dismiss"><AppIcon name="close" /></button>
+    </header>
+    <p v-if="actionError" role="alert">{{ actionError }}</p>
+    <HomeArtifactPicker v-if="picking" :items="available" :busy="!!busy"
+      :artifacts-loading="loading" :artifact-error="!!loadError"
+      :tasks-loading="tasksLoading" :task-error="!!taskError"
+      @retry-artifacts="load" @retry-tasks="tasks.reload(workspace)" @save="change" />
+  </dialog>
 </template>
 
 <style scoped>
 .home-pins { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
+.home-pins.docked-window { padding-bottom: 0; }
+.home-pins.docked-window .expanded { padding-bottom: var(--space-3); }
 header, .tools, .type, .compact { display: flex; gap: var(--space-2); align-items: center; }
 header, .tools { flex-wrap: wrap; }
 h2 { margin: 0 auto 0 0; font-size: var(--text-sm); color: var(--fg2); }
-header .btn-small, .more { background: transparent; border: 0; color: var(--fg2); padding-inline: var(--space-1); }
-header button:hover, .more:hover { color: var(--accent); }
+.home-pins :deep(.docked-window-head-end) { gap: 0; font-family: inherit; }
+.home-pins :deep(.inline-head) { display: flex; align-items: center; justify-content: space-between; }
+.home-pins :deep(.inline-head h2) { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
+.home-pins .btn-small[aria-haspopup], .more { background: transparent; border: 0; color: var(--fg2); padding-inline: var(--space-1); }
+.home-pins button[aria-haspopup]:hover, .more:hover { color: var(--accent); }
 button, .project-link, .tools a { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
 .project-link, .tools a { display: flex; align-items: center; color: var(--accent); font-size: var(--text-sm); }
 article { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--border); }
@@ -252,8 +258,13 @@ article { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto
 .type { gap: var(--space-1); }
 strong, .detail { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .bar { display: flex; align-items: center; border-block: 1px solid var(--border); padding-block: var(--space-1); gap: var(--space-1); }
-.bar > header { display: contents; }
-.bar > header button { order: 2; }
+.list article:first-child, .docked-window .expanded article:first-child { border-top: 0; }
+.list .open { grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-3); padding-block: var(--space-3); }
+.list .type { grid-row: span 2; font-size: 0; gap: 0; }
+.list strong { font-size: var(--text-base); font-weight: 600; }
+.list .dots { align-self: center; }
+.bar :deep(.inline-head) { display: contents; }
+.bar :deep(.docked-window-head-end) { order: 2; }
 .compact { flex: 1; min-width: 0; gap: var(--space-1); }
 .compact article { flex: 1; border: 0; }
 .compact .open { min-height: var(--touch); display: flex; align-items: center; padding: 0 var(--space-1); }
@@ -261,10 +272,10 @@ strong, .detail { display: -webkit-box; overflow: hidden; -webkit-box-orient: ve
 .compact .type { font-size: 0; gap: 0; }
 .more { max-width: 40%; font-size: var(--text-sm); }
 @container (max-width: 26rem) {
-  .bar > header button span:last-child { display: none; }
+  .bar button[aria-haspopup] span:last-child { display: none; }
 }
 @container (max-width: 21rem) {
-  .bar > header h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .bar :deep(.inline-head h2) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .expanded { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3); }
 .thumbnail { position: relative; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: white; }

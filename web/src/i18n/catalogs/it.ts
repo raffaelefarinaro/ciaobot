@@ -1112,6 +1112,8 @@ export default {
   "Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.": "Note esistenti trovate: Ciaobot si adatta ai file e li lascia dove sono. Non riorganizza né carica nulla.",
   "Exit plan mode": "Esci dalla modalità piano",
   "Expand": "Espandi",
+  "Expand pinned previews": "Espandi le anteprime in evidenza",
+  "Collapse pinned previews": "Comprimi le anteprime in evidenza",
   "Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.": "Espandi un gruppo per vedere le scorciatoie. L’app per Mac usa Comando, i browser mantengono i propri tasti.",
   "Expected to run but didn't": "Non è stata eseguita come previsto",
   "Explore": "Esplora",

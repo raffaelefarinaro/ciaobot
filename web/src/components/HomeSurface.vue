@@ -14,9 +14,11 @@
               @pins="chatPins = $event" />
           </Teleport>
         </HomeRecentChats>
+      </div>
+      <div class="home-rail">
+        <div ref="rail" class="home-pin-slot" />
         <HomeReviewSummary />
       </div>
-      <div ref="rail" class="home-rail" />
     </div>
   </div>
 </template>
@@ -149,18 +151,18 @@ defineExpose({
   align-self: stretch;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  gap: 18px;
 }
 
-.home-rail:empty { display: none; }
-.home-workbench:has(.home-rail:empty) { grid-template-columns: minmax(0, 1fr); max-width: 860px; }
+.home-pin-slot:empty { display: none; }
 
 /* Keyed to the pane, not the viewport: with the resizable sidebar open, a
-   1280px window leaves the pane well under 980px, and a viewport query kept
+   1280px window can leave the pane under 940px, and a viewport query kept
    the rail beside a request column too narrow for its own chips. */
 @container chat-pane (max-width: 940px) {
   .home-workbench {
     grid-template-columns: minmax(0, 1fr);
+    max-width: 860px;
     gap: var(--space-5);
     padding-bottom: var(--space-4);
   }
