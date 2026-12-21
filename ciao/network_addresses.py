@@ -259,6 +259,8 @@ def automatic_serve_port(status: dict, engine_port: int) -> int | None:
 
 async def maintain_tailnet_https(engine_port: int) -> None:
     """Own a private Serve session while the engine runs, including late sign-in."""
+    from ciao.os_support.processes import isolated_probe_flags
+
     while True:
         cli = await asyncio.to_thread(_tailscale_cli)
         if cli:
@@ -269,7 +271,8 @@ async def maintain_tailnet_https(engine_port: int) -> None:
                     # Foreground mode is scoped to this CLI connection. Background
                     # mode would leave a proxy behind when the engine stops.
                     proc = await asyncio.create_subprocess_exec(
-                        sys.executable, "-I", __file__, cli, "serve", f"--https={listener}", f"http://127.0.0.1:{engine_port}",
+                        sys.executable, *isolated_probe_flags(), __file__, cli, "serve",
+                        f"--https={listener}", f"http://127.0.0.1:{engine_port}",
                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
                     try:

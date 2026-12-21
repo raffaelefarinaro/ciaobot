@@ -81,17 +81,22 @@ _FOREIGN_INTERPRETER_FILES = {
 
 
 def _bare_isolated_argvs(source: str) -> list[int]:
-    """Line numbers of argv lists/tuples with a literal "-I" and neither "-B" nor a flags helper."""
+    """Check argv sequences and direct calls such as create_subprocess_exec(*argv)."""
     bad = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, (ast.List, ast.Tuple)):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            argv = node.elts
+        elif (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Attribute)
+              and ast.unparse(node.args[0]) == "sys.executable"):
+            argv = node.args
+        else:
             continue
-        consts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+        consts = [e.value for e in argv if isinstance(e, ast.Constant)]
         if "-I" not in consts or "-B" in consts:
             continue
         helper = any(
             isinstance(e, ast.Starred) and isinstance(e.value, ast.Call) and "flags" in ast.unparse(e.value.func)
-            for e in node.elts
+            for e in argv
         )
         if not helper:
             bad.append(node.lineno)
@@ -110,6 +115,8 @@ def test_no_interpreter_argv_passes_dash_i_without_dash_b() -> None:
 
 
 def test_bare_dash_i_detector_flags_a_bad_site() -> None:
+    assert _bare_isolated_argvs('asyncio.create_subprocess_exec(sys.executable, "-I", worker)') == [1]
+    assert _bare_isolated_argvs('asyncio.create_subprocess_exec(sys.executable, *isolated_probe_flags(), worker)') == []
     assert _bare_isolated_argvs('x = [sys.executable, "-I", "-c", "pass"]\n') == [1]
     assert _bare_isolated_argvs('x = [sys.executable, *isolated_probe_flags(), "-c", "p"]\n') == []
     assert _bare_isolated_argvs('x = [sys.executable, "-I", "-B", "-c", "p"]\n') == []
