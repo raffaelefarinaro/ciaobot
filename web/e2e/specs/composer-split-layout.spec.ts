@@ -189,7 +189,7 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
   await expect(page.locator('.message.user')).toContainText('Keep the draft in the chat composer')
 })
 
-test('closing Chat details after widening the split focuses the visible header button', async ({ page }, info) => {
+test('closing Chat details after resizing the split focuses the visible header button in either direction', async ({ page }, info) => {
   await isolate(page, `details-resize-${info.project.name}-${info.workerIndex}`)
   await page.setViewportSize({ width: 990, height: 800 })
   await boot(page, '/chat/beta-chat-1', COMPOSER)
@@ -202,7 +202,21 @@ test('closing Chat details after widening the split focuses the visible header b
   await expect(page.locator('.work-inspector-trigger--header')).toBeVisible()
   await expect(page.locator('.chat-more')).toBeHidden()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Show chat details' })).toBeFocused()
+  const details = page.getByRole('button', { name: 'Show chat details' })
+  await expect(details).toBeFocused()
+
+  for (const closeWith of ['Escape', 'button']) {
+    await details.press('Enter')
+    const close = page.getByRole('button', { name: 'Hide chat details' })
+    await expect(close).toBeFocused()
+    await page.setViewportSize({ width: 990, height: 800 })
+    await expect(page.locator('.work-inspector-trigger--header')).toBeHidden()
+    await expect(page.locator('.chat-more')).toBeVisible()
+    if (closeWith === 'Escape') await page.keyboard.press('Escape')
+    else await close.click()
+    await expect(more).toBeFocused()
+    await page.setViewportSize({ width: 1280, height: 800 })
+  }
 })
 
 for (const layout of ['split', 'touch split', 'phone']) {

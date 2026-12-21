@@ -103,7 +103,7 @@
           ref="moreMenu"
           class="chat-more"
           :chat="chat"
-          @details="showDetailsFromMenu"
+          @details="toggleWorkDetails"
           @archive="doArchive"
           @rename="id => { if (id === chat.chat_id) startEditTitle() }"
         />
@@ -2362,14 +2362,7 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 /** Chat details opened as a drawer, on a pane too narrow to show it in place. */
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
-// On a phone or narrow split the Chat details trigger is hidden and ⋯ opens
-// the drawer instead, so closing the drawer returns focus to ⋯.
 const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
-let detailsFromMenu = false
-function showDetailsFromMenu() {
-  detailsFromMenu = true
-  toggleWorkDetails()
-}
 // One row per file name: the same note shows up under several spellings
 // (relative, workspace-prefixed, before and after a move), and the reader
 // thinks of it as one file.
@@ -2576,8 +2569,8 @@ function showDetails(target: DetailsTarget = 'close') {
 function closeDetails() {
   if (isWidePane.value) { railOpen.value = false; rememberChatDetails(false) }
   else inspectorOpen.value = false
-  // Opened from ⋯: the drawerShown watch below returns focus there instead.
-  if (!detailsFromMenu) void nextTick(() => inspectorTrigger.value?.focus())
+  // The drawer watcher handles both header openers, including Escape.
+  if (isWidePane.value || detailsTarget.value !== 'close') void nextTick(() => inspectorTrigger.value?.focus())
 }
 function toggleWorkDetails() {
   showDetails('close')
@@ -2589,14 +2582,15 @@ useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
   onEscape: () => { inspectorOpen.value = false },
 })
-// The menu item is gone. After useModalFocus restores the opener, return to
-// whichever control is visible now: resizing can replace ⋯ with the info button.
+// Resizing can swap the info button and ⋯ in either direction. After the
+// modal releases the background, focus the current header control. Leave
+// section-specific openers to their own focus restoration.
 watch(drawerShown, (open) => {
-  if (open || !detailsFromMenu) return
-  detailsFromMenu = false
+  if (open || detailsTarget.value !== 'close') return
   void nextTick(() => {
-    if (inspectorTrigger.value?.getClientRects().length) inspectorTrigger.value.focus()
-    else if (railShown.value) railHideButton.value?.focus()
+    const trigger = inspectorTrigger.value
+    if (railShown.value) railHideButton.value?.focus()
+    else if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus()
     else moreMenu.value?.focusTrigger()
   })
 })
