@@ -458,54 +458,128 @@ def recent_chats(t):
     pointer(px, py)
 
 
-# Stable page anchor / file stem: (scene, poster time in seconds).
-def artifact_home(t):
-    window("Home")
-    box(99, 173, 427, 130, 22, ink, edge)
-    x = txt(120, 210, "Find a hotel near the river.", 29, paper, 0)
+def home_desktop(t):
+    box(12, 10, 936, 520, 16, ink, edge)
+    for i, c in enumerate(["#ff6862", "#ffbf4c", "#61ce85"]):
+        dot(33 + i * 17, 29, 5, c)
+    mid(480, 29, "Ciaobot", 16, paper, 1)
+    box(14, 48, 180, 480, 13, panel)
+    line([(14, 48), (946, 48)], edge, 1)
+    mark(38, 73, 15)
+    txt(124, 72, "‹    ›", 23, faint)
+    box(24, 94, 160, 32, 7, "#423340")
+    nav = ("Home", "Automations", "Memory", "Tasks", "Artifacts", "Usage", "Settings")
+    for i, label in enumerate(nav):
+        txt(39, 110 + 33 * i, label, 17, faint if i else paper, int(i == 0))
+    line([(24, 337), (184, 337)], edge, 1)
+    txt(34, 359, "Projects", 15, faint)
+    txt(163, 359, "+", 20, faint)
+    for y, project in [(393, "General"), (425, "Lisbon")]:
+        line([(36, y - 2), (41, y + 3), (46, y - 2)], faint, 2)
+        txt(57, y, project, 17)
+    txt(62, 454, "Train times", 15, faint, 0)
+    box(24, 481, 160, 36, 7, ink, edge, 1)
+    txt(38, 499, "Personal", 16)
+
+    box(213, 65, 426, 112, 14, panel, edge)
+    x = txt(230, 98, "Find a hotel near the river.", 23, paper, 0)
     if t < 0.8:
-        line([(x + 4, 194), (x + 4, 226)], gold)
-    txt(122, 262, "+", 32, faint)
-    send(480, 260)
-    txt(104, 346, "Recent chats", 23, faint)
-    line([(104, 370), (520, 370)], edge, 2)
-    txt(104, 402, "Lunch spots", 26)
-    txt(516, 402, "09:30", 20, faint, 0, "rm")
-    txt(104, 439, "Lisbon", 21, violet, 0)
+        line([(x + 4, 85), (x + 4, 111)], gold)
+    line([(225, 122), (627, 122)], edge, 1)
+    for left, width, label in [(225, 91, "Lisbon"), (323, 191, "GPT-6.3 Astra Fast")]:
+        box(left, 134, width, 31, 15, ink, edge, 1)
+        mid(left + width / 2 - 7, 149, label, 15, faint, 0)
+        right = left + width - 15
+        line([(right - 4, 147), (right, 151), (right + 4, 147)], faint, 2)
+    dot(610, 149, 19, gold)
+    line([(601, 149), (618, 141), (613, 157), (609, 151), (601, 149)], ink, 2)
+    line([(609, 151), (618, 141)], ink, 2)
+    txt(215, 210, "Needs you · 1", 18, gold)
+    txt(215, 242, "December expenses", 18)
+    txt(215, 269, "Where should I put the train tickets?", 17, faint, 0)
+    for left, width, label in [(215, 81, "Travel"), (305, 154, "Client expenses")]:
+        box(left, 290, width, 33, 8, "#2b3056")
+        mid(left + width / 2, 306, label, 15, paper, 1)
+    txt(215, 365, "Recent chats", 20)
+    txt(635, 365, "See all", 15, faint, 0, "rm")
+    for i, (title, when, detail) in enumerate(
+        [
+            ("Lunch spots", "09:30", "Three cafés near the river serve lunch."),
+            ("Lisbon itinerary", "Yesterday", "The train from Porto arrives at 14:20."),
+        ]
+    ):
+        y = 402 + i * 62
+        txt(215, y, title, 17)
+        txt(635, y, when, 15, faint, 0, "rm")
+        txt(215, y + 23, detail, 16, faint, 0)
+        line([(215, y + 39), (635, y + 39)], edge, 1)
 
-    line([(548, 170), (548, 467)], edge, 2)
-    txt(572, 184, "Pinned", 26, faint)
-    for gx in (737, 750):
-        for gy in (173, 186):
-            box(gx, gy, 9, 9, 2, None, faint)
-    txt(781, 184, "+ Add", 25, gold if 1.1 <= t < 1.62 else faint)
+
+def home_panel(y, title, height, folded):
+    box(657, y, 273, 42 if folded else height, 13, panel, edge, 1)
+    chevron = (
+        [(675, y + 16), (680, y + 21), (675, y + 26)]
+        if folded
+        else [(673, y + 19), (678, y + 24), (683, y + 19)]
+    )
+    line(chevron, paper, 2)
+    txt(694, y + 21, title, 18)
+
+
+def artifact_home(t):
+    home_desktop(t)
+    pins_folded = 4.86 <= t < 5.43
+    glance_folded = 3.86 <= t < 4.41
     pins = [("Chat", "Train times", "09:20"), ("Task", "Book tickets", "To do")]
-    if t >= 3.87:
-        pins.append(("Artifact", "Lisbon budget", "Last updated 09:15"))
+    if t >= 3.32:
+        pins.append(("Artifact", "Lisbon budget", "Updated 09:15"))
+    if pins_folded:
+        pins = []
+    height = 42 + 59 * len(pins)
+    home_panel(65, "Pinned", height, pins_folded)
+    for gx in (828, 838):
+        for gy in (78, 88):
+            box(gx, gy, 7, 7, 1, None, faint, 1)
+    txt(860, 86, "+ Add", 18, gold if 0.8 <= t < 1.25 else faint)
     for i, (kind, title, meta) in enumerate(pins):
-        y = 230 + 90 * i
-        line([(572, y - 21), (861, y - 21)], edge, 2)
+        y = 136 + 59 * i
+        line([(672, y - 29), (915, y - 29)], edge, 1)
         if kind == "Chat":
-            box(574, y - 8, 19, 13, 4, None, faint)
-            line([(578, y + 4), (578, y + 9), (584, y + 4)], faint, 2)
+            box(673, y - 8, 19, 13, 3, None, faint)
+            line([(676, y + 4), (676, y + 9), (682, y + 4)], faint, 2)
         elif kind == "Task":
-            box(574, y - 9, 18, 18, 5, None, faint)
-            line([(578, y), (582, y + 4), (588, y - 4)], faint, 2)
+            box(673, y - 9, 18, 18, 4, None, faint)
+            line([(677, y), (681, y + 4), (687, y - 4)], faint, 2)
         else:
-            box(575, y - 10, 16, 20, 2, None, faint)
-            for dy in (-3, 3):
-                line([(579, y + dy), (587, y + dy)], faint, 2)
-        txt(602, y, kind, 19, faint, 0)
-        for dx in (0, 9, 18):
-            dot(836 + dx, y, 2, faint)
-        txt(572, y + 26, title, 25)
-        txt(572, y + 52, meta, 19, faint, 0)
+            box(673, y - 9, 19, 18, 1, None, faint)
+            line([(674, y - 3), (691, y - 3)], faint, 2)
+            line([(680, y - 3), (680, y + 8)], faint, 2)
+        for dx in (0, 7, 14):
+            dot(896 + dx, y, 1.5, faint)
+        txt(705, y - 11, title, 18)
+        txt(705, y + 12, meta, 15, faint, 0)
 
-    if t < 1.62:
-        u = ease((t - 0.46) / 0.84)
-        pointer(372 + 443 * u, 239 - 52 * u - 57 * sin(pi * u))
-        pulse(815, 187, t - 1.34)
-    elif t < 3.87:
+    top = 78 + height
+    home_panel(top, "At a glance", 216, glance_folded)
+    if not glance_folded:
+        for i, (label, detail) in enumerate(
+            [
+                ("Workspace care", "2 suggestions to review"),
+                ("Memory insights", "3 new connections"),
+                ("Today", "8 chats · 42 messages"),
+            ]
+        ):
+            y = top + 42 + i * 58
+            line([(672, y), (915, y)], edge, 1)
+            txt(674, y + 18, label, 17, paper, 0)
+            txt(674, y + 40, detail, 15, faint, 0)
+        txt(913, top + 176, "Usage", 15, gold, 0, "rm")
+
+    if t < 1.25:
+        u = ease((t - 0.27) / 0.73)
+        pointer(449 + 435 * u, 119 - 31 * u - 29 * sin(pi * u))
+        pulse(884, 88, t - 1.02)
+    elif t < 3.32:
         box(0, 0, *SIZE, 0, (0, 0, 0, 115))
         box(205, 85, 550, 370, 22, ink, edge)
         txt(232, 122, "Add to Home", 28)
@@ -518,7 +592,7 @@ def artifact_home(t):
         txt(315, 241, "Artifact", 23)
         txt(435, 241, "Chat", 23)
         txt(527, 241, "Task", 23)
-        u = ease((t - 1.95) / 1.05)
+        u = ease((t - 1.6) / 1.05)
         if u > 0.85:
             box(230, 276, 500, 54, 11, panel)
         choices = [
@@ -531,11 +605,18 @@ def artifact_home(t):
             txt(244, y, "+", 31, gold)
             txt(283, y, title, 26)
             txt(712, y, kind, 21, faint, 0, "rm")
-        pointer(815 - 313 * u, 187 + 117 * u + 33 * sin(pi * u))
-        pulse(502, 304, t - 3.54)
+        pointer(884 - 382 * u, 88 + 216 * u + 33 * sin(pi * u))
+        pulse(502, 304, t - 3.03)
     else:
-        u = ease((t - 4.05) / 0.8)
-        pointer(502 + 270 * u, 304 + 130 * u)
+        approach = ease((t - 3.36) / 0.46)
+        up = ease((t - 4.45) / 0.38)
+        leave = ease((t - 5.48) / 0.4)
+        pointer(
+            502 + 176 * approach - 105 * leave,
+            304 + 14 * approach - 232 * up + 119 * leave,
+        )
+        for click, y in [(3.86, 318), (4.41, 318), (4.86, 86), (5.43, 86)]:
+            pulse(678, y, (t - click) * 2)
 
 
 def artifact_chat(t):
@@ -634,7 +715,7 @@ def mobile_voice(t):
 
 
 SCENES = {
-    "artifact-home": (artifact_home, 5.3),
+    "artifact-home": (artifact_home, 5.92),
     "artifact-chat": (artifact_chat, 5.3),
     "mobile-voice": (mobile_voice, 5.3),
     "recent-chats": (recent_chats, 3.25),
@@ -744,7 +825,7 @@ def main():
     if args.sheet:
         sheet = Image.new("RGB", (1440, 202 * len(names)))
         for row, name in enumerate(names):
-            for col, t in enumerate([0.55, 2.3, 3.5, 5.3]):
+            for col, t in enumerate([0.55, 2.3, 3.5, SCENES[name][1]]):
                 sheet.paste(frame(name, t).resize((360, 202)), (360 * col, 202 * row))
         sheet.save(args.sheet)
         return
