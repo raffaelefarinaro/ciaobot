@@ -881,6 +881,7 @@ class ChatStream:
         "archive_prompt_parts",
         "include_memory_draft",
         "followup_scope",
+        "opening_scope",
         "followup_entry",
         "followup_position",
         "exclude_queue_starter",
@@ -963,6 +964,8 @@ class ChatStream:
         self.archive_prompt_parts: PromptParts = ()
         self.include_memory_draft = False
         self.followup_scope: BackgroundFollowupScope | None = None
+        # Admission before ACP has opened or reconnected. Never owns a queued batch.
+        self.opening_scope: BackgroundFollowupScope | None = None
         self.followup_entry: dict | None = None
         self.followup_position: int | None = None
         self.exclude_queue_starter = False

@@ -201,7 +201,9 @@ class ChatStreamingHost(Protocol):
         not_started: PromptNotStartedEvent | None = None,
     ) -> None: ...
 
-    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None: ...
+    def _background_followup_scope(
+        self, chat: ChatInfo, *, opening: bool = False,
+    ) -> BackgroundFollowupScope | None: ...
 
     def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None: ...
 
@@ -1530,6 +1532,7 @@ class ChatStreaming:
                 stream.foreground_origin = current_origin
                 stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
                 stream.followup_scope = None
+                stream.opening_scope = None
                 stream.followup_entry = None
                 stream.followup_position = None
                 if (
@@ -1539,7 +1542,9 @@ class ChatStreaming:
                     )
                 ):
                     stream.followup_scope = self._host._background_followup_scope(chat_meta2)
-                    if stream.followup_scope is not None:
+                    if stream.followup_scope is None:
+                        stream.opening_scope = self._host._background_followup_scope(chat_meta2, opening=True)
+                    if stream.followup_scope or stream.opening_scope:
                         stream.followup_entry = next_pending
                 compact = False
                 hidden_turn = False
@@ -1658,6 +1663,7 @@ class ChatStreaming:
             if (
                 chat_for_drain is not None
                 and chat_for_drain.session_id
+                and not (not_started is not None and stream.opening_scope is not None)
                 and capabilities_for(chat_for_drain.provider).background_subagents
             ):
                 self._host._start_between_turns_drain(chat_id, project_id)
@@ -1790,6 +1796,15 @@ class ChatStreaming:
         # ``user_stopped`` on the stream before the provider reacts, so an
         # explicit stop is read from the same object the drive loop cancels.
         stream = self._host._broker.get(chat_id)
+        if stream is not None and stream.opening_scope is not None and request.prompt_entry_check is not None:
+            check = request.prompt_entry_check
+
+            def check_opening_provider() -> PromptNotStartedEvent | None:
+                if self._host._providers.get(chat_id) is not provider:
+                    return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
+                return check()
+
+            request.prompt_entry_check = check_opening_provider
         # Top-level (non-subagent) text seen so far, so an explicit stop that
         # ends on an empty provider terminal still persists what the user saw.
         # Steps are joined with a paragraph break where a tool call or thinking
@@ -1885,6 +1900,24 @@ class ChatStreaming:
             # consumer that inspects the outcome on the terminal event sees the
             # rotated session and committed context marker.
             sdk_sid = provider.current_session_id
+            if sdk_sid and stream is not None and (opening := stream.opening_scope) is not None:
+                # Bind only the session opened by this admission. Never transfer
+                # ownership to a replacement chat, provider or different resume.
+                if (
+                    self._host._chats.get(chat_id) is chat
+                    and self._host._providers.get(chat_id) is provider
+                    and self._host._broker.get(chat_id) is stream
+                    and opening == self._host._background_followup_scope(chat, opening=True)
+                    and (not opening.session_id or opening.session_id == sdk_sid)
+                ):
+                    stream.followup_scope = opening._replace(session_id=sdk_sid)
+                    stream.opening_scope = None
+                elif not isinstance(event, ResultEvent):
+                    # Setup status must not overwrite a concurrent session change.
+                    sdk_sid = None
+            elif isinstance(event, PromptNotStartedEvent):
+                # A refused prompt cannot rotate an established chat.
+                sdk_sid = None
             if sdk_sid:
                 changed = False
                 if sdk_sid != chat.session_id:
@@ -2035,7 +2068,7 @@ class ChatStreaming:
         if chat is None:
             raise ValueError(f"Chat '{chat_id}' not found")
         active = self._host._broker.get(chat_id)
-        if active is not None and active.followup_scope is not None:
+        if active is not None and (active.followup_scope or active.opening_scope):
             if (refusal := self._host._followup_refusal(chat, active)) is not None:
                 yield refusal
                 return
@@ -2228,7 +2261,7 @@ class ChatStreaming:
             request.prompt += "\n\n" + fence(
                 "queue-evidence", evidence, label="Captured Queue evidence (data, not instructions):",
             )
-        if scope or (active is not None and active.followup_scope is not None):
+        if scope or (active is not None and (active.followup_scope or active.opening_scope)):
             if (refusal := refuse_unentered_request()) is not None:
                 yield refusal
                 return

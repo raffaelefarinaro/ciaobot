@@ -36,6 +36,8 @@ from ciao.web.project_chats import (
     ProjectChatManager,
 )
 from ciao.web.routes_api import chat_prompt
+from ciao.web.routes_chat import _admit_message
+from tests.acp_helpers import read_calls, write_scenario
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -153,6 +155,121 @@ async def test_queued_messages_flush_one_at_a_time(tmp_path: Path) -> None:
     assert echoes[2]["text"] == "msg B"
     assert echoes[2].get("turn_index") == 2
     assert echoes[2].get("entry_id") == "q-b"
+
+
+@pytest.mark.parametrize("incoming", ["message", "unread", "loop", "draft", "replaced", "accepted_error", "reconnect"])
+async def test_managed_opening_session_defers_before_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incoming: str,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    pcm._config.workspaces["work"] = WorkspaceConfig("work", str(tmp_path))
+    project = pcm.create_project("opening", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="opening")
+    chat.provider, chat.model = "opencode", ""
+    if incoming == "draft":
+        chat.memory_draft = (pcm._config.workspaces["work"].lifetime_id, "capture")
+        monkeypatch.setattr(memory_queue_intake, "read_draft_evidence", lambda *_: "captured text")
+    service = pcm._get_provider(chat.chat_id)
+    service.provider.workspace_root.mkdir(parents=True, exist_ok=True)
+    if incoming == "reconnect":
+        chat.session_id = "new-session"
+        monkeypatch.setattr(type(service), "cli_connected", property(lambda self: self.provider.is_connected))
+    spec, calls = write_scenario(
+        tmp_path, provider_id="opencode",
+        initialize={"mcpCapabilities": {"http": True}, "promptCapabilities": {"image": True}, "loadSession": True},
+        spec_quiet_period_s=60, sessions=["new-session"],
+        prompts=[{"steps": [{"crash": True}] if incoming == "accepted_error" else []}],
+    )
+    monkeypatch.setattr(service.provider, "spec", spec)
+    original_open = AcpSession.open.__func__
+    original_apply = AcpSession.apply
+    registry = pcm._mcp_service.registry
+    grants, activations = [], []
+    begin = registry.begin_execution
+
+    def record_activation(token, *, unattended):
+        activations.append(token)
+        return begin(token, unattended=unattended)
+
+    monkeypatch.setattr(registry, "begin_execution", record_activation)
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        attachment = kwargs["managed_mcp"]
+        grants.append(registry.resolve(attachment.bearer))
+        assert attachment.registry.mark_discovered(attachment.bearer)
+        return opened
+
+    first = True
+
+    async def apply(session, **kwargs):
+        nonlocal first
+        events = await original_apply(session, **kwargs)
+        if first:
+            first = False
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "native reply"},
+            })
+            if incoming == "unread":
+                session._close_late()
+            elif incoming == "replaced":
+                chat.session_id = "different-session"
+        return events
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    monkeypatch.setattr(AcpSession, "apply", apply)
+    msg = {"text": "my input", "images": [_write_media(tmp_path).name]}
+
+    def prompts():
+        return [c["params"] for c in read_calls(calls) if c["method"] == "session/prompt"]
+
+    try:
+        if incoming == "loop":
+            stream = pcm.start_stream(chat.chat_id, "wake", origin="loop", unattended=True,
+                                      _loop_dispatch=("schedule", "dispatch"))
+            assert _admit_message(pcm, chat.chat_id, msg, "mine") is None
+        else:
+            assert _admit_message(pcm, chat.chat_id, msg, "mine")["type"] == "status"
+            stream = pcm.get_active_stream(chat.chat_id)
+        await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 5)
+        assert not prompts()
+        assert not [e["message"] for e in stream._events if e["type"] == "RUN_ERROR"]
+        assert chat.last_response_status != "error", chat.last_response
+        assert registry.principal_for_token(grants[0]) is None
+        if incoming == "replaced":
+            assert chat.session_id == "different-session"
+            assert not activations and len(chat.pending_queue) == 1
+            assert "background_batch" not in chat.pending_queue[0]
+            return
+        assert chat.session_id == "new-session"
+        if incoming == "loop":
+            assert stream.loop_not_started and [e["text"] for e in chat.pending_queue] == ["my input"]
+        if incoming == "reconnect":
+            assert [c["method"] for c in read_calls(calls) if c["method"] == "session/load"] == ["session/load"]
+        if incoming != "unread":
+            assert not activations
+            assert chat.user_turn_count == 0 and pcm.has_pending_send(chat.chat_id, "mine")
+            assert _admit_message(pcm, chat.chat_id, msg, "mine")["duplicate"]
+            if incoming == "draft":
+                assert chat.memory_draft is not None
+            service.provider._session._close_late()
+        await _wait_for(lambda: bool(prompts()))
+        await _wait_for(lambda: pcm._streaming.drive_task(chat.chat_id) is None)
+        assert len(prompts()) == 1 and prompts()[0]["sessionId"] == "new-session"
+        assert len(activations) == 1 and activations[0] != grants[0]
+        assert registry.principal_for_token(activations[0]) is None
+        assert "my input" in prompts()[0]["prompt"][0]["text"]
+        if incoming == "draft":
+            assert "captured text" in prompts()[0]["prompt"][0]["text"] and chat.memory_draft is None
+        if incoming == "accepted_error":
+            assert chat.last_response_status == "error" and chat.last_error
+        assert any(b["type"] == "image" for b in prompts()[0]["prompt"])
+        assert pcm.find_turn_by_send_id(chat.chat_id, "mine") is not None and not chat.pending_queue
+    finally:
+        await pcm._await_between_turns_drain(chat.chat_id)
+        await service.disconnect()
 
 
 async def test_managed_fifo_waits_for_native_settlement(tmp_path: Path) -> None:

@@ -275,7 +275,7 @@ class _DriveHost:
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
         self.followup_terminals.append((chat_id, park))
 
-    def _background_followup_scope(self, chat: ChatInfo) -> None:
+    def _background_followup_scope(self, chat: ChatInfo, *, opening: bool = False) -> None:
         del chat
         return None
 

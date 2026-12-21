@@ -7957,13 +7957,15 @@ class ProjectChatManager:
         })
         return True
 
-    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None:
+    def _background_followup_scope(
+        self, chat: ChatInfo, *, opening: bool = False,
+    ) -> BackgroundFollowupScope | None:
         project = self._projects.get(chat.project_id)
         service = self._providers.get(chat.chat_id)
         if (
-            project is None or chat.archived or not chat.session_id
+            project is None or chat.archived or (not opening and not chat.session_id)
             or chat.helper or not _runs_over_acp(chat.provider) or self._retired_memory_session(chat)
-            or (service is not None and not getattr(service, "cli_connected", True))
+            or (not opening and service is not None and not getattr(service, "cli_connected", True))
         ):
             return None
         workspace = self._config.workspace(project.workspace)
@@ -8005,11 +8007,12 @@ class ProjectChatManager:
         return None
 
     def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None:
-        if stream.followup_scope is None:
+        expected = stream.followup_scope or stream.opening_scope
+        if expected is None:
             return None
         if (
             self._chats.get(chat.chat_id) is not chat or self._broker.get(chat.chat_id) is not stream
-            or stream.followup_scope != self._background_followup_scope(chat)
+            or expected != self._background_followup_scope(chat, opening=stream.opening_scope is not None)
         ):
             return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
         entry = stream.followup_entry
@@ -8458,8 +8461,9 @@ class ProjectChatManager:
         if not_started is not None:
             if self._broker.get(chat_id) is not stream:
                 return
-            if stream.followup_scope is not None:
-                if stream.followup_scope.chat_identity != id(chat):
+            expected = stream.followup_scope or stream.opening_scope
+            if expected is not None:
+                if expected.chat_identity != id(chat):
                     return
             # Repository checks can refuse a first turn or retry before there
             # is a native follow-up scope. Only roll back the admitting chat.
@@ -10214,13 +10218,6 @@ class ProjectChatManager:
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if _reload_continuation:
             stream.foreground_origin = "reload"
-        if (
-            chat_meta is not None and not (unattended or compact or is_retry)
-            and (_queued_followup is not None or include_draft
-                 or origin == "background_run"
-                 or (origin in {"", "retry"} and not _evidence_excluded))
-        ):
-            stream.followup_scope = self._background_followup_scope(chat_meta)
         if _queued_followup is not None and chat_meta is not None:
             stream.followup_entry = _queued_followup
             stream.followup_position = next(
@@ -10235,8 +10232,15 @@ class ProjectChatManager:
         stream.care_dispatch_token = _care_dispatch_token
         if unattended and origin == "loop" and not compact:
             stream.loop_dispatch = _loop_dispatch
-            if _loop_dispatch is not None and chat_meta is not None:
-                stream.followup_scope = self._background_followup_scope(chat_meta)
+        if chat_meta is not None and (
+            stream.loop_dispatch is not None or _reload_continuation
+            or (not (unattended or compact or is_retry)
+                and (_queued_followup is not None or include_draft or origin == "background_run"
+                     or (origin in {"", "retry"} and not _evidence_excluded)))
+        ):
+            stream.followup_scope = self._background_followup_scope(chat_meta)
+            if stream.followup_scope is None:
+                stream.opening_scope = self._background_followup_scope(chat_meta, opening=True)
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
