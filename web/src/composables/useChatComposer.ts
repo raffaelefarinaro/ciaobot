@@ -396,7 +396,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       else {
         const text = readChatDraft(id)
         const updated = reconcileImageRefs(slots, text, first, missing, last)
-        if (updated !== text) writeChatDraft(id, updated ?? text, undefined, { projectId, workspace, reviewImages: updated === null })
+        // Only the final queue drain may clear the pending marker.
+        if (updated !== text) writeChatDraft(id, updated ?? text, undefined, {
+          projectId, workspace, reviewImages: updated === null ? true : undefined,
+        })
       }
     }
   }

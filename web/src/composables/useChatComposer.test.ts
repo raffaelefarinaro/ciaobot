@@ -833,6 +833,53 @@ describe('useChatComposer attachments', () => {
     el.parentElement?.remove()
   })
 
+  it.each([
+    { unmount: true, lastFails: false },
+    { unmount: true, lastFails: true },
+    { unmount: false, lastFails: false },
+    { unmount: false, lastFails: true },
+  ])('guards a compacted draft until the final upload settles ($unmount, $lastFails)', async ({ unmount, lastFails }) => {
+    const scope = effectScope()
+    const { composer, store } = scope.run(() => makeComposer())!
+    attachTextarea(composer)
+    let failFirst!: () => void
+    let finishLast!: () => void
+    store.uploadImagesUnstaged
+      .mockImplementationOnce(() => new Promise((_, reject) => { failFirst = () => reject(new Error('first failed')) }))
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finishLast = () => lastFails ? reject(new Error('last failed')) : resolve(uploaded('last'))
+      }))
+    const first = composer.handleDrop(dropEvent([imageFile()]))
+    const last = composer.handleDrop(dropEvent([imageFile()]))
+    if (unmount) scope.stop()
+    failFirst()
+    await first
+    // A reload sees storage without this page's live queue.
+    expect.soft(readChatDraft(CHAT_ID)).toBe('[Image 1] ')
+    expect.soft(needsImageReview(CHAT_ID)).toBe(true)
+    expect.soft(needsImageReview(CHAT_ID, undefined, true)).toBe(false)
+    finishLast()
+    await last
+    expect(needsImageReview(CHAT_ID)).toBe(false)
+    expect(readChatDraft(CHAT_ID)).toBe(lastFails ? '' : '[Image 1] ')
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual(lastFails ? [] : ['last'])
+    scope.stop()
+  })
+
+  it('keeps an independent review after the unmounted queue drains', async () => {
+    const scope = effectScope()
+    const { composer, store } = scope.run(() => makeComposer())!
+    attachTextarea(composer)
+    store.uploadImagesUnstaged.mockResolvedValueOnce(uploaded()).mockResolvedValueOnce(uploaded('last'))
+    const first = composer.handleDrop(dropEvent([imageFile()]))
+    const last = composer.handleDrop(dropEvent([imageFile()]))
+    composer.draft.value = 'Literal [Image 2]'
+    scope.stop()
+    await Promise.all([first, last])
+    expect(readChatDraft(CHAT_ID)).toBe('Literal [Image 2]')
+    expect(needsImageReview(CHAT_ID, undefined, true)).toBe(true)
+  })
+
   it('keeps progress and prompt numbering when the draft is reopened mid-upload', async () => {
     const scope = effectScope()
     const { composer, store } = scope.run(() => makeComposer())!
