@@ -18,7 +18,7 @@ from typing import Any, cast
 import pytest
 
 from ciao import loop_wake
-from ciao.models import ResultEvent
+from ciao.models import ResultEvent, SystemStatusEvent
 from ciao.schedules import RUN_STATE_FIELDS, ScheduleEntry, ScheduleManager, ScheduleStore
 from ciao.web.chat_service import ScheduleRunOutcome, _schedule_dispatch_status
 from ciao.web.routes_api import _enrich_schedule
@@ -291,6 +291,37 @@ def test_the_payload_does_not_carry_fail_streak(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path)
     loop = _loop(store)
     assert "fail_streak" not in _enrich_schedule(loop)
+
+
+@pytest.mark.parametrize("denied", [True, False])
+async def test_only_clean_sibling_loop_retires_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied: bool,
+) -> None:
+    pcm, chat, _ = _quiet_setup(tmp_path)
+    failed = pcm.schedule_store.list_entries()[0]
+    failed.last_run_chat_id = chat.chat_id
+    failed.last_status = "error"
+    failed.last_dispatch_id = "first"
+    failed.last_dispatched_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    sibling = pcm.schedule_store.create_owned_loop(
+        owner_chat_id=chat.chat_id, prompt="check another PR", interval_minutes=10,
+        max_runs=12, now=datetime.now(UTC),
+    )
+    sibling.last_dispatch_id = "second"
+
+    async def stream_chat(*args: Any, **kwargs: Any):
+        if denied:
+            yield SystemStatusEvent(type="system", status="Denied", denied_tool="Bash")
+        yield ResultEvent(type="result", result="Finished replying", is_error=False)
+
+    monkeypatch.setattr(pcm, "stream_chat", stream_chat)
+    monkeypatch.setattr("ciao.web.schedule_dispatch.job_runs.record_run", lambda row: None)
+    result = await pcm.dispatch_schedule(
+        sibling, sibling.prompt, "opus", "auto", "claude", target_chat_id=chat.chat_id,
+    )
+    assert result["status"] == ("error" if denied else "ok")
+    assert chat.last_response_status == "success"
+    assert _enrich_schedule(failed, pcm).get("loop_error_superseded", False) is (not denied)
 
 
 @pytest.mark.parametrize("legacy", [False, True])

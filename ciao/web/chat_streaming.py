@@ -1606,7 +1606,8 @@ class ChatStreaming:
                     key = str(current_turn_index)
                     sent = chat_meta.user_turn_timings.get(key, {}).get("sent_at")
                     loop_turn = chat_meta.user_turn_origin.get(key) == "loop"
-                    if sent and (not loop_turn or stream.loop_dispatch):
+                    # A denied wake can return text but cannot resolve a sibling loop's error.
+                    if sent and (not loop_turn or (stream.loop_dispatch and not permission_denied)):
                         chat_meta.last_successful_turn = {"sent_at": sent}
                         if loop_turn and stream.loop_dispatch:
                             chat_meta.last_successful_turn["loop_dispatch_id"] = stream.loop_dispatch[1]
