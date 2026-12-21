@@ -121,6 +121,7 @@ pre code { background: none; border: 0; padding: 0; }
 /* Layout */
 main { max-width: 1080px; margin: 0 auto; padding: 0 16px 64px; }
 .narrow { max-width: 760px; margin-left: auto; margin-right: auto; }
+.migration-guide > section[id] { scroll-margin-top: 96px; }
 section { padding: 48px 0 8px; }
 
 h1, h2, h3 { letter-spacing: -0.02em; line-height: 1.2; }
