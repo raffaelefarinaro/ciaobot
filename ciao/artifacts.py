@@ -328,13 +328,14 @@ class ArtifactStore:
         *,
         project_id: str = "",
         origin_chat_id: str = "",
+        use_origin_chat: bool = False,
         saved: bool = True,
     ) -> dict[str, Any]:
         meta = dict(
             title=title,
             project_id=project_id,
             origin_chat_id=origin_chat_id,
-            chat_id="",
+            chat_id=origin_chat_id if use_origin_chat else "",
             saved=saved,
             summary="",
             updated_at=_now(),

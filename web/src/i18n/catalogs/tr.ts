@@ -2192,6 +2192,7 @@ export default {
   "Saturday": "Cumartesi",
   "Save": "Kaydet",
   "Save a copy of this HTML file to Home.": "Bu HTML dosyasının bir kopyasını ana sayfaya kaydet.",
+  "Save a copy to Home and pin it in this chat. The original file stays unchanged.": "Bir kopyasını ana sayfaya kaydet ve bu sohbete sabitle. Orijinal dosya değişmez.",
   "Save a local snapshot of the Ciaobot program checkout, with no remote configured": "Uzak depo olmadan Ciaobot kodunun yerel anlık görüntüsünü kaydet",
   "Save and send to agent": "Kaydet ve aracıya gönder",
   "Save changes": "Değişiklikleri kaydet",

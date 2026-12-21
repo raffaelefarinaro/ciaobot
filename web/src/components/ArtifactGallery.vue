@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useEventListener, useStorage } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '@/i18n'
 import { api } from '../lib/api'
-import { artifactPreview, artifactRefreshFailed, artifactUrl, createArtifact, type Artifact } from '../lib/artifacts'
+import { artifactPreview, artifactRefreshFailed, artifactUrl, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
-import { askPrompt } from '../lib/prompt'
 import { formatTime } from '../lib/time'
 import { useProjectStore } from '../stores/projects'
 import AppIcon from './AppIcon.vue'
@@ -40,7 +39,7 @@ function failed(item: Artifact) {
 }
 
 async function load() {
-  if (loading.value || busy.value) return
+  if (!projects.bootstrapped || loading.value || busy.value) return
   loading.value = true
   loadError.value = ''
   try {
@@ -50,28 +49,12 @@ async function load() {
     loadError.value = apiErrorMessage(e)
   } finally { loading.value = false }
 }
-onMounted(load)
+watch(() => projects.bootstrapped, ready => { if (ready) void load() }, { immediate: true })
 function refreshVisible() {
   if (!document.hidden) void load()
 }
 useEventListener(window, 'focus', refreshVisible)
 useEventListener(document, 'visibilitychange', refreshVisible)
-
-async function create() {
-  const title = await askPrompt(t('Artifact title'), { title: t('New artifact') })
-  if (!title || projects.activeWorkspace !== props.workspace) return
-  actionError.value = ''
-  busy.value = 'new'
-  const from = router.currentRoute.value
-  try {
-    const item = await createArtifact(props.workspace, title, project.value ? { project_id: project.value } : undefined)
-    if (projects.activeWorkspace === props.workspace && from === router.currentRoute.value) {
-      await router.push(`/artifacts/${item.id}`)
-    }
-  } catch (e) {
-    actionError.value = apiErrorMessage(e)
-  } finally { busy.value = '' }
-}
 
 async function toggle(item: Artifact) {
   busy.value = item.id
@@ -93,12 +76,12 @@ async function toggle(item: Artifact) {
       <button v-if="!home" class="btn-small" :aria-pressed="archived" @click="archived = !archived">
         {{ archived ? t('Show active') : t('Archived') }}
       </button>
-      <button v-if="visible.length" class="btn-icon" :title="list ? t('Grid view') : t('List view')"
+      <button v-if="visible.length || (!items && !loadError)" class="btn-icon" :title="list ? t('Grid view') : t('List view')"
         :aria-label="list ? t('Grid view') : t('List view')" @click="list = !list">
         <AppIcon :name="list ? 'grid' : 'list'" :size="18" />
       </button>
       <RouterLink v-if="home" class="btn-small" to="/artifacts">{{ t('Add') }}</RouterLink>
-      <button v-else-if="!archived" class="btn-primary btn-small" :disabled="!!busy" @click="create">{{ t('New artifact') }}</button>
+      <slot v-else-if="!archived" name="create" :project="project" :disabled="!!busy || !projects.bootstrapped" />
     </header>
     <div v-if="!home" class="filters">
       <input v-model="query" type="search" :aria-label="t('Search artifacts')" :placeholder="t('Search artifacts')" />
@@ -110,13 +93,14 @@ async function toggle(item: Artifact) {
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
       <button class="btn-small" @click="load">{{ t('Retry') }}</button>
     </p>
-    <p v-else-if="loading && !items" role="status">{{ t('Loading artifacts…') }}</p>
+    <slot v-else-if="!items" name="loading" :list="list" :archived="archived" />
     <p v-else-if="!home && !visible.length && (query || project)" class="hint">
       {{ t('No matching artifacts.') }} <button class="btn-small" @click="query = ''; project = ''">{{ t('Clear filters') }}</button>
     </p>
     <p v-else-if="!visible.length" class="hint">{{ archived ? t('No archived artifacts.') : t('Create an artifact here or open an HTML file in chat and choose Create artifact.') }}</p>
+    <slot name="create-error" />
     <p v-if="actionError" role="alert">{{ actionError }}</p>
-    <div :class="list ? 'rows' : 'tiles'">
+    <div v-if="visible.length" :class="list ? 'rows' : 'tiles'">
       <div v-for="item in visible" :key="item.id" class="entry">
         <RouterLink class="open" :to="`/artifacts/${item.id}`" :title="item.title">
           <span v-if="!list" class="thumbnail" aria-hidden="true">
@@ -146,26 +130,19 @@ async function toggle(item: Artifact) {
   </section>
 </template>
 
+<style scoped src="./artifactLayout.css"></style>
 <style scoped>
 .art-gallery { container-type: inline-size; }
 .filters { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0 var(--space-4); }
 .filters > * { flex: 1 1 180px; min-width: 0; max-width: 100%; min-height: var(--touch); padding-inline: var(--space-3); font-size: var(--text-lg); background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
 .filters input { flex-grow: 2; }
-header, .rows .entry, .rows .open, .save { display: flex; align-items: center; gap: var(--space-2); }
+header, .save { display: flex; align-items: center; gap: var(--space-2); }
 header { flex-wrap: wrap; margin-bottom: var(--space-2); }
 h2 { font-size: var(--text-lg); margin: 0 auto 0 0; }
 button, .btn-small { min-height: var(--touch); min-width: var(--touch); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 178px), 1fr)); gap: var(--space-4); }
-@container (width < 380px) {
-  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
-  .rows .entry { flex-wrap: wrap; }
-  .rows .entry .open { flex-basis: 100%; }
-}
-.entry, a { min-width: 0; }
+a { min-width: 0; }
 .entry a { display: flex; min-height: var(--touch); color: var(--fg); text-decoration: none; border-radius: var(--radius); }
-.open { flex: 1; }
 .entry a:hover, .save:hover, .save[aria-pressed=true] { color: var(--accent); }
-.tiles .open { flex-direction: column; gap: var(--space-1); }
 .entry .project-link, .entry .manage { display: inline-flex; align-items: center; max-width: 100%; min-width: var(--touch); font-size: var(--text-sm); }
 .project-link > span { display: inline-flex; max-width: 100%; align-items: center; gap: var(--space-1); padding: 4px var(--space-2); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 11%, var(--bg2)); color: var(--accent); font-weight: 600; }
 .project-link > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -177,15 +154,11 @@ button, .btn-small { min-height: var(--touch); min-width: var(--touch); }
 .thumbnail { position: relative; display: block; aspect-ratio: 1; overflow: hidden; margin-bottom: var(--space-1); border-radius: var(--radius); background: white; border: 1px solid var(--border); }
 a:hover .thumbnail { border-color: var(--accent); }
 iframe { position: absolute; inset: 0; width: 300%; height: 300%; transform: scale(0.333333); transform-origin: top left; pointer-events: none; border: none; }
-.description { min-width: 0; flex: 1; }
 strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-base); }
 .failed, .summary { margin-top: var(--space-1); font-size: var(--text-sm); line-height: 1.45; }
 .failed { display: flex; gap: var(--space-1); align-items: center; color: var(--error-text); }
 .summary { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: var(--fg2); }
 time { font-size: var(--text-sm); color: var(--fg2); font-variant-numeric: tabular-nums; text-wrap: pretty; }
-.rows .entry { border-bottom: 1px solid var(--border); padding-block: var(--space-2); flex-wrap: wrap; }
-.rows .open { flex-basis: min(100%, 300px); flex-wrap: wrap; }
-.rows .description { flex-basis: 130px; }
 .save { cursor: pointer; color: var(--fg2); background: transparent; border: none; font-size: var(--text-sm); font-weight: 600; }
 .save:disabled { cursor: not-allowed; color: var(--fg3); }
 </style>

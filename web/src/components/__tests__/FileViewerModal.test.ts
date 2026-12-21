@@ -223,6 +223,26 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     await settle()
 
     expect(wrapper!.get('.fv-body').classes()).toContain('fv-body-html')
+    expect(wrapper!.get('.fv-title').text()).toBe('dashboard.html')
+  })
+
+  it('names the dialog and frame from managed metadata and resets on workspace changes', async () => {
+    const store = openViewer()
+    store.kind = 'html'
+    store.path = 'Artifacts/archived/orders-id/index.html'
+    await settle()
+    await import('../HtmlArtifactViewer.vue')
+    await settle()
+    expect(wrapper!.get('.fv-title').text()).toBe('Artifact')
+    expect(wrapper!.find('.fv-subtitle').exists()).toBe(false)
+    wrapper!.getComponent({ name: 'CreateArtifact' }).vm.$emit('artifact-title', 'Monthly orders')
+    await nextTick()
+    expect(wrapper!.get('.fv-title').text()).toBe('Monthly orders')
+    expect(wrapper!.get('.fv-titles').html()).not.toContain('orders-id')
+    expect(wrapper!.get('.hav-frame').attributes('title')).toBe('Artifact preview: Monthly orders')
+    useProjectStore().activeWorkspace = 'another'
+    await nextTick()
+    expect(wrapper!.get('.fv-title').text()).toBe('Artifact')
   })
 
   it('gives an artifact selection the Markdown Comment button and type-to-comment', async () => {

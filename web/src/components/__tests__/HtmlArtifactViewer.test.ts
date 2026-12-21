@@ -19,6 +19,7 @@ function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$pr
 describe('HtmlArtifactViewer', () => {
   it('renders the artifact in a frame by default', () => {
     const frame = mountViewer().get('iframe')
+    expect(frame.attributes('title')).toBe('Artifact preview: dashboard.html')
     expect(frame.attributes('src')).toBe(
       '/api/workspace-html?path=Workspace%2Fdashboard.html&t=42',
     )
@@ -41,8 +42,21 @@ describe('HtmlArtifactViewer', () => {
 
   it('emits the requested view when a tab is clicked', async () => {
     const wrapper = mountViewer()
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe('Preview')
     await wrapper.findAll('.hav-tab')[1].trigger('click')
     expect(wrapper.emitted('update:view')).toEqual([['code']])
+    await wrapper.setProps({ view: 'code' })
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe('Code')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it('shows source lines under the toggle until code arrives', async () => {
+    const wrapper = mountViewer({ view: 'code', sourceLoading: true })
+    expect(wrapper.get('[role=status]').attributes('aria-label')).toBe('Loading source')
+    expect(wrapper.findAll('.hav-code .sk-line')).toHaveLength(8)
+    await wrapper.setProps({ sourceLoading: false })
+    expect(wrapper.find('[role=status]').exists()).toBe(false)
+    expect(wrapper.get('.hav-code').text()).toContain('<h1>hi</h1>')
   })
 
   it('shows a source error without hiding the toggle', () => {

@@ -39,7 +39,9 @@ def library(tmp_path):
     pcm = manager(config)
     schedules = ScheduleStore(runtime)
     app = Starlette(routes=[r for r in create_app(config).routes
-                            if r.path.startswith("/api/artifacts") or r.path in {"/api/schedules", "/api/workspace-html"}])
+                            if r.path.startswith("/api/artifacts") or r.path in {
+                                "/api/schedules", "/api/workspace-html", "/api/chats/{chat_id}",
+                            }])
     app.state.config = config
     app.state.project_chat_manager = pcm
     app.state.schedule_manager = ScheduleManager(schedules)
@@ -114,6 +116,7 @@ def test_reject_cross_workspace_sources_and_metadata(library):
     for values in [
         {"path": str(external)}, {"path": "bad.html"}, {"path": "studio/../other/vault/elsewhere.html"},
         {"project_id": pcm.find_project("General", "other").project_id},
+        {"origin_chat_id": pcm.create_chat(pcm.find_project("General", "other").project_id).chat_id},
         {"saved": "false"}, {"workspace": "missing"}, {"archived": True},
     ]:
         assert client.post("/api/artifacts", json={
@@ -136,6 +139,67 @@ def test_import_matches_viewer_and_script_only_home_preview(library):
     card = client.get(url + "&thumbnail=1")
     assert "Forecast &lt;monthly&gt;" in card.text
     assert "startApp()" not in card.text
+
+
+def test_imports_share_source_chat_and_client_selects_pin(library):
+    client, pcm, _, config = library
+    project = pcm.create_project("Growth", "studio")
+    origin = pcm.create_chat(project.project_id, title="Source")
+    source = config.workspace_vault_root("studio") / "report.html"
+    source.write_text("<main>Report</main>")
+    pcm.set_chat_pin(origin.chat_id, str(source), expected_revision=0)
+    first, second = [
+        create(client, path=str(source), origin_chat_id=origin.chat_id, project_id=pid)
+        for pid in (project.project_id, "")
+    ]
+    chat_url = "/api/chats/" + origin.chat_id
+    for revision, item in enumerate((first, second, first), start=1):
+        url = "/api/artifacts/" + item["id"]
+        path = (config.workspace_root / item["folder"] / "index.html").resolve().as_posix()
+        assert item["chat_id"] == origin.chat_id
+        before = origin.pinned_file_path
+        assert client.post(url + "/chat" + WS).json() == {"chat_id": origin.chat_id, "path": path}
+        assert origin.pinned_file_path == before and origin.pin_revision == revision
+        pin = {"pin": {"path": path, "expected_revision": revision}}
+        assert client.patch(chat_url, json=pin).is_success
+        assert client.patch(chat_url, json=pin).status_code == 409
+        assert manager(config).get_chat(origin.chat_id).pinned_file_path == path
+    assert pcm.list_chats() == [origin]
+    assert client.patch(url + WS, json={"title": "Renamed"}).is_success
+    assert client.patch(url + WS, json={"archived": True}).is_success
+    assert client.post(url + "/chat" + WS).status_code == 409
+    assert client.patch(url + WS, json={"archived": False}).is_success
+    assert client.post(url + "/chat" + WS).json()["chat_id"] == origin.chat_id
+    assert client.patch(url + WS, json={"archived": True}).is_success
+    assert client.delete(url + WS + "&confirm=" + first["id"]).is_success
+    persisted = manager(config).get_chat(origin.chat_id)
+    assert persisted.title == "Source" and persisted.project_id == project.project_id
+    assert not persisted.archived and not persisted.artifact_id
+
+
+@pytest.mark.parametrize("reason", ["archived", "missing", "moved", "nonlocal"])
+def test_unavailable_origin_falls_back_to_stable_dedicated_chat(library, monkeypatch, reason):
+    client, pcm, _, config = library
+    origin = pcm.create_chat(pcm.find_project("General", "studio").project_id)
+    source = config.workspace_vault_root("studio") / "report.html"
+    source.write_text("<main>Report</main>")
+    item = create(client, path=str(source), origin_chat_id=origin.chat_id)
+    url = "/api/artifacts/" + item["id"]
+    with monkeypatch.context() as patch:
+        if reason == "archived":
+            patch.setattr(origin, "archived", True)
+        elif reason == "missing":
+            patch.delitem(pcm._chats, origin.chat_id)
+        elif reason == "moved":
+            patch.setattr(origin, "project_id", pcm.find_project("General", "other").project_id)
+        else:
+            patch.setattr(pcm, "is_session_local", lambda chat: False)
+        opened = client.post(url + "/chat" + WS).json()
+        dedicated = pcm.get_chat(opened["chat_id"])
+        assert dedicated.chat_id != origin.chat_id and dedicated.artifact_id == item["id"]
+        assert dedicated.project_id == pcm.find_project("General", "studio").project_id
+    assert client.post(url + "/chat" + WS).json() == opened
+    assert not origin.artifact_id and not origin.pinned_file_path
 
 
 def test_archive_dedicated_chat_and_restore_schedules(library):

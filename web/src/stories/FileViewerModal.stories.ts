@@ -322,8 +322,8 @@ export const Html: Story = {
     // itself reaches /api/workspace-html by plain navigation, not the fence).
     expect(frame?.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH}`)
-    const toolbar = body?.querySelector('.hav-toolbar')
+    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH.split('/').pop()}`)
+    const toolbar = body?.querySelector('.hav-switch')
     expect(toolbar?.getAttribute('aria-label')).toBe('Artifact view')
     expect(toolbar?.querySelector('.hav-tab')?.getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('false')
@@ -363,7 +363,7 @@ export const HtmlCodeLoading: Story = {
   }),
   play: async () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    await waitFor(() => expect(screen.getByText('Loading source…')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading source' })).toBeTruthy())
     // Without the source, Edit is refused.
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   },

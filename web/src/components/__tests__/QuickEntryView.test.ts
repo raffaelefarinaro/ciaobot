@@ -202,8 +202,12 @@ describe('QuickEntryView', () => {
     wrapper = mount(QuickEntryView)
     await vi.advanceTimersByTimeAsync(9999)
     expect(hellos()).toEqual(['checking'])
+    const loading = wrapper.get('[role="status"] .quick-composer-loading')
+    expect(loading.find('.sk-block').exists()).toBe(true)
+    expect(loading.find('.sk-btn').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
     expect(hellos().at(-1)).toBe('loadFailed')
+    expect(wrapper.find('.quick-composer-loading').exists()).toBe(false)
   })
 
   it('without the native bridge a refused session goes to sign-in and returns to /quick', async () => {

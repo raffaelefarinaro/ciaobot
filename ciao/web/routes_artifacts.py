@@ -145,6 +145,15 @@ class _Library:
             raise ValueError("Select an available project in this workspace.")
         return project
 
+    def usable_origin(self, chat: ChatInfo, project_id: str) -> bool:
+        project = self.pcm.get_project(chat.project_id)
+        return bool(
+            project and project.workspace == self.workspace and not is_memory_pass_project(project)
+            and (not project_id or chat.project_id == project_id)
+            and not chat.archived and not chat.artifact_id and not chat.schedule_id
+            and not chat.schedule_artifact_id and self.pcm.is_session_local(chat)
+        )
+
     async def create(self, body: dict) -> dict:
         _validate(body, text=("workspace", "title", "path", "origin_chat_id", "project_id"),
                   flags=("saved",))
@@ -155,15 +164,17 @@ class _Library:
         if project_id:
             self.project(project_id)
         origin = body.get("origin_chat_id", "")
+        use_origin = False
         if origin:
             chat = self.pcm.get_chat(origin)
             if not chat:
                 raise ValueError("Unknown source chat.")
             self.project(chat.project_id)
+            use_origin = bool(body.get("path")) and self.usable_origin(chat, project_id)
         html = await asyncio.to_thread(_source, self.config, self.workspace, body.get("path", ""), title)
         return await asyncio.to_thread(
             self.store.create, title, html, saved=body.get("saved", True),
-            project_id=project_id, origin_chat_id=origin,
+            project_id=project_id, origin_chat_id=origin, use_origin_chat=use_origin,
         )
 
     def chats(self) -> list[ChatInfo]:
@@ -178,8 +189,14 @@ class _Library:
     async def discussion(self, item: dict) -> dict[str, str]:
         if item["archived"]:
             raise _Conflict("Restore this artifact before opening a chat.")
-        project = self.project(item["project_id"])
         path = (self.vault.resolve() / item["folder"] / "index.html").as_posix()
+        # A shared source is a navigation target only. Ownership stays on the
+        # dedicated chat's artifact_id; the client selects the pin by revision.
+        if item["chat_id"] and item["chat_id"] == item["origin_chat_id"]:
+            origin = self.pcm.get_chat(item["chat_id"])
+            if origin and self.usable_origin(origin, item["project_id"]):
+                return {"chat_id": origin.chat_id, "path": path}
+        project = self.project(item["project_id"])
         chat = next((c for c in self.chats() if c.artifact_id == self.key and not c.schedule_id
                      and c.project_id == project.project_id), None)
         if not chat:
@@ -189,7 +206,7 @@ class _Library:
             await asyncio.to_thread(self.store.update, self.key, chat_id=chat.chat_id)
         return {"chat_id": chat.chat_id, "path": path}
 
-    async def archive(self) -> dict:
+    async def archive(self, item: dict) -> dict:
         chats = self.chats()
         busy = set(self.pcm.workspace_busy_chat_ids(self.workspace))
         if any(c.chat_id in busy for c in chats):
@@ -206,7 +223,9 @@ class _Library:
                 outcome = await self.pcm.archive_chat(chat.chat_id)
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(chat.chat_id, outcome, chat, project)
-            return await asyncio.to_thread(self.store.update, self.key, archived=True, chat_id="")
+            shared = item["chat_id"] == item["origin_chat_id"]
+            return await asyncio.to_thread(self.store.update, self.key, archived=True,
+                                           chat_id=item["chat_id"] if shared else "")
         except (OSError, RecoveryLifecycleConflict, QueueLockError) as exc:
             raise _Conflict("Archive interrupted. Some chats may be archived and schedules paused. "
                             "Retry Archive to finish.") from exc
@@ -217,7 +236,7 @@ class _Library:
             if set(body) - {"archived", "resume_schedules"}:
                 raise ValueError("Change archive status separately.")
             if body["archived"]:
-                return item if item["archived"] else await self.archive()
+                return item if item["archived"] else await self.archive(item)
             paused = any(s.artifact_paused for s in self.links.get(self.key, []))
             if not item["archived"] and not paused:
                 return item

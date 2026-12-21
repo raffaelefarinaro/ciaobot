@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import SkeletonLoader from './SkeletonLoader.vue'
 // Renders a self-contained .html artifact: the sandboxed frame plus a
 // Preview/Code toggle. Shared by PinnedFilePanel and FileViewerModal so the
 // frame attributes and the toggle live in one place instead of being pasted
@@ -46,6 +47,7 @@ import {
 
 const props = defineProps<{
   filePath: string
+  displayTitle?: string
   reloadToken: number | string
   view: 'preview' | 'code'
   source: string
@@ -202,21 +204,21 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 
 <template>
   <div class="hav">
-    <div class="hav-toolbar" role="group" :aria-label="t('Artifact view')">
-      <button
-        type="button"
-        class="hav-tab"
-        :class="{ active: view === 'preview' }"
-        :aria-pressed="view === 'preview'"
-        @click="emit('update:view', 'preview')"
-      >{{ t('Preview') }}</button>
-      <button
-        type="button"
-        class="hav-tab"
-        :class="{ active: view === 'code' }"
-        :aria-pressed="view === 'code'"
-        @click="emit('update:view', 'code')"
-      >{{ t('Code') }}</button>
+    <div class="hav-toolbar">
+      <div class="hav-switch" role="group" :aria-label="t('Artifact view')">
+        <button
+          type="button"
+          class="hav-tab"
+          :aria-pressed="view === 'preview'"
+          @click="emit('update:view', 'preview')"
+        >{{ t('Preview') }}</button>
+        <button
+          type="button"
+          class="hav-tab"
+          :aria-pressed="view === 'code'"
+          @click="emit('update:view', 'code')"
+        >{{ t('Code') }}</button>
+      </div>
       <slot name="actions" />
     </div>
 
@@ -227,14 +229,17 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
-      :title="`${t('Artifact preview')}: ${filePath}`"
+      :title="`${t('Artifact preview')}: ${displayTitle || filePath.split('/').pop()}`"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
       loading="lazy"
     ></iframe>
 
     <template v-else>
-      <div v-if="sourceLoading" class="hav-note">{{ t('Loading source…') }}</div>
+      <SkeletonLoader v-if="sourceLoading" class="hav-code" variant="custom" :label="t('Loading source…').replace(/…$/, '')">
+        <span v-for="(width, i) in [42, 70, 56, 32, 74, 48, 60, 20]" :key="i"
+          class="sk-line" :style="{ width: `${width}%`, marginInlineStart: `${i % 4}em` }" />
+      </SkeletonLoader>
       <div v-else-if="sourceError" class="hav-note hav-note-error">{{ sourceError }}</div>
       <pre v-else class="hav-code"><code><span
         v-for="(line, i) in sourceLines"
@@ -251,31 +256,50 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  gap: 6px;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-4);
 }
 .hav-toolbar {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1) var(--space-2);
   flex: 0 0 auto;
 }
+.hav-switch {
+  display: flex;
+  max-width: 100%;
+  background: var(--bg3);
+  border-radius: var(--radius-sm);
+}
 .hav-tab {
-  padding: 4px 10px;
-  border: 1px solid var(--border, #2e3258);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg3, var(--bg2, #2a2e54));
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   color: var(--fg2);
-  font-size: var(--text-xs, 11px);
+  font: inherit;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.hav-tab:hover {
-  border-color: var(--border-strong, #3a3f70);
-  background: var(--bg-elev, #23264a);
+.hav-tab:hover { color: var(--fg); }
+.hav-tab[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
 }
-.hav-tab.active {
-  color: var(--fg, #e8e8f0);
-  border-color: var(--border-strong, #3a3f70);
-  background: var(--bg-elev, #23264a);
+.hav-tab:focus-visible {
+  position: relative;
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .hav { padding: var(--space-2) 0 0; }
+  .hav-toolbar, .hav .hav-code { padding-inline: var(--space-4); }
 }
 /* White background because artifacts are ordinary web pages: a transparent
    frame over the dark PWA shell makes unstyled text unreadable. Artifacts that
@@ -302,6 +326,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
   white-space: pre;
   color: var(--fg, #e8e8f0);
 }
+.hav-code .sk-line { margin-block: var(--space-3); }
 .hav-code code {
   display: block;
 }

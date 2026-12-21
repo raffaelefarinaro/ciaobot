@@ -52,6 +52,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, 
 import { routeLocationKey, routerKey } from 'vue-router'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import PaneHeader from './PaneHeader.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import ItemHeaderMenu from './ItemHeaderMenu.vue'
@@ -2318,6 +2319,7 @@ const routeTaskId = computed(() => {
   const id = currentRoute?.params.taskId
   return typeof id === 'string' ? id : ''
 })
+const loadingTaskPage = computed(() => !overlay.value && !!routeTaskId.value && firstLoad.value)
 /** The linked task is not on this workspace's board. */
 const missingTaskId = ref('')
 /** A route-driven switch is writing the open task before it opens the next. */
@@ -3271,13 +3273,37 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
          and the sheets it opens, over whatever screen the host is showing. -->
     <!-- The board steps aside while a task is open as a page (kept mounted, so
          its filters, scroll and Done tab are where the user left them). -->
-    <PaneHeader v-if="!overlay" v-show="!detailPage" :page-tag="t('Tasks')" @open-sidebar="emit('open-sidebar')">
+    <div v-if="loadingTaskPage" class="task-detail-page">
+      <PaneHeader @open-sidebar="emit('open-sidebar')">
+        <template #title><span class="sk-line sk-line--title" aria-hidden="true"></span></template>
+      </PaneHeader>
+      <div class="task-sheet task-detail-pane">
+        <SkeletonLoader variant="custom" :label="t('Loading task…').replace(/…$/, '')">
+          <div class="task-form task-detail-form">
+            <div class="task-detail-title"><span class="sk-input"></span></div>
+            <div class="task-detail-side">
+              <div class="form-group">
+                <span class="sk-line sk-line--label"></span>
+                <div class="task-status-seg"><span v-for="n in 4" :key="n" class="sk-input"></span></div>
+              </div>
+              <div v-for="n in 2" :key="n" class="form-group">
+                <span class="sk-line sk-line--label"></span><span class="sk-input"></span>
+              </div>
+            </div>
+            <div class="task-detail-main">
+              <span class="sk-line sk-line--label"></span><span class="sk-block" style="height: 14rem"></span>
+            </div>
+          </div>
+        </SkeletonLoader>
+      </div>
+    </div>
+    <PaneHeader v-else-if="!overlay" v-show="!detailPage" :page-tag="t('Tasks')" @open-sidebar="emit('open-sidebar')">
       <template #actions>
         <button type="button" class="btn-primary btn-small task-new" @click="openCreate">{{ t('New task') }}</button>
       </template>
     </PaneHeader>
 
-    <div v-if="!overlay" v-show="!detailPage" class="page-grid page-grid--single">
+    <div v-if="!overlay && !loadingTaskPage" v-show="!detailPage" class="page-grid page-grid--single">
       <div class="page-main">
         <!-- The filters sit outside the load branches: they describe what the
              board holds, not whether it has answered yet, so they are never the
