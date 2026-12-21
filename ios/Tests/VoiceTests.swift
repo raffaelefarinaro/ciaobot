@@ -5,6 +5,77 @@ import WebKit
 
 final class VoiceTests: XCTestCase {
     @MainActor
+    func testForegroundWarmsBeforeAnyServerPageAndReusesLoadUntilMemoryWarning() async throws {
+        let app = AppDelegate()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let cache = FluidSpeech.ModelCache<Int> {
+            XCTAssertFalse(Thread.isMainThread)
+            for await _ in gate { break }
+            try Task.checkCancellation()
+            return (1, 42)
+        }
+        var foregrounds = 0
+        app.prewarmDictation = {
+            foregrounds += 1
+            cache.start(selected: true)
+        }
+        app.releaseDictation = cache.invalidate
+        func enter() {
+            NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+        }
+        enter()
+        let warm = try XCTUnwrap(cache.cached)
+        enter()
+        XCTAssertEqual(foregrounds, 2)
+        XCTAssertEqual(cache.start(selected: true), warm, "A tap joins the pending foreground load")
+        release.yield()
+        let weights = try await warm.value
+        XCTAssertEqual(weights?.1, 42)
+        XCTAssertEqual(cache.start(selected: true), warm)
+        app.applicationDidReceiveMemoryWarning(.shared)
+        XCTAssertNil(cache.cached)
+        enter()
+        let replacement = try XCTUnwrap(cache.cached)
+        XCTAssertNotEqual(replacement, warm)
+        app.applicationDidReceiveMemoryWarning(.shared)
+        XCTAssertTrue(replacement.isCancelled)
+        XCTAssertNil(cache.cached)
+    }
+
+    @MainActor
+    func testAppleSkipsAndCancelsPendingFluidLoad() async throws {
+        let cache = FluidSpeech.ModelCache<Int> {
+            try await Task.sleep(for: .seconds(30))
+            return (1, 42)
+        }
+        XCTAssertNil(cache.start(selected: false))
+        let warm = try XCTUnwrap(cache.start(selected: true))
+        XCTAssertNil(cache.start(selected: false))
+        XCTAssertTrue(warm.isCancelled)
+        let next = try XCTUnwrap(cache.start(selected: true))
+        defer { cache.invalidate() }
+        _ = await warm.result
+        XCTAssertEqual(cache.cached, next)
+    }
+
+    @MainActor
+    func testAbsentOrFailedWarmUpCanRetry() async throws {
+        for missing in [true, false] {
+            let cache = FluidSpeech.ModelCache<Int> {
+                if missing { return nil }
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let first = try XCTUnwrap(cache.start(selected: true))
+            _ = await first.result
+            let deadline = ContinuousClock.now + .seconds(2)
+            while cache.cached != nil && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertNil(cache.cached)
+            XCTAssertNotEqual(cache.start(selected: true), first)
+        }
+    }
+
+    @MainActor
     func testBackgroundStopsUnfinishedCaptureAndRevokesActivation() {
         let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
         let page = WKWebView()

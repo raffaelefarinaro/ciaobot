@@ -742,16 +742,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     init(server: Server) {
         self.server = server
         super.init()
-        FluidSpeech.prewarm()
-        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
-            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeFinalization),
             name: UIScene.didActivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
             name: AVAudioSession.interruptionNotification, object: nil)
     }
-
-    @objc private func memoryWarning() { FluidSpeech.invalidate() }
 
     @objc private func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,

@@ -86,6 +86,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   you choose **Apple Dictation**. Switch between the two in Settings → Voice
   without deleting the model. The choice persists across restarts for all
   servers on this device. Removing Fluid resets dictation to Apple.
+  When the app opens or returns to the foreground, it starts loading the selected,
+  verified Fluid model locally. Installing or selecting Fluid also starts a load.
+  This uses neither the microphone nor the network. An early tap waits for that
+  same load. Each recording gets its own decoder. A memory warning drops the
+  cached weights, so the next recording may spend longer in `preparing`.
   Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
   Both engines send microphone levels while recording. Apple keeps its incremental

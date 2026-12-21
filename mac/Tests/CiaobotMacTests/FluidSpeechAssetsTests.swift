@@ -47,6 +47,21 @@ final class FluidSpeechAssetsTests: XCTestCase {
         XCTAssertFalse(reopened.select(.fluid))
     }
 
+    func testWarmUpOnlyAfterVerifiedInstallPublishesFluidChoice() async throws {
+        let store = await makeStore { _, target, _ in try Data("abc".utf8).write(to: target) }
+        let ready = expectation(description: "verified install ready for prewarm")
+        await store.download(onInstalled: {
+            XCTAssertEqual(store.preference, .fluid)
+            XCTAssertNotNil(store.installedURL)
+            ready.fulfill()
+        })?.value
+        await fulfillment(of: [ready], timeout: 1)
+        await store.remove()?.value
+        await store.download(onInstalled: { XCTFail("corrupt installation must not warm") },
+                             using: { _, target, _ in try Data("bad".utf8).write(to: target) })?.value
+        XCTAssertEqual(store.preference, .apple)
+    }
+
     func testRejectsUntrustedPathsAndDuplicateNames() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("abc".utf8).write(to: root.appendingPathComponent("LICENSE"))
@@ -121,7 +136,7 @@ final class FluidSpeechAssetsTests: XCTestCase {
             started.fulfill()
             try await Task.sleep(for: .seconds(30))
         }
-        let task = try XCTUnwrap(store.download())
+        let task = try XCTUnwrap(store.download(onInstalled: { XCTFail("cancelled transfer must not warm") }))
         await fulfillment(of: [started], timeout: 5)
         XCTAssertEqual(store.status["state"] as? String, "downloading")
         XCTAssertEqual(store.status["progress"] as? Double, 1.0 / 6)
