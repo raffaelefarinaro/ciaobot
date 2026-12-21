@@ -19,7 +19,7 @@
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
-- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Pin chats, artifacts and tasks from the current workspace without leaving your draft. Pins sit on the right in wide windows and in a compact bar on smaller screens.
+- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks from this workspace without leaving your draft. Pins sit on the right in wide windows and in a compact bar on smaller screens. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
 - A thin line separates your comments on a document or reply from the message you send with them.
 - In narrow split panes, chat titles can use two lines. The model and loop controls switch to icons so the reply controls fit on one row.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.

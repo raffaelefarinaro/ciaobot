@@ -461,57 +461,81 @@ def recent_chats(t):
 # Stable page anchor / file stem: (scene, poster time in seconds).
 def artifact_home(t):
     window("Home")
-    box(103, 161, 754, 90, 23, ink, edge)
-    x = txt(128, 206, "Find a hotel near the river.", 36, paper, 0)
+    box(99, 173, 427, 130, 22, ink, edge)
+    x = txt(120, 210, "Find a hotel near the river.", 29, paper, 0)
     if t < 0.8:
-        line([(x + 4, 187), (x + 4, 225)], gold)
-    send(804, 206)
+        line([(x + 4, 194), (x + 4, 226)], gold)
+    txt(122, 262, "+", 32, faint)
+    send(480, 260)
+    txt(104, 346, "Recent chats", 23, faint)
+    line([(104, 370), (520, 370)], edge, 2)
+    txt(104, 402, "Lunch spots", 26)
+    txt(516, 402, "09:30", 20, faint, 0, "rm")
+    txt(104, 439, "Lisbon", 21, violet, 0)
 
-    if 1.62 <= t < 3.87:
-        box(178, 264, 604, 208, 22, ink, edge)
-        txt(208, 301, "Add to Home", 31)
-        line([(723, 290), (745, 312)], faint)
-        line([(723, 312), (745, 290)], faint)
-        u = ease((t - 1.95) / 1.05)
-        if u > 0.85:
-            box(193, 330, 574, 62, 14, panel)
-        choices = [("Lisbon budget", "09:15"), ("Packing list", "08:30")]
-        for i, (title, time) in enumerate(choices):
-            y = 361 + i * 65
-            txt(209, y, "+", 34, gold)
-            txt(254, y, title, 29)
-            txt(738, y, time, 24, faint, 0, "rm")
-        pointer(790 - 339 * u, 302 + 67 * u - 36 * sin(pi * u))
-        pulse(451, 369, t - 3.54)
-        return
+    line([(548, 170), (548, 467)], edge, 2)
+    txt(572, 184, "Pinned", 26, faint)
+    for gx in (737, 750):
+        for gy in (173, 186):
+            box(gx, gy, 9, 9, 2, None, faint)
+    txt(781, 184, "+ Add", 25, gold if 1.1 <= t < 1.62 else faint)
+    pins = [("Chat", "Train times", "09:20"), ("Task", "Book tickets", "To do")]
+    if t >= 3.87:
+        pins.append(("Artifact", "Lisbon budget", "Last updated 09:15"))
+    for i, (kind, title, meta) in enumerate(pins):
+        y = 230 + 90 * i
+        line([(572, y - 21), (861, y - 21)], edge, 2)
+        if kind == "Chat":
+            box(574, y - 8, 19, 13, 4, None, faint)
+            line([(578, y + 4), (578, y + 9), (584, y + 4)], faint, 2)
+        elif kind == "Task":
+            box(574, y - 9, 18, 18, 5, None, faint)
+            line([(578, y), (582, y + 4), (588, y - 4)], faint, 2)
+        else:
+            box(575, y - 10, 16, 20, 2, None, faint)
+            for dy in (-3, 3):
+                line([(579, y + dy), (587, y + dy)], faint, 2)
+        txt(602, y, kind, 19, faint, 0)
+        for dx in (0, 9, 18):
+            dot(836 + dx, y, 2, faint)
+        txt(572, y + 26, title, 25)
+        txt(572, y + 52, meta, 19, faint, 0)
 
-    txt(107, 297, "Saved to Home", 33)
-    for y in (286, 297, 308):
-        dot(669, y, 2, faint)
-        line([(677, y), (702, y)], faint)
-    box(730, 270, 125, 54, 16, gold)
-    mid(792, 297, "+ Add", 28, ink, 1)
-    box(106, 340, 353, 132, 15, ink, edge)
-    box(117, 350, 331, 70, 10, violet)
-    txt(165, 385, "Porto", 29, ink)
-    line([(256, 385), (291, 385)], ink, 4)
-    line([(280, 374), (291, 385), (280, 396)], ink, 4)
-    txt(308, 385, "Lisbon", 29, ink)
-    txt(125, 446, "Train times", 27)
     if t < 1.62:
         u = ease((t - 0.46) / 0.84)
-        pointer(552 + 238 * u, 216 + 86 * u)
-        pulse(790, 302, t - 1.34)
-        return
-
-    box(499, 340, 353, 132, 15, ink, edge)
-    box(510, 350, 331, 70, 10, paper)
-    txt(532, 385, "€300", 35, ink)
-    for i, (width, color) in enumerate([(155, edge), (97, violet), (39, gold)]):
-        box(653, 361 + 19 * i, width, 11, 4, color)
-    txt(518, 446, "Lisbon budget", 27)
-    u = ease((t - 4.05) / 0.8)
-    pointer(451 + 311 * u, 369 + 68 * u)
+        pointer(372 + 443 * u, 239 - 52 * u - 57 * sin(pi * u))
+        pulse(815, 187, t - 1.34)
+    elif t < 3.87:
+        box(0, 0, *SIZE, 0, (0, 0, 0, 115))
+        box(205, 85, 550, 370, 22, ink, edge)
+        txt(232, 122, "Add to Home", 28)
+        line([(700, 112), (720, 132)], faint)
+        line([(700, 132), (720, 112)], faint)
+        box(230, 154, 500, 52, 11, panel, edge)
+        txt(246, 180, "Search items", 24, faint, 0)
+        box(230, 219, 65, 44, 10, panel)
+        txt(245, 241, "All", 23, gold)
+        txt(315, 241, "Artifact", 23)
+        txt(435, 241, "Chat", 23)
+        txt(527, 241, "Task", 23)
+        u = ease((t - 1.95) / 1.05)
+        if u > 0.85:
+            box(230, 276, 500, 54, 11, panel)
+        choices = [
+            ("Lisbon budget", "Artifact"),
+            ("Lunch spots", "Chat"),
+            ("Pack bags", "Task"),
+        ]
+        for i, (title, kind) in enumerate(choices):
+            y = 303 + i * 54
+            txt(244, y, "+", 31, gold)
+            txt(283, y, title, 26)
+            txt(712, y, kind, 21, faint, 0, "rm")
+        pointer(815 - 313 * u, 187 + 117 * u + 33 * sin(pi * u))
+        pulse(502, 304, t - 3.54)
+    else:
+        u = ease((t - 4.05) / 0.8)
+        pointer(502 + 270 * u, 304 + 130 * u)
 
 
 def artifact_chat(t):
@@ -645,7 +669,8 @@ def background():
 def frame(name, t):
     global d
     im = background().copy()
-    d = ImageDraw.Draw(im)
+    # Only the Home picker needs a translucent dialog backdrop.
+    d = ImageDraw.Draw(im, "RGBA" if name == "artifact-home" else None)
     scene, _ = SCENES[name]
     scene(t)
     return im.resize(SIZE, Image.Resampling.LANCZOS)
