@@ -43,7 +43,7 @@ import { computed, ref } from 'vue'
 import { writeClipboard } from '../../lib/codeCopy'
 import type { VoiceLibrary } from '../../lib/voiceModels'
 
-const props = defineProps<{ cli: VoiceLibrary['cli']; location?: VoiceLibrary['cliLocation']; model: string; busy: boolean; downloading: boolean }>()
+const props = defineProps<{ cli: NonNullable<VoiceLibrary['cli']>; location?: VoiceLibrary['cliLocation']; model: string; busy: boolean; downloading: boolean }>()
 const emit = defineEmits<{ terminal: []; download: []; recheck: [] }>()
 const status = { missing: 'After setup, recheck to enable the download.', login: 'Recheck after signing in.', ready: 'Saved login found. Download after accepting the terms.' }
 // The standalone installer otherwise also installs an unrelated global agent skill.

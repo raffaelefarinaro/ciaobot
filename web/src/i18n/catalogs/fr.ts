@@ -1,4 +1,7 @@
 export default {
+  "Connect to your Mac and download this model there first. Then recheck.": "Connectez-vous à votre Mac et téléchargez d’abord ce modèle sur le Mac. Vérifiez à nouveau ensuite.",
+  "Download models from your connected Mac. They run on this device even when disconnected.": "Téléchargez les modèles depuis le Mac connecté. Ils fonctionnent sur cet appareil même hors connexion.",
+  "Update the Ciaobot iOS app to download models from your Mac.": "Mettez à jour l’app Ciaobot pour iOS afin de télécharger les modèles depuis votre Mac.",
   "Reply kept": "Réponse conservée",
   "Error from {provider}": "Erreur de {provider}",
   "The agent reported an error": "L’agent a signalé une erreur",

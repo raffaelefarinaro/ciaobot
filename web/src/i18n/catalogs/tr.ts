@@ -1,4 +1,7 @@
 export default {
+  "Connect to your Mac and download this model there first. Then recheck.": "Mac’inize bağlanın ve bu modeli önce oraya indirin. Ardından tekrar kontrol edin.",
+  "Download models from your connected Mac. They run on this device even when disconnected.": "Modelleri bağlı Mac’inizden indirin. Bağlantı kesilse bile bu aygıtta çalışırlar.",
+  "Update the Ciaobot iOS app to download models from your Mac.": "Mac’inizden model indirmek için Ciaobot iOS uygulamasını güncelleyin.",
   "Reply kept": "Yanıt korundu",
   "Error from {provider}": "{provider} hatası",
   "The agent reported an error": "Ajan bir hata bildirdi",
