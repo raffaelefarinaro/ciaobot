@@ -49,6 +49,7 @@ async function mountSettings(path: string, routines?: unknown) {
   await flushPromises()
   await nextTick()
   await nextTick()
+  await vi.dynamicImportSettled()
   return { wrapper, router, get }
 }
 
@@ -61,15 +62,45 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
+  it.each(['localhost', '127.0.0.1', 'https://server.invalid', 'abc0123456789abcdef0123456789', ''])('uses a safe server description for %s', async label => {
+    vi.stubGlobal('ciaobotNative', { serverLabel: async () => label })
+    const { wrapper } = await mountSettings('/settings/advanced')
+    try {
+      expect(wrapper.get('.settings-heading .hint').text()).toBe('Connected server')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a nested shortcut result without changing its binding', async () => {
+    vi.stubGlobal('innerWidth', 640)
+    const { wrapper } = await mountSettings('/settings')
+    try {
+      await wrapper.get('input[type="search"]').setValue('workspace 7')
+      const result = wrapper.get('.settings-nav-item')
+      expect(result.text()).toContain('Preferences › Keyboard shortcuts')
+      await result.trigger('click')
+      await flushPromises()
+      const row = wrapper.get('#shortcut-workspace7')
+      expect(row.element.closest('details')?.open).toBe(true)
+      expect(row.classes()).toContain('settings-found')
+      expect(document.activeElement).toBe(row.get('button').element)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   const MOVED = ['This host', 'Password', 'Connect your iPhone in three steps', 'Developer', 'Workspace health', 'Memory backup']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
-    ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     const general = await mountSettings('/settings/devices')
     try {
       expect(general.wrapper.find('#install-app').exists()).toBe(false)
-      await general.router.push('/settings/advanced')
-      expect(titles(general.wrapper)).toContain('This Mac')
+      await general.router.push('/settings/advanced#settings-this-mac')
+      expect(general.wrapper.get('h1').text()).toBe('This Mac')
       expect(general.wrapper.text()).not.toContain('menu-bar Settings')
     } finally {
       general.wrapper.unmount()
@@ -79,10 +110,10 @@ describe('Settings pages', () => {
   it('each page renders only its own cards', async () => {
     const general = await mountSettings('/settings')
     try {
-      expect(general.wrapper.get('h1').text()).toBe('Appearance')
-      expect(general.wrapper.get('.settings-heading').text()).toContain('all devices')
+      expect(general.wrapper.get('h1').text()).toBe('Appearance & language')
+      expect(general.wrapper.get('.settings-heading').text()).toContain('Language applies to this device')
       for (const title of MOVED) expect(titles(general.wrapper)).not.toContain(title)
-      for (const [hash, title] of [['updates', 'Updates'], ['settings-notifications', 'Notifications'], ['settings-keyboard-shortcuts', 'Keyboard shortcuts']]) {
+      for (const [hash, title] of [['updates', 'Connected server'], ['settings-notifications', 'Notifications'], ['settings-keyboard-shortcuts', 'Keyboard shortcuts']]) {
         await general.router.push(`/settings#${hash}`)
         expect(titles(general.wrapper)).toEqual([title])
         expect(general.wrapper.find('#appearance').exists()).toBe(false)
@@ -175,7 +206,7 @@ describe('Settings pages', () => {
       await result.trigger('click')
       await flushPromises()
       expect(router.currentRoute.value.hash).toBe('#appearance')
-      expect(wrapper.get('h1').text()).toBe('Appearance')
+      expect(wrapper.get('h1').text()).toBe('Appearance & language')
       expect(document.activeElement).toBe(wrapper.get('#font-size button').element)
       expect(wrapper.find('.settings-rail').exists()).toBe(false)
       await wrapper.get('.settings-back').trigger('click')
@@ -412,8 +443,8 @@ describe('Settings pages', () => {
       }
     })
 
-    it('scrolls the tray Settings link to This Mac on Advanced', async () => {
-      ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    it('opens This Mac from the tray Settings link', async () => {
+      (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
       const { wrapper } = await mountSettings('/settings/advanced#settings-this-mac')
       try {
         const spy = vi.mocked(Element.prototype.scrollIntoView)

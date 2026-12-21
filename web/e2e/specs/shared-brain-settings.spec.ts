@@ -7,7 +7,7 @@ import { boot, horizontalOverflow, isolate, quiesce } from '../support/app'
  * whether the buttons reach 44px on a coarse pointer, and whether the keyboard
  * reaches Remove and its confirm. The fixture keeps the list per session.
  */
-const OVERVIEW = '/settings/workspace'
+const OVERVIEW = '/settings/workspace#settings-shared-brains'
 const LIMIT_SENTENCE = 'You can connect up to 5 shared brains. Remove one to add another.'
 
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })

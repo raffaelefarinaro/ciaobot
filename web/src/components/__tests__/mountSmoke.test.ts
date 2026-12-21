@@ -492,7 +492,7 @@ describe('component mount smoke', () => {
     const backup = wrapper.findAll('.card').find(c => c.text().startsWith('Memory backup'))
     expect(backup).toBeTruthy()
     expect(backup!.text()).toContain('github.com/person/memory.git')
-    expect(wrapper.get('h1').text()).toBe('Memory & backup')
+    expect(wrapper.get('h1').text()).toBe('Backup')
     wrapper.unmount()
   })
 
@@ -653,7 +653,7 @@ describe('component mount smoke', () => {
     })
 
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-chats-and-models')
     const overviewStore = (await import('../../stores/projects')).useProjectStore()
     overviewStore.activeWorkspace = 'legacy'
     await router.isReady()

@@ -247,7 +247,8 @@ separate application suite.
 
 For loading stories and parity tests, follow [Loading placeholders](#loading-placeholders).
 
-The **Settings / Pages** stories mount all eleven production Settings routes.
+The **Settings / Pages** stories mount production Settings routes, including
+the separate General, Chats & models and Shared brains pages.
 **Tasks and automations / Automations** includes the production Schedule detail
 with a result and the narrow, never-run state. Both use synthetic route data.
 
@@ -328,7 +329,11 @@ inside the project pane. The sidebar’s Automations destination covers the
 workspace and stays inactive when browsing a project’s schedules.
 
 Settings uses a searchable, grouped list and a single detail pane. Keep the
-destination labels and search terms in `lib/settingsNav.ts`. Deep links from
+destination labels in `lib/settingsNav.ts` and search controls in
+`lib/settingsSearch.ts`. The sidebar loads the catalogue on mount. A search
+also reads the server capabilities needed for conditional entries. Results
+show the parent path, expand disclosures and briefly highlight the focused
+control. Navigation and user focus changes cancel pending focus. Deep links from
 older chats still reach the corresponding control, including
 `/settings/workspace#new-workspace` and `/settings/extensions#mcp`.
 Settings navigation ships with the sidebar so it remains usable if the
@@ -1142,13 +1147,15 @@ heading bars and project indentation as the loaded sidebar.
   opener's own ×; Back only leaves it.
 - **Workspace (`/settings/workspace`).** The first item of the
   workspace rail group is the page for `projectStore.activeWorkspace`:
-  `SettingsWorkspaceOverview.vue` draws the Workspace and Chats and models cards (one editor, one Save changes /
-  Discard row, in the last form card, Chats and models), then Shared brains, Update
-  task history and, for an archivable workspace, Archive this workspace. The
+  `SettingsWorkspaceOverview.vue` draws General (name, accent and archive),
+  Chats & models (`#settings-chats-and-models`) or Shared brains
+  (`#settings-shared-brains`). One Save changes / Discard row follows the
+  active page for pending workspace edits. Shared brain actions keep their
+  own confirmation and persistence. The
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards, Providers trim card and the All workspaces card share one load. `SettingsAllWorkspaces.vue` renders the saved registry after the Overview cards on `/settings/workspace`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
+  it, so the Overview cards, Providers trim card and the All workspaces card share one load. `SettingsAllWorkspaces.vue` renders the saved registry on `/settings/workspace#settings-all-workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.
   `SettingsWorkspaceModels.vue` (Chats and models) edits the same form: the
@@ -1170,7 +1177,11 @@ heading bars and project indentation as the loaded sidebar.
   and sends `{op: 'settingsNavigation', on: true}` through `ciaobotAppSettings`
   while mounted (`false` on teardown). Vue Router handles the event so unsaved
   edits retain their normal navigation guards. **This Mac** offers Start at sign-in, Show in
-  menu bar and the New chat shortcut. Each optional boolean in the
+  menu bar and optional device preferences. **Keyboard shortcuts** opens
+  with **New chat from anywhere** when the native `newChatShortcut` block
+  is present. A trusted button click sends `setNewChatShortcut` with the
+  native choice ID. In-app bindings and reset still use the shared keyboard
+  preferences. Each optional boolean in the
   `ciaobotAppSettings` snapshot adds its own switch: `keepAwake` (`setKeepAwake`)
   prevents idle sleep while the app runs, including on battery, without changing
   display sleep, lid or manual sleep behavior. `hideDockIcon` (`setHideDockIcon`)
@@ -1181,7 +1192,7 @@ heading bars and project indentation as the loaded sidebar.
   or `null` for **Follow Ciaobot**. A saved selection missing from the list
   shows as unavailable until the user picks another workspace or follows the app.
   On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
-  not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
+  not iPad), Settings hides Keyboard shortcuts and Start at sign-in, and the
   Devices pairing card shows the address to add instead of its QR code.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
@@ -1190,15 +1201,16 @@ heading bars and project indentation as the loaded sidebar.
   `ciao-appearance` as paint caches only. Devices holds phone pairing
   (`#other-devices`) and the Password card (`#password`); there is no
   bind-address card, because the engine always listens on every interface.
-  Advanced holds This host, the Ciaobot folder, and Developer (source checkout).
-  Workspace holds the shared health report and memory backup.
+  Server retains `/settings/advanced` for bookmarks. It holds host startup,
+  restart, the Ciaobot folder and Developer (source checkout and, on editable
+  installations, sync or snapshot). System also holds Workspace health and Backup.
   The workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: Settings → Workspaces reorders it with
+  order is the server registry's list order: Settings → Manage workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
   provider connections and the active workspace's context trimming in Claude Code’s collapsed Advanced menu.
-  MCP servers shows one button per installed agent
+  Connections (MCP) shows one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"
   and starts that agent's CLI (`mcp_command`) in the in-app terminal via
   `composables/useRunInTerminal.ts`, then types `mcp_slash` (`/mcp`, or `/mcps` for OpenCode) once the CLI
@@ -1258,7 +1270,7 @@ establish:
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
-| `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
+| `shared-brain-settings.spec.ts` | Shared brains on Settings › Shared brains: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
 | `settings-rail.spec.ts` | Settings navigation, reflow and deep links, plus the separate Schedule detail layout. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |

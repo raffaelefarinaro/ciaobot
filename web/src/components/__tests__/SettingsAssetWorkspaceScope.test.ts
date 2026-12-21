@@ -7,8 +7,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick } from 'vue'
+import { flushPromises } from '@vue/test-utils'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
+import { detailControls } from '../../lib/settingsSearch'
 
 const responses: Record<string, unknown> = {
   '/api/workspaces': {
@@ -155,6 +157,31 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
         expect(paths).toContain(`${path}?workspace=work`)
       }
       expect(host.querySelector('#skills')).toBeTruthy()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('rejects an old search inventory after returning to the same workspace before the next read', async () => {
+    const store = useProjectStore()
+    await store.fetchWorkspaces()
+    store.activeWorkspace = 'personal'
+    let release!: (value: unknown) => void
+    const slow = new Promise(resolve => { release = resolve })
+    vi.mocked(api.get).mockImplementation(async (raw: string) => {
+      if (raw === '/api/admin/skills?workspace=personal') return slow as never
+      return (responses[raw.split('?')[0]] ?? {}) as never
+    })
+    const { app, host } = await mountSettings('home')
+    try {
+      detailControls.value!.load()
+      expect(api.get).toHaveBeenCalledWith('/api/admin/skills?workspace=personal')
+      store.activeWorkspace = 'work'
+      store.activeWorkspace = 'personal'
+      release({ skills: [{ name: 'obsolete', label: 'custom' }] })
+      await flushPromises()
+      expect(detailControls.value!.rows().skills).toEqual([])
     } finally {
       app.unmount()
       host.remove()

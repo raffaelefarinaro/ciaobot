@@ -89,7 +89,7 @@ const generalRoutes = [
   read('/api/settings/appearance', appearance),
 ]
 export const Updates: Story = page('#updates', 'Updates', generalRoutes)
-export const Language: Story = page('#interface-language', 'Language', generalRoutes)
+export const Language: Story = page('#interface-language', 'Appearance & language', generalRoutes)
 export const General: Story = page('#appearance', 'Appearance', generalRoutes)
 export const GeneralNarrow: Story = page('#appearance', 'Appearance', generalRoutes, 390)
 export const Devices: Story = page('devices', 'Devices & access', [
@@ -100,17 +100,20 @@ export const Providers: Story = page('providers', 'Providers', [
   providers, workspaces, routines, hostTerminal,
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
-export const Advanced: Story = page('advanced', 'Advanced', [
+export const Advanced: Story = page('advanced', 'Server', [
   routines, assets, ...healthRoutes, ...generalRoutes,
   read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
 ])
-export const Workspace: Story = page('workspace', 'General', [
+const workspaceRoutes = [
   ...healthRoutes, read('/api/local/backup', { state: 'not_configured', enabled: false }),
   workspaces, routines, read('/api/workspaces/archived', { archived: [] }),
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
   read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
-])
+]
+export const Workspace: Story = page('workspace', 'General', workspaceRoutes)
+export const Models: Story = page('workspace#settings-chats-and-models', 'Chats & models', workspaceRoutes)
+export const Brains: Story = page('workspace#settings-shared-brains', 'Shared brains', workspaceRoutes)
 const skills = read(`/api/admin/skills?workspace=${WORKSPACE}`, { skills: [{ ...asset, label: 'custom', installed_targets: [] }] })
 const commands = read(`/api/commands?workspace=${WORKSPACE}`, { commands: [] })
 export const Extensions: Story = page('extensions#skills', 'Skills', [

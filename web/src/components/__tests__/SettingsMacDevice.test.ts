@@ -47,14 +47,14 @@ function install(initial: Shortcut | null | undefined, opts: { refuse?: boolean;
 
 let wrapper: VueWrapper | null = null
 
-async function mountRows() {
-  wrapper = mount(SettingsMacDevice, { attachTo: document.body })
+async function mountRows(shortcutOnly = false) {
+  wrapper = mount(SettingsMacDevice, { props: { shortcutOnly }, attachTo: document.body })
   await flushPromises()
   return wrapper
 }
 
 function group() {
-  return document.querySelector<HTMLElement>('[role="group"][aria-label="New chat shortcut"]')
+  return document.querySelector<HTMLElement>('[role="group"][aria-label="New chat from anywhere"]')
 }
 function buttons() {
   return [...(group()?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
@@ -126,7 +126,7 @@ describe('SettingsMacDevice widget workspace', () => {
 describe('SettingsMacDevice new chat shortcut', () => {
   it('shows one pressed button per native choice', async () => {
     install(SHORTCUT)
-    await mountRows()
+    await mountRows(true)
     expect(group()).not.toBeNull()
     expect(group()?.getAttribute('aria-describedby')).toBe('mac-new-chat-shortcut-detail')
     expect(buttons().map((b) => b.textContent?.trim())).toEqual(['⌥⌘K', '⌥⌘J', '⌥⌘N', 'Off'])
@@ -137,7 +137,7 @@ describe('SettingsMacDevice new chat shortcut', () => {
 
   it('writes the clicked choice and shows the new state', async () => {
     const post = install(SHORTCUT)
-    await mountRows()
+    await mountRows(true)
     buttons().find((b) => b.textContent?.trim() === 'Off')!.click()
     await flushPromises()
     expect(post).toHaveBeenCalledWith({ op: 'setNewChatShortcut', id: 'off' })
@@ -148,7 +148,7 @@ describe('SettingsMacDevice new chat shortcut', () => {
 
   it('says when macOS refused the shortcut', async () => {
     install({ ...SHORTCUT, available: false })
-    await mountRows()
+    await mountRows(true)
     expect(hint()).toBe('macOS refused this shortcut; another app has registered it.')
     expect(pressed()).toEqual(['⌥⌘K'])
   })
@@ -158,16 +158,16 @@ describe('SettingsMacDevice new chat shortcut', () => {
     ['null', null],
   ])('hides the row when the snapshot has no shortcut (%s)', async (_label, block) => {
     install(block)
-    const view = await mountRows()
-    expect(view.text()).not.toContain('New chat shortcut')
+    const view = await mountRows(true)
+    expect(view.text()).not.toContain('New chat from anywhere')
     expect(group()).toBeNull()
-    expect(view.text()).toContain('Start at sign-in')
-    expect(view.text()).toContain('Show in menu bar')
+    expect(view.text()).not.toContain('Start at sign-in')
+    expect(view.text()).not.toContain('Show in menu bar')
   })
 
   it('reports a refused write', async () => {
     install(SHORTCUT, { refuse: true })
-    await mountRows()
+    await mountRows(true)
     buttons().find((b) => b.textContent?.trim() === '⌥⌘J')!.click()
     await flushPromises()
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('The Mac app did not change this setting.')

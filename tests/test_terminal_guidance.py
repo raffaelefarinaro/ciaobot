@@ -151,7 +151,8 @@ def test_every_settings_path_names_a_real_tab() -> None:
     heads = re.findall(r"(?<!System )Settings (?:→|->) (?=([A-Za-z][^\n]*))", guidance)
     assert heads, "no settings path to check"
     unknown = sorted({head[:40] for head in heads if not any(
-        re.match(re.escape(label) + r"\b", head) for label in labels
+        # A label can end in punctuation, as in Connections (MCP).
+        re.match(re.escape(label) + r"(?!\w)", head) for label in labels
     )})
     assert not unknown, f"these settings paths name no real tab: {unknown}"
 
@@ -205,7 +206,8 @@ def _assert_mcp_recovery_location(index: str, settings: str) -> None:
         ))
     )
     for text in (index, settings_mcp):
-        assert "Settings → MCP servers" in text
+        visible = re.sub(r"\[([^\]]+)\]\(/settings/extensions#mcp\)", r"\1", text)
+        assert "Settings → Connections (MCP)" in visible
     for text in (index, settings_mcp):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"

@@ -1,8 +1,8 @@
 <template>
   <section class="card keyboard-settings" aria-labelledby="keyboard-shortcuts-title">
+    <SettingsMacDevice v-if="isDesktopClient()" shortcut-only />
     <div class="settings-card-header">
       <h2 id="keyboard-shortcuts-title" class="section-title">{{ t('Keyboard shortcuts') }}</h2>
-      <p class="hint">{{ t('Choose how to send messages and browse the bindings shared by devices connected to this Ciaobot engine.') }}</p>
     </div>
     <h3 class="send-heading">{{ t('Sending messages') }}</h3>
     <label class="shortcut-send-setting">
@@ -33,13 +33,13 @@
         </select>
       </label>
     </div>
-    <details v-for="group in shortcutGroups" :key="group.title" class="shortcut-disclosure" @toggle="onGroupToggle($event, group.ids)">
+    <details v-for="group in shortcutGroups" :key="group.title" :open="group.title === 'Chats'" class="shortcut-disclosure" @toggle="onGroupToggle($event, group.ids)">
       <summary>
         <span>{{ t(group.title) }} <small>{{ group.ids.length }}</small></span>
         <span class="hint">{{ t(group.detail) }}</span>
       </summary>
       <div class="shortcut-setting-list">
-        <div v-for="id in group.ids" :key="id" class="shortcut-setting-row">
+        <div v-for="id in group.ids" :key="id" :id="`shortcut-${id}`" class="shortcut-setting-row">
           <span class="shortcut-setting-name">{{ shortcutLabel(id) }}</span>
           <kbd aria-live="polite">{{ captureId === id ? t('Press a shortcut…') : displayBinding(effectiveBinding(settings, id, previewProfile), platform !== 'pc') }}</kbd>
           <div class="shortcut-actions">
@@ -68,6 +68,8 @@ import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { bindingFromEvent, currentShortcutProfile, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId, type ShortcutProfile } from '../../lib/keyboardShortcuts'
+import SettingsMacDevice from './SettingsMacDevice.vue'
+import { isDesktopClient } from '../../lib/pwaPlatform'
 import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]

@@ -1,12 +1,12 @@
 <template>
   <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
-  <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" />
+  <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" :page="page" />
   <div v-if="workspacesLoaded && workspacesError" class="card">
     <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
     <button type="button" class="btn-small" data-testid="retry-overview-workspaces" @click="fetchWorkspacesList()">{{ t('Retry workspaces') }}</button>
   </div>
   <template v-if="workspacesLoaded && form">
-    <div id="settings-workspace" class="card">
+    <div v-if="page === 'workspace'" id="settings-workspace" class="card">
       <div class="settings-card-header">
         <div class="overview-title">
           <WorkspaceTile :name="form.name" />
@@ -40,13 +40,31 @@
       </div>
     </div>
 
-    <SettingsWorkspaceModels v-if="active" />
+    <SettingsWorkspaceModels v-if="page === 'models' && active" />
+    <SettingsSharedBrains v-if="page === 'brains'" />
 
     <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
 
-    <SettingsSharedBrains />
+    <div v-if="workspaceDirty(form) || workspaceRegistryStale">
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">{{ t('Save changes applies to all pending edits for this workspace.') }}</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">{{ t('The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.') }}</p>
+      <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
+        <button
+          type="button"
+          class="btn-primary btn-small workspace-save"
+          :disabled="workspaceRegistryStale || workspacesSaving === form.name || archivingWorkspace === form.name"
+          @click="saveWorkspace(form.name)"
+        >{{ workspacesSaving === form.name ? t('Saving...') : t('Save changes') }}</button>
+        <button
+          type="button"
+          class="btn-small workspace-discard"
+          :disabled="workspacesSaving === form.name"
+          @click="discardWorkspace(form.name)"
+        >{{ t('Discard') }}</button>
+      </div>
+    </div>
 
-    <div v-if="workspaceArchivable(form.name)" id="settings-archive-this-workspace" class="card">
+    <div v-if="page === 'workspace' && workspaceArchivable(form.name)" id="settings-archive-this-workspace" class="card">
       <div class="settings-card-header">
         <p class="section-title">{{ t('Archive this workspace') }}</p>
         <p class="hint">
@@ -86,6 +104,7 @@ onActivated(() => { active.value = true })
 // Workspace: the page for the workspace the sidebar has active. The
 // editor state belongs to SettingsView's useWorkspaceAdmin (one load, one set
 // of drafts for every workspace page); this page only draws the active form.
+withDefaults(defineProps<{ page?: string }>(), { page: 'workspace' })
 const admin = inject(WORKSPACE_ADMIN_KEY)
 if (!admin) throw new Error('SettingsWorkspaceOverview needs the workspace admin SettingsView provides')
 
@@ -98,6 +117,7 @@ const {
   archivingWorkspace,
   workspaceNameDraft,
   activeWorkspaceForm: form,
+  workspaceRegistryStale, workspaceDirty, saveWorkspace, discardWorkspace,
   workspaceArchivable,
   archiveWorkspace,
   fetchWorkspacesList,
