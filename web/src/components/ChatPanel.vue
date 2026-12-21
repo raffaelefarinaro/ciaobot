@@ -5092,6 +5092,12 @@ watch(renderItems, () => {
   const el = messagesEl.value
   if (!el) return
   const top = el.scrollTop
+  // A layout shrink can clamp the old tail just before history adds a row.
+  // Record that confirmed bottom now, while we can still distinguish it
+  // from an upward scroll awaiting its wheel event.
+  if (isNearBottom.value && top < lastScrollTop && el.scrollHeight - el.clientHeight - top <= 4) {
+    lastScrollTop = top
+  }
   nextTick(() => {
     if (messagesEl.value === el && el.scrollTop < top) el.scrollTop = top
   })

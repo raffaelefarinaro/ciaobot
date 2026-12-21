@@ -77,7 +77,7 @@ for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools a
   await page.screenshot({ path: info.outputPath('thinking-reply.png') })
 })
 
-for (const activity of ['insert', 'update']) test(`Working stays in view from send through echo and history refresh (${activity} previous Activity)`, async ({ page }, info) => {
+for (const activity of ['insert', 'update', 'shrink then insert']) test(`Working stays in view from send through echo and history refresh (${activity} previous Activity)`, async ({ page }, info) => {
   await isolate(page, `working-${info.testId}`)
   const chat_id = 'alpha-chat-1'
   const text = 'Check the messages.'
@@ -109,6 +109,14 @@ for (const activity of ['insert', 'update']) test(`Working stays in view from se
   await boot(page, `/chat/${chat_id}`, COMPOSER)
   const transcript = page.locator('.chat-panel .messages')
   await expect(transcript.getByText('The checks passed.')).toBeInViewport()
+  if (activity === 'shrink then insert') {
+    await transcript.evaluate(async el => {
+      await document.fonts.ready
+      const row = el.querySelector<HTMLElement>('.message')!
+      row.style.paddingTop = `calc(${getComputedStyle(row).paddingTop} + 288px)`
+    })
+    await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4)
+  }
   await page.locator(COMPOSER).fill(text)
   // A later text delta restores the bottom. Sample every frame from the first
   // Stop button so an offscreen Working row cannot pass by recovering later.
@@ -144,9 +152,28 @@ for (const activity of ['insert', 'update']) test(`Working stays in view from se
   expect(await transcript.getAttribute('data-working-gap')).toBeNull()
   // Refresh before the first tool or text. Replacing the optimistic user
   // bubble with its stamped copy can clamp WebKit even at unchanged height.
+  if (activity === 'shrink then insert') {
+    // Model a tall row settling just as history arrives. Force the clamp
+    // before Vue inserts Activity, with no scroll/resize event in between.
+    await transcript.evaluate(el => {
+      const content = el.querySelector<HTMLElement>('.message')!
+      const read = Response.prototype.text
+      Response.prototype.text = async function () {
+        const body = await read.call(this)
+        if (this.url.includes('/messages?')) {
+          Response.prototype.text = read
+          const before = el.scrollTop
+          content.style.paddingTop = ''
+          el.setAttribute('data-clamp', String(before - el.scrollTop))
+        }
+        return body
+      }
+    })
+  }
   refreshed = true
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect(transcript.locator('.trace-block:not(.live) .trace-label')).toHaveText('Worked for 31s')
+  if (activity === 'shrink then insert') await expect(transcript).toHaveAttribute('data-clamp', '288')
   await expect(transcript.locator('.message.user').last()).toHaveAttribute('data-msg-id', `msg-${sent_at}`)
   await expect(page.locator('.chat-panel .send-btn.is-stop')).toBeVisible()
   await page.screenshot({ path: info.outputPath('working.png') })
