@@ -194,13 +194,15 @@ def smoke_events(provider, **result):
     ]
 
 
-@pytest.mark.parametrize("terminal", ["success", "stopped", "error"])
+@pytest.mark.parametrize("terminal", ["success", "stopped", "error", "recovered_with_pending"])
 async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     from starlette.requests import Request
     from ciao.config import CiaoConfig
     from ciao.sessions import StateStore
     from ciao.transcripts import TranscriptStore
-    from ciao.web.chat_broker import ChatStream
+    from ciao.providers.acp.agents import OPENCODE
+    from ciao.providers.acp.normalize import UpdateNormalizer
+    from ciao.web.chat_broker import ChatStream, event_to_json
     from ciao.web.project_chats import ProjectChatManager
     from ciao.web.routes_api import chat_messages
 
@@ -219,14 +221,20 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     pcm._broker.register(cid, stream)
     stream.publish(dict(type="user_echo", text=acceptance.NORMAL_SMOKE_PROMPTS["mcp"], turn_index=0))
     stream.publish(dict(type="thinking", text="Checking"))
-    stream.publish(dict(type="tool_use", tool_name="context", tool_use_id="call1"))
-    stream.publish(dict(type="tool_use", tool_name="context", tool_use_id="call1", tool_input='{"action":"get"}'))
-    stream.publish(dict(type="tool_result", tool_name="context", tool_use_id="call1", detail="ok"))
+    normalizer = UpdateNormalizer(OPENCODE, "session1")
+    for update in (
+        dict(sessionUpdate="tool_call", name="ciaobot_context", kind="other", status="pending"),
+        dict(sessionUpdate="tool_call_update", status="in_progress", rawInput={"action": "get"}),
+        dict(sessionUpdate="tool_call_update", status="completed"),
+    ):
+        for event in normalizer.feed(dict(update, toolCallId="call1")):
+            stream.publish(event_to_json(event))
     stream.publish(dict(type="text_delta", text=cid))
     stream.publish(dict(type="token_usage", input_tokens=10))
     stream.publish(dict(type="text_delta", text=" opencode"))
     stream.publish(dict(type="result", text=f"{cid} opencode", effective_model=model,
-                        session_id="session1", is_error=terminal == "error", stopped=terminal == "stopped"))
+                        session_id="session1", is_error=terminal == "error", stopped=terminal == "stopped",
+                        recovered_with_pending=terminal == "recovered_with_pending"))
     stream.finish()
     request = Request({"type": "http", "method": "GET", "path": f"/api/chats/{cid}/messages",
                        "path_params": {"chat_id": cid}, "query_string": b"",
@@ -240,7 +248,15 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     args = ([row], "opencode", cid, "mcp", detail, events, saved, model)
     if terminal == "success":
         acceptance.normal_provider_smoke_evidence(*args)
+        assert [json.loads(e["delta"]) for e in events if e["type"] == "TOOL_CALL_ARGS"] == [
+            {}, {"input": "get"}]
         call = next(i for i, e in enumerate(events) if e["type"] == "TOOL_CALL_START")
+        for i in (call, call + 3):
+            conflicting = events.copy()
+            conflicting[i] = dict(events[i], toolCallName="bash")
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(
+                    [row], "opencode", cid, "mcp", detail, conflicting, saved, model)
         duplicate = events[:call] + events[call:call + 3] + events[call:]
         with pytest.raises(ValueError):
             acceptance.normal_provider_smoke_evidence([row], "opencode", cid, "mcp", detail, duplicate, saved, model)
@@ -253,6 +269,57 @@ async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
     else:
         with pytest.raises(ValueError):
             acceptance.normal_provider_smoke_evidence(*args)
+
+
+@pytest.mark.parametrize("name,summary,start_meta,result_meta", [
+    ("bash", "echo hi", {}, {}),
+    ("ciaobot_task", "list", {}, {}),
+    ("context", '{"action":"set"}', {}, {}),
+    ("context", "delete", {}, {}),
+    ("context", '{"action":"get","command":"whoami"}', {}, {}),
+    ("context", "get", {"shell": True}, {}),
+    ("context", "get", {"file_touch": {"file_path": "x"}}, {}),
+    ("context", "get", {}, {"tool_name": "Bash"}),
+    ("context", "get", {}, {"exit_code": 0}),
+    ("context", "get", {}, {"background": True}),
+    ("context", "get", {}, {"schedule": {"action": "create"}}),
+    ("execute", "return await tools.ciaobot.context({action:'set'})", {}, {}),
+    ("execute", "return await tools.ciaobot.context({action:'get'})", {"shell": True}, {}),
+])
+def test_normal_smoke_blocks_contradictory_broker_activity(name, summary, start_meta, result_meta):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    prompt = acceptance.NORMAL_SMOKE_PROMPTS["mcp"]
+    events = [
+        *run.publish(dict(type="user_echo", text=prompt, turn_index=0)),
+        *run.publish(dict(type="tool_use", tool_name=name, tool_use_id="c", tool_input=summary, **start_meta)),
+        *run.publish(dict(type="tool_result", tool_use_id="c", **result_meta)),
+        *run.publish(dict(type="text_delta", text="chat1 opencode")),
+        *run.publish(dict(type="result", text="chat1 opencode")),
+    ]
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id="chat1", token_id="t1")
+    detail = dict(chat_id="chat1", provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[])
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response="chat1 opencode")
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence([row], "opencode", "chat1", "mcp", detail, events, saved)
+
+
+@pytest.mark.parametrize("name,fields", [
+    ("context", {"action": "get"}),
+    ("mcp__ciaobot__context", {"input": "get"}),
+    ("Tool: ciaobot/context", {"input": "ciaobot"}),
+    ("execute", {"input": "return await tools.ciaobot.context({action:'get'})"}),
+    ("execute", {"input": 'await tools["ciaobot"]["context"]({"action":"get"});'}),
+])
+def test_normal_smoke_context_display_summaries(name, fields):
+    assert acceptance.normal_smoke_tool_display(name, json.dumps(fields))
+
+
+def test_normal_smoke_rejects_ambiguous_display_arguments():
+    assert not acceptance.normal_smoke_tool_display("context", '{"action":"set","action":"get"}')
 
 
 def test_normal_smoke_rejects_incomplete_or_ambiguous_events():

@@ -140,6 +140,44 @@ def validate_smoke_model(model):
         raise ValueError("invalid model selection")
 
 
+_CONTEXT_DISPLAYS = frozenset({
+    "context", "context_get", "ciaobot_context", "ciaobot/context",
+    "tool: ciaobot/context", "mcp__ciaobot__context", "ciaobot.context",
+})
+
+
+def normal_smoke_tool_display(name, args):
+    """Reject conflicting display facts. Only engine telemetry proves the operation."""
+    def unique_object(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate tool argument")
+        return fields
+
+    if not isinstance(name, str) or not isinstance(args, str):
+        return False
+    name = name.strip().casefold()
+    try:
+        fields = json.loads(args, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return False
+    if name not in _CONTEXT_DISPLAYS and name not in ("tool", "other", "execute"):
+        return False
+    # ACP can announce a placeholder, then send the action as a one-line
+    # summary (wrapped by Conversation._arguments) or a structured object.
+    if fields in ({}, {"action": "get"}, {"input": "get"}):
+        return True
+    if name == "tool: ciaobot/context" and fields == {"input": "ciaobot"}:
+        return True
+    if name != "execute" or not isinstance(fields, dict) or set(fields) != {"input"}:
+        return False
+    summary = fields["input"]
+    return isinstance(summary, str) and bool(re.fullmatch(
+        r'''(?:return\s+)?(?:await\s+)?tools(?:\.ciaobot|\[(?:"ciaobot"|'ciaobot')\])'''
+        r'''(?:\.context|\[(?:"context"|'context')\])\(\s*\{\s*(?:action|"action"|'action')'''
+        r'''\s*:\s*(?:"get"|'get')\s*\}\s*\)\s*;?''', summary.strip()))
+
+
 def normal_smoke_exchange(events, chat, prompt, session, model):
     """Consume the broker's chronological AG-UI run, never migrated history or partial runs."""
     def require(condition):
@@ -173,6 +211,7 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
             and type(value.get("turn_index")) is int and value["turn_index"] == 0)
     result = finish.get("result")
     require(isinstance(result, dict) and result.get("stopped", False) is False
+            and result.get("recovered_with_pending", False) is False
             and result.get("session_id", "") in ("", session)
             and type(result.get("turn_index", 0)) is int and result.get("turn_index", 0) == 0
             and isinstance(result.get("text"), str))
@@ -188,6 +227,7 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
     stream = []
     for event in events:
         kind = event.get("type")
+        meta = event.get("ciao", {})
         require("subagentRunId" not in event and "parentRunId" not in event
                 and "parentSubagentRunId" not in event and "parentToolCallId" not in event
                 and ("role" not in event or kind in ("TEXT_MESSAGE_START", "REASONING_MESSAGE_START",
@@ -195,9 +235,13 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
                 and ("result" not in event or event is finish)
                 and ("outcome" not in event or event is finish)
                 and event.get("threadId", chat) == chat and event.get("runId", run) == run
-                and isinstance(event.get("ciao", {}), dict)
-                and not event.get("ciao", {}).get("parent_tool_use_id")
-                and not event.get("ciao", {}).get("subagent_status"))
+                and isinstance(meta, dict)
+                and not meta.keys() & {"workflow_tool_use_id", "parent_tool_use_id", "subagent_status",
+                                       "file_touch", "file_touches", "shell_id", "shell_pid", "exit_code",
+                                       "output_tail", "output_path", "schedule"}
+                and all(meta.get(flag, False) is False for flag in ("shell", "shell_background", "background")))
+        if "tool_name" in meta and meta["tool_name"] != "":
+            require(normal_smoke_tool_display(meta["tool_name"], "{}"))
     for event in body:
         if event.get("type") == "CUSTOM":
             require(event.get("name") == "ciao.token_usage" and isinstance(event.get("value"), dict))
@@ -250,12 +294,8 @@ def normal_smoke_exchange(events, chat, prompt, session, model):
             displays = set()
             while at("TOOL_CALL_START"):
                 name = take("TOOL_CALL_START", toolCallId=call).get("toolCallName")
-                require(isinstance(name, str) and name.strip())
                 args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
-                try:
-                    require(isinstance(args, str) and isinstance(json.loads(args), dict))
-                except (json.JSONDecodeError, RecursionError):
-                    raise ValueError("invalid synthetic tool display") from None
+                require(normal_smoke_tool_display(name, args))
                 require((name, args) not in displays)
                 displays.add((name, args))
                 take("TOOL_CALL_END", toolCallId=call)
