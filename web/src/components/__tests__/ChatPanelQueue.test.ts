@@ -122,6 +122,7 @@ async function mountPanel(
       plugins: [pinia],
       stubs: {
         ComposerSurface: false,
+        QueuedMessageMenu,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,

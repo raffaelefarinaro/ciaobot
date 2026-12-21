@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
 import { useResizeObserver, useStorage } from '@vueuse/core'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
+import { useHomePinOrder } from '../composables/useHomePinOrder'
 import { artifactPreview, artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
 import { formatTime } from '../lib/time'
@@ -35,10 +36,8 @@ const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
 const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props)
-const scope = `ciao.home.${encodeURIComponent(props.workspace)}`
-const order = useStorage<string[]>(`${scope}.pins`, [])
+const { scope, order, keys, setPinned } = useHomePinOrder(props.workspace)
 const expanded = useStorage(`${scope}.expanded`, false)
-const keys = computed(() => new Set(Array.isArray(order.value) ? order.value.filter(k => typeof k === 'string') : []))
 const options = ref('')
 const picker = ref<HTMLDialogElement>()
 const add = ref<HTMLButtonElement>()
@@ -132,11 +131,7 @@ async function change(row: HomePin) {
     if (projects.activeWorkspace !== props.workspace || !add.value?.isConnected) return
     // Keep references to temporarily unavailable rows. Artifact membership
     // always comes from the server; only its position is local.
-    const next = new Set(keys.value)
-    for (const p of pins.value) next.add(p.key)
-    if (removing) next.delete(row.key)
-    else next.add(row.key)
-    order.value = [...next]
+    setPinned(row.key, !removing, pins.value.map(p => p.key))
     if (session !== picking.value) return
     if (session) dismiss()
     else {
@@ -168,7 +163,7 @@ function pinChat(id: string) {
   const chat = projects.activeChatsAll.find(row => row.chat_id === id)
   if (picking.value || !chat || chat.local === false || projects.activeWorkspace !== props.workspace
     || projects.projectFor(id)?.workspace !== props.workspace) return
-  order.value = [...new Set([...keys.value, ...pins.value.map(row => row.key), `chat:${id}`])]
+  setPinned(`chat:${id}`, true, pins.value.map(row => row.key))
   add.value?.focus()
 }
 defineExpose({ pinChat })

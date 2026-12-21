@@ -105,9 +105,44 @@ describe('ChatHeaderMoreMenu', () => {
   })
   afterEach(() => {
     wrapper?.unmount()
+    localStorage.removeItem('ciao.home.personal.pins')
     wrapper = null
     document.body.innerHTML = ''
   })
+
+  it('toggles the pane chat first and preserves unavailable pins and mixed order', async () => {
+    const { wrapper, router } = await mountMenu({ unread: 2 })
+    const store = useProjectStore()
+    store.activeChatId = 'c0'
+    const key = 'ciao.home.personal.pins'
+    const before = ['task:t', 'chat:missing', 'artifact:a', 'chat:c0']
+    localStorage.setItem(key, JSON.stringify(before))
+    await wrapper.setProps({ chat: store.chats[1] })
+    for (const [label, expected] of [
+      ['Pin to Home', [...before, 'chat:c1']],
+      ['Unpin from Home', before],
+    ] as const) {
+      await openMenu()
+      expect(items()[0].textContent?.trim()).toBe(label)
+      items()[0].click()
+      await settle()
+      expect(items()).toHaveLength(0)
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(expected))
+      expect(store.activeChatId).toBe('c0')
+      expect(router.currentRoute.value.path).toBe('/')
+    }
+  })
+
+  it.each([{ archived: true }, { local: false }, { last_activity_at: '' }, { project_id: 'unknown' }])(
+    'omits Home pinning for an unsupported chat %o', async patch => {
+      const { wrapper } = await mountMenu({ unread: 1 })
+      const store = useProjectStore()
+      Object.assign(store.chats[0], patch)
+      await wrapper.setProps({ chat: store.chats[0] })
+      await openMenu()
+      expect(items()[0].textContent?.trim()).toBe('Chat details')
+    },
+  )
 
   it('lists Chat details and Notifications, and Back only with history', async () => {
     await mountMenu()

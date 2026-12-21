@@ -1645,7 +1645,6 @@ import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
-import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import RecentChatList from './RecentChatList.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
@@ -1753,6 +1752,8 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
+// Only queued rows need this additional action menu.
+const QueuedMessageMenu = defineAsyncComponent(() => import('./QueuedMessageMenu.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.

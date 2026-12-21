@@ -780,6 +780,7 @@
                       :update-position-strategy="'always'"
                       :aria-label="t('Chat actions')"
                     >
+                      <ChatHomePinItem :key="store.activeWorkspace" :chat="chat" v-slot="{ label }">{{ label }}</ChatHomePinItem>
                       <DropdownMenuItem as-child>
                         <button @click="copyChatId(chatMenu!)">{{ t('Copy chat ID') }}</button>
                       </DropdownMenuItem>
@@ -1031,6 +1032,7 @@ import { useArchiveChat } from '../composables/useArchiveChat'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { askPrompt } from '../lib/prompt'
 import { useChatActions } from '../composables/useChatActions'
+import ChatHomePinItem from './ChatHomePinItem.vue'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
