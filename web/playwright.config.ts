@@ -52,7 +52,7 @@ export default defineConfig({
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     // Exercise Mac browser engine paths, including native Map toolbar controls.
-    { name: 'webkit', testMatch: /(?:chat-listen|chat-open-scroll|dictation-fields|ios-notifications|workspace-care-motion|memory-map-(?:repaint|toolbar)|composer-split-layout)\.spec\.ts/, use: { ...devices['Desktop Safari'] } },
+    { name: 'webkit', testMatch: /(?:chat-listen|chat-open-scroll|dictation-fields|ios-notifications|ios-voice-models|workspace-care-motion|memory-map-(?:repaint|toolbar)|composer-split-layout)\.spec\.ts/, use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
     command: 'node e2e/fixture/server.mjs',

@@ -36,8 +36,46 @@ async function setup(reply: typeof library) {
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 
-it('hides the library outside the Mac bridge', () => {
+it('hides the library outside the native bridge', () => {
   expect(mount(SettingsVoiceModels).find('#voice-models').exists()).toBe(false)
+})
+
+it('offers only Mac-sourced downloads on iOS and keeps local choices offline', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const offline = { ...library, macSource: true, models: library.models.map(m => ({ ...m, available: false })) }
+  const online = { ...offline, models: library.models.map(m => ({ ...m, available: true })) }
+  const { wrapper, click, postMessage } = await setup(offline)
+  const picker = wrapper.get('#voice-model-picker')
+  expect(wrapper.text()).not.toContain('Preview')
+  expect(wrapper.find('a').exists()).toBe(false)
+  await picker.setValue(multi)
+  expect(wrapper.text()).toContain('80 MB')
+  expect(wrapper.text()).toContain('CC BY-NC')
+  expect(wrapper.text()).not.toMatch(/Hugging Face|Terminal/)
+  expect(wrapper.get('[data-voice-op="download"]').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('download this model there first')
+  postMessage.mockResolvedValueOnce(online)
+  await click('Recheck')
+  postMessage.mockResolvedValueOnce({ ...online, error: 'cancelled' })
+  await click('Download and use')
+  expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  expect(wrapper.get('select').element.value).toBe(multi)
+  postMessage.mockResolvedValueOnce({ ...offline, error: 'source' })
+  await click('Download and use')
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'download', model: multi })
+  expect(wrapper.get('[role=alert]').text()).toContain('Mac')
+  postMessage.mockResolvedValueOnce(online)
+  await click('Recheck')
+  postMessage.mockResolvedValueOnce({ ...installed, selectedModel: multi, macSource: true })
+  await click('Download and use')
+  expect(wrapper.text()).not.toContain('Preview')
+  expect(wrapper.get('[data-voice-op="remove"]').attributes('data-model')).toBe(multi)
+  await click('Remove')
+  expect(pendingConfirm.value).toBeNull()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'remove', model: multi })
+  await picker.setValue('apple')
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: 'apple' })
 })
 
 it('keeps mixed language settings distinct until a model is chosen', async () => {

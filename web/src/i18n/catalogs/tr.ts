@@ -1,4 +1,7 @@
 export default {
+  "Connect to your Mac and download this model there first. Then recheck.": "Mac’inize bağlanın ve bu modeli önce oraya indirin. Ardından tekrar kontrol edin.",
+  "Download models from your connected Mac. They run on this device even when disconnected.": "Modelleri bağlı Mac’inizden indirin. Bağlantı kesilse bile bu aygıtta çalışırlar.",
+  "Update the Ciaobot iOS app to download models from your Mac.": "Mac’inizden model indirmek için Ciaobot iOS uygulamasını güncelleyin.",
   "Ciaobot for Mac did not change notifications. Try again.": "Mac için Ciaobot bildirimleri değiştirmedi. Tekrar deneyin.",
   "Ciaobot for Mac did not start a check. Try again.": "Mac için Ciaobot güncelleme denetimini başlatmadı. Tekrar deneyin.",
   "Follow Ciaobot": "Ciaobot’u takip et",

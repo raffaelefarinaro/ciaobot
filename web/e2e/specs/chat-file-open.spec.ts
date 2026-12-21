@@ -262,7 +262,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await page.getByRole('link', { name: 'settings', exact: true }).click()
   await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
   await expect(page.locator('.settings-main')).toBeVisible()
-  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
+  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(false)
   expect(optionalRequests.some(path => path.includes('/SettingsView-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)

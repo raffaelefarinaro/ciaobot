@@ -1,4 +1,7 @@
 export default {
+  "Connect to your Mac and download this model there first. Then recheck.": "Connectez-vous à votre Mac et téléchargez d’abord ce modèle sur le Mac. Vérifiez à nouveau ensuite.",
+  "Download models from your connected Mac. They run on this device even when disconnected.": "Téléchargez les modèles depuis le Mac connecté. Ils fonctionnent sur cet appareil même hors connexion.",
+  "Update the Ciaobot iOS app to download models from your Mac.": "Mettez à jour l’app Ciaobot pour iOS afin de télécharger les modèles depuis votre Mac.",
   "Ciaobot for Mac did not change notifications. Try again.": "Ciaobot pour Mac n’a pas modifié les notifications. Réessayez.",
   "Ciaobot for Mac did not start a check. Try again.": "Ciaobot pour Mac n’a pas lancé la recherche de mises à jour. Réessayez.",
   "Follow Ciaobot": "Suivre Ciaobot",
