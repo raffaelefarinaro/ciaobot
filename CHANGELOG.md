@@ -10,6 +10,7 @@
 - **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
 
 ### New features
+- **Switch servers on Mac:** Choose a saved server in the title bar. The buttons turn into a menu when space is tight. The current server stays selected until the new connection is verified. Use the **Manage servers** gear to add or rename a server.
 - **Artifacts:** Turn an HTML page into an artifact and keep working in the same chat. The pinned preview switches to the saved copy. Your original file stays intact. [Watch the preview change](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-chat)
 - **Voice settings:** Choose Apple or Fluid Speech Pro for dictation and pick a voice for spoken replies. On iPhone and iPad, these controls require the upcoming 1.2.0 build 11 or later. [See the voice controls](https://www.raffaelefarinaro.com/ciaobot/releases.html#mobile-voice)
 - **Gemini:** Install Antigravity CLI 1.6.0 or later on the host, sign in and choose Antigravity in Settings → Providers for chats and automations.
@@ -26,7 +27,10 @@
 - Closing a pinned file preview keeps it closed when the chat reconnects. Open previews skip reloads when the file is unchanged.
 - In narrow split panes, chat titles can use two lines. The model and loop controls switch to icons so the reply controls fit on one row.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
-- Watch the upload percentage on each attachment. A checkmark means the file is ready.
+- For chats available in Home’s picker, choose **Pin to Home** or **Unpin from Home** in the sidebar chat menu or a narrow chat’s **…** menu. On Home, drag pins to reorder them or use a pin’s **…** menu to move it or **Remove from Home**.
+- Image thumbnails now show **Image 1**, **Image 2** and so on in selection order, even when uploads finish out of order. Watch the upload percentage as files transfer. A checkmark means the attachment is ready.
+- On Home or in the Mac New Chat shortcut, **Remove Finder drop** cancels a pending group of attachments. If an upload was interrupted or the image numbers are unclear, check the draft, reattach missing images and choose **Confirm** before sending.
+- If **Waiting for you** is the only message above the composer during a reply, open its **…** menu and choose **Send next**. With several queued messages, **Send next** appears beside each message you’ve put on hold.
 - Open images from replies in the file viewer and use the link in chat to reopen them.
 - Preview HTML files up to 10 MB. For larger files, choose **Download Anyway** to save the original.
 - Search Settings to jump to an individual control. On Mac, search for “new chat” to find the global shortcut and the in-app shortcut under Keyboard shortcuts.
@@ -37,7 +41,10 @@
 
 ### Bug fixes
 - Editing a comment keeps the cursor where you’re typing.
-- Suggested commands open beside the chat when there’s room. Press Enter to run the command. Closing the terminal brings back your pinned file.
+- On Home, select a **Needs you** row marked **Review command** to read the suggestion in chat. **Type it in a terminal** opens the terminal beside the chat when there’s room. Press Enter to run the command. Closing the terminal brings back your pinned file.
+- If the Tasks page fails to download, the sidebar stops showing a loading indicator and the page offers **Reload Ciaobot**.
+- If you stop a first reply before any text appears, Ciaobot keeps the session the provider has already accepted. If the agent requests a chat reload during that first turn, Ciaobot can now resume with the session and model the provider reported.
+- If a delayed reply starts while Ciaobot is reconnecting to the provider, your new message waits for that reply to finish.
 - A successful reply clears an earlier loop failure warning for that chat. The failure stays in run history.
 - If a provider reports an error after finishing its answer, the reply stays visible. Expand **Reply kept** to see the error ([#4108](https://github.com/raffaelefarinaro/ciaobot/issues/4108)).
 - Failed first messages keep their retry context, and Automations links back to the relevant run chat ([#4109](https://github.com/raffaelefarinaro/ciaobot/issues/4109)).

@@ -115,7 +115,7 @@ ciao update status</code></pre>
           <thead><tr><th>In 1.x</th><th>In 2.0</th></tr></thead>
           <tbody>
             <tr><td>Google Workspace built in (the Google account card, <code>ciao gws</code> and the Google skills)</td><td>Your agent connects to Google like any other service. <a href="companions.html#google">How to add it</a>. Existing <code>secrets/gws*</code> folders are left alone; the OAuth client in them can be reused.</td></tr>
-            <tr><td>Steering a reply while it runs</td><td>Messages always queue and run as the next turn.</td></tr>
+            <tr><td>Steering a reply while it runs</td><td>New messages queue for the next turn. After you stop a reply, queued messages wait for you to choose <strong>Send now</strong>. During another reply, use <strong>Send next</strong> to queue a held message again.</td></tr>
             <tr><td>The background panel (running list, Move to background, Stop for a shell, subagent pages)</td><td>Subagents show inside the chat as a nested card, and a finished background shell posts a notice in the chat.</td></tr>
             <tr><td>"File access: Workspace only" and blocking <code>.env</code> and <code>secrets/</code></td><td>The agent has your account's file access, within its permission mode. Limit it in the agent's own settings (Claude Code <code>permissions</code>, OpenCode <code>permission</code>).</td></tr>
             <tr><td>MCP sign-in cards and on/off toggles</td><td>Settings → Extensions → MCP servers opens the installed agent's own MCP view in the built-in terminal.</td></tr>
