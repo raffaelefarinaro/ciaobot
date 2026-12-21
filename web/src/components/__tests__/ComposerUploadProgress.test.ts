@@ -11,6 +11,7 @@ describe('ComposerUploadProgress', () => {
     const w = mount(ComposerAttachmentChip, { props: { name, upload } })
     expect(w.get('.file-chip-name').text()).toBe(name)
     expect(w.get('.composer-upload-pct').text()).toBe('42%')
+    expect(w.get<HTMLElement>('.upload-water').element.style.getPropertyValue('--fill')).toBe('42%')
     expect(w.get('[role="status"]').text()).toBe('Loading brief.pdf…')
     expect(w.get('progress').attributes('aria-label')).toBe('Loading brief.pdf…')
     expect(w.get<HTMLProgressElement>('progress').element.value).toBe(42)
@@ -18,7 +19,16 @@ describe('ComposerUploadProgress', () => {
     expect(w.emitted('remove')).toHaveLength(1)
     await w.setProps({ upload: undefined })
     expect(w.find('progress').exists()).toBe(false)
+    expect(w.find('.composer-upload-ready').exists()).toBe(false)
+    await w.setProps({ uploaded: true })
+    expect(w.get('.composer-upload-ready').text()).toBe('brief.pdf: Completed')
     expect(w.get('.file-chip-name').text()).toBe(name)
+  })
+
+  it('keeps a nearly complete transfer distinct from processing', () => {
+    const w = mount(ComposerAttachmentChip, { props: { name, upload: { ...upload, loaded: 999, total: 1000 } } })
+    expect(w.get('.composer-upload-pct').text()).toBe('99%')
+    expect(w.find('.composer-upload-ready').exists()).toBe(false)
   })
 
   it.each([0, 100])('shows indeterminate processing for %i total bytes after transfer', total => {

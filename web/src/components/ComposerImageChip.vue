@@ -4,7 +4,7 @@
     <button type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
       <span class="comment-chip-note">{{ label }}</span>
     </button>
-    <ComposerUploadProgress v-if="upload" :upload="upload" />
+    <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="title || label" />
     <button type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
@@ -17,7 +17,7 @@ import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 import './composerAttachments.css'
 
-const props = defineProps<{ source: string | File; label: string; title?: string; chatId?: string; upload?: ComposerUpload; removingDisabled?: boolean }>()
+const props = defineProps<{ source: string | File; label: string; title?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const viewer = useFileViewerStore()
 const url = ref('')

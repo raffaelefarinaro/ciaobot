@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
 /**
- * A composer upload shows a labelled bar, and Send waits for it. The bar and
+ * A composer upload shows a labelled wave, and Send waits for it. The wave and
  * the disabled Send are laid out and wired by the browser, so jsdom cannot
  * prove them: the upload is held open here and released by the test.
  */
@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   await isolate(page, `composer-upload-${testInfo.workerIndex}`)
 })
 
-test('an image upload shows a loading bar and holds Send until it lands', async ({ page }) => {
+test('an image upload shows waves and holds Send until it lands', async ({ page }) => {
   let release!: () => void
   const released = new Promise<void>((resolve) => { release = resolve })
   await page.route(`**/api/chats/${CHAT_ID}/images`, async (route) => {
@@ -38,14 +38,19 @@ test('an image upload shows a loading bar and holds Send until it lands', async 
   await expect(upload.getByRole('progressbar')).toBeVisible()
   await expect(upload).toBeVisible()
   await expect(upload).toContainText('shot.png')
-  // The route holds the response, so the bar may already read "Processing".
-  await expect(page.locator('.composer-upload-label')).toHaveText(/Loading shot\.png…|Processing shot\.png…/)
+  await expect(upload.getByRole('status')).toHaveText(/Loading shot\.png…|Processing shot\.png…/)
+  const waves = upload.locator('.upload-water svg')
+  await expect(waves).toHaveCount(2)
+  await expect(waves.first()).not.toHaveCSS('animation-name', 'none')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(waves.first()).toHaveCSS('animation-name', 'none')
+  await expect(upload.locator('.composer-upload-ready')).toHaveCount(0)
 
   await page.locator(COMPOSER).fill('hi')
   await expect(page.locator('.send-btn')).toBeDisabled()
 
   release()
   await expect(page.locator('.composer-upload')).toHaveCount(0)
-  await expect(page.locator('.image-preview')).toHaveCount(1)
+  await expect(page.locator('.image-preview .composer-upload-ready')).toBeVisible()
   await expect(page.locator('.send-btn')).toBeEnabled()
 })
