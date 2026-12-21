@@ -19,7 +19,7 @@
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
-- Under **Saved to Home**, choose **Add** to pin an existing artifact without leaving your draft.
+- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Pin chats, artifacts and tasks from the current workspace without leaving your draft. Pins sit on the right in wide windows and in a compact bar on smaller screens.
 - A thin line separates your comments on a document or reply from the message you send with them.
 - In narrow split panes, chat titles can use two lines. The model and loop controls switch to icons so the reply controls fit on one row.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
