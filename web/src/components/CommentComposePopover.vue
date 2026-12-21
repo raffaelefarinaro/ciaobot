@@ -177,9 +177,11 @@ watch(box, measure, { flush: 'post' })
 useResizeObserver(box, measure)
 
 const text = computed({
-  get: () => mic.value?.text ?? props.modelValue,
+  // The mic's draft prop updates after this render. Reading it while typing
+  // writes the old value back to the textarea and moves the caret to the end.
+  get: () => mic.value?.inline ? mic.value.text : props.modelValue,
   set(value: string) {
-    if (mic.value) mic.value.text = value
+    if (mic.value?.inline) mic.value.text = value
     else emit('update:modelValue', value)
   },
 })
