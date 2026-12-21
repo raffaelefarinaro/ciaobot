@@ -216,10 +216,10 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   then decisions, failures and unread replies. Keep pinned chats in these
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
-  in the right column. Both docked headings fold independently. Keep **Add**
-  available when Pinned is folded and separate preview expansion from folding.
-  At 940px of pane width or less, show one row with an overflow count before
-  ordinary recents. Only expanded previews load inert artifact frames.
+  inside one Home sidebar card. Neither section has a collapse control. Keep
+  **Add** available and separate preview expansion from any window folding.
+  On phones hide Pinned and show pinned chats in ordinary recents instead.
+  Only expanded previews load inert artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
   Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
   possible moves alongside drag. **Remove from Home** keeps the item itself.

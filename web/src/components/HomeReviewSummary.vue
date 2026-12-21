@@ -1,5 +1,8 @@
 <template>
-  <DockedWindow id="home-review-title" :title="t('At a glance')" class="home-review-summary" collapsible>
+  <section class="home-review-summary" aria-labelledby="home-review-title">
+    <div class="home-review-head">
+      <h2 id="home-review-title" class="rail-title">{{ t('At a glance') }}</h2>
+    </div>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -45,7 +48,7 @@
         <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
     </div>
-  </DockedWindow>
+  </section>
 </template>
 
 <script setup lang="ts">
@@ -63,7 +66,6 @@ import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import { activeInsightSummary } from '../lib/memoryInsights'
-import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
@@ -232,7 +234,9 @@ function openItem(key: ReviewItem['key']) {
 </script>
 
 <style scoped>
-/* The window and its rows are DockedWindow's; only Home's own registers here. */
+/* The sidebar card and its docked rows belong to HomeSurface; only Home's own registers here. */
+.home-review-head { display: flex; align-items: center; min-height: 44px; margin-bottom: 6px; }
+.home-review-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-archiving {
   display: flex;
   align-items: center;

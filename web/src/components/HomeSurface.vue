@@ -8,16 +8,13 @@
         <HomeOnboardingResume />
         <HomeWelcomeCard v-if="welcome?.pending" />
         <HomeSetupCard />
-        <HomeRecentChats ref="homeRecentRef" :pinned="chatPins" @choose-new-chat="emit('choose-new-chat', $event)">
-          <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
-            :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" :wide="wide"
-            :rail="rail" @pins="chatPins = $event" />
-        </HomeRecentChats>
+        <HomeRecentChats ref="homeRecentRef" :pinned="phone ? [] : chatPins" @choose-new-chat="emit('choose-new-chat', $event)" />
       </div>
-      <div class="home-rail">
-        <div ref="rail" class="home-pin-slot" />
+      <aside class="home-rail home-sidebar docked-window" :aria-label="t('Home')">
+        <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
+          :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" @pins="chatPins = $event" />
         <HomeReviewSummary />
-      </div>
+      </aside>
     </div>
   </div>
 </template>
@@ -25,6 +22,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { t } from '@/i18n'
 import { useWelcome } from '../composables/useWelcome'
 import { useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
 import { useHousekeepingStore } from '../stores/housekeeping'
@@ -37,6 +35,7 @@ import HomeIntake from './HomeIntake.vue'
 import HomeReviewSummary from './HomeReviewSummary.vue'
 import HomeSetupCard from './HomeSetupCard.vue'
 import HomeOnboardingResume from './HomeOnboardingResume.vue'
+import './dockedWindowRows.css'
 
 const HousekeepingStrip = defineAsyncComponent({
   loader: () => import('./HousekeepingStrip.vue'),
@@ -49,8 +48,7 @@ const HomeWelcomeCard = defineAsyncComponent({
 const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
 const pane = ref<HTMLElement>()
-const rail = ref<HTMLElement>()
-const wide = ref(false)
+const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 700)
 const chatPins = ref<string[]>([])
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
 let observer: ResizeObserver | undefined
@@ -62,10 +60,14 @@ const { pendingReveal } = useHomeNoticeWindows()
 const needsStrip = computed<boolean>(shown => shown || route.query.notice !== undefined || !!pendingReveal.value
   || housekeeping.actions.length > 0 || housekeeping.healthErrors.length > 0)
 const { status: welcome, ensureStatus } = useWelcome()
+function measure(width: number) { if (width > 0) phone.value = width <= 700 }
 onMounted(() => {
-  if (pane.value && typeof ResizeObserver === 'function') {
-    observer = new ResizeObserver(([entry]) => { wide.value = entry.contentRect.width > 940 })
-    observer.observe(pane.value)
+  if (pane.value) {
+    measure(pane.value.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(([entry]) => { measure(entry.contentRect.width) })
+      observer.observe(pane.value)
+    }
   }
   housekeeping.init()
   void ensureStatus()
@@ -143,16 +145,31 @@ defineExpose({
 }
 
 .home-rail {
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
   margin: 0;
-  align-self: stretch;
+  align-self: start;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg2);
+  box-shadow: 0 12px 32px -14px rgb(0 0 0 / 45%);
+  font-size: var(--text-sm);
+  color: var(--fg);
 }
 
-.home-pin-slot:empty { display: none; }
+:global(:root.theme-light .home-rail) {
+  box-shadow: 0 10px 28px -14px rgb(26 26 46 / 28%);
+}
+
+.home-rail > :deep(.home-pins + .home-review-summary) {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
 
 /* Keyed to the pane, not the viewport: with the resizable sidebar open, a
    1280px window can leave the pane under 940px, and a viewport query kept
@@ -170,6 +187,12 @@ defineExpose({
 @container chat-pane (max-width: 700px) {
   .home-workbench {
     padding-top: var(--space-3);
+  }
+  .home-rail > :deep(.home-pins) { display: none; }
+  .home-rail > :deep(.home-pins + .home-review-summary) {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 }
 </style>

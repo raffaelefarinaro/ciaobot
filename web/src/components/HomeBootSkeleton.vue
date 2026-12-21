@@ -6,8 +6,11 @@ import { t } from '@/i18n'
   <div class="home-boot-skeleton" role="status" :aria-label="t('Loading your workspaces')">
     <div class="boot-grid" aria-hidden="true">
       <div class="sk-block boot-tile" />
-      <div class="boot-pins">
-        <span v-for="n in 3" :key="n" class="sk-block" />
+      <div class="boot-rail">
+        <div class="boot-pins">
+          <span v-for="n in 3" :key="n" class="sk-block" />
+        </div>
+        <div class="sk-block boot-glance" />
       </div>
       <div>
         <div v-for="n in 3" :key="n" class="boot-row">
@@ -15,7 +18,6 @@ import { t } from '@/i18n'
           <span class="sk-line sk-line--sub" style="width: 68%" />
         </div>
       </div>
-      <div class="sk-block boot-glance" />
     </div>
   </div>
 </template>
@@ -30,13 +32,17 @@ import { t } from '@/i18n'
 }
 .boot-tile { height: 8rem; }
 .boot-row { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
+.boot-rail { display: flex; flex-direction: column; gap: 12px; }
 .boot-pins { display: flex; gap: var(--space-2); }
 .boot-pins span { flex: 1; min-height: var(--touch); }
 .boot-glance { height: 16rem; }
 @container chat-pane (min-width: 941px) {
   .boot-grid { grid-template-columns: minmax(0,1fr) 256px; grid-template-rows: auto auto 1fr; column-gap: 32px; }
-  .boot-pins { grid-area: 1 / 2 / 3; flex-direction: column; align-self: start; padding: var(--space-4); background: var(--bg2); border-radius: var(--radius-lg); }
+  .boot-rail { grid-area: 1 / 2 / 4; align-self: start; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg2); }
+  .boot-pins { flex-direction: column; }
   .boot-pins span { flex: none; height: 4rem; }
-  .boot-glance { grid-area: 3 / 2; }
+}
+@container chat-pane (max-width: 700px) {
+  .boot-pins { display: none; }
 }
 </style>

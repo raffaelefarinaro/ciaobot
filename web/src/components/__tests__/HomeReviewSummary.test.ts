@@ -108,25 +108,15 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('folds Memory and Today together without remounting the usage view', async () => {
+  it('keeps Memory and Today in the always-open summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
-    // The shared docked window (DockedWindow.vue): a title bar and no close.
     const root = wrapper.get('.home-review-summary')
-    expect(root.classes()).toContain('docked-window')
-    const title = root.get('.docked-window-head #home-review-title')
+    const title = root.get('.home-review-head #home-review-title')
     expect(title.text()).toBe('At a glance')
     expect(title.classes()).toContain('rail-title')
-    const toggle = title.get('button')
-    const body = root.get(`#${toggle.attributes('aria-controls')}`)
-    const today = root.get('.home-today').element
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(body.attributes('hidden')).toBeDefined()
-    await toggle.trigger('click')
-    expect(body.attributes('hidden')).toBeUndefined()
-    expect(root.get('.home-today').element).toBe(today)
+    expect(title.find('button').exists()).toBe(false)
+    expect(root.find('.dock-toggle').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
