@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -43,7 +42,7 @@ def verify(path: Path, size: int, digest: str) -> None:
         raise ValueError(f"Checksum mismatch: {path}")
 
 
-def install(destination: Path, check_only: bool = False, source: Path | None = None) -> None:
+def install(destination: Path, check_only: bool = False) -> None:
     if destination.is_symlink():
         raise ValueError(f"Refusing linked model: {destination}")
     if check_only or destination.exists():
@@ -60,39 +59,17 @@ def install(destination: Path, check_only: bool = False, source: Path | None = N
         for name, size, digest in FILES:
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            if source is None:
-                download(name, size, path)
-            else:
-                shutil.copyfile(source / name, path)
+            download(name, size, path)
             verify(path, size, digest)
         stage.rename(destination)
 
 
-def embed(destination: Path, local: Path, cache: Path) -> None:
-    """Copy only manifest entries; never package arbitrary local files."""
-    if destination.exists() or destination.is_symlink():
-        raise ValueError(f"Expected a fresh staging directory: {destination}")
-    try:
-        install(local, check_only=True)
-        source = local
-    except (OSError, ValueError):
-        install(cache)
-        source = cache
-    install(destination, source=source)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="verify without downloading")
-    mode.add_argument("--embed", type=Path, metavar="DESTINATION", help="stage a fresh app resource")
+    parser.add_argument("--check", action="store_true", help="verify without downloading")
     args = parser.parse_args()
     try:
-        if args.embed:
-            cache = Path(__file__).parents[1] / ".build" / f"fluid-speech-{REVISION}"
-            embed(args.embed, DESTINATION, cache)
-        else:
-            install(DESTINATION, args.check)
+        install(DESTINATION, args.check)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from error
-    print(f"Verified Fluid Speech Pro by FluidVoice: {args.embed or DESTINATION}")
+    print(f"Verified Fluid Speech Pro by FluidVoice: {DESTINATION}")

@@ -1,45 +1,27 @@
 import CryptoKit
 import Foundation
 
-/// Verify once per process. Start from NativeVoice setup, before the first
-/// microphone click. Main-thread callers never wait for the 652 MB read.
 enum FluidSpeechAssets {
-    private final class Verification: @unchecked Sendable {
-        let ready = DispatchGroup()
-        private(set) var directory: URL?
+    private static let store = Store(
+        support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        manifest: manifest
+    )
 
-        init() {
-            ready.enter()
-            DispatchQueue.global(qos: .utility).async { [self] in
-                defer { ready.leave() }
-                guard let manifest = FluidSpeechAssets.manifest else { return }
-                let bundled = Bundle.main.resourceURL?.appendingPathComponent("FluidSpeechPro")
-                let local = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-                    .first?.appendingPathComponent("Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml")
-                directory = [bundled, local].compactMap { $0 }.first {
-                    FluidSpeechAssets.verify($0, manifest: manifest)
-                }
-            }
-        }
-    }
-
-    private static let verification = Verification()
-
-    static func prewarm() {
-        #if arch(arm64)
-        if #available(macOS 15, *) { _ = verification }
-        #endif
-    }
-
-    static var installedURL: URL? {
-        let timeout: DispatchTime = Thread.isMainThread ? .now() : .distantFuture
-        guard verification.ready.wait(timeout: timeout) == .success else { return nil }
-        return verification.directory
-    }
+    static func prewarm() { _ = store }
+    static var installedURL: URL? { store.installedURL }
+    static var generation: Int { store.generation }
+    @MainActor static var status: [String: Any] { store.status }
+    @MainActor static func download() { store.download() }
+    @MainActor static func cancel() { store.cancel() }
+    @MainActor static func remove() { store.remove() }
 
     static var manifest: String? {
-        guard let url = AppAssets.imageURL(named: "fluid-speech", fileExtension: "sha256"),
-              let bytes = try? Data(contentsOf: url),
+        #if os(iOS)
+        let resource = Bundle.main.url(forResource: "fluid-speech", withExtension: "sha256")
+        #else
+        let resource = AppAssets.imageURL(named: "fluid-speech", fileExtension: "sha256")
+        #endif
+        guard let url = resource, let bytes = try? Data(contentsOf: url),
               hex(SHA256.hash(data: bytes)) == "7242bd3543f79c8a2097169ed594a0cd77e246ec134006a68eeca54116817ae0"
         else { return nil }
         return String(data: bytes, encoding: .utf8)
@@ -49,34 +31,396 @@ enum FluidSpeechAssets {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func verify(_ root: URL, manifest: String) -> Bool {
-        let files = FileManager.default
-        let lines = manifest.split(separator: "\n")
-        guard !lines.isEmpty else { return false }
-        do {
-            for line in lines {
+    struct Entry: Sendable {
+        let name: String
+        let size: Int64
+        let digest: String
+
+        static func parse(_ text: String) throws -> [Entry] {
+            var names = Set<String>()
+            var total: Int64 = 0
+            let entries = try text.split(separator: "\n").map { line in
                 let fields = line.split(separator: " ")
-                guard fields.count == 3, let size = Int(fields[1]) else { return false }
-                var file = root
-                for component in fields[2].split(separator: "/") {
-                    guard try files.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType == .typeDirectory
-                    else { return false }
-                    file.appendPathComponent(String(component))
-                }
-                let attributes = try files.attributesOfItem(atPath: file.path)
-                guard attributes[.type] as? FileAttributeType == .typeRegular,
-                      attributes[.size] as? Int == size else { return false }
-                let handle = try FileHandle(forReadingFrom: file)
-                defer { try? handle.close() }
-                var hash = SHA256()
-                while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-                    hash.update(data: chunk)
-                }
-                guard hex(hash.finalize()) == fields[0] else { return false }
+                guard fields.count == 3, fields[0].count == 64, fields[0].allSatisfy(\.isHexDigit),
+                      let size = Int64(fields[1]), size > 0, size <= Int64.max - total,
+                      fields[2].split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
+                          !$0.isEmpty && $0 != "." && $0 != ".." && $0.allSatisfy {
+                              $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))
+                          }
+                      }), names.insert(fields[2].lowercased()).inserted
+                else { throw CocoaError(.fileReadCorruptFile) }
+                total += size
+                return Entry(name: String(fields[2]), size: size, digest: String(fields[0]))
             }
-            return true
-        } catch {
-            return false
+            guard !entries.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            return entries
         }
+
+        struct Stamp: Equatable {
+            let inode: ino_t
+            let seconds: Int
+            let nanoseconds: Int
+        }
+
+        func stamp(in root: URL) throws -> Stamp {
+            var file = root
+            for component in name.split(separator: "/") {
+                var info = stat()
+                guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR
+                else { throw CocoaError(.fileReadCorruptFile) }
+                file.appendPathComponent(String(component))
+            }
+            var info = stat()
+            guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size == size else { throw CocoaError(.fileReadCorruptFile) }
+            return Stamp(inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
+                         nanoseconds: info.st_ctimespec.tv_nsec)
+        }
+
+        func verify(in root: URL) throws -> Stamp {
+            let original = try stamp(in: root)
+            let handle = try FileHandle(forReadingFrom: root.appendingPathComponent(name))
+            defer { try? handle.close() }
+            var hash = SHA256()
+            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try Task.checkCancellation()
+                hash.update(data: chunk)
+            }
+            guard hex(hash.finalize()) == digest, try stamp(in: root) == original
+            else { throw CocoaError(.fileReadCorruptFile) }
+            return original
+        }
+    }
+
+    static func verify(_ root: URL, manifest: String) -> Bool {
+        do {
+            for entry in try Entry.parse(manifest) { _ = try entry.verify(in: root) }
+            return true
+        } catch { return false }
+    }
+
+    private static func requireDirectory(_ url: URL, create: Bool = false) throws {
+        let files = FileManager.default
+        if create && !files.fileExists(atPath: url.path) {
+            try files.createDirectory(at: url, withIntermediateDirectories: false)
+        }
+        guard try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeDirectory
+        else { throw CocoaError(.fileReadInvalidFileName) }
+    }
+
+    private static func excludeFromBackup(_ url: URL) throws {
+        var directory = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+    }
+
+    typealias Fetch = @Sendable (Entry, URL, @escaping @Sendable (Int64) -> Void) async throws -> Void
+
+    /// One writer at a time. The lock protects the published state and task;
+    /// verification and network I/O always run outside it, off the main thread.
+    final class Store: @unchecked Sendable {
+        private enum State: String { case checking, absent, downloading, installed, error, removing }
+        private let lock = NSLock()
+        private let ready = DispatchGroup()
+        private let support: URL?
+        private let entries: [Entry]?
+        private let fetch: Fetch
+        private var state: State = .checking
+        private var progress = 0.0
+        private var version = 0
+        private var stamps: [Entry.Stamp] = []
+        private var operation: Task<Void, Never>?
+
+        init(support: URL?, manifest: String?, fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
+            self.support = support
+            entries = manifest.flatMap { try? Entry.parse($0) }
+            self.fetch = fetch
+            ready.enter()
+            DispatchQueue.global(qos: .utility).async { [self] in
+                defer { ready.leave() }
+                do {
+                    guard let entries else { throw CocoaError(.fileReadCorruptFile) }
+                    let root = try destination()
+                    let parent = root.deletingLastPathComponent()
+                    if let writer = try? lockDirectory(parent) {
+                        defer { close(writer) }
+                        reclaimStages(in: parent)
+                    }
+                    try requireDirectory(root)
+                    let verified = try entries.map { try $0.verify(in: root) }
+                    try excludeFromBackup(root)
+                    finish(.installed, stamps: verified)
+                } catch CocoaError.fileReadNoSuchFile {
+                    finish(.absent)
+                } catch { finish(.error) }
+            }
+        }
+
+        private func destination(create: Bool = false) throws -> URL {
+            guard let support else { throw CocoaError(.fileReadUnknown) }
+            let app = support.appendingPathComponent("Ciaobot")
+            let parent = app.appendingPathComponent("FluidSpeechPro")
+            if create { try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
+            try requireDirectory(app, create: create)
+            try requireDirectory(parent, create: create)
+            return parent.appendingPathComponent("fluid-speech-pro-coreml")
+        }
+
+        // The parent lock covers stage creation through publication, including
+        // the window before a new stage can be locked. A crash releases both.
+        private func lockDirectory(_ url: URL) throws -> Int32 {
+            let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                close(fd)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return fd
+        }
+
+        // A damaged model may have missing or truncated files. Never assume
+        // that a matching directory name alone gives us ownership of its tree.
+        private func containsOnlyModelFiles(_ root: URL, prefix: String = "") -> Bool {
+            guard let entries, (try? requireDirectory(root)) != nil,
+                  let names = try? FileManager.default.contentsOfDirectory(atPath: root.path)
+            else { return false }
+            return names.allSatisfy { name in
+                let path = prefix + name
+                let child = root.appendingPathComponent(name, isDirectory: false)
+                var info = stat()
+                guard lstat(child.path, &info) == 0 else { return false }
+                switch info.st_mode & S_IFMT {
+                case S_IFREG: return entries.contains { $0.name == path }
+                case S_IFDIR:
+                    return entries.contains { $0.name.hasPrefix(path + "/") }
+                        && containsOnlyModelFiles(child, prefix: path + "/")
+                default: return false
+                }
+            }
+        }
+
+        private func reclaimStages(in parent: URL) {
+            let files = FileManager.default
+            let prefix = ".download-"
+            guard let names = try? files.contentsOfDirectory(atPath: parent.path) else { return }
+            for name in names where name.hasPrefix(prefix) {
+                let suffix = String(name.dropFirst(prefix.count))
+                guard suffix.utf8.count == 36, UUID(uuidString: suffix) != nil else { continue }
+                let stage = parent.appendingPathComponent(name, isDirectory: false)
+                guard let fd = try? lockDirectory(stage) else { continue }
+                defer { close(fd) }
+                if containsOnlyModelFiles(stage) { try? files.removeItem(at: stage) }
+            }
+        }
+
+        // Invalidate a warmed recognizer if a local model is removed or
+        // changed externally, without hashing hundreds of MB on every use.
+        private func currentURL() -> URL? {
+            guard state == .installed, let entries else { return nil }
+            if let root = try? destination(), (try? entries.map { try $0.stamp(in: root) }) == stamps {
+                return root
+            }
+            state = .error
+            version += 1
+            progress = 0
+            return nil
+        }
+
+        var generation: Int { lock.withLock { _ = currentURL(); return version } }
+
+        var installedURL: URL? {
+            if !Thread.isMainThread { ready.wait() }
+            return lock.withLock { currentURL() }
+        }
+
+        var status: [String: Any] {
+            lock.withLock {
+                _ = currentURL()
+                var result: [String: Any] = ["state": state.rawValue, "progress": progress]
+                if state == .error {
+                    result["canRemove"] = (try? destination()).map { containsOnlyModelFiles($0) } ?? false
+                }
+                return result
+            }
+        }
+
+        private func finish(_ result: State, stamps: [Entry.Stamp] = []) {
+            lock.withLock {
+                self.stamps = stamps
+                if result == .installed || (state == .removing && result == .absent) { version += 1 }
+                state = result
+                progress = result == .installed ? 1 : 0
+                operation = nil
+            }
+        }
+
+        @discardableResult
+        func download() -> Task<Void, Never>? {
+            lock.withLock {
+                guard state == .absent || state == .error else { return nil }
+                let previous = state
+                state = .downloading
+                let task = Task.detached(priority: .utility) { [self] in
+                    do {
+                        let verified = try await install()
+                        finish(.installed, stamps: verified)
+                    } catch { finish(Task.isCancelled ? previous : .error) }
+                }
+                operation = task
+                return task
+            }
+        }
+
+        func cancel() {
+            let task = lock.withLock { state == .downloading ? operation : nil }
+            task?.cancel()
+        }
+
+        @discardableResult
+        func remove() -> Task<Void, Never>? {
+            lock.withLock {
+                guard state == .installed || state == .error else { return nil }
+                state = .removing
+                progress = 0
+                let task = Task.detached(priority: .utility) { [self] in
+                    do {
+                        let root = try destination()
+                        let writer = try lockDirectory(root.deletingLastPathComponent())
+                        defer { close(writer) }
+                        guard containsOnlyModelFiles(root) else { throw CocoaError(.fileWriteNoPermission) }
+                        try FileManager.default.removeItem(at: root)
+                        finish(.absent)
+                    } catch CocoaError.fileReadNoSuchFile {
+                        finish(.absent)
+                    } catch { finish(.error) }
+                }
+                operation = task
+                return task
+            }
+        }
+
+        private func install() async throws -> [Entry.Stamp] {
+            guard let entries else { throw CocoaError(.fileReadCorruptFile) }
+            let files = FileManager.default
+            let root = try destination(create: true)
+            let parent = root.deletingLastPathComponent()
+            let writer = try lockDirectory(parent)
+            defer { close(writer) }
+            reclaimStages(in: parent)
+            if files.fileExists(atPath: root.path), !containsOnlyModelFiles(root) {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let stage = parent.appendingPathComponent(".download-\(UUID())")
+            guard mkdir(stage.path, 0o700) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            let fd = try lockDirectory(stage)
+            defer {
+                if containsOnlyModelFiles(stage) { try? files.removeItem(at: stage) }
+                close(fd)
+            }
+            try excludeFromBackup(stage)
+            let total = entries.reduce(Int64.zero) { $0 + $1.size }
+            var completed: Int64 = 0
+            var verified: [Entry.Stamp] = []
+            for entry in entries {
+                try Task.checkCancellation()
+                let target = stage.appendingPathComponent(entry.name)
+                try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try await fetch(entry, target) { [self, completed] bytes in
+                    lock.withLock {
+                        progress = Double(completed + min(entry.size, max(0, bytes))) / Double(total)
+                    }
+                }
+                verified.append(try entry.verify(in: stage))
+                completed += entry.size
+            }
+            try Task.checkCancellation()
+            // Swap a corrupt previous install only after every file passes.
+            // The old directory then lives at `stage` and is cleaned up above.
+            guard try destination() == root else { throw CocoaError(.fileWriteUnknown) }
+            if files.fileExists(atPath: root.path) {
+                guard containsOnlyModelFiles(root) else { throw CocoaError(.fileWriteNoPermission) }
+                guard renamex_np(stage.path, root.path, UInt32(RENAME_SWAP)) == 0
+                else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            } else {
+                try files.moveItem(at: stage, to: root)
+            }
+            return verified
+        }
+    }
+
+    private final class Download: NSObject, URLSessionDownloadDelegate {
+        let size: Int64
+        let target: URL
+        let events: AsyncThrowingStream<Int64, Error>.Continuation
+
+        init(size: Int64, target: URL, events: AsyncThrowingStream<Int64, Error>.Continuation) {
+            self.size = size
+            self.target = target
+            self.events = events
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(request.url?.scheme == "https" ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                        totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > size || totalBytesExpectedToWrite > size {
+                downloadTask.cancel()
+            } else { events.yield(totalBytesWritten) }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didFinishDownloadingTo location: URL) {
+            guard let response = downloadTask.response as? HTTPURLResponse,
+                  response.url?.scheme == "https", response.statusCode == 200
+            else { return events.finish(throwing: URLError(.badServerResponse)) }
+            do {
+                try FileManager.default.moveItem(at: location, to: target)
+                events.finish()
+            } catch { events.finish(throwing: error) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error { events.finish(throwing: error) }
+        }
+    }
+
+    private static func transfer(_ entry: Entry, _ target: URL,
+                                 _ report: @escaping @Sendable (Int64) -> Void) async throws {
+        for attempt in 0...2 {
+            try Task.checkCancellation()
+            do {
+                try await downloadFile(entry, target, report)
+                return
+            } catch let error as URLError where attempt < 2 &&
+                [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code) {
+                try await Task.sleep(for: .seconds(attempt + 1))
+            }
+        }
+    }
+
+    private static func downloadFile(_ entry: Entry, _ target: URL,
+                                     _ report: @escaping @Sendable (Int64) -> Void) async throws {
+        let revision = "3b9d38a93d606f84011e5a0a669b7ea146375a22"
+        let base = URL(string: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml/resolve/\(revision)")!
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 900
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        // URLSession.download(from:delegate:) suppresses didWriteData. Use a
+        // delegate-driven task for progress and to bound the temporary file.
+        let (stream, events) = AsyncThrowingStream<Int64, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let delegate = Download(size: entry.size, target: target, events: events)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: base.appendingPathComponent(entry.name))
+        task.resume()
+        for try await bytes in stream { report(bytes) }
+        try Task.checkCancellation()
     }
 }

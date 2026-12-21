@@ -1,4 +1,8 @@
 name: Ciaobot
+packages:
+  FluidAudio:
+    url: https://github.com/altic-dev/FluidAudio.git
+    revision: 74810d00fe2c92ad675a339d2a9ee61b5a2b03a7
 options:
   bundleIdPrefix: com.raffaelefarinaro
   deploymentTarget:
@@ -10,7 +14,7 @@ settings:
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "9"
+    CURRENT_PROJECT_VERSION: "10"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
@@ -23,6 +27,14 @@ targets:
       - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
       - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
       - path: ../mac/Sources/CiaobotMac/LiveSpeechAnalyzer.swift
+      - path: ../mac/Sources/CiaobotMac/FluidSpeech.swift
+      - path: ../mac/Sources/CiaobotMac/FluidInput.swift
+      - path: ../mac/Sources/CiaobotMac/FluidSpeechAssets.swift
+      - path: ../mac/Sources/CiaobotMac/DictationModelBridge.swift
+      - path: ../mac/Sources/CiaobotMac/Resources/fluid-speech.sha256
+        buildPhase: resources
+      - path: ../mac/Sources/CiaobotMac/Resources/FluidSpeechPro-Attribution.txt
+        buildPhase: resources
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
@@ -36,13 +48,22 @@ targets:
       - path: Widgets/ChatsWidgetView.swift
       - path: Widgets/QuickActionsView.swift
     preBuildScripts:
+      - name: Embed Swift dependency notices
+        basedOnDependencyAnalysis: false
+        script: |
+          sh "$SRCROOT/../mac/scripts/embed-swift-licenses.sh" \
+            "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ThirdPartyLicenses" \
+            "${BUILD_DIR%/Build/*}/SourcePackages/checkouts" ios
       - name: Build and provision Toby Q8
         basedOnDependencyAnalysis: false
         script: |
           if [ "$PLATFORM_NAME" = iphoneos ]; then
+            # Cargo builds host tools for macOS before cross-compiling for iOS.
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
             sh "$SRCROOT/../mac/scripts/phonon.sh" ios "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Phonon"
           fi
     dependencies:
+      - package: FluidAudio
       - target: CiaobotWidgets
       - target: CiaobotShare
     entitlements:

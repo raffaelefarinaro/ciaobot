@@ -127,6 +127,42 @@ describe('Settings pages', () => {
     }
   })
 
+  it.each([
+    [true, false],
+    [true, true],
+    [false, true],
+    [false, false],
+  ] as const)('gates Voice and dictation search (dictation %s, library %s)', async (dictation, library) => {
+    vi.stubGlobal('innerWidth', 390)
+    const postMessage = vi.fn().mockResolvedValue({ state: 'absent', progress: 0 })
+    vi.stubGlobal('webkit', { messageHandlers: {
+      ciaobotDictationModel: dictation ? { postMessage } : undefined,
+      ciaobotVoiceModels: library ? { postMessage: vi.fn().mockResolvedValue({ models: [] }) } : undefined,
+    } })
+    const { wrapper, router } = await mountSettings('/settings')
+    try {
+      const voice = 'a[href="/settings/advanced#voice-models"]'
+      expect(wrapper.find(voice).exists()).toBe(dictation || library)
+      const search = wrapper.get('input[type="search"]')
+      await search.setValue('fluid')
+      expect(wrapper.find(voice).exists()).toBe(dictation)
+      await search.setValue('dictation')
+      expect(wrapper.find(voice).exists()).toBe(dictation)
+      if (dictation) await wrapper.get(voice).trigger('click')
+      else await router.push('/settings/advanced#voice-models')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#voice-models')
+      expect(titles(wrapper).includes('Dictation')).toBe(dictation)
+      expect(titles(wrapper).includes('Voice models')).toBe(library)
+      if (dictation) expect(wrapper.get('#voice-models').find('#dictation-title').exists()).toBe(true)
+      expect(wrapper.findAll('#voice-models')).toHaveLength(dictation || library ? 1 : 0)
+      expect(postMessage).toHaveBeenCalledTimes(dictation ? 1 : 0)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('opens the phone index, remembers search and returns from a single section', async () => {
     vi.stubGlobal('innerWidth', 390)
     const { wrapper, router } = await mountSettings('/settings')

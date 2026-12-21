@@ -235,6 +235,95 @@ test('typing beats pending Send, partials and late finals, including during navi
   p.close()
 })
 
+function batchPane(platform: 'mac' | 'ios') {
+  if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+  else vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  vi.stubGlobal('webkit', { messageHandlers: {
+    ciaoVoice: { postMessage: post }, ciaobotDictationModel: { postMessage: vi.fn() },
+  } })
+  return pane('batch', false)
+}
+
+test.each(['mac', 'ios'] as const)('Stop and leave waits for a %s batch draft, even after Send', async platform => {
+  const p = batchPane(platform)
+  p.voice.start(true, { text: 'ask them now', start: 4, end: 8 })
+  const id = last().id
+  if (platform === 'ios') p.voice.sendDictation()
+  const leave = p.voice.confirmDictationExit()
+  pendingConfirm.value!.resolve(true)
+  await nextTick()
+  expect(last()).toEqual({ op: 'finish', id })
+  expect(post.mock.calls.filter(([m]) => m.op === 'finish')).toHaveLength(1)
+  p.voice.sendDictation()
+  event('final', 'wrong', 'stale')
+  expect(draft).not.toHaveBeenCalled()
+  event('final', 'Ada', id)
+  expect(await leave).toBe(true)
+  expect(draft.mock.calls).toEqual([['ask Ada now', 'recover']])
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
+test.each(['error', 'cancel', 'unmount'])('aborts pending batch navigation on %s', async reason => {
+  const p = batchPane('ios')
+  p.voice.start(true)
+  const id = last().id
+  p.voice.updateTranscript('manual')
+  const leave = p.voice.confirmDictationExit()
+  pendingConfirm.value!.resolve(true)
+  await nextTick()
+  if (reason === 'error') event('error', 'failed', id)
+  else if (reason === 'cancel') p.voice.requestEnd()
+  else p.close()
+  expect(await leave).toBe(false)
+  event('final', 'late', id)
+  expect(draft.mock.calls).toEqual([['manual', 'recover']])
+  if (reason !== 'unmount') p.close()
+})
+
+test.each([
+  ['ios', 'fluid', true], ['ios', '', false], ['mac', 'fluid', false],
+] as const)('hidden %s only accepts a pending iOS Fluid final as a draft (engine: %s)', async (platform, engine, keep) => {
+  const p = batchPane(platform)
+  p.voice.start(true)
+  const id = last().id
+  event('recording', engine)
+  p.voice.sendDictation()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    event('final', 'later', id)
+    expect(draft.mock.calls).toEqual(keep ? [['later']] : [])
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    hidden.mockRestore()
+    p.close()
+  }
+})
+
+test('deactivating a hidden iOS pane cancels its pending Fluid final', async () => {
+  const p = batchPane('ios')
+  p.voice.start(true)
+  const id = last().id
+  event('recording', 'fluid')
+  p.voice.submit()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    expect(last()).toEqual({ op: 'finish', id })
+    p.state.active = false
+    await nextTick()
+    expect(last()).toEqual({ op: 'cancel', id })
+    event('final', 'late', id)
+    expect(draft).not.toHaveBeenCalled()
+  } finally {
+    hidden.mockRestore()
+    p.close()
+  }
+})
+
 test('standalone dictation stays open through long pauses without a countdown', () => {
   vi.useFakeTimers()
   const p = pane('phone')

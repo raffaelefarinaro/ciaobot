@@ -4,7 +4,13 @@
 # entirely; CohereV2Metal and FastClusterWrapper are linked into FluidAudio.
 set -eu
 destination=$1
-mkdir "$destination"
+checkouts=${2:-.build/checkouts}
+case "${3:-mac}" in
+    mac) set -- Sparkle/LICENSE Sparkle/Vendor/ed25519-sparkle/license.txt ;;
+    ios) set -- ;;
+    *) echo "Unknown Swift package platform" >&2; exit 1 ;;
+esac
+mkdir -p "$destination"
 for name in \
     FluidAudio/LICENSE \
     FluidAudio/Sources/CohereV2Metal/LICENSE \
@@ -17,11 +23,11 @@ for name in \
     swift-collections/LICENSE.txt \
     swift-huggingface/LICENSE swift-jinja/LICENSE swift-transformers/LICENSE \
     yyjson/LICENSE \
-    Sparkle/LICENSE Sparkle/Vendor/ed25519-sparkle/license.txt
+    "$@"
 do
-    source_file=".build/checkouts/$name"
+    source_file="$checkouts/$name"
     [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ -s "$source_file" ] \
         || { echo "Missing or invalid Swift dependency notice: $source_file" >&2; exit 1; }
     mkdir -p "$destination/${name%/*}"
-    cp "$source_file" "$destination/$name"
+    /usr/bin/install -m 644 "$source_file" "$destination/$name"
 done

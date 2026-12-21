@@ -186,8 +186,12 @@ describe('ChatPanel voice composer', () => {
     wrapper.unmount()
   })
 
-  it.each([false, true])('allows Send before the first Mac transcript and submits once (streaming %s)', async streaming => {
-    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+  it.each([['mac', false], ['mac', true], ['ios', false], ['ios', true]] as const)('allows Send before the first %s transcript and submits once (streaming %s)', async (platform, streaming) => {
+    if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    else {
+      vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+      vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage }, ciaobotDictationModel: { postMessage: vi.fn() } } })
+    }
     const { wrapper, store } = await mountPanel()
     store.streaming[CHAT_ID] = streaming
     const submit = vi.spyOn(store, 'sendMessage').mockReturnValue(true)

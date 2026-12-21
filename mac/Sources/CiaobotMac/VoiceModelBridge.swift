@@ -75,7 +75,7 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
         controller.addUserScript(WKUserScript(source: """
             addEventListener('click', event => {
               if (event.isTrusted && location.pathname === '/settings/advanced' &&
-                  !event.target.closest?.('select#voice-model-picker')) {
+                  !event.target.closest?.('select#voice-model-picker, button[data-dictation-op]')) {
                 window.webkit.messageHandlers.voiceModelIntent.postMessage('click')
               }
             }, true)

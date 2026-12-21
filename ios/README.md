@@ -7,7 +7,9 @@ sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
 
-Needs Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and iOS 18+.
+Needs Xcode 26 or newer, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and iOS 18+.
+Use Xcode's default Swift package checkout location inside DerivedData so the
+app build can copy FluidAudio and its dependencies' notices into `ThirdPartyLicenses`.
 For physical devices install stable Rust and run `rustup target add aarch64-apple-ios`.
 The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
 SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
@@ -34,9 +36,10 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## How it works
 
-- **On-device recognition.** `{op: "listen", id, language}` uses the selected
-  language (`auto` uses the device locale). On iOS 26+, dictation, conversation
-  and playback interruption detection use only Apple SpeechAnalyzer with an
+- **Apple on-device recognition.** `{op: "listen", id, language}` uses the selected
+  language (`auto` uses the device locale for Apple). Conversations and playback
+  interruption detection always use Apple, as does dictation by default.
+  On iOS 26+, Apple recognition uses SpeechAnalyzer with an
   installed language model. Only microphone permission is required. If the
   model is unavailable, listening reports the affected locale and asks you
   to choose an installed language. On iOS 18–25, Apple's legacy recognizer
@@ -67,7 +70,22 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   whole-text playback without phrase events.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
+  Wait for `recording` after `preparing` before speaking.
   Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
+  On a physical iPhone or iPad, Settings → Advanced lets you download or remove
+  [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
+  (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+  The app verifies the download before use. Fluid needs only microphone permission;
+  `auto` detects any of its 25 languages. Audio stays in memory on the device.
+  The page receives microphone levels and a final transcript after Stop. Finish
+  before 30 minutes to stay within the audio buffer limit. Unsupported languages,
+  missing models, initialization failures and Simulator use Apple on-device
+  recognition. A failure after capture starts reports an error without replaying audio.
+  A Fluid `recording` event includes `text: "fluid"`. After Stop, switching apps
+  releases microphone access and clears activation. The finished take stays in
+  memory and returns only to the same visible page. If iOS interrupts inference,
+  the app retries locally once on return. Cancel, navigation and server changes
+  discard the take. Force-quitting the app also loses it.
 - **Conversation turns.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear

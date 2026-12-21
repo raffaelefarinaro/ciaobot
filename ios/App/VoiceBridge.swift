@@ -145,6 +145,7 @@ struct VoiceActivation {
 }
 
 enum VoiceRecognition {
+    case fluid(FluidSpeech.Decoder)
     case analyzer(LiveSpeechAnalyzer)
     case legacy(SFSpeechRecognizer)
 
@@ -169,6 +170,8 @@ enum VoiceRecognition {
     @MainActor
     static func prepare(
         locale: Locale, monitoring: Bool, modern: Bool = usesAnalyzer,
+        dictationLanguage: String? = nil,
+        decoder: @MainActor () async throws -> FluidSpeech.Decoder? = FluidSpeech.decoder,
         microphone: (Bool) async -> Bool = { prompt in
             if prompt { return await AVAudioApplication.requestRecordPermission() }
             return AVAudioApplication.shared.recordPermission == .granted
@@ -185,6 +188,11 @@ enum VoiceRecognition {
         try Task.checkCancellation()
         guard await microphone(!monitoring) else { throw Failure.microphone }
         try Task.checkCancellation()
+        if !monitoring, let dictationLanguage, FluidSpeech.supports(dictationLanguage) {
+            let decode = try? await decoder()
+            try Task.checkCancellation()
+            if let decode { return .fluid(decode) }
+        }
         if modern {
             guard let live = await start(locale, result) else { throw Failure.unavailable(locale.identifier) }
             return .analyzer(live)
@@ -509,6 +517,95 @@ struct SpeechGate {
     }
 }
 
+/// A stopped take owns no audio session. Keep its result in memory across
+/// suspension, and retry once if Core ML was interrupted in the background.
+@MainActor
+final class FluidFinalization {
+    enum Output: Equatable {
+        case transcript(String), failure
+    }
+
+    private(set) var work: Task<Void, Never>?
+    private var retry: (() -> Void)?
+    private var output: Output?
+    private var interrupted = false
+    private var delivering = false
+    private var resumedDuringDelivery = false
+    private(set) var suspended = false
+    private let deliver: (Output) -> Void
+
+    init(deliver: @escaping (Output) -> Void) { self.deliver = deliver }
+
+    func start(input: FluidInput, decode: @escaping FluidSpeech.Decoder) {
+        work = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let samples = try await input.take()
+                guard !Task.isCancelled else { return }
+                self?.transcribe(samples, decode: decode, canRetry: true)
+            } catch {
+                if !Task.isCancelled { self?.finish(.failure) }
+            }
+        }
+    }
+
+    private func transcribe(_ samples: [Float], decode: @escaping FluidSpeech.Decoder, canRetry: Bool) {
+        if suspended {
+            retry = { [weak self] in self?.transcribe(samples, decode: decode, canRetry: canRetry) }
+            return
+        }
+        interrupted = false
+        work = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let text = try await decode(samples)
+                if !Task.isCancelled { self?.finish(.transcript(text)) }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                if canRetry && self.interrupted {
+                    self.transcribe(samples, decode: decode, canRetry: false)
+                } else { self.finish(.failure) }
+            }
+        }
+    }
+
+    private func finish(_ result: Output) {
+        output = result
+        if !suspended { resume() }
+    }
+
+    func background() {
+        suspended = true
+        interrupted = true
+    }
+
+    func resume() {
+        suspended = false
+        let restart = retry
+        retry = nil
+        restart?()
+        guard let output else { return }
+        if delivering {
+            resumedDuringDelivery = true
+            return
+        }
+        resumedDuringDelivery = false
+        delivering = true
+        deliver(output)
+    }
+
+    func deferred() {
+        delivering = false
+        if resumedDuringDelivery && !suspended { resume() }
+    }
+
+    func cancel() {
+        work?.cancel()
+        retry = nil
+        output = nil
+    }
+}
+
 /// A pooled page can outlive its time on screen. Bind each operation to both
 /// its document and a native token, even if a later page reuses the same JS id.
 @MainActor
@@ -525,7 +622,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
       }, true);
       addEventListener('pagehide', () => send('hide'), true);
-      document.addEventListener('visibilitychange', () => { if (document.hidden) send('hide'); });
+      document.addEventListener('visibilitychange', () => send(document.hidden ? 'hide' : 'visible'));
     })();
     """
 
@@ -554,7 +651,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func updateIdleTimer() {
-        Self.holdIdleTimer(conversation || id != nil, owner: idleOwner)
+        Self.holdIdleTimer(conversation || (id != nil && finalization?.suspended != true), owner: idleOwner)
     }
 
     func setConversation(_ active: Bool, at url: URL?) {
@@ -598,6 +695,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var recognizer: SFSpeechRecognizer?
     private var preparing: Task<Void, Never>?
     private var analyzer: LiveSpeechAnalyzer?
+    private var fluid: (input: FluidInput, decode: FluidSpeech.Decoder)?
+    private var finalization: FluidFinalization?
     private var caption = ""
     private var taskToken = UUID()
     private var captureToken = UUID()
@@ -605,14 +704,21 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     init(server: Server) {
         self.server = server
         super.init()
+        FluidSpeech.prewarm()
+        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeFinalization),
+            name: UIScene.didActivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
             name: AVAudioSession.interruptionNotification, object: nil)
     }
 
+    @objc private func memoryWarning() { FluidSpeech.invalidate() }
+
     @objc private func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-        stop()
+        if finalization == nil { stop() }
     }
 
     private func visible(_ page: WKWebView) -> Bool {
@@ -633,6 +739,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
               let page = message.webView, visible(page) else { return }
         let foreground = page.window?.windowScene?.activationState == .foregroundActive
         if message.name == "ciaoVoiceIntent" {
+            if message.body as? String == "visible" {
+                resumeFinalization()
+                return
+            }
             if foreground, message.body as? String == "activate" { activation.record() }
             else { activation.clear() }
             return
@@ -703,6 +813,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if op == "listen" {
                 dictation = .authorizing
                 let continuous = body["continuous"] as? Bool == true
+                if continuous { emit("preparing") }
                 preparing = Task { [weak self, token] in
                     await self?.listen(language, continuous: continuous, token: token)
                 }
@@ -733,6 +844,54 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             in: nil, in: .page, completionHandler: nil)
     }
 
+    func background() {
+        guard let finalization else { stop(); return }
+        // finish() already removed the tap and released the audio session.
+        activation.clear()
+        finalization.background()
+        setConversation(false, at: nil)
+    }
+
+    @objc private func resumeFinalization() {
+        guard let finalization, let view, view.url == location, visible(view),
+              view.window?.windowScene?.activationState == .foregroundActive else { return }
+        finalization.resume()
+        updateIdleTimer()
+    }
+
+    private func deliver(_ result: FluidFinalization.Output) {
+        guard let finalization, let id, let view, let location, view.url == location, visible(view),
+              view.window?.windowScene?.activationState == .foregroundActive else {
+            finalization?.deferred()
+            return
+        }
+        let type: String
+        let text: String
+        switch result {
+        case .transcript(let transcript): (type, text) = ("final", transcript)
+        case .failure: (type, text) = ("error", "On-device dictation failed.")
+        }
+        // Scene activation and WebKit visibility can arrive in either order.
+        // Retain the result until the same visible document accepts it.
+        view.callAsyncJavaScript("""
+            if (location.href !== expected || document.hidden) return false;
+            window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
+            return true;
+            """, arguments: ["expected": location.absoluteString, "detail": ["id": id, "type": type, "text": text]],
+            in: nil, in: .page) { [weak self, weak finalization] response in
+                guard let self, let finalization, self.finalization === finalization else { return }
+                switch response {
+                case .success(let accepted) where accepted as? Bool == true:
+                    self.activation.completed(type, text: text)
+                    self.complete(type, emitted: true)
+                case .failure where !finalization.suspended:
+                    self.complete("error", text: "Could not return the dictation to this page.")
+                default:
+                    finalization.deferred()
+                }
+            }
+    }
+
     func stop() {
         activation.clear()
         setConversation(false, at: nil)
@@ -740,10 +899,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         complete(speaker == nil ? "error" : "end")
     }
 
-    private func complete(_ type: String, text: String? = nil, cancelled: Bool = false) {
+    private func complete(_ type: String, text: String? = nil, cancelled: Bool = false, emitted: Bool = false) {
         if type == "error" && !cancelled { setConversation(false, at: nil) }
         dictation = nil
-        emit(type, text: text)
+        if !emitted { emit(type, text: text) }
+        finalization?.cancel()
+        finalization = nil
         id = nil
         timer?.cancel()
         timer = nil
@@ -752,6 +913,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         preparing = nil
         stopPlayback()
         endAudio()
+        fluid?.input.cancel()
+        fluid = nil
         captureToken = UUID()
         analyzer?.cancel()
         analyzer = nil
@@ -787,6 +950,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         case .completeEmpty: complete("final", text: "")
         case .endAudio:
             endAudio()
+            if let fluid {
+                // Batch inference on a long recording can exceed Apple's
+                // eight-second final-result grace period. Cancel with the turn.
+                let pending = FluidFinalization { [weak self] result in self?.deliver(result) }
+                finalization = pending
+                pending.start(input: fluid.input, decode: fluid.decode)
+                self.fluid = nil
+                return
+            }
             analyzer?.finish()
             scheduleDeadline()
         case .waitForResult, nil: break
@@ -860,11 +1032,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         try session.setActive(true)
     }
 
-    private func prepareRecognition(_ language: String, monitoring: Bool) async -> VoiceRecognition? {
+    private func prepareRecognition(_ language: String, monitoring: Bool, continuous: Bool = false) async -> VoiceRecognition? {
         let capture = captureToken
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
         do {
-            let source = try await VoiceRecognition.prepare(locale: locale, monitoring: monitoring) { [weak self] event in
+            let source = try await VoiceRecognition.prepare(locale: locale, monitoring: monitoring,
+                dictationLanguage: continuous && !conversation ? language : nil) { [weak self] event in
                 guard let self, self.captureToken == capture else { return }
                 self.analyzed(event)
             }
@@ -910,7 +1083,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func listen(_ language: String, continuous: Bool, token: UUID) async {
-        guard self.token == token, let source = await prepareRecognition(language, monitoring: false) else { return }
+        guard self.token == token,
+              let source = await prepareRecognition(language, monitoring: false, continuous: continuous) else { return }
         guard self.token == token, !Task.isCancelled, let view, visible(view), view.url == location,
               activation.canStartCapture(foreground: view.window?.windowScene?.activationState == .foregroundActive
                 && view.window?.isKeyWindow == true && view.window?.rootViewController?.presentedViewController == nil)
@@ -930,6 +1104,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
             try engine.start()
             dictation = continuous ? .continuous : .recording(started: .now)
+            if continuous { emit("recording", text: fluid == nil ? nil : "fluid") }
             scheduleDeadline()
         } catch {
             complete("error", text: "Could not start the microphone.")
@@ -939,6 +1114,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private func capture(_ engine: AVAudioEngine, source: VoiceRecognition) -> Bool {
         let recognizer: SFSpeechRecognizer
         switch source {
+        case .fluid(let decode):
+            let input = FluidInput { [weak self, token] failure in
+                guard self?.token == token else { return }
+                self?.complete("error", text: failure.message)
+            }
+            fluid = (input, decode)
+            return attach(engine, stream: DictationInput(keepTail: false, send: input.append))
         case .analyzer(let live):
             analyzer = live
             return attach(engine, stream: DictationInput(keepTail: false, send: live.append))

@@ -1,5 +1,21 @@
 export const includedModel = 'phonon-31m-en'
 
+export type DictationOp = 'status' | 'download' | 'cancel' | 'remove'
+export interface DictationStatus {
+  canRemove?: boolean
+  state: 'checking' | 'absent' | 'downloading' | 'installed' | 'error' | 'removing'
+  progress: number
+}
+export interface DictationHandler {
+  postMessage(message: { op: DictationOp }): Promise<DictationStatus>
+}
+
+export function dictationHandler() {
+  const bridge = (globalThis as { webkit?: { messageHandlers?: { ciaobotDictationModel?: DictationHandler } } })
+    .webkit?.messageHandlers?.ciaobotDictationModel
+  return typeof bridge?.postMessage === 'function' ? bridge : undefined
+}
+
 export interface VoiceModel {
   id: string
   languages: string[]
