@@ -75,7 +75,7 @@ describe('HomeReviewSummary', () => {
 
   it('counts only the active workspace and refreshes on scope changes', async () => {
     const wrapper = mountSummary()
-    expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
+    expect(wrapper.get('.home-review-summary').attributes('aria-label')).toBe('Review')
     // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
     expect(titles).toEqual([])
@@ -108,20 +108,11 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the same window when there are no review rows', () => {
-    useTaskStore().schedules = []
+  it('keeps the Memory links without the statistics window', () => {
     const wrapper = mountSummary()
-    // The shared docked window (DockedWindow.vue): a title bar and no close.
-    const root = wrapper.get('.home-review-summary')
-    expect(root.classes()).toContain('docked-window')
-    const title = root.get('.docked-window-head #home-review-title')
-    expect(title.text()).toBe('At a glance')
-    expect(title.classes()).toContain('rail-title')
-    expect(root.find('.docked-window-head button').exists()).toBe(false)
-    expect(root.find('.home-memory').exists()).toBe(true)
-    expect(root.find('.home-today').exists()).toBe(true)
-    const html = wrapper.html()
-    expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
+    expect(wrapper.find('.home-memory').exists()).toBe(true)
+    expect(wrapper.find('.docked-window').exists()).toBe(false)
+    expect(wrapper.find('.home-today').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -395,7 +386,7 @@ describe('HomeReviewSummary', () => {
     store.archivingChats = { one: true, other: true }
     const wrapper = mountSummary()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
-    expect(wrapper.get('.home-today').element.nextElementSibling?.getAttribute('role')).toBe('status')
+    expect(wrapper.get('.home-archiving').element.parentElement?.getAttribute('role')).toBe('status')
     store.activeWorkspace = 'work'
     await nextTick()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')

@@ -346,6 +346,8 @@ export const useProjectStore = defineStore('projects', () => {
   const loadingOlder = ref<Record<string, boolean>>({})
   const partRequests = new Map<string, Promise<void>>()
   const sockets = ref<Record<string, WebSocket>>({})
+  // Native readyState changes do not invalidate a Vue computed.
+  const openChats = ref(new Set<string>())
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
   // A socket answer can precede both the broker's done event and the
@@ -738,6 +740,7 @@ export const useProjectStore = defineStore('projects', () => {
   const activeQuestions = ref<Record<string, ActiveQuestion[]>>({})
   const questionBlockToastIds: Record<string, number> = {}
   type QuestionResponse = {
+    home?: boolean
     requestId: string
     sessionId: string
     action: 'reply' | 'cancel'
@@ -826,6 +829,7 @@ export const useProjectStore = defineStore('projects', () => {
           || (sessionId && current.sessionId !== sessionId)
           || !current.pending
         ) return
+        if (current.home) return unconfirmedHomeAnswer(chatId, current)
         queuedQuestionResponses.set(
           responseKey(chatId, requestId, current.sessionId),
           {
@@ -4822,6 +4826,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onopen = () => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       opened = true
+      openChats.value.add(chatId)
       lastChatFrameAt[chatId] = nowMs()
       sendFocus(chatId)
       flushQueuedResponses(chatId)
@@ -4849,6 +4854,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onclose = (event: CloseEvent) => {
       const isCurrent = toRaw(sockets.value[chatId]) === ws
       if (isCurrent) {
+        openChats.value.delete(chatId)
         releaseFrames(chatId)
         delete sockets.value[chatId]
         delete lastChatFrameAt[chatId]
@@ -5139,6 +5145,9 @@ export const useProjectStore = defineStore('projects', () => {
     }
     const ws = toRaw(sockets.value[chatId])
     if (ws) {
+      openChats.value.delete(chatId)
+      const submission = questionSubmissions.value[chatId]
+      if (submission?.home && submission.pending) unconfirmedHomeAnswer(chatId, submission)
       releaseFrames(chatId)
       intentionalCloses.add(ws)
       ws.close()
@@ -6416,7 +6425,17 @@ export const useProjectStore = defineStore('projects', () => {
     })
   }
 
+  // A missing receipt can mean the answer arrived. Home never replays it.
+  function unconfirmedHomeAnswer(chatId: string, response: QuestionResponse) {
+    clearQuestionSubmissionTimer(chatId, response.requestId, response.sessionId)
+    questionSubmissions.value[chatId] = {
+      ...response, pending: false, queued: false, retryable: false,
+      error: 'Answer not confirmed. Check the chat before trying again.',
+    }
+  }
+
   function queueQuestionResponse(chatId: string, response: QuestionResponse) {
+    if (response.home) return unconfirmedHomeAnswer(chatId, response)
     queuedQuestionResponses.set(
       responseKey(chatId, response.requestId, response.sessionId),
       response,
@@ -6511,13 +6530,21 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
+  // Home never opens a conversation socket or queues an answer for later.
+  function canAnswerHere(chatId: string) {
+    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN && !nativeQuestionIsDead(chatId)
+      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length
+  }
+
   function respondQuestion(
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
     action: 'reply' | 'cancel' = 'reply',
     sessionId = '',
+    source: 'chat' | 'home' = 'chat',
   ) {
+    if (source === 'home' && !canAnswerHere(chatId)) return false
     const question = activeQuestions.value[chatId]?.find(candidate => (
       candidate.requestId === requestId
       && (!sessionId || !candidate.sessionId || candidate.sessionId === sessionId)
@@ -6530,6 +6557,7 @@ export const useProjectStore = defineStore('projects', () => {
       && current.pending
     ) return true
     return sendQuestionResponse(chatId, {
+      ...(source === 'home' ? { home: true } : {}),
       requestId,
       sessionId: question.sessionId || '',
       action,
@@ -7223,7 +7251,7 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
-    chatActions, pendingChatModeWrites,
+    chatActions, pendingChatModeWrites, canAnswerHere,
     serverRestarting, serverRestartMessage,
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,

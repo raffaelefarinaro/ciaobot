@@ -289,23 +289,23 @@ describe('ChatLayout', () => {
     }
 
     it.each([1200, 941, 940, 600, null])(
-      'lists what needs you in the main column, above the composer, at pane width %s',
+      'lists what needs you in the main column, below the composer, at pane width %s',
       async (width) => {
         const wrapper = await mountHome(width)
         expect(wrapper.find('.home-main .needs-you').exists()).toBe(true)
         expect(wrapper.find('.home-rail .needs-you').exists()).toBe(false)
         const main = wrapper.get('.home-main').html()
         expect(main.indexOf('class="needs-you"')).toBeGreaterThan(-1)
-        expect(main.indexOf('class="needs-you"')).toBeLessThan(main.indexOf('home-intake'))
+        expect(main.indexOf('class="needs-you"')).toBeGreaterThan(main.indexOf('home-intake'))
         wrapper.unmount()
       },
     )
 
-    it('keeps only At a glance in the rail', async () => {
+    it('keeps review links in the main column', async () => {
       const wrapper = await mountHome(1200)
       const rail = wrapper.get('.home-rail')
-      expect(rail.find('.home-review-summary').exists()).toBe(true)
-      expect(rail.find('.home-review-summary .home-today').exists()).toBe(true)
+      expect(wrapper.find('.home-main .home-review-summary').exists()).toBe(true)
+      expect(wrapper.find('.home-today').exists()).toBe(false)
       expect(rail.find('.needs-you').exists()).toBe(false)
       expect(rail.find('.home-notice-reopen').exists()).toBe(false)
       wrapper.unmount()
@@ -332,7 +332,7 @@ describe('ChatLayout', () => {
     })
   })
 
-  it('reports the last chat being archived only in At a glance', async () => {
+  it('reports the last chat being archived in the review links', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/', component: EmptyStub }],
@@ -382,7 +382,7 @@ describe('ChatLayout', () => {
     await vi.dynamicImportSettled()
 
     expect(wrapper.get('.home-review-summary .home-archiving').text()).toBe('Archiving 1 chat')
-    expect(wrapper.find('.home-recent').exists()).toBe(false)
+    expect(wrapper.find('.home-chat-item').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -199,7 +199,7 @@ test('Home opens an unsent troubleshooting draft only after Check errors', async
     } })
   })
   await boot(page, '/', '.home-review-summary')
-  const rail = page.locator('.home-rail')
+  const rail = page.locator('.home-review-summary')
   await expect(rail.getByText('1 engine error')).toBeVisible()
   expect(reportReads).toBe(0)
   expect(chatCreates).toBe(0)

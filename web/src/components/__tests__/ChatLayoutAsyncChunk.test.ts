@@ -98,7 +98,8 @@ describe('ChatLayout while the chat chunk is in flight', () => {
       expect(homeIntakeLoaded).not.toHaveBeenCalled()
       await router.push('/')
       expect(wrapper.find('.home-boot-skeleton').exists()).toBe(true)
-      await vi.waitFor(() => expect(wrapper.find('.home-intake').exists()).toBe(true))
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.home-intake').exists()).toBe(true)
       expect(wrapper.find('.home-boot-skeleton').exists()).toBe(false)
     } finally {
       wrapper.unmount()

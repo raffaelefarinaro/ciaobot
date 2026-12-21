@@ -1,4 +1,8 @@
 export default {
+  "Answer not confirmed. Check the chat before trying again.": "Yanıt onaylanmadı. Yeniden denemeden önce sohbeti kontrol edin.",
+  "Pinned": "Sabitlenenler",
+  "Search items": "Öğe ara",
+  "No matching items.": "Eşleşen öğe yok.",
   "Appearance & language": "Görünüm ve dil",
   "Connections (MCP)": "Bağlantılar (MCP)",
   "Chats & models": "Sohbetler ve modeller",

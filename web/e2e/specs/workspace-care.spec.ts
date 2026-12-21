@@ -6,7 +6,7 @@ import type { CareReport } from '../../src/lib/careReport'
 
 /**
  * Workspace care on Home and its report page. What only a real layout can say:
- * the care signal stays in At a glance, docked or stacked. The report page reads without sideways
+ * the care signal stays in Review, docked or stacked. The report page reads without sideways
  * scroll at 390px and its controls meet the 44px floor. The care read is
  * answered here, per state.
  */
@@ -37,11 +37,11 @@ test.describe('Workspace care', () => {
     await page.setViewportSize(DROPPED)
   })
 
-  test('a run that needs you is one At a glance row when the rail stacks', async ({ page }) => {
+  test('a run that needs you is one Review row when the rail stacks', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)
     await expect(page.locator('.needs-you-row', { hasText: 'Care needs you' })).toHaveCount(0)
-    const open = page.getByRole('region', { name: 'At a glance' }).getByRole('button', { name: /^Care needs you/ })
+    const open = page.getByRole('region', { name: 'Review' }).getByRole('button', { name: /^Care needs you/ })
     await expect(open).toBeVisible()
     expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
 

@@ -81,13 +81,13 @@ describe('home lane rendered shape', () => {
   it('lists a three-week-old chat in earlier, with no older section', async () => {
     expect(await render(true)).toEqual([
       'needs you: Needs an answer',
-      'earlier: A quiet chat | A three week old chat',
+      'Recent chats: A quiet chat | A three week old chat',
     ])
   })
 
   it('omits the needs-you tier when nothing needs the user', async () => {
     expect(await render(false)).toEqual([
-      'earlier: A quiet chat | A three week old chat',
+      'Recent chats: A quiet chat | A three week old chat',
     ])
   })
 
@@ -107,7 +107,7 @@ describe('home lane rendered shape', () => {
       rows: tier.findAll('.home-chat-title').map(t => t.text()),
     }))
     const unread = tiers.find(t => t.label === 'unread')
-    const earlier = tiers.find(t => t.label === 'earlier')
+    const earlier = tiers.find(t => t.label === 'Recent chats')
 
     expect(unread?.rows).toContain('A quiet chat')
     expect(earlier?.rows ?? []).not.toContain('A quiet chat')

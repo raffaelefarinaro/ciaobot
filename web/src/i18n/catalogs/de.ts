@@ -1,4 +1,8 @@
 export default {
+  "Answer not confirmed. Check the chat before trying again.": "Antwort nicht bestätigt. Prüfe vor einem erneuten Versuch den Chat.",
+  "Pinned": "Angeheftet",
+  "Search items": "Einträge suchen",
+  "No matching items.": "Keine passenden Einträge.",
   "Appearance & language": "Darstellung & Sprache",
   "Connections (MCP)": "Verbindungen (MCP)",
   "Chats & models": "Chats & Modelle",

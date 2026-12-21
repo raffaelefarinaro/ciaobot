@@ -6011,6 +6011,60 @@ describe('provider-neutral input state', () => {
     expect(store.questionSubmissions[chatId]?.pending).toBe(true)
   })
 
+  test.each(['throw', 'disconnect', 'timeout', 'intentional'] as const)('Home never replays an answer after %s', failure => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const id = 'home-form'
+      store.connectWs(id)
+      const socket = fakeSockets[0]
+      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
+        undefined, { request_id: 'form-1', session_id: 'session-1' })
+        .forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
+      if (failure === 'throw') socket.send.mockImplementationOnce(() => { throw new Error('closed') })
+      expect(store.respondQuestion(id, 'form-1', { choice: ['yes'] }, 'reply', 'session-1', 'home')).toBe(failure !== 'throw')
+      if (failure === 'timeout') vi.advanceTimersByTime(15_001)
+      if (failure === 'intentional') store.disconnectWs(id)
+      else socket.close()
+      expect(store.questionSubmissions[id]).toMatchObject({ pending: false, queued: false, error: expect.stringContaining('not confirmed') })
+      store.connectWs(id)
+      vi.advanceTimersByTime(15_001)
+      fakeSockets[1].close()
+      store.connectWs(id)
+      for (const next of fakeSockets.slice(1)) {
+        expect(next.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).not.toContain('question_response')
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  test('Home observes delayed native handshakes and checks readiness again on submit', () => {
+    let open: (() => void) | null = null
+    class DelayedSocket extends FakeWebSocket {
+      override readyState = FakeWebSocket.CONNECTING
+      override set onopen(fn: (() => void) | null) {
+        open = () => { this.readyState = FakeWebSocket.OPEN; fn?.() }
+      }
+    }
+    vi.stubGlobal('WebSocket', DelayedSocket)
+    const store = useProjectStore()
+    const states: boolean[] = []
+    const stop = watch(() => store.canAnswerHere('home'), value => states.push(value), { flush: 'sync' })
+    for (let i = 0; i < 2; i++) {
+      store.connectWs('home')
+      expect(store.canAnswerHere('home')).toBe(false)
+      open!()
+      const socket = fakeSockets[i]
+      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'x', question: 'Choose?' }] }),
+        undefined, { request_id: 'form' }).forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
+      socket.readyState = FakeWebSocket.CLOSING
+      expect(store.respondQuestion('home', 'form', { x: ['yes'] }, 'reply', '', 'home')).toBe(false)
+      expect(store.questionSubmissions.home).toBeUndefined()
+      socket.close()
+    }
+    stop()
+    expect(states).toEqual([true, false, true, false])
+  })
+
   test('does not send a second native question response while acknowledgement is pending', () => {
     const store = useProjectStore()
     const chatId = 'duplicate-question-response'

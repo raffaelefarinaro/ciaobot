@@ -39,7 +39,7 @@ import { useMemoryProposalsStore } from '../stores/skillProposals'
 import { useHomeQueueStore } from '../stores/homeQueue'
 
 /**
- * Home · At a glance: the two Memory counts the rail carries, each opening the
+ * Home review links: the two Memory counts, each opening the
  * page that owns the list. Changes uses the feed's engine-local date
  * so a cached read before midnight cannot claim to be today's.
  */

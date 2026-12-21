@@ -26,8 +26,8 @@ for (const timing of ['delayed', 'immediate'] as const) {
     const post = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(endpoint))
     await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
     await post
-    const glance = page.getByRole('region', { name: 'At a glance' })
-    const footer = glance.locator('.home-today + [role="status"]:last-child')
+    const glance = page.getByRole('region', { name: 'Review' })
+    const footer = glance.locator(':scope > [role="status"]:last-child')
     if (events) {
       const frame = (await events).waitForEvent('framereceived', e => e.payload.toString().includes('chat_archived'))
       await seedInbox(page, {

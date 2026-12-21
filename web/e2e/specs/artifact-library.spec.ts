@@ -24,13 +24,13 @@ for (const width of [1440, 390]) {
       await route.fulfill({ json: { artifacts: [] } })
     })
     try {
-      await boot(page, '/', '.art-gallery .sk-block')
-      const gallery = page.locator('.art-gallery')
+      await boot(page, '/', '.home-pins .sk-block')
+      const gallery = page.locator('.home-pins')
       await fits(page, gallery)
       await expect(gallery.getByRole('status')).toBeVisible()
       await expect(gallery.locator('iframe')).toHaveCount(0)
     } finally { release() }
-    await expect(page.locator('.art-gallery')).toHaveCount(0)
+    await expect(page.locator('.home-pins .sk-block')).toHaveCount(0)
   })
 
   for (const list of [false, true]) {
@@ -153,10 +153,11 @@ async function home(page: Page, session: string) {
     { role: 'user', content: 'Which day had the most orders?', turn_index: 0 },
     { role: 'assistant', content: reply, turn_index: 0 },
   ]) }))
-  await boot(page, '/', '.art-gallery iframe')
-  const gallery = page.getByRole('region', { name: 'Saved to Home' })
+  await boot(page, '/', '.home-pins article')
+  await page.locator('.home-pins [aria-label="Expand"]').click()
+  const gallery = page.getByRole('region', { name: 'Pinned' })
   await expect(gallery.locator('iframe')).toHaveCount(samples.length)
-  const entries = gallery.locator('.entry')
+  const entries = gallery.locator('article')
   for (const sample of samples) {
     const entry = entries.filter({ hasText: sample.title })
     await expect(entry.locator('time')).toHaveText(/^Last updated \d{2}:\d{2}$/)
@@ -231,7 +232,8 @@ for (const mobile of [false, true]) {
       } finally { release() }
       const stock = dialog.getByRole('button', { name: /Stock by warehouse/ })
       await expect(stock).toBeVisible()
-      await expect(dialog.getByRole('button')).toHaveCount(2)
+      await dialog.getByRole('button', { name: 'Artifact', exact: true }).click()
+      await expect(dialog.getByRole('searchbox')).toBeVisible()
       await touchTargets(dialog.getByRole('button'))
       await fits(page, dialog)
       await page.screenshot({ path: info.outputPath(`${device}-picker.png`) })
@@ -247,7 +249,8 @@ for (const mobile of [false, true]) {
       await expect(gallery.getByRole('link', { name: /Stock by warehouse/ })).toBeVisible()
       await expect(page).toHaveURL(/\/$/)
       await add.click()
-      await expect(dialog).toContainText('All active artifacts are saved to Home.')
+      await dialog.getByRole('button', { name: 'Artifact', exact: true }).click()
+      await expect(dialog).toContainText('No matching items.')
       await dialog.getByRole('button', { name: 'Close' }).click()
       await expect(add).toBeFocused()
     })
@@ -260,9 +263,9 @@ test.describe('desktop', () => {
   test('keyboard opens the dedicated chat and interactive pin; 200% zoom keeps the pin accessible', async ({ page }, info) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     const gallery = await home(page, `art-desktop-${info.workerIndex}`)
-    await gallery.getByRole('button', { name: 'List view' }).press('Enter')
+    await gallery.getByRole('button', { name: 'Collapse' }).press('Enter')
     await expect(gallery.locator('iframe')).toHaveCount(0)
-    await gallery.getByRole('button', { name: 'Grid view' }).press('Enter')
+    await gallery.getByRole('button', { name: 'Expand' }).press('Enter')
     await gallery.getByRole('button', { name: 'Add', exact: true }).focus()
     await page.keyboard.press('Tab')
     const tile = gallery.getByRole('link', { name: /Weekly orders/ })
