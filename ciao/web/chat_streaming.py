@@ -1951,16 +1951,23 @@ class ChatStreaming:
                 # Check the original snapshot before writing either field. A
                 # terminal result may resolve both, or just the model after a
                 # nonterminal update already bound the session.
+                sent_result = isinstance(event, ResultEvent) and not event.prompt_not_sent
+                current = self._host._background_followup_scope(chat, opening=True)
+                # Stop fences new work, but the accepted prompt's terminal
+                # may be the first event naming its session. Ignore only this
+                # stream's Stop for persistence; never refresh its admission.
+                stopping = stream.user_stopped and sent_result
+                if stopping and current is not None:
+                    current = current._replace(stop_count=expected.stop_count)
                 owned = (
                     self._host._chats.get(chat_id) is chat
                     and self._host._providers.get(chat_id) is provider
                     and self._host._broker.get(chat_id) is stream
-                    and expected == self._host._background_followup_scope(chat, opening=True)
+                    and expected == current
                 )
-                sent_result = isinstance(event, ResultEvent) and not event.prompt_not_sent
                 # A completed prompt on a bound session can rotate it (e.g.
                 # compaction). Opening and setup still require ACP attestation.
-                can_rotate = sent_result and stream.opening_scope is None
+                can_rotate = sent_result and not stopping and stream.opening_scope is None
                 candidate = result_sid if can_rotate else sdk_sid or result_sid
                 replaced = request.resume_session == expected.session_id and request.replacement_session_id == candidate
                 session_conflict = (
@@ -1970,7 +1977,7 @@ class ChatStreaming:
                 if not owned or (session_conflict and not can_rotate):
                     sdk_sid = result_sid = None
                     resolved_model = ""
-                else:
+                elif not stopping:
                     if resolved_model:
                         expected = expected._replace(model=resolved_model)
                     if candidate and (sdk_sid or sent_result):
