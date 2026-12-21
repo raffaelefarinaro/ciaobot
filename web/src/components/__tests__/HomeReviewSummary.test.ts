@@ -108,29 +108,42 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('folds Memory and Today together without remounting the usage view', async () => {
+  it('keeps Memory and Today in the always-open desktop summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
-    // The shared docked window (DockedWindow.vue): a title bar and no close.
     const root = wrapper.get('.home-review-summary')
-    expect(root.classes()).toContain('docked-window')
-    const title = root.get('.docked-window-head #home-review-title')
+    const title = root.get('.home-review-head #home-review-title')
     expect(title.text()).toBe('At a glance')
     expect(title.classes()).toContain('rail-title')
-    const toggle = title.get('button')
-    const body = root.get(`#${toggle.attributes('aria-controls')}`)
-    const today = root.get('.home-today').element
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(body.attributes('hidden')).toBeDefined()
-    await toggle.trigger('click')
-    expect(body.attributes('hidden')).toBeUndefined()
-    expect(root.get('.home-today').element).toBe(today)
+    expect(title.find('button').exists()).toBe(false)
+    expect(root.find('.dock-toggle').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
+    wrapper.unmount()
+  })
+
+  it('collapses the phone summary by default and expands from its chevron', async () => {
+    useTaskStore().schedules = []
+    const wrapper = mountSummary({ props: { phone: true } })
+    const root = wrapper.get('.home-review-summary')
+    const toggle = root.get('.home-sidebar-toggle')
+    const body = root.get('.home-review-body')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
+    expect(body.attributes('hidden')).toBeDefined()
+    expect(root.classes()).toContain('home-review-summary--closed')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(body.attributes('hidden')).toBeUndefined()
+    expect(root.classes()).not.toContain('home-review-summary--closed')
+    await wrapper.setProps({ phone: false })
+    expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
+    expect(body.attributes('hidden')).toBeUndefined()
+    await wrapper.setProps({ phone: true })
+    expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
+    expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()
   })
 

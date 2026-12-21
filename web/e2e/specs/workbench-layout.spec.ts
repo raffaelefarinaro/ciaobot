@@ -560,22 +560,26 @@ test.describe('workbench layout', () => {
       }
     }, selector)
     const main = await measure('.home-main')
-    const rail = await measure('.home-rail')
 
-    // "Needs you" is in the request column below the composer at every width;
-    // the rail holds pinned items above At a glance.
+    // "Needs you" is in the request column below the composer at every width.
     expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
     expect(main.names.indexOf('needs-you')).toBeGreaterThan(main.names.indexOf('home-intake'))
-    expect(rail.names).toEqual(['home-pin-slot', 'docked-window'])
-    // Every boundary is the one token, not just the two ends being equal, which
-    // a leftover section margin in the middle would still pass.
-    for (const column of [main, rail]) {
-      expect(column.gaps).toHaveLength(column.names.length - 1)
-      for (const [i, gap] of column.gaps.entries()) {
-        expect(gap, `${column.names[i]} → ${column.names[i + 1]}`).toBeCloseTo(column.rowGap, 0)
-      }
+    // Every main-column boundary is the one token, not just the two ends being
+    // equal, which a leftover section margin in the middle would still pass.
+    expect(main.gaps).toHaveLength(main.names.length - 1)
+    for (const [i, gap] of main.gaps.entries()) {
+      expect(gap, `${main.names[i]} → ${main.names[i + 1]}`).toBeCloseTo(main.rowGap, 0)
     }
+    // Pinned and At a glance live in one Home sidebar card, without collapse arrows.
+    const rail = page.locator('.home-rail')
+    await expect(rail).toHaveCount(1)
+    await expect(rail).toHaveClass(/\bdocked-window\b/)
+    await expect(rail.locator(':scope > .home-pins')).toBeVisible()
+    await expect(rail.locator(':scope > .home-review-summary')).toBeVisible()
+    await expect(rail.locator('.dock-toggle')).toHaveCount(0)
+    await expect(rail.getByRole('button', { name: 'Pinned', exact: true })).toHaveCount(0)
+    await expect(rail.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
   })
 
   test('a Home section root keeps the column it is laid out in', async ({ page }) => {
