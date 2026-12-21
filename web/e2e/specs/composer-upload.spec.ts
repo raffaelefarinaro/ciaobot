@@ -18,6 +18,85 @@ test.beforeEach(async ({ page }, testInfo) => {
   await isolate(page, `composer-upload-${testInfo.workerIndex}`)
 })
 
+test('phone image fill advances from the right without moving either selection', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  const icon = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
+  // Hold the transfer at deterministic byte counts, then let the real XHR finish.
+  await page.addInitScript(() => {
+    const send = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.send = function (body) {
+      if (!(body instanceof FormData)) return send.call(this, body)
+      const report = (loaded: number) => this.upload.dispatchEvent(new ProgressEvent('progress', {
+        lengthComputable: true, loaded, total: 100,
+      }))
+      report(25)
+      window.addEventListener('advance-upload', () => report(60), { once: true })
+      window.addEventListener('finish-upload', () => send.call(this, body), { once: true })
+    }
+  })
+  let index = 0
+  await page.route(`**/api/chats/${CHAT_ID}/images`, route => route.fulfill({ json: [{ ref: `phone-${++index}` }] }))
+  await page.route('**/api/images/phone-*', route => route.fulfill({ contentType: 'image/png', body: icon }))
+  await boot(page, CHAT_PATH, COMPOSER)
+  await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
+  for (const name of ['first.png', 'second.png']) {
+    await attachComposerFile(page, { name, mimeType: 'image/png', buffer: icon })
+  }
+  const chips = page.locator('.pending-attachments .image-preview')
+  await expect(chips.locator('.composer-upload-pct')).toHaveText(['25%', '25%'])
+  const water = chips.first().locator('.upload-water')
+  await expect(water).toHaveCSS('clip-path', /^inset\(0px 0px 0px 75%/)
+  const before = await chips.elementHandles()
+  const removed = await page.locator('.pending-attachments').evaluateHandle(tray => {
+    const nodes: Node[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) nodes.push(...record.removedNodes)
+    })
+    observer.observe(tray, { childList: true })
+    return nodes
+  })
+  const boxes = await Promise.all(before.map(el => el.boundingBox()))
+  await page.evaluate(() => window.dispatchEvent(new Event('advance-upload')))
+  await expect(chips.locator('.composer-upload-pct')).toHaveText(['60%', '60%'])
+  await expect(water).toHaveCSS('clip-path', /^inset\(0px 0px 0px 40%/)
+  await page.screenshot({ path: testInfo.outputPath('phone-mid.png') })
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-upload')))
+  await expect(chips.locator('.composer-upload-ready')).toHaveCount(2)
+  await expect(chips.locator('.image-ref-chip')).toHaveText(['Image 1', 'Image 2'])
+  expect(await removed.evaluate(nodes => nodes.some(node => node instanceof Element))).toBe(false)
+  for (const [i, original] of before.entries()) {
+    expect(await chips.nth(i).evaluate((el, old) => old === el, original)).toBe(true)
+    expect(await original.boundingBox()).toEqual(boxes[i])
+  }
+  await page.screenshot({ path: testInfo.outputPath('phone-ready.png') })
+})
+
+test('Home keeps its image and remove control while waiting for confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/chats/*/images', async route => {
+    await held
+    await route.fulfill({ json: [{ ref: 'home.png' }] })
+  })
+  await boot(page, '/', '#home-intake-prompt')
+  await attachComposerFile(page, { name: 'home.png', mimeType: 'image/png', buffer: PNG_1X1 })
+  const chip = page.locator('.home-intake-attachment.image-preview')
+  await expect(chip.getByRole('progressbar')).toBeVisible()
+  const original = await chip.elementHandle()
+  const remove = chip.getByRole('button', { name: 'Remove image 1' })
+  await remove.focus()
+  const box = await chip.boundingBox()
+  release()
+  await expect(chip.getByRole('status')).toHaveText('Image 1: Completed')
+  expect(await chip.evaluate((el, old) => el === old, original)).toBe(true)
+  expect(await chip.boundingBox()).toEqual(box)
+  await expect(remove).toBeFocused()
+  await remove.press('Enter')
+  await expect(chip).toHaveCount(0)
+})
+
 test('an image upload shows waves and holds Send until it lands', async ({ page }) => {
   let release!: () => void
   const released = new Promise<void>((resolve) => { release = resolve })
@@ -52,12 +131,18 @@ test('an image upload shows waves and holds Send until it lands', async ({ page 
   await page.locator(COMPOSER).fill('hi')
   await expect(page.locator('.send-btn')).toBeDisabled()
   const pendingWidth = await upload.evaluate(el => el.getBoundingClientRect().width)
+  const original = await upload.elementHandle()
+  const thumb = await upload.locator('img').elementHandle()
+  await upload.locator('.image-ref-chip').focus()
 
   release()
   await expect(page.locator('.composer-upload')).toHaveCount(0)
   await expect(page.locator('.image-preview .composer-upload-ready')).toBeVisible()
   await expect(upload.locator('.image-ref-chip')).toHaveText('Image 1')
   await expect(upload.getByRole('status')).toHaveText('Image 1: Completed')
+  expect(await upload.evaluate((el, before) => el === before, original)).toBe(true)
+  expect(await upload.locator('img').evaluate((el, before) => el === before, thumb)).toBe(true)
+  await expect(upload.locator('.image-ref-chip')).toBeFocused()
   expect(await upload.evaluate(el => el.getBoundingClientRect().width)).toBeCloseTo(pendingWidth, 0)
   await expect(page.locator(COMPOSER)).toHaveValue('hi')
   await expect(page.locator('.send-btn')).toBeEnabled()

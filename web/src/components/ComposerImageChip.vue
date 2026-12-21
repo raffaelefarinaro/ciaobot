@@ -9,6 +9,7 @@
       <span class="comment-chip-note">{{ label }}</span>
     </template>
     <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="label" />
+    <span v-else class="image-status-space" aria-hidden="true"></span>
     <button v-if="source && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
@@ -45,6 +46,7 @@ function open(): void {
 </script>
 
 <style scoped>
+.image-status-space { flex: none; width: 4ch; font-weight: 600; }
 .image-preview-thumb,
 .image-ref-chip { cursor: zoom-in; }
 .image-ref-chip:hover .comment-chip-note { color: var(--accent2); }

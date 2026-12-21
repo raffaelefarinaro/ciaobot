@@ -45,6 +45,21 @@ describe('NativeServerChip', () => {
     wrapper.unmount()
   })
 
+  it('keeps the Home picker name without a tile when native status arrives', async () => {
+    g.ciaobotNative = { platform: 'ios', serverLabel: async () => 'Home MacMini' }
+    const wrapper = mount(NativeServerChip, { props: { homePicker: true } })
+    await vi.waitFor(() => expect(wrapper.get('button').text()).toBe('Home MacMini'))
+    expect(wrapper.find('.server-tile').exists()).toBe(false)
+    g.__ciaobotServer = { label: 'Home MacMini', monogram: 'H', tint: '#4CAF50', status: 'live', othersNeedYou: 1 }
+    window.dispatchEvent(new Event('ciaobot-native-server'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('button').text()).toBe('Home MacMini')
+    expect(wrapper.find('.server-tile').exists()).toBe(false)
+    expect(wrapper.find('.server-dot--live').exists()).toBe(true)
+    expect(wrapper.find('.server-others').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('shows only the tile when compact', () => {
     g.ciaobotNative = { platform: 'ios' }
     g.__ciaobotServer = { label: 'Laptop', monogram: 'L', tint: '#4CAF50', status: 'live' }

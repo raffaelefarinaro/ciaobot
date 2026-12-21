@@ -219,6 +219,20 @@ test('closing Chat details after resizing the split focuses the visible header b
   }
 })
 
+async function resizeChat(page: Page, panel: Locator, phone: boolean, width: number) {
+  if (phone) {
+    await page.setViewportSize({ width, height: 932 })
+  } else {
+    const handle = (await page.locator('.chat-split-resizer').boundingBox())!
+    const left = (await panel.boundingBox())!.x
+    await page.mouse.move(handle.x + handle.width / 2, 300)
+    await page.mouse.down()
+    await page.mouse.move(left + width, 300)
+    await page.mouse.up()
+  }
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(width)
+}
+
 for (const layout of ['split', 'touch split', 'phone']) {
   const phone = layout === 'phone'
   const touch = layout !== 'split'
@@ -260,17 +274,7 @@ for (const layout of ['split', 'touch split', 'phone']) {
       if (!phone) await expect(page.locator('.pinned-file-panel')).toBeVisible()
       await settled(panel)
       for (const width of [260, 280, 320, 360, 385, 386, 408, 430, 440, 480, 560, ...(phone ? [] : [820])]) {
-        if (phone) {
-          await page.setViewportSize({ width, height: 800 })
-        } else {
-          const handle = (await page.locator('.chat-split-resizer').boundingBox())!
-          const left = (await panel.boundingBox())!.x
-          await page.mouse.move(handle.x + handle.width / 2, 300)
-          await page.mouse.down()
-          await page.mouse.move(left + width, 300)
-          await page.mouse.up()
-        }
-        await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(width)
+        await resizeChat(page, panel, phone, width)
         if (width === 280 || width === 820 || (phone && width === 386)) {
           await expect(bar.locator('.compact-model')).toBeVisible({ visible: width !== 820 })
           await expect(bar.locator('.chat-loop-chip__label:visible')).toHaveCount(width === 280 ? 0 : 1)
@@ -333,18 +337,28 @@ for (const layout of ['split', 'touch split', 'phone']) {
   })
 }
 
-for (const phone of [false, true]) {
-  test.describe(phone ? 'phone with dictation' : 'desktop with pinned file', () => {
-    test.use({ viewport: { width: phone ? 320 : 1246, height: 800 }, isMobile: phone, hasTouch: phone })
+for (const layout of ['desktop with pinned file', 'phone with dictation', 'touch split with dictation']) {
+  const phone = layout === 'phone with dictation'
+  const touch = layout !== 'desktop with pinned file'
+  test.describe(layout, () => {
+    test.use({ viewport: { width: phone ? 430 : touch ? 1600 : 1246, height: 932 }, isMobile: phone, hasTouch: touch })
 
     test('a loop and background work leave the model and Send usable', async ({ page }, info) => {
       await isolate(page, `loop-${info.project.name}-${info.workerIndex}`)
-      if (phone) await page.addInitScript(() => {
+      if (touch) await page.addInitScript(() => {
+        localStorage.setItem('ciao-theme', 'dark')
         Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      })
+      if (touch) await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
+        const response = await route.fetch()
+        const json = await response.json()
+        const adjust = (chat: { chat_id: string }) => chat.chat_id === 'beta-chat-1'
+          ? { ...chat, provider: 'opencode', model: 'GPT-6.3 Astra Fast' } : chat
+        await route.fulfill({ response, json: Array.isArray(json) ? json.map(adjust) : adjust(json) })
       })
       await page.route('**/api/schedules*', route => route.fulfill({ json: [{
         schedule_id: 'review', title: 'Review', enabled: true, frequency: 'interval',
-        owner_chat_id: 'beta-chat-1', web_chat_id: 'beta-chat-1', interval_minutes: 15,
+        owner_chat_id: 'beta-chat-1', web_chat_id: 'beta-chat-1', interval_minutes: 5,
         expires_at: new Date(new Date().setHours(18, 1)).toISOString(), max_runs: 10, run_count: 1,
       }] }))
       await page.routeWebSocket('**/ws/events', ws => {
@@ -361,10 +375,51 @@ for (const phone of [false, true]) {
       await expect(bar.locator('.composer-activity-count')).toHaveText('2')
       await expect(bar.locator('.chat-loop-chip')).toBeVisible()
       await expect(bar.getByRole('button', { name: /^Attach( files)?$/ })).toBeVisible()
-      if (phone) await expect(bar.locator('.dictate')).toBeVisible()
+      if (touch) await expect(bar.locator('.dictate')).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      if (touch) {
+        const activity = bar.getByRole('button', { name: '2 agents running' })
+        await expect(bar.locator('.model-picker-summary')).toHaveAccessibleName(/GPT-6.3 Astra Fast/)
+        await expect(bar.locator('.chat-loop-chip__label--short')).toHaveText('Loop · 5m')
+        const oneRowWidths = layout === 'touch split with dictation'
+          ? [430, 410, 390, 360]
+          : [430, 410, 390, 360, 320]
+        for (const width of oneRowWidths) {
+          await resizeChat(page, page.locator('.chat-panel'), phone, width)
+          await settled(page.locator('.chat-panel'))
+          for (const draft of ['', 'Review the release notes']) {
+            await page.locator(COMPOSER).fill(draft)
+            await expect(bar.getByRole('button', { name: draft ? 'Send message' : 'Start voice mode' })).toBeVisible()
+            if (!draft) await page.screenshot({ path: info.outputPath(`six-${width}.png`), animations: 'disabled' })
+            const boxes = await bar.locator('button:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
+            expect(boxes).toHaveLength(6)
+            for (const box of boxes) {
+              expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+              expect(box.y, `${width}px: ${draft}`).toBeCloseTo(boxes[0].y, 0)
+            }
+            expect(await spillingComposerChips(page)).toEqual([])
+            expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+          }
+        }
+        if (layout === 'touch split with dictation') {
+          await resizeChat(page, page.locator('.chat-panel'), phone, 320)
+          await settled(page.locator('.chat-panel'))
+          for (const draft of ['', 'Review the release notes']) {
+            await page.locator(COMPOSER).fill(draft)
+            const boxes = await bar.locator('button:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
+            expect(boxes).toHaveLength(6)
+            for (const box of boxes) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+            expect(await spillingComposerChips(page)).toEqual([])
+            expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+          }
+        }
+        await activity.press('Enter')
+        await expect(activity).toHaveAttribute('aria-expanded', 'true')
+        await page.keyboard.press('Escape')
+        await expect(activity).toBeFocused()
+      }
       // The desktop viewport is wide, but the pin leaves a ~390px composer.
-      if (!phone) {
+      if (!touch) {
         const width = await bar.evaluate(el => el.clientWidth)
         expect(width).toBeGreaterThan(320)
         expect(width).toBeLessThan(400)
@@ -372,7 +427,7 @@ for (const phone of [false, true]) {
       expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
       expect(await spillingComposerChips(page)).toEqual([])
       await expect(bar.locator('.composer-kbd')).toBeHidden()
-      await expect(bar.locator('.chat-loop-chip__label--short')).toBeVisible({ visible: !phone })
+      await expect(bar.locator('.chat-loop-chip__label--short')).toBeVisible({ visible: !touch })
       for (const button of await bar.locator('button:visible').all()) {
         await expect(button).toBeInViewport({ ratio: 1 })
         await button.click({ trial: true })
