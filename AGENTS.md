@@ -6,6 +6,9 @@
   [Development](docs/DEVELOPMENT.md). Keep changes scoped and tested.
 - PWA: read [web/README.md](web/README.md) and [DESIGN.md](DESIGN.md). Keep the
   design contract in sync; use production tokens and update affected stories or app tests.
+  Every new or changed page needs a layout-matched skeleton for lazy loading
+  and initial data waits. Test both with delayed responses, including mobile.
+  Preserve visible content on refresh and verify empty, error and retry states.
 - Mac: read [mac/AGENTS.md](mac/AGENTS.md) before changing anything under `mac/`.
 - API, WebSocket or host-only access: read [Remote boundary](docs/REMOTE_BOUNDARY.md).
   One engine, one origin, one session. Preserve the signed session cookie for `/api/*`

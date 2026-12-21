@@ -10,7 +10,18 @@
 
     <p v-if="error" role="alert" class="managed-queue-error">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <p v-if="busy && !page" role="status">{{ t('Reading the Queue…') }}</p>
+    <SkeletonLoader v-if="busy && !page" variant="custom" :label="t('Reading the Queue…').replace(/…$/, '')">
+      <div class="managed-queue-group">
+        <h3><span class="sk-line sk-line--title"></span></h3>
+        <ul class="managed-queue-list">
+          <li v-for="width in ['76%', '58%', '68%']" :key="width">
+            <p class="managed-queue-text"><span class="sk-line" :style="{ width }"></span></p>
+            <p class="managed-queue-source"><span class="sk-line sk-line--sub"></span></p>
+            <div class="managed-queue-actions"><span class="sk-btn"></span><span class="sk-btn"></span></div>
+          </li>
+        </ul>
+      </div>
+    </SkeletonLoader>
     <p v-else-if="page && !page.captures.length && !page.proposals.length">{{ t('No managed proposals or captured activity to review.') }}</p>
     <template v-if="page">
       <div v-for="[groupId, proposals] in proposalGroups" :key="groupId" class="managed-queue-group">
@@ -108,6 +119,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
 import AppIcon from './AppIcon.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 
 type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure' | 'external_care'
 type Capture = { id: string; kind: SourceKind; evidence: string }

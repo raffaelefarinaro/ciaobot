@@ -1,0 +1,104 @@
+<script setup lang="ts">
+// This ships on every cold chat and Home visit. Use the global shapes here;
+// leave SkeletonLoader, page styles and data loaders in their lazy chunks.
+import { computed } from 'vue'
+import { useStorage } from '@vueuse/core'
+import { useRoute } from 'vue-router'
+import { t } from '@/i18n'
+
+const props = defineProps<{ page: 'project' | 'memory' | 'schedules' | 'settings' | 'tasks' | 'stats' | 'artifacts' }>()
+const route = useRoute()
+const list = props.page === 'artifacts' && useStorage('ciao.artifacts.list', false)
+const detail = computed(() => route.params.artifactId || route.params.scheduleId || route.params.draftId || route.params.taskId)
+const graph = computed(() => props.page === 'memory' && (!route.params.section || route.params.section === 'map'))
+function label() {
+  switch (props.page) {
+    case 'artifacts': return detail.value ? t('Loading artifact…') : t('Loading artifacts…')
+    case 'memory': return graph.value ? t('Loading vault graph') : `${t('Memory')} · ${t('Loading…')}`
+    case 'project': return t('Loading chats')
+    case 'schedules': return t('Loading automations')
+    case 'settings': return `${t('Settings')} · ${t('Loading…')}`
+    case 'stats': return t('Loading usage')
+    case 'tasks': return detail.value ? t('Loading task…') : t('Loading tasks')
+  }
+}
+</script>
+
+<template>
+  <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
+    <div class="page-grid page-grid--single" aria-hidden="true">
+      <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
+      <div v-if="page === 'artifacts' && !detail" class="filters"><span class="sk-input" /><span class="sk-input" /></div>
+      <template v-if="detail">
+        <span class="sk-line sk-line--sub" />
+        <div class="bar"><span v-for="n in 3" :key="n" class="sk-btn" /></div>
+        <span class="sk-input" />
+        <div v-if="page !== 'artifacts'" class="sk-block" />
+      </template>
+      <template v-else-if="page === 'artifacts' && !list">
+        <div class="tiles">
+          <div v-for="n in 5" :key="n">
+            <div class="sk-block" />
+            <span class="sk-line sk-line--title" />
+            <span class="sk-line sk-line--sub" />
+          </div>
+        </div>
+      </template>
+      <template v-else-if="page === 'stats' || page === 'tasks'">
+        <span class="sk-pill" />
+        <div :class="page === 'stats' ? 'totals' : 'board'">
+          <div v-for="n in page === 'stats' ? 7 : 4" :key="n">
+            <span class="sk-line sk-line--title" />
+            <div v-for="i in page === 'stats' ? 1 : n % 3 + 1" :key="i" class="sk-block" />
+          </div>
+        </div>
+        <div v-if="page === 'stats'" class="sk-block" />
+      </template>
+      <div v-else-if="graph" class="graph">
+        <span v-for="n in 9" :key="n" class="sk-dot" />
+      </div>
+      <template v-else>
+        <div v-if="page === 'schedules' || page === 'project'" class="bar">
+          <span v-for="n in 3" :key="n" class="sk-pill" />
+        </div>
+        <div v-for="n in 5" :key="n" class="bar row">
+          <span v-if="page === 'schedules'" class="sk-tile" />
+          <span class="sk-line sk-line--sub" />
+          <span :class="page === 'settings' ? 'sk-btn' : 'sk-line sk-line--label'" />
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.route-skeleton { flex: 1; min-width: 0; overflow: hidden; padding-block: var(--space-5); }
+.page-grid, .board, .tiles, .totals { display: grid; gap: var(--space-4); }
+.bar, .filters { display: flex; align-items: center; gap: var(--space-2); }
+.bar { min-height: var(--touch); }
+.bar:first-child, .row { justify-content: space-between; }
+.row { border-bottom: 1px solid var(--border); }
+[data-page="settings"] .page-grid { max-width: 810px; gap: var(--space-6); }
+[data-page="settings"] .row { padding: var(--space-4); background: var(--bg2); }
+.filters { flex-wrap: wrap; }
+.filters span { flex: 1 1 180px; height: var(--touch); }
+.filters span:first-child { flex-grow: 2; }
+.tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 178px), 1fr)); }
+.tiles .sk-block { aspect-ratio: 1; }
+.tiles span, .board .sk-block, .totals .sk-block { margin-top: var(--space-2); }
+.page-grid > .sk-block { height: 160px; }
+.totals, .board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.board .sk-block, .totals .sk-block { height: 88px; }
+.graph { display: grid; grid-template-columns: repeat(3, 1fr); place-items: center; gap: var(--space-6); width: min(320px, 80%); margin: 20vh auto; }
+.graph :nth-child(even) { transform: translate(50%, -80%) scale(1.4); }
+@container chat-pane (max-width: 940px) {
+  .board { grid-template-columns: 1fr; }
+  .board > :not(:first-child) { display: none; }
+}
+@container chat-pane (max-width: 719px) {
+  .totals { grid-template-columns: repeat(2, 1fr); }
+}
+@container chat-pane (max-width: 416px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
+}
+</style>

@@ -41,7 +41,9 @@ async function pinTo(page: Page, pin: string): Promise<void> {
     const fix = (c: Record<string, unknown>) => c.chat_id === CHAT ? { ...c, pinned_file_path: pin, pin_revision: 5 } : c
     await route.fulfill({ response, json: Array.isArray(data) ? data.map(fix) : fix(data) })
   })
-  await page.route(`**/api/chats/${CHAT}/file-path?*`, route => route.fulfill({ json: { path: pin } }))
+  await page.route(`**/api/chats/${CHAT}/file-path?*`, route => route.fulfill({
+    json: { path: new URL(route.request().url()).searchParams.get('path') || pin },
+  }))
   await page.route('**/api/workspace-file?*', route => IMAGE_RE.test(new URL(route.request().url()).searchParams.get('path') || '')
     ? route.fulfill({ status: 415, json: { error: 'unsupported type' } })
     : route.fulfill({ body: '# Pinned report\n\nThe body.', contentType: 'text/plain' }))
@@ -49,6 +51,50 @@ async function pinTo(page: Page, pin: string): Promise<void> {
   await page.route('**/api/workspace-html?*', route => route.fulfill({
     body: '<!doctype html><title>Art</title><h1>Pinned artifact</h1>', contentType: 'text/html',
   }))
+}
+
+for (const width of [390, 1440]) {
+  test(`create artifact keeps the chat, draft and managed preview at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 844 })
+    await isolate(page, `import-${width}-${info.workerIndex}`)
+    const source = '/synthetic/beta/weekly.html'
+    const path = '/synthetic/beta/Artifacts/active/orders/index.html'
+    const title = 'Weekly orders'
+    const item = { id: 'orders', title, origin_chat_id: CHAT, revision: 'v1', chat_id: '' }
+    await pinTo(page, source)
+    await page.route('**/api/artifacts', route => {
+      expect(route.request().postDataJSON()).toMatchObject({ origin_chat_id: CHAT, title, path: source })
+      return route.fulfill({ json: item })
+    })
+    await page.route('**/api/artifacts/orders/chat?*', route => route.fulfill({ json: { chat_id: CHAT, path } }))
+    await page.route('**/api/artifacts/orders?*', route => route.fulfill({ json: item }))
+    await page.route(`**/api/chats/${CHAT}`, route => {
+      if (route.request().method() !== 'PATCH' || !route.request().postDataJSON().pin) return route.fallback()
+      expect(route.request().postDataJSON().pin).toEqual({ path, expected_revision: 5 })
+      return route.fulfill({ json: { chat_id: CHAT, pinned_file_path: path, pin_revision: 6, dismissed_pin_paths: [] } })
+    })
+    await boot(page, `/chat/${CHAT}`, COMPOSER)
+    await page.locator(COMPOSER).fill('Keep this draft')
+    const start = page.url()
+    const phone = width < 700
+    if (phone) await page.locator('.narrow-pin-btn').tap()
+    const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
+    await viewer.getByRole('button', { name: 'Create artifact' }).click()
+    await page.locator('#prompt-dialog-input').fill(title)
+    await page.locator('#prompt-dialog-input').press('Enter')
+    await expect(viewer.getByRole('button', { name: 'Manage' })).toBeVisible()
+    await expect(viewer).toContainText(title)
+    await expect(viewer).not.toContainText('index.html')
+    await expect(page).toHaveURL(start)
+    await viewer.screenshot({ path: info.outputPath('managed.png') })
+    if (phone) {
+      await viewer.getByRole('button', { name: 'Close', exact: true }).tap()
+      await expect(page.locator('.narrow-pin-btn')).toContainText(title)
+      await page.locator('.narrow-pin-btn').tap()
+      await expect(viewer.getByRole('button', { name: 'Manage' })).toBeVisible()
+    }
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep this draft')
+  })
 }
 
 async function tapChip(page: Page, pin: string, session: string) {

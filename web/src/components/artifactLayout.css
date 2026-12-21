@@ -1,0 +1,12 @@
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 178px), 1fr)); gap: var(--space-4); }
+.entry, .open, .description { min-width: 0; }
+.open, .description { flex: 1; }
+.tiles .open { flex-direction: column; gap: var(--space-1); }
+.rows .entry, .rows .open { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rows .entry { border-bottom: 1px solid var(--border); padding-block: var(--space-2); }
+.rows .open { flex-basis: min(100%, 300px); min-height: var(--touch); }
+.rows .description { flex-basis: 130px; }
+@container (width < 380px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  .rows .entry .open { flex-basis: 100%; }
+}

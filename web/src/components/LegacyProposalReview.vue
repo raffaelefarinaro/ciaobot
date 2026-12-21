@@ -1,7 +1,13 @@
 <template>
   <main class="legacy-review" aria-labelledby="legacy-title">
     <h2 id="legacy-title">{{ t('Earlier proposal review') }}</h2>
-    <p v-if="loading" role="status">{{ t('Looking for the original proposal…') }}</p>
+    <SkeletonLoader v-if="loading" variant="custom" :label="t('Looking for the original proposal…').replace(/…$/, '')">
+      <p><span class="sk-line"></span></p>
+      <p><span class="sk-pill"></span></p>
+      <p><span class="sk-line" style="width: 80%"></span></p>
+      <p><span class="sk-line sk-line--sub"></span></p>
+      <p><span class="sk-line"></span></p>
+    </SkeletonLoader>
     <template v-else-if="item && !item.withheld">
       <p>{{ t('This is the original 1.10 queue entry, shown read-only. Its presence does not mean it is approved.') }}</p>
       <p><strong>{{ item.kind }}</strong><span v-if="item.target"> · {{ item.target }}</span></p>
@@ -21,6 +27,7 @@ import { t } from '../i18n'
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
+import SkeletonLoader from './SkeletonLoader.vue'
 
 interface LegacyItem {
   kind?: string; target?: string; text?: string; source?: string

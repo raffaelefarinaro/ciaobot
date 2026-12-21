@@ -2192,6 +2192,7 @@ export default {
   "Saturday": "Samstag",
   "Save": "Speichern",
   "Save a copy of this HTML file to Home.": "Eine Kopie dieser HTML-Datei auf der Startseite speichern.",
+  "Save a copy to Home and pin it in this chat. The original file stays unchanged.": "Eine Kopie auf der Startseite speichern und in diesem Chat anheften. Die Originaldatei bleibt unverändert.",
   "Save a local snapshot of the Ciaobot program checkout, with no remote configured": "Lokalen Stand von Ciaobot ohne Remote-Repository sichern",
   "Save and send to agent": "Speichern und an Agenten senden",
   "Save changes": "Änderungen speichern",

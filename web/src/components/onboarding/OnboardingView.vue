@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../lib/api'
 import OnboardingShell from './OnboardingShell.vue'
+import SkeletonLoader from '../SkeletonLoader.vue'
 import OnboardingLocationStage from './OnboardingLocationStage.vue'
 import OnboardingRuntimeStage from './OnboardingRuntimeStage.vue'
 import OnboardingAccessStage from './OnboardingAccessStage.vue'
@@ -225,11 +226,27 @@ async function reload(): Promise<void> {
       <OnboardingFinishStage v-else v-bind="stageProps" @state="update" />
     </template>
   </OnboardingShell>
-  <p v-else class="onboarding-loading" role="status">{{ t('Loading setup…') }}</p>
+  <SkeletonLoader v-else class="onboarding-loading" variant="custom" :label="t('Loading setup…').replace(/…$/, '')">
+    <div class="setup-placeholder">
+      <div><span class="sk-line sk-line--title"></span><span class="sk-btn"></span></div>
+      <div><span v-for="n in 4" :key="n" class="sk-pill"></span></div>
+      <section>
+        <span class="sk-line sk-line--title"></span>
+        <span class="sk-line sk-line--sub"></span>
+        <span class="sk-input"></span>
+        <span class="sk-input"></span>
+      </section>
+      <div><span class="sk-btn"></span><span class="sk-btn"></span></div>
+    </div>
+  </SkeletonLoader>
 </template>
 
 <style scoped>
-.onboarding-error, .onboarding-loading { max-width: 760px; margin: var(--space-5, 24px) auto; padding: var(--space-4, 16px); }
+.onboarding-error { max-width: 760px; margin: var(--space-5, 24px) auto; padding: var(--space-4, 16px); }
+.onboarding-loading { flex: 1; min-height: 0; overflow-y: auto; }
+.setup-placeholder { display: grid; max-width: 760px; margin: 0 auto; padding: var(--space-5); gap: var(--space-5); }
+.setup-placeholder > div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.setup-placeholder > section { display: grid; gap: var(--space-4); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg2); }
 .onboarding-error { border: 1px solid var(--warning); border-radius: var(--radius); }
 .onboarding-error button { min-height: 44px; margin-left: 12px; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
 </style>

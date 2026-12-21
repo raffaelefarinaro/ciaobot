@@ -560,7 +560,17 @@ falling under 16px. The desktop tightening override is gated on
 (iPad portrait/landscape) never get the smaller typography. Do not weaken
 either rule.
 
+### Chat images
+
+Assistant transcript images use viewer links. The sanitized Markdown and HTML
+pass replaces inline images before insertion, including on streaming updates
+and restored messages. Workspace links use the chat's file resolver; uploaded
+images open by URL. External images remain ordinary web links. User attachment
+chips and Markdown document previews keep their existing rendering.
+
 ### HTML artifact highlights
+
+Creating an artifact from an HTML file in a chat keeps the current conversation open. The viewer saves a copy, resolves the artifact discussion and replaces the original pin with the managed entry page using the acknowledged pin revision. A newer pin wins. The source file remains available separately. The managed header uses the title from the existing revision check, including after a rename. Library-created artifacts can still have dedicated chats.
 
 Comment highlights inside an HTML artifact are painted with the CSS Custom Highlight API, which Safari only has from 17.2. Older iOS Safari and desktop-shell webviews still open artifacts, so the bridge (`ciao/web/artifact_bridge.py`) keeps a `<mark>` fallback for them. The fallback changes the document's DOM, and so it never wraps whitespace-only text or text that is a direct child of table structure. Keep the fallback until 17.2 is the floor.
 
@@ -894,11 +904,16 @@ Mirror the loaded page on first load. Match its top-level blocks (cards,
 panels, table rows and rail), containers, padding, header and row heights,
 gutters and rail width so the layout stays put when the data arrives.
 
+- Every page needs a layout-matched skeleton from route selection through
+  first data. Cover the lazy import and data request separately. Hold each
+  response in browser tests and compare desktop and phone with loaded content.
+  `ArtifactSkeleton` shares `artifactLayout.css` with the gallery, including
+  its grid breakpoints and saved list preference.
 - Use one `SkeletonLoader` per loading region, with a `role="status"` named
   for what's loading. The shapes are `aria-hidden`; keep the loader's slow
   pulse under reduced motion. Skip the second “Loading…” line or spinner
-  for the same read. If the shape is unknown, use a plain status instead
-  of inventing a tile. On refresh, keep the data already on screen.
+  for the same read. When content varies, reserve the known page structure.
+  On refresh, keep the data already on screen.
 - Declare `variant` explicitly: use `rows`, `cards`, `board` or `graph`
   when the generic layout matches. Otherwise pass the page shape to the
   default slot with `variant="custom"`. Reuse the actual layout classes

@@ -464,6 +464,29 @@
       </div>
     </div>
   </div>
+  <div v-else-if="!store.bootstrapped" class="project-view">
+    <PaneHeader @open-sidebar="emit('open-sidebar')">
+      <template #title><span class="sk-line sk-line--title" aria-hidden="true"></span></template>
+    </PaneHeader>
+    <SkeletonLoader :label="t('Loading your workspaces')" variant="custom">
+      <div class="page-grid page-grid--single project-grid">
+        <div class="page-main">
+          <div class="project-heading"><span class="sk-line sk-line--title"></span></div>
+          <div class="project-tabs">
+            <span v-for="item in tabs" :key="item.id" class="sk-line sk-line--label"></span>
+          </div>
+          <div class="project-section">
+            <div class="section-head"><span class="sk-line sk-line--label"></span></div>
+            <div v-for="width in ['60%', '44%', '52%']" :key="width" class="chat-row">
+              <span class="sk-dot"></span>
+              <span class="chat-row-main"><span class="sk-line" :style="{ width }"></span></span>
+              <span class="sk-line sk-line--label"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </SkeletonLoader>
+  </div>
   <div v-else class="empty-state">{{ t('Project not found.') }}</div>
 </template>
 
@@ -1319,6 +1342,8 @@ watch([() => props.projectId, () => project.value?.project_id, () => project.val
   overflow: hidden;
 }
 .project-heading button { min-height: var(--touch); }
+.project-heading > .sk-line { margin-block: var(--space-3); }
+.project-tabs > .sk-line { margin-block: var(--space-4); max-width: 100%; }
 .project-tabs, .resources {
   display: flex;
   align-items: center;

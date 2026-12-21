@@ -529,6 +529,9 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     return Boolean(dismissedAutoPins.value[id]?.includes(path))
   }
   /** True while a chat pin write is in flight (used to disable the control). */
+  function chatPinRevision(id: string): number {
+    return serverChatPins.value[id]?.revision ?? 0
+  }
   function isChatPinPending(id: string): boolean {
     return Boolean(chatPinPending.value[id])
   }
@@ -709,6 +712,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     pinFile,
     unpinFile,
     pinnedFileFor,
+    chatPinRevision,
     applyChatPinState,
     applyChatPinsSnapshot,
     dropChatPinState,

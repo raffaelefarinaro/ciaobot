@@ -415,27 +415,27 @@ describe('chat markdown file links', () => {
 })
 
 describe('chat markdown images', () => {
-  function img(text: string, chatId?: string): HTMLImageElement | null {
+  function reply(text: string) {
     const host = document.createElement('div')
-    host.innerHTML = renderMarkdown(text, [], undefined, { chatId })
-    return host.querySelector('img')
+    host.innerHTML = renderMarkdown(text, [], undefined, { chatId: 'chat-1' })
+    expect(host.querySelector('img')).toBeNull()
+    return host
   }
 
-  it('serves a workspace-relative image through the chat-scoped image route', () => {
-    // A bare relative src resolved against the /chat/... route and loaded the
-    // app shell, so the image rendered as a broken box.
-    const el = img('![Chat details](memory-vault/projects/active/shot%20v2.png)', 'chat-1')
-
-    expect(el?.getAttribute('src')).toBe(
-      '/api/workspace-image?path=memory-vault%2Fprojects%2Factive%2Fshot%20v2.png&chat_id=chat-1',
-    )
-    expect(el?.getAttribute('alt')).toBe('Chat details')
+  it('keeps only a viewer link for Markdown and raw images, including absolute paths', () => {
+    const host = reply('![Chat details](memory-vault/shot%20v2.png) <img src="/workspace/a.png"> ![](/api/workspace-image?path=art%2Fb.png)')
+    const links = [...host.querySelectorAll('a.file-link')]
+    expect(links.map(a => a.getAttribute('data-file-path'))).toEqual(['memory-vault/shot v2.png', '/workspace/a.png', 'art/b.png'])
+    expect(links.map(a => a.textContent)).toEqual(['Chat details', 'a.png', 'b.png'])
   })
 
-  it('leaves web images, root URLs and non-image paths as written', () => {
-    expect(img('![a](https://example.com/a.png)', 'chat-1')?.getAttribute('src')).toBe('https://example.com/a.png')
-    expect(img('![a](/api/images/upload.png)', 'chat-1')?.getAttribute('src')).toBe('/api/images/upload.png')
-    expect(img('![a](notes/plan.md)', 'chat-1')?.getAttribute('src')).toBe('notes/plan.md')
+  it('preserves outer links and leaves blocked or non-image sources inert', () => {
+    expect(reply('[![Preview](a.png)](report.md)').querySelector('a')?.getAttribute('data-file-path')).toBe('report.md')
+    expect(reply('![a](https://example.com/a.png)').querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(reply('![a](/api/images/upload.png)').querySelector('a')?.dataset.imageSrc).toBe('/api/images/upload.png')
+    expect(reply('![a](notes/plan.md)').querySelector('a')).toBeNull()
+    expect(reply('![a](javascript:alert(1))').querySelector('a')).toBeNull()
+    expect(renderMarkdown('![a](a.png)')).toContain('<img')
   })
 
   it('never turns a javascript: or data: image into an API request', () => {
@@ -967,8 +967,8 @@ describe('assistant file mentions', () => {
     expect(host.querySelector('[data-file-path="docs/a.md"]')).toBeNull()
     expect(host.querySelector('[data-file-path="specs/s.md"]')).not.toBeNull()
     expect(host.querySelector('[data-file-path="exports/sloth-v5"]')).not.toBeNull()
-    expect(host.querySelector('img')?.getAttribute('src'))
-      .toBe('/api/workspace-image?path=memory%2Fp.png&chat_id=chat-1')
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('[data-file-path="memory/p.png"]')?.textContent).toBe('pic')
 
     // The default surfaces keep their prior behaviour.
     expect(renderMarkdown(text)).toContain('data-file-path="docs/a.md"')

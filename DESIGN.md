@@ -189,6 +189,12 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - The Projects heading groups three icon buttons: Search chats, New project (+), and Completed projects. Keep their translated titles and accessible names. The collapsed rail keeps its search shortcut.
 
+- Show assistant images only in the file viewer. Use the image description
+  or filename as a compact link in chat, even after the viewer closes.
+  Keep user attachment chips and images inside documents unchanged.
+- Every page must reserve its layout during both code and data loading. Match
+  the selected view and pane width. For Artifacts, keep the filters in place
+  above square previews or rows, with separate detail and history shapes.
 - **Artifacts** lives in the workspace sidebar. Home shows saved, active artifacts
   between the composer and recent chats. Square, scriptless previews link to the
   full artifact; list view keeps titles and timestamps and loads no frames.
@@ -196,9 +202,12 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.
 - Label the timestamp **Last updated** and link the folder badge to the
-  project when one is assigned. Open active artifacts in their dedicated
-  chat with the ordinary pinned HTML viewer. Use the existing full-screen
-  viewer on narrow screens. Keep management accessible from the library.
+  project when one is assigned. **Create artifact** in chat saves a copy,
+  replaces the pin in that conversation and leaves the source file intact.
+  Reopen in the source chat when available. Keep existing dedicated chats.
+  Lead managed previews with the artifact title, hide the storage directory,
+  and group **Preview** and **Code** beside **Manage**. Ordinary files retain
+  their names and paths. Use the full-screen viewer on narrow screens.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.

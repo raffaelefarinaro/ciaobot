@@ -81,6 +81,25 @@ describe('ProjectView header', () => {
     document.body.innerHTML = ''
   })
 
+  it('only reports a missing project after bootstrap, and keeps a known project visible', async () => {
+    const store = seed()
+    const projects = store.projects
+    store.projects = []
+    store.bootstrapped = false
+    const wrapper = await mountView()
+    const loading = wrapper.get('[role="status"] .project-grid')
+    expect(loading.findAll('.project-tabs .sk-line')).toHaveLength(4)
+    expect(loading.findAll('.project-section .chat-row')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('Project not found.')
+    store.projects = projects
+    await nextTick()
+    expect(wrapper.get('.project-heading h1').text()).toBe('Kitchen')
+    store.bootstrapped = true
+    await wrapper.setProps({ projectId: 'missing' })
+    expect(wrapper.get('.empty-state').text()).toBe('Project not found.')
+    wrapper.unmount()
+  })
+
   it('has the shared close and a title rail over the projects in sidebar order', async () => {
     seed()
     const wrapper = await mountView()

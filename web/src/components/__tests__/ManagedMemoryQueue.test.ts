@@ -28,7 +28,11 @@ it('stages captured evidence and approves it without claiming application', asyn
     .mockResolvedValueOnce({ ...base, captures: [], proposals: [{ ...proposal, status: 'approved_unapplied' }] })
   vi.mocked(api.post).mockResolvedValue({})
   const wrapper = mount(ManagedMemoryQueue, { global: { plugins: [pinia] } })
+  const loading = wrapper.get('[role="status"] .managed-queue-list')
+  expect(loading.findAll('li .managed-queue-actions')).toHaveLength(3)
+  expect(loading.find('button').exists()).toBe(false)
   await flushPromises()
+  expect(wrapper.find('.skeleton').exists()).toBe(false)
   expect(wrapper.get('summary').text()).toContain('Completed task')
   async function click(label: string) {
     const button = wrapper.findAll('button').find(item => item.text() === label)

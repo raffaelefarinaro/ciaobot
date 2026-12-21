@@ -180,12 +180,22 @@ describe('ChatPanel user message rendering', () => {
     expect(user.find('img').exists()).toBe(false)
     expect(user.find('#out').exists()).toBe(false)
 
-    // The assistant path is unchanged: sanitized markup, handler stripped.
+    // Assistant markup stays formatted, but the transcript never embeds images.
     const assistant = wrapper.get('.message-wrap.assistant .message-content')
     expect(assistant.find('#out').exists()).toBe(true)
-    const img = assistant.find('img')
-    expect(img.exists()).toBe(true)
-    expect(img.attributes('onerror')).toBeUndefined()
+    expect(assistant.find('img, [onerror]').exists()).toBe(false)
+  })
+
+  it('keeps assistant images as compact viewer links in the transcript', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = [
+      { role: 'assistant', content: 'Preview: ![Widget](notes/widget.png) and ![Photo](/api/images/photo.png)', timestamp: '2026-08-30T13:23:10Z' },
+    ]
+    await flushPromises()
+    const reply = wrapper.get('.message-wrap.assistant .message-content')
+    expect(reply.find('img').exists()).toBe(false)
+    expect(reply.get('a.file-link').text()).toBe('Widget')
+    expect(reply.get('a.chat-image-link').text()).toBe('Photo')
   })
 })
 

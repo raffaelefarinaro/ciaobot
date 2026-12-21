@@ -15,12 +15,13 @@
           @pointer-down-outside="onPointerDownOutside"
         >
           <div class="fv-modal" :class="{ 'fv-modal--doc': isProse }" tabindex="-1">
-            <header :ref="setModalEl" class="fv-header">
+            <header :ref="setModalEl" class="fv-header" :class="{ 'fv-header-html': store.kind === 'html' }">
               <div class="fv-titles">
-                <DialogTitle as="div" class="fv-title" :title="store.path">{{ titleText }}</DialogTitle>
+                <DialogTitle as="div" class="fv-title" :title="managed ? titleText : store.path">{{ titleText }}</DialogTitle>
+                <DialogDescription v-if="managed" class="sr-only">{{ t('Artifact') }}</DialogDescription>
                 <!-- The folder, shortened as the pinned tile shows it; the
                      full path stays in the description for screen readers. -->
-                <DialogDescription as="div" class="fv-subtitle" :title="store.path">
+                <DialogDescription v-else as="div" class="fv-subtitle" :title="store.path">
                   <span aria-hidden="true">{{ shortDirname(cleanPath(store.path)) }}<template v-if="store.line"> :{{ store.line }}</template></span>
                   <span class="sr-only">{{ store.path }}<template v-if="store.line"> :{{ store.line }}</template></span>
                 </DialogDescription>
@@ -187,6 +188,7 @@
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
               :file-path="store.path"
+              :display-title="titleText"
               :reload-token="store.loadToken"
               :view="store.htmlView"
               :source="store.content"
@@ -201,7 +203,7 @@
               @type-comment="onArtifactTypeComment"
             >
               <template #actions>
-                <CreateArtifact :path="store.path" :chat-id="store.chatId" modal @published="refreshManagedArtifact" />
+                <CreateArtifact :path="store.path" :chat-id="store.chatId" modal @artifact-title="artifactTitle = $event" @published="refreshManagedArtifact" />
               </template>
             </HtmlArtifactViewer>
             <template v-else>
@@ -1209,7 +1211,13 @@ const basename = computed(() => {
 })
 
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(store.path))
-const titleText = computed(() => (store.kind === 'folder' ? basename.value || t('Files') : basename.value))
+const managed = computed(() => store.kind === 'html' && managedArtifactId(store.path))
+const artifactTitle = ref('')
+watch([() => store.path, () => projectsStore.activeWorkspace], () => { artifactTitle.value = '' })
+const titleText = computed(() => {
+  if (managed.value) return artifactTitle.value.trim() || t('Artifact')
+  return store.kind === 'folder' ? basename.value || t('Files') : basename.value
+})
 const isCsv = computed(() => store.kind !== 'folder' && isCsvPath(store.path))
 // A text document reads at its measure, so the window is sized to it rather
 // than leaving the prose on the left of a 1200px box. Images, PDFs, artifacts
@@ -1493,6 +1501,10 @@ watch(
   align-items: baseline;
   gap: 8px;
 }
+@media (min-width: 641px) {
+  .fv-header-html { padding-inline-start: var(--space-5); }
+  .fv-body-html :deep(.hav) { padding-inline: var(--space-5); }
+}
 .fv-title {
   /* The filename keeps its width and the folder takes the squeeze; only a
      name longer than the whole bar ellipses. */
@@ -1533,7 +1545,7 @@ watch(
 .fv-text-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
+  min-height: var(--touch);
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1552,9 +1564,6 @@ a.fv-text-btn { text-decoration: none; }
 @media (max-width: 640px) {
   .fv-discuss-btn { display: none; }
   .fv-actions-menu .fv-menu-discuss { display: flex; }
-}
-@media (pointer: coarse) {
-  .fv-text-btn { min-height: var(--touch); }
 }
 .fv-actions-menu {
   z-index: 100;
@@ -1649,9 +1658,9 @@ a.fv-text-btn { text-decoration: none; }
    the body the column contract and let the frame own the scrolling.
    Doubled class so `overflow: hidden` beats `.fv-body`'s `overflow: auto`,
    which is declared later in this sheet: same specificity, later source order.
-   The padding is left alone, so the desktop modal keeps its gutter and the
-   ≤640px query below still zeroes it for a phone. */
+   The viewer owns its own gutters in both hosts. */
 .fv-body.fv-body-html {
+  padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2096,9 +2105,6 @@ a.fv-text-btn { text-decoration: none; }
     width: 100vw;
   }
   .fv-body { padding: 14px 16px; }
-  .fv-body-html { padding: 0; }
-  .fv-body-html :deep(.hav-toolbar) { padding: 14px 16px 0; }
-  .fv-body-html :deep(.hav-code) { padding-right: 16px; padding-left: 16px; }
   .fv-md { max-width: none; }
   .fv-comment-pop {
     left: 8px !important;

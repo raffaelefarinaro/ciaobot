@@ -122,7 +122,7 @@ edited text or sends mail.
 | GET | `/api/artifacts/{artifact_id}/preview` | Sandboxed published page; `thumbnail=1` disables scripts |
 | GET | `/api/artifacts/{artifact_id}/history` | Publication revisions and summaries |
 | POST | `/api/artifacts/{artifact_id}/restore` | Restore using `{"revision":"…","expected_revision":"current head"}`; a stale head returns 409 |
-| POST | `/api/artifacts/{artifact_id}/chat` | Return the dedicated discussion’s `chat_id` and canonical `path` to its HTML. New discussions start with that pin; existing pin state is preserved. |
+| POST | `/api/artifacts/{artifact_id}/chat` | Return `{"chat_id":"…","path":"…"}` for the source conversation or a dedicated discussion, with the canonical path to the managed HTML. |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
 | GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking. `download=1` serves the original bytes as an attachment for the existing binary, text and image allowlists, with exact path matching and the same 50 MB cap. |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
@@ -1738,6 +1738,18 @@ Use `?workspace=` on every library route. Creation also accepts `workspace`
 in the JSON body. POST a `title`, optional source `path` (HTML inside the
 workspace or vault), optional `origin_chat_id`, `project_id` and `saved`.
 An import copies the source; the original chat and file retain their identity.
+For new HTML imports with an active, local, ordinary source chat in the same
+workspace and matching any specified project, `chat_id` starts as `origin_chat_id`.
+Several imports can share that chat. Opening via `/chat` rechecks eligibility
+and leaves the source pin unchanged. After import and on reopen, select the
+returned `path` with `PATCH /api/chats/{chat_id}` using
+`{"pin":{"path":"…","expected_revision":N}}` if the pin differs. Respect a
+409 conflict without overwriting the newer selection. Existing dedicated
+discussions stay dedicated. A missing or ineligible source, a project relink,
+or creation without a source file uses a dedicated discussion, initially
+pinned on creation. Renaming, archiving or deleting an artifact never renames,
+archives or deletes its ordinary source conversation.
+
 The list envelope is `{"artifacts":[…]}`. Each item includes its folder,
 relative files, current revision, change summary, discussion ID and linked
 schedules. PATCH `title`, `saved` or `project_id` (empty unlinks); pause

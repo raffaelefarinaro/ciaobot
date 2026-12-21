@@ -269,8 +269,8 @@ describe('PinnedFilePanel', () => {
   // is the postMessage relay: it must push highlights when the bridge says it
   // is ready (nothing else can reach a freshly loaded frame) and must not
   // leave an abandoned draft mark behind.
-  async function mountArtifactPanel() {
-    const wrapper = await mountPanel({ filePath: '/vault/dashboard.html' })
+  async function mountArtifactPanel(filePath = '/vault/dashboard.html') {
+    const wrapper = await mountPanel({ filePath })
     const { default: HtmlArtifactViewer } = await import('../HtmlArtifactViewer.vue')
     // The viewer is an async component: give the resolved chunk a chance to
     // render before querying for the frame.
@@ -287,6 +287,24 @@ describe('PinnedFilePanel', () => {
     })
     return { wrapper, viewer, postMessage }
   }
+
+  it('uses the managed title without exposing its directory or replacing the preview', async () => {
+    const { wrapper, viewer } = await mountArtifactPanel('/vault/Artifacts/active/orders-id/index.html')
+    const frame = viewer.get('iframe').element
+    expect(wrapper.get('.chat-title').text()).toBe('Artifact')
+    expect(wrapper.find('.pfp-dir').exists()).toBe(false)
+    wrapper.getComponent({ name: 'CreateArtifact' }).vm.$emit('artifact-title', 'Monthly orders')
+    await nextTick()
+    expect(wrapper.get('.chat-title').attributes('title')).toBe('Monthly orders')
+    expect(viewer.get('iframe').element).toBe(frame)
+    expect(viewer.get('iframe').attributes('title')).toBe('Artifact preview: Monthly orders')
+    await wrapper.setProps({ filePath: '/vault/Artifacts/active/another/index.html' })
+    expect(wrapper.get('.chat-title').text()).toBe('Artifact')
+    await wrapper.setProps({ filePath: '/vault/reports/index.html' })
+    expect(wrapper.get('.chat-title').text()).toBe('index.html')
+    expect(wrapper.find('.pfp-dir').exists()).toBe(true)
+    wrapper.unmount()
+  })
 
   /** Comments from the most recent apply-comments push into the frame. */
   function lastPush(postMessage: ReturnType<typeof vi.fn>): unknown[] | null {
