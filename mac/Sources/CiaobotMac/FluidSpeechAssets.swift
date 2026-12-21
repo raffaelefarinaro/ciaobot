@@ -2,17 +2,38 @@ import CryptoKit
 import Foundation
 
 enum FluidSpeechAssets {
+    enum Engine: String { case apple, fluid }
+
     private static let store = Store(
         support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
-        manifest: manifest
+        manifest: manifest, defaults: .standard
     )
 
+    static var prefersFluid: Bool { store.preference == .fluid }
+    @MainActor static func select(_ engine: Engine) -> Bool { store.select(engine) }
     static func prewarm() { _ = store }
     static var installedURL: URL? { store.installedURL }
     static var generation: Int { store.generation }
     @MainActor static var status: [String: Any] { store.status }
+    #if os(iOS)
+    @MainActor static func download(from source: MacVoiceSource) {
+        guard let manifest, let entries = try? Entry.parse(manifest) else { return }
+        store.download(owner: source.server.id, using: { entry, target, progress in
+            guard let index = entries.firstIndex(where: { $0.name == entry.name }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try await source.download(model: MacVoiceSource.fluid, index: index, size: entry.size,
+                                      to: target, progress: progress)
+        })
+    }
+    @MainActor static func cancellationToken(for server: UUID) -> UUID? {
+        store.cancellationToken(for: server)
+    }
+    @MainActor static func cancel(owner: UUID, token: UUID) { store.cancel(owner: owner, token: token) }
+    #else
     @MainActor static func download() { store.download() }
     @MainActor static func cancel() { store.cancel() }
+    #endif
     @MainActor static func remove() { store.remove() }
 
     static var manifest: String? {
@@ -126,14 +147,18 @@ enum FluidSpeechAssets {
         private let support: URL?
         private let entries: [Entry]?
         private let fetch: Fetch
+        private let defaults: UserDefaults
+        private let engineKey = "dictationEngine"
         private var state: State = .checking
         private var progress = 0.0
         private var version = 0
         private var stamps: [Entry.Stamp] = []
         private var operation: Task<Void, Never>?
 
-        init(support: URL?, manifest: String?, fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
+        init(support: URL?, manifest: String?, defaults: UserDefaults,
+             fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
             self.support = support
+            self.defaults = defaults
             entries = manifest.flatMap { try? Entry.parse($0) }
             self.fetch = fetch
             ready.enter()
@@ -234,10 +259,25 @@ enum FluidSpeechAssets {
             return lock.withLock { currentURL() }
         }
 
+        // Before the picker, every verified installation opted into Fluid.
+        var preference: Engine {
+            guard let value = defaults.string(forKey: engineKey) else { return .fluid }
+            return Engine(rawValue: value) ?? .apple
+        }
+
+        func select(_ engine: Engine) -> Bool {
+            lock.withLock {
+                guard currentURL() != nil else { return false }
+                defaults.set(engine.rawValue, forKey: engineKey)
+                return true
+            }
+        }
+
         var status: [String: Any] {
             lock.withLock {
-                _ = currentURL()
-                var result: [String: Any] = ["state": state.rawValue, "progress": progress]
+                let engine: Engine = currentURL() == nil ? .apple : preference
+                var result: [String: Any] = ["state": state.rawValue, "progress": progress,
+                                             "engine": engine.rawValue]
                 if state == .error {
                     result["canRemove"] = (try? destination()).map { containsOnlyModelFiles($0) } ?? false
                 }
@@ -245,9 +285,23 @@ enum FluidSpeechAssets {
             }
         }
 
+        private var transferOwner: UUID?
+        private var transferToken: UUID?
+
+        func cancellationToken(for server: UUID) -> UUID? {
+            lock.withLock { state == .downloading && transferOwner == server ? transferToken : nil }
+        }
+
         private func finish(_ result: State, stamps: [Entry.Stamp] = []) {
             lock.withLock {
+                transferOwner = nil
+                transferToken = nil
                 self.stamps = stamps
+                if state == .downloading && result == .installed {
+                    defaults.set(Engine.fluid.rawValue, forKey: engineKey)
+                } else if state == .removing && result == .absent {
+                    defaults.set(Engine.apple.rawValue, forKey: engineKey)
+                }
                 if result == .installed || (state == .removing && result == .absent) { version += 1 }
                 state = result
                 progress = result == .installed ? 1 : 0
@@ -256,14 +310,16 @@ enum FluidSpeechAssets {
         }
 
         @discardableResult
-        func download() -> Task<Void, Never>? {
+        func download(owner: UUID? = nil, using override: Fetch? = nil) -> Task<Void, Never>? {
             lock.withLock {
                 guard state == .absent || state == .error else { return nil }
                 let previous = state
                 state = .downloading
+                transferOwner = owner
+                transferToken = owner.map { _ in UUID() }
                 let task = Task.detached(priority: .utility) { [self] in
                     do {
-                        let verified = try await install()
+                        let verified = try await install(fetch: override ?? fetch)
                         finish(.installed, stamps: verified)
                     } catch { finish(Task.isCancelled ? previous : .error) }
                 }
@@ -272,8 +328,10 @@ enum FluidSpeechAssets {
             }
         }
 
-        func cancel() {
-            let task = lock.withLock { state == .downloading ? operation : nil }
+        func cancel(owner: UUID? = nil, token: UUID? = nil) {
+            let task = lock.withLock {
+                state == .downloading && owner == transferOwner && token == transferToken ? operation : nil
+            }
             task?.cancel()
         }
 
@@ -300,7 +358,7 @@ enum FluidSpeechAssets {
             }
         }
 
-        private func install() async throws -> [Entry.Stamp] {
+        private func install(fetch: Fetch) async throws -> [Entry.Stamp] {
             guard let entries else { throw CocoaError(.fileReadCorruptFile) }
             let files = FileManager.default
             let root = try destination(create: true)
@@ -349,7 +407,7 @@ enum FluidSpeechAssets {
         }
     }
 
-    private final class Download: NSObject, URLSessionDownloadDelegate {
+    final class Download: NSObject, URLSessionDownloadDelegate {
         let size: Int64
         let target: URL
         let events: AsyncThrowingStream<Int64, Error>.Continuation
@@ -363,7 +421,11 @@ enum FluidSpeechAssets {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
+            #if os(iOS)
+            completionHandler(nil)
+            #else
             completionHandler(request.url?.scheme == "https" ? request : nil)
+            #endif
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -377,7 +439,9 @@ enum FluidSpeechAssets {
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                         didFinishDownloadingTo location: URL) {
             guard let response = downloadTask.response as? HTTPURLResponse,
-                  response.url?.scheme == "https", response.statusCode == 200
+                  response.url?.scheme == "https", response.statusCode == 200,
+                  let bytes = try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  Int64(bytes) == size
             else { return events.finish(throwing: URLError(.badServerResponse)) }
             do {
                 try FileManager.default.moveItem(at: location, to: target)
@@ -390,6 +454,12 @@ enum FluidSpeechAssets {
         }
     }
 
+    #if os(iOS)
+    private static func transfer(_ entry: Entry, _ target: URL,
+                                 _ report: @escaping @Sendable (Int64) -> Void) async throws {
+        throw URLError(.unsupportedURL)
+    }
+    #else
     private static func transfer(_ entry: Entry, _ target: URL,
                                  _ report: @escaping @Sendable (Int64) -> Void) async throws {
         for attempt in 0...2 {
@@ -408,17 +478,26 @@ enum FluidSpeechAssets {
                                      _ report: @escaping @Sendable (Int64) -> Void) async throws {
         let revision = "3b9d38a93d606f84011e5a0a669b7ea146375a22"
         let base = URL(string: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml/resolve/\(revision)")!
+        try await receive(URLRequest(url: base.appendingPathComponent(entry.name)), size: entry.size,
+                          target: target, report: report)
+    }
+    #endif
+
+    static func receive(_ request: URLRequest, size: Int64, target: URL,
+                        report: @escaping @Sendable (Int64) -> Void) async throws {
+        try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         config.timeoutIntervalForResource = 900
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         // URLSession.download(from:delegate:) suppresses didWriteData. Use a
         // delegate-driven task for progress and to bound the temporary file.
         let (stream, events) = AsyncThrowingStream<Int64, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let delegate = Download(size: entry.size, target: target, events: events)
+        let delegate = Download(size: size, target: target, events: events)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let task = session.downloadTask(with: base.appendingPathComponent(entry.name))
+        let task = session.downloadTask(with: request)
         task.resume()
         for try await bytes in stream { report(bytes) }
         try Task.checkCancellation()

@@ -249,9 +249,39 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
     }
 
+    func testAppleTimeoutNeverPromotesStandalonePartialsToFinal() {
+        let now = ContinuousClock.now
+        var standalone = DictationPhase.continuous
+        XCTAssertEqual(standalone.finish(at: now), .endAudio)
+        XCTAssertEqual(standalone.deadline, now + .seconds(8))
+        XCTAssertNil(standalone.timeoutTranscript("unfinished replacement"))
+        XCTAssertNil(standalone.timeoutTranscript(""))
+
+        var conversation = DictationPhase.recording(started: now)
+        XCTAssertEqual(conversation.finish(at: now), .endAudio)
+        XCTAssertEqual(conversation.timeoutTranscript("visible caption"), "visible caption")
+        XCTAssertNil(conversation.timeoutTranscript(""))
+    }
+
+    func testFailedAppleTaskCannotFinalizeAPartialAfterACompletedPhrase() {
+        let now = ContinuousClock.now
+        var phase = DictationPhase.continuous
+        var words = DictationWords()
+        _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: now), .rearm("one"))
+        XCTAssertEqual(phase.finish(at: now), .endAudio)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .finish("one"))
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: false)), "one two")
+        XCTAssertEqual(words.terminal(final: false, phase: .continuous, at: now, noSpeech: true), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now), .failure)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .failure)
+    }
+
     func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
         let start = ContinuousClock.now
         var phase = DictationPhase.continuous
+        XCTAssertFalse(phase.sharesPartials)
         var words = DictationWords()
         var progress = SilenceProgress()
         _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
@@ -264,8 +294,10 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(words.terminal(final: false, phase: phase, at: later, noSpeech: true), .rearm("one"))
         XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: true)), "one two")
         XCTAssertEqual(phase.finish(at: later), .endAudio)
+        XCTAssertFalse(phase.sharesPartials)
+        XCTAssertEqual(words.update(.init(text: "two more", start: 0, end: 2, settled: true)), "one two more")
         XCTAssertEqual(phase.deadline, later + .seconds(8))
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two"))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two more"))
     }
 
     @MainActor
@@ -420,13 +452,34 @@ final class VoiceTests: XCTestCase {
 
     func testPhononSelectionAndSpeed() {
         #if targetEnvironment(simulator)
-        XCTAssertFalse(PhononPlayback.supports(language: "en-US"))
+        XCTAssertFalse(PhononSpeech.isAvailable)
         #endif
-        XCTAssertFalse(PhononPlayback.supports(language: "it-IT"))
-        XCTAssertEqual(PhononPlayback.rate(output: nil, speed: 3, supported: true), 2)
-        XCTAssertEqual(PhononPlayback.rate(output: "phonon", speed: 0.1, supported: true), 0.5)
-        XCTAssertNil(PhononPlayback.rate(output: "apple", speed: 1, supported: true))
-        XCTAssertNil(PhononPlayback.rate(output: nil, speed: 1, supported: false))
+        XCTAssertEqual(PhononPlayback.languageCode("it-IT"), "it")
+        XCTAssertEqual(PhononPlayback.languageCode("NB_no"), "no")
+        XCTAssertEqual(PhononPlayback.rate(3), 2)
+        XCTAssertEqual(PhononPlayback.rate(0.1), 0.5)
+    }
+
+    @MainActor
+    func testOptionalFailureRetriesOnlyEnglishWithTobyBeforeFirstBuffer() async {
+        let folder = URL(fileURLWithPath: "/fixture")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+        buffer.frameLength = 1
+        for (code, started) in [("it", false), ("en", false), ("en", true)] {
+            var attempts = [URL?]()
+            var delivered = 0
+            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code, voice: "a.x") { _, url, tag, voice, send in
+                XCTAssertEqual(voice, url == nil ? nil : "a.x")
+                attempts.append(url)
+                XCTAssertEqual(tag, code)
+                if started || url == nil { send(buffer) }
+                if url != nil { throw CocoaError(.fileReadCorruptFile) }
+            } receive: { _, _ in delivered += 1 }
+            XCTAssertEqual(attempts, code == "en" && !started ? [folder, nil] : [folder])
+            XCTAssertEqual(delivered, code == "en" ? 1 : 0)
+            XCTAssertEqual(result, code == "en" ? .finish : .fallback)
+        }
     }
 
     @MainActor
@@ -679,7 +732,9 @@ final class VoiceTests: XCTestCase {
     func testRepeatedFinishPreservesPendingTranscript() {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start), .endAudio)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start + .seconds(3)), .waitForResult)
         XCTAssertNil(phase.partial("late", at: start + .seconds(4)))
         XCTAssertEqual(phase.deadline, start + .seconds(8))

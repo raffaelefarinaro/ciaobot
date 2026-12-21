@@ -5,7 +5,6 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import CommentComposePopover from '../CommentComposePopover.vue'
-import { pendingConfirm } from '../../lib/confirm'
 import { useProjectStore } from '../../stores/projects'
 import type { WorkspaceInfo } from '../../lib/types'
 
@@ -100,11 +99,11 @@ describe('CommentComposePopover', () => {
     speech('recording', '')
     speech('partial', 'why')
     await nextTick()
-    expect(input.value).toBe('Explain why')
+    expect(input.value).toBe('Explain this')
     expect(document.activeElement).toBe(input)
     expect(composeEl()!.querySelector('.compose-thumb')).toBeTruthy()
     expect(composeEl()!.querySelector('.live-ink')?.textContent).toBe(input.value)
-    expect(composeEl()!.querySelector('.live-ink > span')?.textContent).toBe('Explain ')
+    expect(composeEl()!.querySelector('.live-ink > span')?.textContent).toBe('Explain this')
     expect(composeEl()!.querySelector('.speech-caret')).toBeTruthy()
     expect(composeEl()!.querySelector('[title="Cancel dictation"]')).toBeTruthy()
     const wave = () => composeEl()!.querySelector('.waves .mic')?.getAttribute('d')
@@ -143,7 +142,7 @@ describe('CommentComposePopover', () => {
     expect(document.activeElement).toBe(input.element)
   })
 
-  it('discards only the recording on confirmation and ignores a late final', async () => {
+  it('discards only the recording and ignores a late final', async () => {
     const postMessage = vi.fn()
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
     const wrapper = mountCompose({ inline: true, modelValue: 'Original', images: ['shot.png'] })
@@ -154,9 +153,6 @@ describe('CommentComposePopover', () => {
     speak('partial')
     await nextTick()
     await wrapper.get('[title="Cancel dictation"]').trigger('click')
-    expect(pendingConfirm.value?.title).toBe('Discard dictation?')
-    pendingConfirm.value!.resolve(true)
-    await Promise.resolve()
     await nextTick()
     expect(postMessage).toHaveBeenCalledWith({ op: 'cancel', id })
     speak('final')

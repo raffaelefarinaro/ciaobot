@@ -3,6 +3,57 @@ import XCTest
 
 final class SpeechTests: XCTestCase {
     @MainActor
+    func testBuiltInVoiceSwitching() async throws {
+        // Exercise the real decoder without downloading an optional checkpoint.
+        // Give the bundled model two names with distinct existing LUT conditions.
+        let source = try await Assets.directory()
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        for file in ["model.q8.gguf", "tokenizer.json"] {
+            try fm.createSymbolicLink(at: directory.appendingPathComponent(file),
+                                      withDestinationURL: source.appendingPathComponent(file))
+        }
+        let data = try Data(contentsOf: source.appendingPathComponent("config.json"))
+        var config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        config["voices"] = [
+            ["name": "First", "conditions": ["num_speakers": "1"]],
+            ["name": "Second", "conditions": ["num_speakers": "2"]],
+        ]
+        try JSONSerialization.data(withJSONObject: config).write(to: directory.appendingPathComponent("config.json"))
+
+        func samples(_ voice: String?) async throws -> [Float] {
+            var pcm = [Float]()
+            try await PhononSpeech.render("Hello.", directory: directory, language: "en", voice: voice) { buffer in
+                if pcm.isEmpty {
+                    pcm = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+                }
+            }
+            return pcm
+        }
+        let first = try await samples(nil)
+        let second = try await samples("Second")
+        let restored = try await samples("First")
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        // Parallel floating-point reductions can vary slightly across runs.
+        func distance(_ frame: [Float]) -> Float {
+            zip(first, frame).reduce(0) { $0 + abs($1.0 - $1.1) }
+        }
+        XCTAssertEqual(first.count, restored.count)
+        XCTAssertLessThan(distance(restored) * 10, distance(second))
+        for invalid in ["first", "First\0suffix"] {
+            do {
+                _ = try await samples(invalid)
+                XCTFail("Reused the previous decoder for an invalid voice")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileReadCorruptFile)
+            }
+        }
+    }
+
+    @MainActor
     func testOptionalCheckpointsAndLanguageSwitching() async throws {
         guard let root = ProcessInfo.processInfo.environment["PHONON_TEST_MODELS"] else {
             throw XCTSkip("Set PHONON_TEST_MODELS to a directory of local Q8 fixtures")

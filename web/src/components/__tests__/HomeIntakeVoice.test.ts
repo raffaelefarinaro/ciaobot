@@ -254,13 +254,20 @@ describe('HomeIntake voice controls', () => {
     expect(wrapper.find('.live-ink .speech-caret').exists()).toBe(true)
     expect(prompt().element.value).toBe('')
     voiceEvent({ id: listenId(), type: 'final', text: 'hello' })
+    await nextTick()
+    expect(prompt().element.value).toBe('')
+    expect(wrapper.find('.live-ink .speech-caret').exists()).toBe(true)
+    await bar().get('[aria-label="Stop dictation"]').trigger('click')
     await flushPromises()
+    expect(prompt().element.value).toBe('hello')
     expect(wrapper.find('.live-ink').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('Dictate inserts speech at the caret and only the final result becomes the draft', async () => {
+  it.each([['mac', ''], ['ios', ''], ['mac', 'fluid'], ['ios', 'fluid']] as const)('Dictate inserts only the final at the caret on %s (engine: %s)', async (platform, engine) => {
     native()
+    if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    else vi.stubGlobal('ciaobotNative', { platform: 'ios' })
     const { wrapper, prompt, bar } = await setup()
     await prompt().setValue('Plan the week')
     prompt().element.focus()
@@ -268,9 +275,10 @@ describe('HomeIntake voice controls', () => {
     await bar().get('[aria-label="Dictate"]').trigger('click')
     const id = listenId()
     expect(prompt().attributes('placeholder')).toBe('Dictating…')
-    voiceEvent({ id, type: 'partial', text: 'out' })
+    voiceEvent({ id, type: 'recording', text: engine })
+    voiceEvent({ id, type: 'partial', text: 'other' })
     await nextTick()
-    expect(prompt().element.value).toBe('Plan out the week')
+    expect(prompt().element.value).toBe('Plan the week')
     expect(document.activeElement).toBe(prompt().element)
     await bar().get('[aria-label="Stop dictation"]').trigger('click')
     expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
@@ -317,7 +325,7 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
-  it.each(['send', 'stop', 'edit'] as const)('only sent corrections accompany the matching draft (%s)', async how => {
+  it.each(['send', 'stop', 'edit'] as const)('manual text is independent of hidden recognition (%s)', async how => {
     native()
     const { wrapper, prompt, bar, sendMessage } = await setup()
     await bar().get('[aria-label="Dictate"]').trigger('click')
@@ -336,8 +344,8 @@ describe('HomeIntake voice controls', () => {
       await flushPromises()
     }
     expect(sendMessage).toHaveBeenCalledTimes(1)
-    expect(sendMessage.mock.calls[0][1]).toBe(how === 'edit' ? 'FirstName again' : 'FirstName')
-    expect(sendMessage.mock.calls[0][4]).toEqual(how === 'edit' ? undefined : [{ heard: 'first', intended: 'FirstName' }])
+    expect(sendMessage.mock.calls[0][1]).toBe(how === 'edit' ? 'FirstName again' : 'FirstName first')
+    expect(sendMessage.mock.calls[0][4]).toBeUndefined()
     wrapper.unmount()
   })
 

@@ -1,17 +1,36 @@
 import AVFoundation
 import Accelerate
+import NaturalLanguage
 import Speech
 import WebKit
 
 enum PhononPlayback {
     enum Result { case finish, fallback, cancelled }
 
-    static func supports(language: String) -> Bool {
-        PhononSpeech.supports(language: language)
+    static func languageCode(_ tag: String) -> String {
+        let code = String(tag.lowercased().prefix { $0 != "-" && $0 != "_" })
+        return code == "nb" ? "no" : code
     }
 
-    static func rate(output: String?, speed: Float, supported: @autoclosure () -> Bool) -> Float? {
-        guard (output ?? "phonon") == "phonon", supported() else { return nil }
+    @MainActor
+    static func stream(_ parts: [String], directory: URL?, code: String, voice: String?,
+                       render: (String, URL?, String, String?, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void = PhononSpeech.render,
+                       receive: @escaping @MainActor (Int, AVAudioPCMBuffer) -> Void) async -> Result {
+        if Task.isCancelled { return .cancelled }
+        if let directory {
+            let result = await stream(parts, render: { part, send in
+                try await render(part, directory, code, voice, send)
+            }, receive: receive)
+            if result != .fallback { return result }
+        }
+        // Toby can only replace failed English synthesis before the first buffer.
+        guard code == "en" else { return .fallback }
+        return await stream(parts, render: { part, send in
+            try await render(part, nil, code, nil, send)
+        }, receive: receive)
+    }
+
+    static func rate(_ speed: Float) -> Float {
         return min(2, max(0.5, speed))
     }
 
@@ -210,7 +229,22 @@ enum DictationPhase {
     case authorizing
     case continuous
     case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
-    case finalizing(until: Instant)
+    case finalizing(until: Instant, sharesPartials: Bool)
+
+    var sharesPartials: Bool {
+        switch self {
+        case .authorizing, .continuous: false
+        case .recording: true
+        case .finalizing(_, let shares): shares
+        }
+    }
+
+    // Only conversation may finish with a caption the user has already seen.
+    // A standalone final can replace a selection and authorize a pending Send.
+    func timeoutTranscript(_ caption: String) -> String? {
+        guard case .finalizing(_, true) = self, !caption.isEmpty else { return nil }
+        return caption
+    }
 
     var deadline: Instant? {
         switch self {
@@ -221,7 +255,7 @@ enum DictationPhase {
             // The dock filters out 350 ms of brief pauses before showing its three-second countdown.
             let silence = (activity ?? changed) + .milliseconds(3350)
             return min(silence, changed + .seconds(6), limit)
-        case .finalizing(let until): return until
+        case .finalizing(let until, _): return until
         }
     }
 
@@ -250,7 +284,7 @@ enum DictationPhase {
         switch self {
         case .authorizing: return .completeEmpty
         case .recording, .continuous:
-            self = .finalizing(until: now + .seconds(8))
+            self = .finalizing(until: now + .seconds(8), sharesPartials: sharesPartials)
             return .endAudio
         case .finalizing: return .waitForResult
         }
@@ -275,9 +309,13 @@ struct DictationWords {
         let canRearm: Bool
         switch phase {
         case .continuous:
-            guard final || noSpeech else { return .failure }
+            guard final || (noSpeech && text == committed) else { return .failure }
             canRearm = true
         case .recording: canRearm = final && (phase?.deadline.map { now < $0 } ?? false)
+        case .finalizing(_, false) where !final:
+            // A failed replacement task may have appended an unconfirmed suffix.
+            // Only a silent task with the preceding final intact is complete.
+            return noSpeech && !committed.isEmpty && text == committed ? .finish(committed) : .failure
         default: canRearm = false
         }
         if canRearm {
@@ -980,9 +1018,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             switch self.dictation {
             case .recording: self.finish()
             case .finalizing:
-                let text = self.analyzer == nil ? self.transcript.text : self.caption
-                if text.isEmpty { self.complete("error", text: "Dictation timed out.") }
-                else { self.complete("final", text: text) }
+                let caption = self.analyzer == nil ? self.transcript.text : self.caption
+                if let text = self.dictation?.timeoutTranscript(caption) {
+                    self.complete("final", text: text)
+                } else {
+                    self.complete("error", text: "Dictation timed out.")
+                }
             case .authorizing, .continuous, nil: break
             }
         }
@@ -1206,6 +1247,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func partial(_ text: String) {
+        // Apple keeps revising the internal transcript even after Stop.
+        guard dictation?.sharesPartials == true else { return }
         emit("partial", text: text)
         if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
     }
@@ -1311,6 +1354,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard !text.isEmpty else { complete("end"); return }
         let speaker = AVSpeechSynthesizer()
         self.speaker = speaker
+        let tag = language == "auto"
+            ? NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue ?? AVSpeechSynthesisVoice.currentLanguageCode()
+            : language
         self.language = language
         spoken = text
         engine = AVAudioEngine()
@@ -1318,14 +1364,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         catch { complete("error", text: "Could not activate voice playback."); return }
         // Omitted means standalone Listen. Explicit false allows a later unmute.
         conversational = monitor != nil
-        if let speed = PhononPlayback.rate(output: output, speed: rate ?? 1,
-                                           supported: PhononPlayback.supports(language: language)) {
+        let code = PhononPlayback.languageCode(tag)
+        if PhononSpeech.isAvailable, let model = IOSVoiceModelLibrary.shared.selection(language: code, output: output) {
+            let speed = PhononPlayback.rate(rate ?? 1)
             pendingMonitor = monitor
-            emit("loading", text: "Preparing Phonon · Toby…")
+            emit("loading", text: "Preparing Phonon…")
             synthesis = Task { [weak self, token] in
-                let result = await PhononPlayback.stream(phrases ?? [text]) { part, send in
-                    try await PhononSpeech.render(part, onBuffer: send)
-                } receive: { [weak self] index, buffer in
+                let directory = await IOSVoiceModelLibrary.shared.directory(for: model)
+                let voice = IOSVoiceModelLibrary.shared.voice(for: model, directory: directory)
+                let result = await PhononPlayback.stream(phrases ?? [text], directory: directory, code: code, voice: voice) { [weak self] index, buffer in
                     guard let self, self.token == token, self.speaker === speaker else { return }
                     if self.player == nil {
                         self.emit("ready")
@@ -1340,14 +1387,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 case .fallback:
                     self.emit("fallback", text: "Phonon unavailable. Using Apple voice.")
                     self.resumeMonitor()
-                    self.speakApple(rate: rate, phrases: phrases)
+                    self.speakApple(rate: rate, phrases: phrases, tag: tag)
                 case .cancelled: break
                 }
             }
             return
         }
         if monitor == true { self.monitor(true) }
-        speakApple(rate: rate, phrases: phrases)
+        speakApple(rate: rate, phrases: phrases, tag: tag)
     }
 
     private func resumeMonitor() {
@@ -1356,10 +1403,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         if enabled == true { monitor(true) }
     }
 
-    private func speakApple(rate: Float?, phrases: [String]?, index: Int = 0) {
+    private func speakApple(rate: Float?, phrases: [String]?, tag: String, index: Int = 0) {
         guard let speaker else { return }
         let utterance = AVSpeechUtterance(string: phrases?[index] ?? spoken)
-        utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
+        utterance.voice = AVSpeechSynthesisVoice(language: tag)
         let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
         var finished = false
@@ -1371,7 +1418,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
             finished = true
             if let phrases, index + 1 < phrases.count {
-                self.speakApple(rate: rate, phrases: phrases, index: index + 1)
+                self.speakApple(rate: rate, phrases: phrases, tag: tag, index: index + 1)
             } else {
                 self.enqueue(nil)
             }

@@ -6,7 +6,7 @@ import AppKit
 #endif
 
 enum DictationModelOperation: String {
-    case status, download, cancel, remove
+    case status, download, cancel, remove, apple, fluid
 
     static func request(_ body: Any, at url: URL?) -> Self? {
         guard url?.path == "/settings/advanced", url?.fragment == "voice-models",
@@ -20,6 +20,7 @@ enum DictationModelOperation: String {
         case .status: true
         case .download: state == "absent" || state == "error"
         case .cancel: state == "downloading"
+        case .apple, .fluid: state == "installed"
         case .remove: state == "installed" || (state == "error" && canRemove)
         }
     }
@@ -36,6 +37,37 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     private var gesture: (op: DictationModelOperation, time: TimeInterval)?
     private var generation = 0
     private var confirming = false
+    #if os(iOS)
+    var source: MacVoiceSource?
+    private var cancelIntent: UUID?
+    private var cancellationToken: UUID? {
+        source.flatMap { FluidSpeechAssets.cancellationToken(for: $0.server.id) }
+    }
+    private var available = false
+    private var inventory: Task<Bool, Never>?
+    private func refresh(_ source: MacVoiceSource) -> Task<Bool, Never> {
+        if let inventory { return inventory }
+        let task = Task { @MainActor [weak self] in
+            let models = try? await source.available()
+            guard !Task.isCancelled, let self else { return false }
+            self.available = models?.contains(MacVoiceSource.fluid) == true
+            self.inventory = nil
+            return true
+        }
+        inventory = task
+        return task
+    }
+    #endif
+
+    private var snapshot: [String: Any] {
+        var status = FluidSpeechAssets.status
+        #if os(iOS)
+        status["macSource"] = true
+        status["canCancel"] = cancellationToken != nil
+        status["available"] = available
+        #endif
+        return status
+    }
 
     static func install(in controller: WKUserContentController,
                         accepts: @escaping (WKWebView, WKSecurityOrigin) -> Bool) -> DictationModelBridge? {
@@ -71,9 +103,18 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     func reset() {
         generation += 1
         gesture = nil
+        #if os(iOS)
+        inventory?.cancel()
+        cancelIntent = nil
+        inventory = nil
+        available = false
+        #endif
     }
 
     private func allowed(_ op: DictationModelOperation) -> Bool {
+        #if os(iOS)
+        if op == .download && (!available || source == nil) { return false }
+        #endif
         let status = FluidSpeechAssets.status
         return op.allowed(in: status["state"] as? String, canRemove: status["canRemove"] as? Bool == true)
     }
@@ -88,6 +129,9 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         gesture = nil
         guard message.name == Self.intent, message.webView?.window?.isKeyWindow == true,
               let op = operation(message), op != .status, !confirming else { return }
+        #if os(iOS)
+        cancelIntent = op == .cancel ? cancellationToken : nil
+        #endif
         gesture = (op, ProcessInfo.processInfo.systemUptime)
     }
 
@@ -99,7 +143,21 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             return
         }
         if op == .status {
-            replyHandler(FluidSpeechAssets.status, nil)
+            #if os(iOS)
+            if let source, let state = snapshot["state"] as? String, state == "absent" || state == "error" {
+                let document = generation
+                let request = refresh(source)
+                Task { @MainActor in
+                    guard await request.value, self.generation == document, self.operation(message) == .status else {
+                        replyHandler(nil, refusal)
+                        return
+                    }
+                    replyHandler(self.snapshot, nil)
+                }
+                return
+            }
+            #endif
+            replyHandler(snapshot, nil)
             return
         }
         let click = gesture
@@ -110,9 +168,26 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             replyHandler(nil, refusal)
             return
         }
+        if op == .apple || op == .fluid {
+            guard FluidSpeechAssets.select(op == .apple ? .apple : .fluid) else {
+                replyHandler(nil, refusal)
+                return
+            }
+            if op == .apple { FluidSpeech.invalidate() }
+            replyHandler(snapshot, nil)
+            return
+        }
         if op == .cancel {
+            #if os(iOS)
+            guard let source, let token = cancelIntent, token == cancellationToken else {
+                replyHandler(nil, refusal)
+                return
+            }
+            FluidSpeechAssets.cancel(owner: source.server.id, token: token)
+            #else
             FluidSpeechAssets.cancel()
-            replyHandler(FluidSpeechAssets.status, nil)
+            #endif
+            replyHandler(snapshot, nil)
             return
         }
         confirming = true
@@ -128,19 +203,29 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
                     FluidSpeech.invalidate()
                     FluidSpeechAssets.remove()
                 } else {
+                    #if os(iOS)
+                    if let source = self.source { FluidSpeechAssets.download(from: source) }
+                    #else
                     FluidSpeechAssets.download()
+                    #endif
                 }
             }
-            replyHandler(FluidSpeechAssets.status, nil)
+            replyHandler(self.snapshot, nil)
         }
     }
 
     private func confirm(removing: Bool, on view: WKWebView, completion: @escaping (Bool) -> Void) {
         let action = removing ? "Remove" : "Download"
         let title = "\(action) Fluid Speech Pro?"
+        #if os(iOS)
+        let detail = removing
+            ? "All servers on this device will use Apple dictation. You can copy the model again from your Mac."
+            : "Copy about 652 MB from \(source?.server.origin.description ?? "your Mac")? Dictation runs on this device for all servers."
+        #else
         let detail = removing
             ? "All servers on this device will use Apple dictation. You can download the model again."
             : "Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended."
+        #endif
         #if os(iOS)
         guard let presenter = view.window?.rootViewController, presenter.presentedViewController == nil,
               presenter.viewIfLoaded?.window === view.window else {

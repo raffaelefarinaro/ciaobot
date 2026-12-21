@@ -12,13 +12,13 @@ public actor PhononSpeech {
     private struct Checkpoint: Equatable {
         let directory: URL?
         let language: String
+        let voice: String?
     }
     private var model: (checkpoint: Checkpoint, decoder: OpaquePointer)?
 
-    public static func supports(language: String) -> Bool {
+    public static var isAvailable: Bool {
         #if arch(arm64) && !targetEnvironment(simulator)
-        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        return locale.language.languageCode?.identifier == "en"
+        return true
         #else
         return false
         #endif
@@ -27,7 +27,14 @@ public actor PhononSpeech {
     /// Pass a verified optional checkpoint, or omit it for bundled English Toby.
     public static func render(_ text: String, directory: URL? = nil, language: String = "en",
                               onBuffer: @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws {
-        let checkpoint = Checkpoint(directory: directory, language: language)
+        try await render(text, directory: directory, language: language, voice: nil, onBuffer: onBuffer)
+    }
+
+    /// Select an exact built-in voice name, or nil for the checkpoint default.
+    public static func render(_ text: String, directory: URL?, language: String, voice: String?,
+                              onBuffer: @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws {
+        guard voice?.utf8.contains(0) != true else { throw CocoaError(.fileReadCorruptFile) }
+        let checkpoint = Checkpoint(directory: directory, language: language, voice: voice)
         try await shared.enqueue(text, checkpoint: checkpoint, onBuffer: onBuffer)
     }
 
@@ -55,7 +62,8 @@ public actor PhononSpeech {
             if let installed = checkpoint.directory { directory = installed }
             else { directory = try await Assets.directory() }
             try Task.checkCancellation()
-            guard let decoder = toby_load(directory.path, checkpoint.language, checkpoint.directory == nil ? 1 : 0)
+            guard let decoder = toby_load(directory.path, checkpoint.language,
+                                          checkpoint.directory == nil ? 1 : 0, checkpoint.voice)
             else { throw CocoaError(.fileReadCorruptFile) }
             model = (checkpoint, decoder)
         }

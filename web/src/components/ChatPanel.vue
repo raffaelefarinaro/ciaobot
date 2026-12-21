@@ -1599,8 +1599,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
-import { isDesktopClient, nativeHaptic } from '../lib/pwaPlatform'
-import { dictationHandler } from '../lib/voiceModels'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -1944,7 +1943,7 @@ const hasComposerContent = computed(() =>
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 // A Mac take can supply the entire message only after Send asks for its final.
-const hasMessageOrRecording = computed(() => hasComposerContent.value || (voice.inline && (isDesktopClient() || !!dictationHandler())))
+const hasMessageOrRecording = computed(() => hasComposerContent.value || voice.inline)
 const canSend = computed(() => !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.

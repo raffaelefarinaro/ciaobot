@@ -445,7 +445,7 @@ function canRetarget(): boolean {
   else store.pushErrorToast(t('Attachments belong to this chat'), message, { noFix: true })
   return false
 }
-const hasPrompt = computed(() => !!prompt.value.trim() || !!voiceControls.value?.batchDictating)
+const hasPrompt = computed(() => !!prompt.value.trim() || !!voiceControls.value?.inline)
 const hasDraft = computed(() => hasPrompt.value || staged.value.length > 0)
 const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)

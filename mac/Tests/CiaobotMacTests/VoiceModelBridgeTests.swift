@@ -1,5 +1,6 @@
 import XCTest
 import WebKit
+import JavaScriptCore
 @testable import CiaobotMac
 
 final class VoiceModelBridgeTests: XCTestCase {
@@ -55,6 +56,45 @@ final class VoiceModelBridgeTests: XCTestCase {
         XCTAssertFalse(gesture.consume(choice, generation: 2))
         gesture.record(pickerValue: nil, generation: 2)
         XCTAssertTrue(gesture.consume(["action": "download", "model": "phonon-40m-it"], generation: 2))
+    }
+
+    func testNamedChoiceRequiresExactModelAndVoice() {
+        let id = VoiceModel.multivoice
+        let choice = ["action": "choose", "model": id, "voice": "a.x"]
+        XCTAssertTrue(VoiceModelRequest.valid(choice))
+        for bad in [
+            ["action": "choose", "model": id, "voice": ""],
+            ["action": "choose", "model": VoiceModel.bundled, "voice": "a.x"],
+            ["action": "choose", "model": "apple", "voice": "a.x"],
+            ["action": "preview", "model": id, "language": "en", "voice": "a.x"],
+        ] { XCTAssertFalse(VoiceModelRequest.valid(bad)) }
+        let gesture = VoiceModelGesture()
+        gesture.record(pickerValue: id, generation: 1)
+        XCTAssertFalse(gesture.consume(choice, generation: 1))
+        gesture.record(pickerValue: id, voice: "b.x", generation: 1)
+        XCTAssertFalse(gesture.consume(choice, generation: 1))
+        gesture.record(pickerValue: id, voice: "a.x", generation: 1)
+        XCTAssertTrue(gesture.consume(choice, generation: 1))
+        XCTAssertFalse(gesture.consume(choice, generation: 1))
+    }
+
+    func testIsolatedPickerScriptUsesSelectedOptionAndChecksValue() throws {
+        let context = try XCTUnwrap(JSContext())
+        let script = try XCTUnwrap(context.evaluateScript("(picker => { \(VoiceModel.pickerRequest) })"))
+        func choice(_ model: String, voice: String?, value: String) -> [String: String]? {
+            var data = ["model": model]
+            data["voice"] = voice
+            let picker: [String: Any] = ["id": "voice-speaker-picker", "value": value,
+                                         "selectedOptions": [["dataset": data]]]
+            return script.call(withArguments: [picker])?.toDictionary() as? [String: String]
+        }
+        let id = VoiceModel.multivoice
+        let value = #"["phonon-4.5m-en-9voices","a.x"]"#
+        XCTAssertEqual(choice(id, voice: "a.x", value: value), ["action": "choose", "model": id, "voice": "a.x"])
+        XCTAssertNil(choice(id, voice: "b.x", value: value))
+        XCTAssertNil(choice(id, voice: nil, value: value))
+        XCTAssertEqual(choice(VoiceModel.bundled, voice: nil, value: #"["phonon-31m-en",null]"#),
+                       ["action": "choose", "model": VoiceModel.bundled])
     }
 
     func testModelRequestsRejectShellArgumentsPathsAndUnsupportedOperations() {

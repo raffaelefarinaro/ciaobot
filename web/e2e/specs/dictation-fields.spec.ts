@@ -205,14 +205,16 @@ for (const mobile of [false, true]) {
           const text = field.prefix + field.speech
           const ink = panel.locator('.live-ink')
           const stop = panel.getByRole('button', { name: 'Stop dictation' })
-          await expect(input).toHaveValue(text)
-          await expect(ink).toHaveText(text)
+          await expect(input).toHaveValue(field.prefix)
+          await expect(ink).toHaveText(field.prefix)
           await expect(ink.locator(':scope > span').first()).toHaveText(field.prefix)
           await expect(ink.locator('.speech-caret')).toBeInViewport({ ratio: 1 })
           const wave = panel.locator('.waves')
           await expect(wave).toBeInViewport()
           const trace = wave.locator('path.mic')
           await expect.poll(() => trace.evaluate(path => path.getBoundingClientRect().height)).toBeGreaterThan(0)
+          await expect(input).toHaveValue(field.prefix)
+          await expect(ink).toHaveText(field.prefix)
           await expect(stop).toBeVisible()
           await capture('recording')
 

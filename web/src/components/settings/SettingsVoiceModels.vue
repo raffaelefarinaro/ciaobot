@@ -9,29 +9,49 @@
     <p v-if="library && !library.selectedModel" class="hint">{{ t('Update Ciaobot') }}</p>
     <template v-else-if="library">
       <div class="setting-row">
+        <p v-if="mobile" class="hint source-info">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
         <div class="picker">
+          <label for="voice-model-picker">{{ t('Model') }}</label>
           <select id="voice-model-picker" v-model="chosen" :aria-label="t('Model')" class="routine-select" :disabled="!!busy" @change="choose">
             <option v-if="active === 'legacy'" disabled value="legacy">{{ t('Phonon · by language') }}</option>
             <option value="apple">Apple</option>
             <option v-for="item in library.models" :key="item.id" :value="item.id">
-              {{ title(item.id) }} · {{ item.installed ? t('On this Mac') : size(item.bytes) }}
+              {{ title(item.id) }}<template v-if="!mobile"> · {{ item.installed ? t('On this Mac') : size(item.bytes) }}</template>
             </option>
           </select>
-          <template v-if="model?.installed">
+        </div>
+        <div v-if="model?.installed && (library.supportsVoicePicker || !mobile)" class="picker">
+          <template v-if="library.supportsVoicePicker">
+            <label for="voice-speaker-picker">{{ t('Voice') }}</label>
+            <select id="voice-speaker-picker" class="routine-select" :value="selectedVoice" :disabled="!!busy || voices.length < 2" @change="chooseVoice">
+              <option v-for="voice in voices" :key="voice.key" :value="voice.key" :data-model="voice.model" :data-voice="voice.voice">{{ voice.label }}</option>
+            </select>
+          </template>
+          <template v-if="model?.installed && !mobile">
             <button v-if="busy === 'preview'" class="btn-secondary btn-small" @click="stopPreview">{{ t('Stop') }}</button>
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
           </template>
         </div>
         <div v-if="model" class="model-info">
           <p class="hint">
+            <template v-if="mobile">{{ model.installed ? t('Installed') : t('Not installed') }} · {{ size(model.bytes) }} · </template>
             {{ model.id === includedModel ? t('Included · Apache 2.0') : t('CC BY-NC 4.0 · Noncommercial use only') }}
-            <template v-if="model.installed"> · <a class="settings-help-link" :href="`https://huggingface.co/gradium/${model.id}`" target="_blank" rel="noopener noreferrer">{{ t('Model page') }}</a></template>
+            <template v-if="model.installed && !mobile"> · <a class="settings-help-link" :href="`https://huggingface.co/gradium/${model.id}`" target="_blank" rel="noopener noreferrer">{{ t('Model page') }}</a></template>
           </p>
-          <button v-if="model.installed && model.id !== includedModel" class="set-link set-link--quiet" :disabled="!!busy" @click="remove(model)">{{ t('Remove') }}</button>
+          <button v-if="model.installed && model.id !== includedModel" class="set-link set-link--quiet" :data-voice-op="mobile ? 'remove' : undefined" :data-model="mobile ? model.id : undefined" :disabled="!!busy" @click="remove(model)">{{ t('Remove') }}</button>
+        </div>
+      </div>
+      <div v-if="mobile && model && !model.installed" class="setting-row">
+        <p v-if="!canDownload && !error" class="hint" role="status">{{ t('Connect to your Mac and download this model there first. Then recheck.') }}</p>
+        <div class="model-info">
+          <button class="btn-primary btn-small" data-voice-op="download" :data-model="model.id" :disabled="!!busy || !canDownload" @click="run({ action: 'download', model: model.id })">
+            {{ busy === 'download' ? t('Downloading…') : t('Download and use') }}
+          </button>
+          <button class="set-link set-link--quiet" :disabled="!!busy" @click="run({ action: 'list' })">{{ busy === 'list' ? t('Checking…') : t('Recheck') }}</button>
         </div>
       </div>
       <VoiceDownloadSteps
-        v-if="model && !model.installed"
+        v-else-if="model && !model.installed && library.cli"
         :cli="library.cli"
         :location="library.cliLocation"
         :model="model.id"
@@ -43,6 +63,7 @@
       />
     </template>
     <p v-if="error" class="action-result --error" role="alert">{{ t(error) }}</p>
+    <button v-if="mobile && library && error && (!model || model.installed)" class="set-link set-link--quiet" :disabled="!!busy" @click="run({ action: 'list' })">{{ t('Recheck') }}</button>
   </section>
 </template>
 
@@ -51,11 +72,13 @@ import { formatLocale, t } from '../../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm } from '../../lib/confirm'
+import { isIosClient } from '../../lib/pwaPlatform'
 import { hasVoiceModels, includedModel, voiceRequest, type VoiceLibrary, type VoiceModel, type VoiceRequest } from '../../lib/voiceModels'
 import VoiceDownloadSteps from './VoiceDownloadSteps.vue'
 
 const available = hasVoiceModels()
 const library = ref<VoiceLibrary>()
+const mobile = computed(() => isIosClient() || library.value?.macSource === true)
 const busy = ref<VoiceRequest['action']>()
 const error = ref('')
 const output = useStorage('ciao.voice.output', 'phonon')
@@ -63,13 +86,34 @@ const chosen = ref(includedModel)
 const names = computed(() => new Intl.DisplayNames(formatLocale.value, { type: 'language' }))
 const name = (code: string) => names.value.of(code) ?? code
 const size = (bytes: number) => `${(bytes / 1e6).toLocaleString(formatLocale.value, { maximumFractionDigits: 1 })} MB`
-function title(id: string) {
+function title(id: string, showCount = true) {
   const [, count, language, variant] = id.split('-')
   const label = language === 'multilingual' ? t('Multilingual') : name(language)
-  return `Phonon ${count.toUpperCase()} · ${label}${variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
+  return `Phonon ${count.toUpperCase()} · ${label}${showCount && variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
 }
 
 const model = computed(() => library.value?.models.find(item => item.id === chosen.value))
+// Each voice belongs to a checkpoint. Choosing it also activates that model.
+const voices = computed(() => (library.value?.models ?? []).filter(item => item.installed).flatMap(item => {
+  const names = item.voices?.length ? item.voices : [undefined]
+  return names.map(voice => ({
+    key: JSON.stringify([item.id, voice]),
+    model: item.id,
+    voice,
+    label: `${voice ?? (item.id === includedModel ? 'Toby' : t('Default'))} · ${title(item.id, false)}`,
+  }))
+}))
+const selectedVoice = computed(() => {
+  const item = model.value
+  return JSON.stringify([item?.id, item?.selectedVoice ?? item?.voices?.[0]])
+})
+async function chooseVoice(event: Event) {
+  const picker = event.target as HTMLSelectElement
+  const choice = voices.value.find(item => item.key === picker.value)
+  if (choice) await run({ action: 'choose', model: choice.model, ...(choice.voice ? { voice: choice.voice } : {}) })
+  picker.value = selectedVoice.value
+}
+const canDownload = computed(() => library.value?.macSource === true && model.value?.available === true)
 const active = computed(() => !library.value?.hasGlobalChoice && output.value === 'apple'
   ? 'apple' : library.value?.selectedModel ?? includedModel)
 
@@ -88,18 +132,19 @@ async function run(request: VoiceRequest) {
   const result = await voiceRequest(request)
   if (result.library) library.value = result.library
   if (result.error) error.value = result.error
-  if (!result.error && (request.action === 'choose' || request.action === 'download')) {
+  if (!result.error && !result.cancelled && (request.action === 'choose' || request.action === 'download')) {
     // Let the native library handle Apple too, clearing any old chat override.
     output.value = 'phonon'
   }
   if (request.action === 'choose' || request.action === 'remove' ||
-      (request.action === 'download' && !result.error) ||
+      (request.action === 'download' && !result.error && !result.cancelled) ||
       (request.action === 'list' && !pendingDownload)) chosen.value = active.value
   busy.value = undefined
 }
 
 async function remove(item: VoiceModel) {
-  if (await askConfirm(t('Delete {model} from this Mac? This affects every language using it.').replace('{model}', () => title(item.id)), {
+  // iOS consumes this exact tap and presents its own native confirmation.
+  if (mobile.value || await askConfirm(t('Delete {model} from this Mac? This affects every language using it.').replace('{model}', () => title(item.id)), {
     title: t('Remove voice model?'), confirmLabel: t('Remove'), destructive: true,
   })) void run({ action: 'remove', model: item.id })
 }
@@ -121,7 +166,11 @@ onUnmounted(stopPreview)
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; }
+.picker + .picker { margin-top: var(--space-3); }
+.picker label { flex: 0 0 5rem; font-weight: 500; }
+.picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
+.picker button.btn-secondary.btn-small { min-height: var(--touch); }
+.source-info { margin-bottom: var(--space-2); }
 .model-info {
   display: flex;
   justify-content: space-between;

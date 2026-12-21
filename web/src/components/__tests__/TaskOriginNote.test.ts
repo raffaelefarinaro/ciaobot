@@ -211,6 +211,7 @@ describe('TaskOriginNote', () => {
     expect(approve.attributes('disabled')).toBeDefined()
     await approve.trigger('click')
     expect(apiPost).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Reviewed' } }))
     await flushPromises()
     expect(apiPost).not.toHaveBeenCalled()

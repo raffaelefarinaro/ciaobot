@@ -116,6 +116,7 @@ def test_release_wheel_bundles_every_ciao_module_and_stock_skill_file(tmp_path: 
     assert wheels, f"no wheel produced in {outdir}"
     with zipfile.ZipFile(wheels[-1]) as wheel:
         bundled = set(wheel.namelist())
+    assert "ciao/stock/voice-models.json" in bundled
 
     ciao_root = REPO / "ciao"
     expected_modules = {

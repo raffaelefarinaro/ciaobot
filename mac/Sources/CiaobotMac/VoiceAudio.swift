@@ -144,6 +144,11 @@ struct SpeechRoute {
         }
         return directory
     }
+
+    func voice(in directory: URL?, defaults: UserDefaults = .standard) -> String? {
+        guard let item = VoiceModel.catalog.first(where: { $0.id == model }) else { return nil }
+        return item.selectedVoice(item.voices(in: directory), defaults: defaults)
+    }
 }
 
 enum PlaybackEvent {
@@ -302,9 +307,10 @@ final class ApplePlayback: VoicePlayback {
         generation = Task { [weak self] in
             do {
                 let directory = try await route.directory()
+                let voice = route.voice(in: directory)
                 for (index, text) in speech.parts.enumerated() {
                     try Task.checkCancellation()
-                    try await PhononSpeech.render(text, directory: directory, language: route.code) { [weak self] buffer in
+                    try await PhononSpeech.render(text, directory: directory, language: route.code, voice: voice) { [weak self] buffer in
                         self?.enqueue(buffer, phrase: speech.indexed ? index : nil)
                     }
                 }

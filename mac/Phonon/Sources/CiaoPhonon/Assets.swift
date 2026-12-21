@@ -2,8 +2,10 @@ import CryptoKit
 import Foundation
 
 enum Assets {
+    #if !os(iOS)
     static let model = "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49"
     static let voice = "https://huggingface.co/gradium/phonon-voices/resolve/da6c9ec0d47be8df5c87c730a3aa97187f3229c3/voices/dME3IWyZBvmh1n1q.safetensors"
+    #endif
     static let files = [
         "config.json": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
         "tokenizer.json": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
@@ -21,6 +23,10 @@ enum Assets {
         if let bundled, files.allSatisfy({ verified(bundled.appendingPathComponent($0.key), digest: $0.value) }) {
             return bundled
         }
+        #if os(iOS)
+        // The iOS app ships Toby. Never contact a model host during playback.
+        throw CocoaError(.fileReadCorruptFile)
+        #else
         let fm = FileManager.default
         let folder = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("Ciaobot/Phonon-0a160415-Q8-Toby")
@@ -43,6 +49,7 @@ enum Assets {
             }
         }
         return folder
+        #endif
     }
 }
 

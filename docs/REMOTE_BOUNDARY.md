@@ -138,6 +138,16 @@ carried by the session.
   The SDK uses stateless JSON responses in the app lifespan; unsupported methods at the exact
   endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
   There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
+- `GET /api/voice-models` and `GET /api/voice-models/{model_id}/files/{index}`
+  use the signed session, including from a remote device. Any signed-in client
+  can read these optional assets. The Mac reads only catalog entries below
+  `~/Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml`
+  and `~/Library/Application Support/Ciaobot/VoiceModels/<catalog-id>`.
+  Requests select a known ID and file ordinal, never a path or URL. Directory
+  traversal uses no-follow descriptors; files must be single-link regular
+  files matching pinned lengths and SHA-256 or Git blob SHA-1 digests.
+  The verified descriptor supplies the uncached response. These routes
+  cannot install files, contact model providers or process audio or text.
 - `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,
   accepts no repository or command input, and reads only the registered chat
   checkout. Git runs with isolated metadata and configuration; the endpoint

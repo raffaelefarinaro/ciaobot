@@ -6,7 +6,7 @@ import type { DictationHandler, DictationStatus } from '../../lib/voiceModels'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 function status(state: DictationStatus['state'], progress = 0) { return { state, progress } }
 function setup() {
@@ -14,6 +14,88 @@ function setup() {
   const render = () => mount(SettingsDictationModel, { props: { handler: { postMessage } } })
   return { render, postMessage }
 }
+
+it('changes the active engine without removing the model and respects a declined switch', async () => {
+  const { render, postMessage } = setup()
+  const apple = { ...status('installed'), engine: 'apple' as const }
+  const fluid = { ...apple, engine: 'fluid' as const }
+  postMessage.mockResolvedValueOnce(fluid).mockResolvedValueOnce(fluid).mockResolvedValueOnce(apple).mockResolvedValueOnce(fluid)
+  const wrapper = render()
+  await flushPromises()
+  const button = (op: string) => wrapper.get(`[data-dictation-op="${op}"]`)
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  await button('apple').trigger('click')
+  await flushPromises()
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  await button('apple').trigger('click')
+  await flushPromises()
+  expect(button('apple').attributes('aria-pressed')).toBe('true')
+  expect(button('remove').text()).toBe('Remove Fluid Speech Pro')
+  await button('fluid').trigger('click')
+  await flushPromises()
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'apple', 'apple', 'fluid'])
+})
+
+it('keeps Apple active until an explicit download succeeds', async () => {
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce({ ...status('absent'), engine: 'apple' })
+    .mockResolvedValueOnce({ ...status('installed'), engine: 'fluid' })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.get('[data-dictation-op="fluid"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-dictation-op="download"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[data-dictation-op="fluid"]').attributes('aria-pressed')).toBe('true')
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'download'])
+})
+
+it('keeps removal but never calls the legacy iOS vendor download, including retry', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce(status('installed')).mockResolvedValueOnce(status('absent'))
+    .mockResolvedValueOnce({ ...status('error'), canRemove: true })
+  const wrapper = render()
+  await flushPromises()
+  await wrapper.get('[data-dictation-op="remove"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Update the Ciaobot iOS app')
+  expect(wrapper.find('[data-dictation-op="download"]').exists()).toBe(false)
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.find('[data-dictation-op="download"]').exists()).toBe(false)
+  expect(wrapper.find('[data-dictation-op="remove"]').exists()).toBe(true)
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'remove', 'status'])
+})
+
+it('shows progress without offering to cancel another server’s download', async () => {
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce({ ...status('downloading', 0.4), macSource: true, canCancel: false })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.get('progress').attributes('value')).toBe('0.4')
+  expect(wrapper.find('[data-dictation-op="cancel"]').exists()).toBe(false)
+})
+
+it('requires explicit Mac availability before an iOS dictation download', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const { render, postMessage } = setup()
+  const missing = { ...status('absent'), macSource: true }
+  postMessage.mockResolvedValueOnce(missing).mockResolvedValueOnce({ ...missing, available: true })
+    .mockResolvedValueOnce({ ...missing, available: false, state: 'error' })
+  const wrapper = render()
+  await flushPromises()
+  const download = () => wrapper.get('[data-dictation-op="download"]')
+  expect(download().attributes('disabled')).toBeDefined()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(download().attributes('disabled')).toBeUndefined()
+  await download().trigger('click')
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ op: 'download' })
+  expect(download().attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('download this model there first')
+})
 
 it('uses native confirmation results and polls checking, progress and removal until settled', async () => {
   const { render, postMessage } = setup()
