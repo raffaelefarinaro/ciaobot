@@ -35,6 +35,7 @@ import {
   listRow,
   markdownPathsRoute,
   panelStores,
+  pinVersionRoute,
   renderPinnedFilePanel,
   workspaceDirChatRoute,
   workspaceFileThenRoute,
@@ -68,7 +69,7 @@ const FOLDER_ENTRIES = [
 ]
 
 export const Default: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('loaded text file pinned as the chat tile', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -89,7 +90,7 @@ export const Default: Story = {
 }
 
 export const Loading: Story = {
-  parameters: { fixture: { routes: [{ method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(SB_NOTE_PATH)}&display=normal`, respond: () => held() }] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), { method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(SB_NOTE_PATH)}&display=normal`, respond: () => held() }] } },
   render: () => renderPinnedFilePanel('file read held in flight', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -107,7 +108,7 @@ export const Loading: Story = {
 }
 
 export const Error: Story = {
-  parameters: { fixture: { routes: [workspaceFileStatusRoute(SB_NOTE_PATH, 404)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileStatusRoute(SB_NOTE_PATH, 404)] } },
   render: () => renderPinnedFilePanel('file read answered with 404', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -143,6 +144,7 @@ export const ReturnFolder: Story = {
       routes: [
         workspaceDirChatRoute(SB_FOLDER_PATH, SB_CHAT_ID, folderListing(SB_FOLDER_PATH, FOLDER_ENTRIES)),
         chatFilePathRoute(SB_CHAT_ID, SB_REPORT_PATH, SB_REPORT_PATH),
+        pinVersionRoute(SB_REPORT_PATH),
         workspaceFileRoute(SB_REPORT_PATH, SB_REPORT_CONTENT),
       ],
     },
@@ -174,7 +176,7 @@ export const ReturnFolder: Story = {
 
 export const Markdown: Story = {
   parameters: {
-    fixture: { routes: [workspaceFileRoute(SB_MD_PLAIN_PATH, SB_MD_PLAIN_CONTENT), markdownPathsRoute([])] },
+    fixture: { routes: [pinVersionRoute(SB_MD_PLAIN_PATH), workspaceFileRoute(SB_MD_PLAIN_PATH, SB_MD_PLAIN_CONTENT), markdownPathsRoute([])] },
   },
   render: () => renderPinnedFilePanel('markdown note without frontmatter', { path: SB_MD_PLAIN_PATH }),
   play: async ({ canvas, canvasElement }) => {
@@ -189,7 +191,7 @@ export const Markdown: Story = {
 
 export const DocumentProperties: Story = {
   parameters: {
-    fixture: { routes: [workspaceFileRoute(SB_MD_PATH, SB_MD_CONTENT), markdownPathsRoute([])] },
+    fixture: { routes: [pinVersionRoute(SB_MD_PATH), workspaceFileRoute(SB_MD_PATH, SB_MD_CONTENT), markdownPathsRoute([])] },
   },
   render: () => renderPinnedFilePanel('markdown note with YAML frontmatter properties', { path: SB_MD_PATH }),
   play: async ({ canvas, canvasElement }) => {
@@ -208,7 +210,7 @@ export const DocumentProperties: Story = {
 }
 
 export const Csv: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_CSV_PATH, SB_CSV_HEADERED)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_CSV_PATH), workspaceFileRoute(SB_CSV_PATH, SB_CSV_HEADERED)] } },
   render: () => renderPinnedFilePanel('commentable CSV preview', { path: SB_CSV_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -222,6 +224,7 @@ export const Csv: Story = {
 }
 
 export const Pdf: Story = {
+  parameters: { fixture: { routes: [pinVersionRoute('/docs/storybook-report.pdf')] } },
   render: () => renderPinnedFilePanel('PDF preview iframe', { path: '/docs/storybook-report.pdf' }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -238,7 +241,7 @@ export const Pdf: Story = {
 }
 
 export const PptxLibreoffice: Story = {
-  parameters: { fixture: { routes: [libreofficeStatusRoute(false)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_PPTX_PATH), libreofficeStatusRoute(false)] } },
   render: () => renderPinnedFilePanel('PowerPoint preview before LibreOffice is installed', { path: SB_PPTX_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -261,7 +264,7 @@ function pinPreviewTime() {
 
 export const HtmlPreview: Story = {
   beforeEach: pinPreviewTime,
-  parameters: { fixture: { routes: [previewHead] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_HTML_PATH), previewHead] } },
   render: () => renderPinnedFilePanel('HTML artifact in Preview view', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -279,7 +282,7 @@ export const HtmlPreview: Story = {
 
 export const HtmlCode: Story = {
   beforeEach: pinPreviewTime,
-  parameters: { fixture: { routes: [previewHead, workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_HTML_PATH), previewHead, workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
   render: () => renderPinnedFilePanel('HTML artifact switched to Code view', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -300,7 +303,7 @@ export const HtmlCode: Story = {
 
 export const HtmlCodeError: Story = {
   beforeEach: pinPreviewTime,
-  parameters: { fixture: { routes: [previewHead, workspaceFileStatusRoute(SB_HTML_PATH, 500)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_HTML_PATH), previewHead, workspaceFileStatusRoute(SB_HTML_PATH, 500)] } },
   render: () => renderPinnedFilePanel('HTML artifact whose source read fails', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -314,7 +317,7 @@ export const HtmlCodeError: Story = {
 }
 
 export const CommentPopover: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('a durable line comment read as the pinned popover', {
     path: SB_NOTE_PATH,
     seed: { comments: [{ path: SB_NOTE_PATH, id: SB_COMMENT_ID, comment: SB_COMMENT_NOTE, lineStart: SB_COMMENT_LINE }] },
@@ -341,7 +344,7 @@ export const CommentPopover: Story = {
 }
 
 export const CommentDraft: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('a text selection opened as the compose popover', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -377,7 +380,7 @@ export const CommentDraft: Story = {
 }
 
 export const Refresh: Story = {
-  parameters: { fixture: { routes: [workspaceFileThenRoute(SB_NOTE_PATH, SB_NOTE_CONTENT, SB_NOTE_REFRESHED)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileThenRoute(SB_NOTE_PATH, SB_NOTE_CONTENT, SB_NOTE_REFRESHED)] } },
   render: () => renderPinnedFilePanel('the menu Refresh re-reading the pinned file', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -388,14 +391,14 @@ export const Refresh: Story = {
     // The reload replaces the body with the read the boundary answered second.
     await waitFor(() => expect(screen.getByText('fresh note line')).toBeTruthy())
     expect(screen.queryByText('first note line')).toBeNull()
-    expect(screen.getByText(/Fixture requests: 2\./)).toBeTruthy()
+    expect(screen.getByText(/Fixture requests: 4\./)).toBeTruthy()
     expect(canvasElement.querySelector('.chat-title')?.textContent).toBe('storybook-note.txt')
   },
 }
 
 export const MemoryMapTile: Story = {
   parameters: {
-    fixture: { routes: [workspaceFileRoute(SB_MD_PATH, SB_MD_CONTENT), markdownPathsRoute([])] },
+    fixture: { routes: [pinVersionRoute(SB_MD_PATH), workspaceFileRoute(SB_MD_PATH, SB_MD_CONTENT), markdownPathsRoute([])] },
   },
   render: () => renderPinnedFilePanel('the memory map note-tile props', {
     path: SB_MD_PATH,
@@ -417,7 +420,7 @@ export const MemoryMapTile: Story = {
 }
 
 export const CloseDisabled: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('the tile while a pin write is in flight', {
     path: SB_NOTE_PATH,
     closeDisabled: true,
@@ -433,7 +436,7 @@ export const CloseDisabled: Story = {
 }
 
 export const Narrow: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
+  parameters: { fixture: { routes: [pinVersionRoute(SB_NOTE_PATH), workspaceFileRoute(SB_NOTE_PATH, SB_NOTE_CONTENT)] } },
   render: () => renderPinnedFilePanel('the docked tile inside a 390px wrapper', { path: SB_NOTE_PATH, narrow: true }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
