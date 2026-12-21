@@ -242,6 +242,7 @@ describe('ProjectSidebar chat actions', () => {
     expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
     await buttons[0]!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
@@ -1537,8 +1538,7 @@ describe('ProjectSidebar accessible context menus', () => {
       // event cannot dismiss the menu. flushPromises alone can run first.
       await new Promise<void>(resolve => window.setTimeout(resolve, 0))
       document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
-      await flushPromises()
-      expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull()
+      await vi.waitFor(() => expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull())
     } finally {
       wrapper.unmount()
     }

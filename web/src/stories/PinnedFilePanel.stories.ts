@@ -9,6 +9,7 @@ import {
   SB_MD_CONTENT,
   SB_MD_PATH,
   chatFilePathRoute,
+  htmlPreviewHeadRoute,
   workspaceFileRoute,
   workspaceFileStatusRoute,
 } from './fileViewerFixture'
@@ -249,7 +250,18 @@ export const PptxLibreoffice: Story = {
   },
 }
 
+// PinnedFilePanel uses Date.now() for its preview URL. Keep the fixture route exact.
+const previewTime = 1_700_000_000_000
+const previewHead = htmlPreviewHeadRoute(previewTime)
+function pinPreviewTime() {
+  const now = Date.now
+  Date.now = () => previewTime
+  return () => { Date.now = now }
+}
+
 export const HtmlPreview: Story = {
+  beforeEach: pinPreviewTime,
+  parameters: { fixture: { routes: [previewHead] } },
   render: () => renderPinnedFilePanel('HTML artifact in Preview view', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)
@@ -266,7 +278,8 @@ export const HtmlPreview: Story = {
 }
 
 export const HtmlCode: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
+  beforeEach: pinPreviewTime,
+  parameters: { fixture: { routes: [previewHead, workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
   render: () => renderPinnedFilePanel('HTML artifact switched to Code view', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -286,7 +299,8 @@ export const HtmlCode: Story = {
 }
 
 export const HtmlCodeError: Story = {
-  parameters: { fixture: { routes: [workspaceFileStatusRoute(SB_HTML_PATH, 500)] } },
+  beforeEach: pinPreviewTime,
+  parameters: { fixture: { routes: [previewHead, workspaceFileStatusRoute(SB_HTML_PATH, 500)] } },
   render: () => renderPinnedFilePanel('HTML artifact whose source read fails', { path: SB_HTML_PATH }),
   play: async ({ canvas, canvasElement, userEvent: event }) => {
     await assertQuietFence(canvas)

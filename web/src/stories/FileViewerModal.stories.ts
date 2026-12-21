@@ -8,6 +8,7 @@ import {
   SB_CSV_PATH,
   SB_HTML_PATH,
   SB_HTML_SOURCE,
+  htmlPreviewHeadRoute,
   SB_IMG_PATH,
   SB_IMAGE_DATA_URL,
   SB_LOGS_PATH,
@@ -303,6 +304,7 @@ export const LibreofficeNotice: Story = {
 }
 
 export const Html: Story = {
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1)] } },
   render: () => renderFileViewerState('HTML artifact preview', {
     isOpen: true,
     kind: 'html',
@@ -331,7 +333,7 @@ export const Html: Story = {
 }
 
 export const HtmlCode: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1), workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
   render: () => renderFileViewerState('HTML artifact switched to code view', {
     isOpen: true,
     kind: 'html',
