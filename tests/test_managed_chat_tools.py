@@ -88,6 +88,8 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     world = World(pcm, plane, caller, caller_project, target, project, foreign_chat, foreign_project)
 
     async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        # This stub replaces the whole provider path, including its prompt write.
+        pcm._streaming.commit_run_budget(pcm.get_chat(chat_id), pcm.get_active_stream(chat_id))
         world.started.append((chat_id, prompt))
         yield ResultEvent(type="result", result="Done")
 

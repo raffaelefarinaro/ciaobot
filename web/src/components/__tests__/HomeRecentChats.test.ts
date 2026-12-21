@@ -78,6 +78,9 @@ describe('HomeRecentChats lanes and tiers', () => {
 
   it('filters ordinary pins while retaining questions and later unread replies', async () => {
     const wrapper = await mountHome()
+    await wrapper.setProps({ pinned: [] })
+    expect(wrapper.get('.home-tier--quiet .chat-line').findAll('button')).toHaveLength(1)
+    expect(wrapper.find('[aria-label^="Save to Home:"]').exists()).toBe(false)
     await wrapper.setProps({ pinned: ['needs', 'quiet'] })
     expect(wrapper.findAll('.home-chat-title').map(el => el.text())).toEqual(['Needs an answer'])
     const store = useProjectStore()
@@ -181,6 +184,49 @@ describe('HomeRecentChats lanes and tiers', () => {
     await wrapper.get('button').trigger('click')
     expect(open).toHaveBeenCalledWith('quiet')
     expect(start).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps a sole command inside the row and restores mixed requests on update', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo private' },
+      error: '', created_at: 2,
+    }]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    expect(line.findAll('button')).toHaveLength(1)
+    expect(line.get('button').text()).toContain('Review command')
+    expect(line.text()).not.toMatch(/waiting for you|Suggested command|echo private/)
+    expect(line.get('.home-chat-project').text()).toBe('Personal project')
+    expect(line.find('.home-chat-time').exists()).toBe(true)
+    store.chatActions.quiet.push({ ...store.chatActions.quiet[0], id: 'second', kind: 'restart' })
+    await vi.dynamicImportSettled()
+    expect(line.find('.home-command-review').exists()).toBe(false)
+    expect(line.get('.review').text()).toContain('Open chat')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('returns focus only when the removed answer still owns it (inside: %s)', async inside => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [
+      { id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' }, error: '', created_at: 2 },
+      { id: 'other', kind: 'restart', origin: 'engine', state: 'open', params: {}, error: '', created_at: 3 },
+    ]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    const row = line.get('.home-chat-item').element
+    const elsewhere = wrapper.get<HTMLButtonElement>('.home-chat-item[title="Needs an answer"]').element
+    const answer = line.get<HTMLButtonElement>('.review').element
+    answer.focus()
+    expect(document.activeElement).toBe(answer)
+    store.chatActions.quiet.pop()
+    if (!inside) elsewhere.focus()
+    await nextTick()
+    expect(line.find('.review').exists()).toBe(false)
+    expect(document.activeElement).toBe(inside ? row : elsewhere)
     wrapper.unmount()
   })
 
@@ -897,6 +943,19 @@ describe('delegated task chats on Home', () => {
   function rowFor(wrapper: Awaited<ReturnType<typeof mountWithTask>>, title: string) {
     return wrapper.findAll('.home-chat-item').find(row => row.text().includes(title))!
   }
+
+  it.each(['blocked', 'needs_input'] as const)('keeps %s beside a sole command', async outcome => {
+    const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: outcome })
+    useProjectStore().chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' },
+      error: '', created_at: 2,
+    }]
+    await nextTick()
+    const row = rowFor(wrapper, 'A quiet chat')
+    expect(row.get('.home-chat-status').text()).toBe(outcome.replace('_', ' '))
+    expect(row.get('.home-command-review').text()).toContain('Review command')
+    wrapper.unmount()
+  })
 
   it('files a task waiting on the user under needs you and names its outcome', async () => {
     const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: 'needs_input' })

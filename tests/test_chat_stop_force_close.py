@@ -845,6 +845,8 @@ async def test_clean_claude_stop_persists_partial_to_archive(
     assert turn["quota"] == {"five_hour": "7"}
     assert turn["effective_model"] == chat.model
     assert stored["session_id"] == "sess-native"
+    assert chat.session_id == "sess-native"
+    assert not pcm._reload_continuations and not chat.pending_queue
     if stop_before_text:
         # No invented assistant text: only the user row is durable.
         assert [row["role"] for row in rows] == ["user"]
@@ -864,6 +866,33 @@ async def test_clean_claude_stop_persists_partial_to_archive(
 
     consumer.cancel()
     release.set()
+
+
+@pytest.mark.parametrize("change", ["session_id", "model", "conflicting_result", "unsent"])
+async def test_stop_before_text_does_not_adopt_an_unowned_session(tmp_path: Path, change: str):
+    release = asyncio.Event()
+
+    async def script(request):
+        await release.wait()
+        if change in {"session_id", "model"}:
+            setattr(chat, change, "replacement")
+        yield ResultEvent(
+            type="result", stopped=True, prompt_not_sent=change == "unsent",
+            session_id="other" if change == "conflicting_result" else "sess-native",
+        )
+
+    pcm, chat, stream, consumer, _ = await _start_real_path_stream(
+        tmp_path, provider="claude", user_text="stop before text", release=release,
+        script=script, project_name="stop-ownership",
+    )
+    try:
+        assert await asyncio.wait_for(pcm.stop_chat(chat.chat_id), timeout=3)
+        await _wait_for(lambda: stream.done)
+        assert chat.session_id == ("replacement" if change == "session_id" else "")
+        assert not chat.previous_session_ids
+        assert stream.followup_scope is None
+    finally:
+        consumer.cancel()
 
 
 async def _stop_claude_with_usage(tmp_path: Path, usage: dict[str, str], name: str):

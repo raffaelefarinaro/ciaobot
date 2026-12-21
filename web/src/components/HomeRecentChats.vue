@@ -141,6 +141,9 @@
                     <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                   </template>
                   <template #detail>
+                    <span v-if="reviewCommand(chat)" class="home-command-review">
+                      {{ t('Review command') }} <span aria-hidden="true">→</span>
+                    </span>
                     <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
                       {{ store.chatPendingQuestion(chat.chat_id) }}
                     </span>
@@ -160,15 +163,10 @@
                     <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                   </template>
                 </ListRow>
-                <button v-if="pinned && isActiveLane(lane) && entry.key === 'quiet' && chat.local !== false"
-                  class="btn-icon pin-chat" :aria-label="`${t('Save to Home')}: ${chat.title}`"
-                  :title="t('Save to Home')" @click="emit('pin', chat.chat_id)">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="m14 3 7 7m-8-6-4 6-4 1 8 8 1-4 6-6M9 15l-6 6" />
-                  </svg>
-                </button>
-                <HomeAnswer v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false"
-                  :chat-id="chat.chat_id" />
+                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
+                  class="home-answer" @vue:before-unmount="reviewCommand(chat) && returnAnswerFocus($event)">
+                  <HomeAnswer :chat-id="chat.chat_id" />
+                </div>
               </div>
             </div>
 
@@ -218,7 +216,7 @@
 
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, type VNode } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
@@ -244,7 +242,6 @@ const props = defineProps<{ pinned?: string[] }>()
 
 const emit = defineEmits<{
   'choose-new-chat': [workspace: string]
-  pin: [id: string]
 }>()
 
 const store = useProjectStore()
@@ -538,6 +535,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (taskSignals.isAwaitingReview(task)) return t('ready for review')
     if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
+  if (tier === 'needsYou' && reviewCommand(chat)) return ''
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
 
@@ -564,6 +562,22 @@ function relativeActivity(chat: ChatInfo): string {
  */
 function taskBadgeTitle(chat: ChatInfo): string {
   return taskSignals.isDelegatedChat(chat) ? t('Delegated board task') : t('Linked to a board task')
+}
+
+// A sole suggestion is already revealed by the chat's NeedsYouStack on open.
+// Keep HomeAnswer and the status for mixed requests or a command in progress.
+function reviewCommand(chat: ChatInfo): boolean {
+  const actions = store.chatActions[chat.chat_id]
+  return chat.local !== false && actions?.length === 1 && actions[0].kind === 'command'
+    && actions[0].state === 'open' && !store.chatNeedsInput(chat.chat_id) && !store.chatNeedsManualRetry(chat)
+}
+
+// Check ownership immediately before removal, while the focused control still
+// exists. A later tick could steal focus from another row or the composer.
+function returnAnswerFocus({ el }: VNode) {
+  if (el instanceof HTMLElement && el.contains(document.activeElement)) {
+    el.parentElement?.querySelector<HTMLElement>('.home-chat-item')?.focus()
+  }
 }
 
 function homeRowTitle(chat: ChatInfo): string {
@@ -844,9 +858,8 @@ defineExpose({ onArrow })
   flex-direction: column;
   min-width: 0;
 }
-.chat-line { display: grid; grid-template-columns: minmax(0,1fr) auto; }
-.chat-line > :not(.home-chat-item, .pin-chat) { grid-column: 1 / -1; }
-.pin-chat { align-self: center; min-width: var(--touch); min-height: var(--touch); }
+.home-answer { display: grid; min-width: 0; }
+.home-answer:empty, .home-chat-status:empty { display: none; }
 .home-tier .home-tier-label {
   align-items: center;
   color: var(--fg);
@@ -884,14 +897,27 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
+/* Keep the rule straight across the full row. The inset and rounded corners
+   are present at rest too, so hover never shifts the text. */
+.home-tier--quiet .chat-line {
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.home-chat-item.home-chat-item--quiet {
+  --row-highlight: color-mix(in srgb, var(--bg3) 60%, transparent);
+  /* Preserve ListRow's vertical padding and rule height, as on Schedules. */
+  padding-inline: var(--space-3);
+  border-bottom-color: transparent;
+  border-radius: var(--radius);
+}
 @media (hover: hover) {
   .home-chat-item:hover:not(:disabled):not(:active) {
-    background: var(--bg3);
+    background: var(--row-highlight, var(--bg3));
     opacity: 1;
   }
 }
 .home-chat-item:focus-visible {
-  background: var(--bg3);
+  background: var(--row-highlight, var(--bg3));
   opacity: 1;
 }
 
@@ -1015,6 +1041,25 @@ defineExpose({ onArrow })
 
 .home-chat-item--needsYou .home-chat-status {
   color: var(--accent);
+}
+
+.home-command-review {
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@container (width > 560px) {
+  .home-chat-item :deep(.list-row-main:has(.home-command-review)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
+    column-gap: var(--space-4);
+  }
+  .home-command-review {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+  }
 }
 
 .home-chat-time {

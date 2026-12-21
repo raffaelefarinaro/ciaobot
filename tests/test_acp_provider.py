@@ -363,12 +363,17 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
         await asyncio.wait_for(first, 5)
         assert activations == [] and _count(calls, "session/prompt") == 0
         assert provider._session is session and session.late_turn_open
+        native = provider.late_managed_attachment
+        assert native is not None and native.bearer != grants[0]
+        assert mcp.registry.execution_active(native.bearer)
+        assert mcp.registry.resolve(provider._mcp_link[1]) == native.bearer
         assert "saved follow-up" not in session._journal.path.read_text()
         assert chat.user_turn_count == 0 and chat.pending_queue == pending
         assert manager.has_pending_send(chat.chat_id, "saved-send")
         assert await mcp.registry.verify_token(grants[0]) is None
 
         session._close_late()
+        assert await mcp.registry.verify_token(native.bearer) is None
         assert await asyncio.wait_for(reached.get(), 5) == 1
         assert activations == [] and _count(calls, "session/prompt") == 0
         second = manager._streaming.drive_task(chat.chat_id)

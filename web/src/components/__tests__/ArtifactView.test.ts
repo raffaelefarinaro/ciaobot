@@ -234,7 +234,11 @@ describe('Artifact library', () => {
     const titles = () => wrapper.findAll('article strong').map(el => el.text())
     expect(titles()).toEqual(['Budget chat', 'Weekly budget'])
     await wrapper.get('.dots').trigger('click')
-    await click(wrapper, 'Move down')
+    await flushPromises()
+    const actions = document.querySelectorAll<HTMLElement>('.pin-menu [role="menuitem"]')
+    expect([...actions].map(el => el.textContent)).toEqual(['Move down', 'Remove from Home'])
+    actions[0].click()
+    await flushPromises()
     expect(titles()).toEqual(['Weekly budget', 'Budget chat'])
     expect(JSON.parse(localStorage.getItem(key)!)).toContain('task:shared')
     tasks.tasks = [{ id: 'shared', title: 'Personal task' }] as typeof tasks.tasks
@@ -242,6 +246,23 @@ describe('Artifact library', () => {
     await flushPromises()
     expect(titles()).toEqual(['Personal task', 'Weekly budget', 'Budget chat'])
     expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('keeps Open chat and unsaves a sole artifact without deleting it', async () => {
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
+    vi.mocked(api.patch).mockResolvedValue({ ...item, saved: false })
+    const wrapper = mount(HomePins, { attachTo: document.body, props: { workspace, wide: true }, global })
+    await flushPromises()
+    await wrapper.get('.dots').trigger('click')
+    await flushPromises()
+    const actions = document.querySelectorAll<HTMLElement>('.pin-menu [role="menuitem"]')
+    expect([...actions].map(el => el.textContent)).toEqual(['Open chat', 'Remove from Home'])
+    expect(actions[0].getAttribute('href')).toBe('/artifacts/weekly')
+    actions[1].click()
+    await flushPromises()
+    expect(api.patch).toHaveBeenCalledWith(url, { saved: false })
+    expect(api.del).not.toHaveBeenCalled()
+    expect(wrapper.find('article').exists()).toBe(false)
   })
 
   it('only loads inert thumbnails for active saved artifacts on Home after expanding previews', async () => {

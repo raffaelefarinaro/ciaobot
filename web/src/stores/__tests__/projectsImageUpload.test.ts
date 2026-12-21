@@ -15,10 +15,19 @@ const REF = `drop_${'e'.repeat(32)}`
 
 // A HEIC photo the engine could not convert comes back from /images as a file
 // reference with a notice: the store stages it as a file and tells the user.
-describe('projects store uploadImages', () => {
+describe('projects store image uploads', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     post.mockReset()
+  })
+
+  it('preserves both originals when pasted images have the same filename', async () => {
+    post.mockResolvedValue({ status: 200, body: [{ ref: 'a' }, { ref: 'b' }] })
+    const images = [new File(['a'], 'image.png'), new File(['b'], 'image.png')]
+    await useProjectStore().uploadImagesUnstaged('c1', images)
+    const form: FormData = post.mock.calls[0][1]
+    expect(form.get('image0')).toBe(images[0])
+    expect(form.get('image1')).toBe(images[1])
   })
 
   it('stages converted images, keeps an unconverted HEIC as a file and says so', async () => {
@@ -32,10 +41,11 @@ describe('projects store uploadImages', () => {
     const store = useProjectStore()
     const photos = [new File(['a'], 'IMG_1.HEIC'), new File(['b'], 'IMG_2.HEIC')]
 
-    const { refs } = await store.uploadImages('c1', photos)
+    const result = await store.uploadImagesUnstaged('c1', photos)
+    store.stageImageUpload('c1', result)
 
     expect(post.mock.calls[0][0]).toBe('/api/chats/c1/images')
-    expect(refs).toEqual(['web_a.jpg'])
+    expect(result.refs).toEqual(['web_a.jpg'])
     expect(store.pendingImagesFor('c1')).toEqual(['web_a.jpg'])
     expect(store.pendingFilesFor('c1')).toEqual([{ ref: REF, name: 'IMG_2.HEIC' }])
     expect(store.toasts.map(t => [t.title, t.body, t.variant])).toEqual([
@@ -53,7 +63,8 @@ describe('projects store uploadImages', () => {
     })
     const store = useProjectStore()
 
-    const result = await store.uploadImages('c3', [new File(['a'], 'ok.png'), new File(['b'], 'huge.png')])
+    const result = await store.uploadImagesUnstaged('c3', [new File(['a'], 'ok.png'), new File(['b'], 'huge.png')])
+    store.stageImageUpload('c3', result)
 
     expect(result.refs).toEqual(['web_ok.png'])
     expect(result.failures).toEqual([{ filename: 'huge.png', error: 'file too large' }])

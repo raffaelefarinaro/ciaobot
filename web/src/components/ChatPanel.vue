@@ -1053,11 +1053,12 @@
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
           <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+          <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
           <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
         </div>
         <div class="queued-actions">
           <button
-            v-if="!q.settling && (q.waiting || !view.isStreaming)"
+            v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
             type="button"
             class="queued-send-now"
             :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
@@ -1065,8 +1066,10 @@
           >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
           <QueuedMessageMenu
             :streaming="view.isStreaming && !q.settling"
+            :can-send-next="sendNextInMenu"
             :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
             :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+            @next="store.sendQueuedNow(chat.chat_id, [q.id])"
             @edit="startEditQueue(q)"
             @up="store.reorderQueued(chat.chat_id, i, i - 1)"
             @down="store.reorderQueued(chat.chat_id, i, i + 1)"
@@ -1174,6 +1177,7 @@
         >
           <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+          <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1182,22 +1186,26 @@
             v-if="uploads.length || view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
-            <ComposerAttachmentChip
-              v-for="upload in uploads"
-              :key="`upload-${upload.id}`"
-              :name="upload.label"
-              :upload="upload"
-            />
             <ComposerImageChip
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
               :source="`/api/images/${ref}`"
+              :download-name="ref"
               uploaded
               :label="`Image ${i + 1}`"
-              :title="ref"
               :chat-id="chat.chat_id"
               @remove="removePendingImage(i)"
             />
+            <template v-for="upload in uploads" :key="`${upload.image !== undefined ? 'image' : 'file'}-upload-${upload.id}`">
+              <ComposerImageChip
+                v-if="upload.image !== undefined"
+                :source="upload.image"
+                :label="upload.label"
+                :chat-id="chat.chat_id"
+                :upload="upload"
+              />
+              <ComposerAttachmentChip v-else :name="upload.label" :upload="upload" />
+            </template>
             <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
@@ -1648,6 +1656,7 @@ import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
+import ImageReferenceReview from './ImageReferenceReview.vue'
 import ComposerSurface from './ComposerSurface.vue'
 // Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
@@ -1733,7 +1742,6 @@ import { revealHighlightedPickerRow, useSlashCommands } from '../composables/use
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
-import { renumberImageRefs } from '../composables/useComposerInputs'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
@@ -1884,6 +1892,7 @@ const { inputText, liveInk, startDictation, startComposition, finishComposition,
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
+const reviewImages = composer.reviewImages
 const dropHostKind = composer.dropHost
 const hoverZone = composer.hoverZone
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
@@ -1927,14 +1936,8 @@ const {
   handlePromptHistoryKey,
   pickInPlace,
   removePendingFile,
+  removePendingImage,
 } = composer
-function removePendingImage(index: number) {
-  composer.removePendingImage(index)
-  // Removal survives Cancel, but the saved draft must not acquire partial speech.
-  if (!voice.inline) return
-  const updated = renumberImageRefs(voice.caption, index + 1)
-  if (updated !== voice.caption) voice.updateTranscript(updated)
-}
 const isContinuing = ref(false)
 
 // Ticks once a second while a turn is streaming, so the live elapsed-time
@@ -1953,7 +1956,7 @@ const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPl
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 // A Mac take can supply the entire message only after Send asks for its final.
 const hasMessageOrRecording = computed(() => hasComposerContent.value || voice.inline)
-const canSend = computed(() => !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
+const canSend = computed(() => !reviewImages.value && !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
 const showStopAction = computed(() => view.isStreaming && !hasMessageOrRecording.value)
@@ -2120,6 +2123,10 @@ const queueEditNotice = ref('')
 
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
+const sendNextInMenu = computed(() => {
+  const [entry] = view.currentQueued
+  return view.isStreaming && view.currentQueued.length === 1 && !!entry.waiting && !entry.settling
+})
 
 // When the chip that holds focus leaves the queue (it was sent or
 // removed), focus would fall to <body>. Hand it to the composer instead.
@@ -4944,7 +4951,7 @@ const voiceModeBlocked = computed(() =>
   !!chat.value?.archived || modeWritePending.value
   || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length,
 )
-const composerActionBlocked = computed(() => voiceModeBlocked.value || uploadsInFlight.value)
+const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceState = {
   get active() { return !props.inactive && !!chat.value },
@@ -5085,6 +5092,12 @@ watch(renderItems, () => {
   const el = messagesEl.value
   if (!el) return
   const top = el.scrollTop
+  // A layout shrink can clamp the old tail just before history adds a row.
+  // Record that confirmed bottom now, while we can still distinguish it
+  // from an upward scroll awaiting its wheel event.
+  if (isNearBottom.value && top < lastScrollTop && el.scrollHeight - el.clientHeight - top <= 4) {
+    lastScrollTop = top
+  }
   nextTick(() => {
     if (messagesEl.value === el && el.scrollTop < top) el.scrollTop = top
   })
@@ -5243,7 +5256,7 @@ function handleInputFocus() {
 function send() {
   if (chat.value.archived) return
   if (modeWritePending.value) return
-  if (uploadsInFlight.value) return
+  if (uploadsInFlight.value || reviewImages.value) return
   if (voice.inline) {
     voice.sendDictation()
     return

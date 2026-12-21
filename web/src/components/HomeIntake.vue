@@ -36,21 +36,39 @@
         :hover="hoverZone"
       />
       <!-- Uploads belong to the draft until Send hands their references to the chat. -->
+      <ImageReferenceReview v-if="draft.reviewImages" :disabled="starting || draft.progress.uploads.length > 0" @confirm="draft.slots = []; draft.reviewImages = false" />
       <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
-        <ComposerImageChip
-          v-for="(item, index) in stagedImages"
-          :key="item.id"
-          class="home-intake-attachment"
-          :source="item.file"
-          :uploaded="!!draft.quickRetry?.uploaded[item.id]"
-          :upload="uploadFor(item.id)"
-          :label="`Image ${index + 1}`"
-          :title="item.name"
-          :removing-disabled="starting"
-          @remove="removeStaged(item.id)"
-        />
+        <template v-for="{ item, labels } in imageGroups" :key="item.id">
+          <div v-if="item.grantId" class="finder-drop" role="group" :aria-label="t('Dropped files')">
+            <ComposerImageChip
+              v-for="label in labels" :key="label"
+              class="home-intake-attachment"
+              :source="null" :label="label" :upload="uploadFor(item.id)"
+            />
+            <ComposerAttachmentChip
+              v-if="item.name" class="home-intake-attachment"
+              :name="item.name" :upload="uploadFor(item.id)" grouped
+            />
+            <button
+              type="button" class="remove-drop" :disabled="starting"
+              :aria-label="`${t('Remove Finder drop')}: ${[...labels, item.name].filter(Boolean).join(', ')}`"
+              @click="removeStaged(item.id)"
+            >{{ t('Remove Finder drop') }}</button>
+          </div>
+          <ComposerImageChip
+            v-else
+            class="home-intake-attachment"
+            :source="item.file ?? item.preview ?? null"
+            :download-name="item.name"
+            :uploaded="!!draft.quickRetry?.uploaded[item.id]"
+            :upload="uploadFor(item.id)"
+            :label="labels[0]"
+            :removing-disabled="starting"
+            @remove="removeStaged(item.id)"
+          />
+        </template>
         <ComposerAttachmentChip
-          v-for="item in staged.filter(item => !item.image)"
+          v-for="item in staged.filter(item => !item.image && !item.grantId)"
           :key="item.id"
           class="home-intake-attachment"
           :name="item.name"
@@ -148,7 +166,7 @@
           v-if="!nativeVoice || voiceControls?.inline || hasDraft || starting"
           type="submit"
           class="send-btn"
-          :disabled="starting || inPlacePending > 0 || !hasProjects || voiceControls?.preparing || (quick && !hasPrompt)"
+          :disabled="starting || draft.reviewImages || inPlacePending > 0 || !hasProjects || voiceControls?.preparing || (quick && !hasPrompt)"
           :aria-label="starting ? t('Opening…') : quick || hasDraft ? t('Send') : t('New chat')"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
           :aria-describedby="quick && staged.length && !hasPrompt ? 'home-intake-quick-hint' : undefined"
@@ -180,12 +198,15 @@
 <script lang="ts">
 import type { QuickRetry } from '../lib/quickSend'
 
-type StagedItem = { id: number; name: string; preview?: string } & (
+type StagedItem = { id: number; name: string; preview?: string; grantImages?: number[] } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
   | { grantId?: never; file?: never; image: boolean }
 )
 interface HomeDraft {
+  slots: ImageReservations
+  reviewImages?: boolean
+  editor?: HTMLTextAreaElement
   prompt: string
   staged: StagedItem[]
   attachmentSequence: number
@@ -213,7 +234,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   }
   let draft = drafts.get(workspace)
   if (!draft) {
-    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
+    draft = reactive({ prompt: '', slots: [], staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
     drafts.set(workspace, draft)
   }
   return draft
@@ -233,10 +254,11 @@ import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { isImageUpload, readDesktopPaths, trimPrompt } from '../lib/chatAttachments'
+import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
+import ImageReferenceReview from './ImageReferenceReview.vue'
+import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -293,6 +315,10 @@ function uploadFor(id: number) {
   return draft.value.progress.uploads.find(upload => upload.itemId === id)
 }
 const promptEl = ref<HTMLTextAreaElement>()
+watch([draft, promptEl], ([target, editor], _, cleanup) => {
+  target.editor = editor
+  cleanup(() => { if (target.editor === editor) target.editor = undefined })
+}, { flush: 'sync' })
 // Native dictation types into the textarea; only its final result becomes the draft.
 const voiceControls = ref<InstanceType<typeof HomeIntakeVoice> | null>(null)
 const inputText = computed<string>({
@@ -435,10 +461,14 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-const stagedImages = computed(() => staged.value.flatMap(item => {
-  const file = item.file ?? item.preview
-  return item.image && file ? [{ id: item.id, name: item.name, file }] : []
-}))
+const stagedImages = computed(() => draftImages(staged.value))
+const imageGroups = computed(() => {
+  let index = 0
+  return staged.value.filter(item => item.image || item.grantId).map(item => ({
+    item,
+    labels: draftImages([item]).map(() => `Image ${++index}`),
+  }))
+})
 
 function canRetarget(): boolean {
   if (staged.value.every(item => item.file)) return true
@@ -462,22 +492,18 @@ function stageFiles(files: File[]): void {
   for (const file of files) {
     staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || t('pasted image'), image: isImageUpload(file), file })
   }
-  const tokens = stagedImages.value.slice(first).map((_, i) => `[Image ${first + i + 1}]`)
-  if (tokens.length) {
-    const el = promptEl.value
-    const insertion = composerInsertion(prompt.value, tokens.join(' '), el?.selectionStart, el?.selectionEnd)
-    prompt.value = insertion.text
-    void nextTick(() => {
-      if (el && el.value === insertion.text) el.setSelectionRange(insertion.caret, insertion.caret)
-    })
-  }
+  prompt.value = reserveImageRefs(draft.value.slots, prompt.value, first + 1, stagedImages.value.length - first, promptEl.value)
   if (files.length) prepareAttachments()
 }
 
 function removeStaged(id: number): void {
   quickError.value = ''
-  const index = stagedImages.value.findIndex(item => item.id === id)
-  if (index >= 0) prompt.value = renumberImageRefs(prompt.value, index + 1)
+  const missing = stagedImages.value.flatMap((item, i) => item.id === id ? [i] : [])
+  if (!draft.value.reviewImages) {
+    const updated = reconcileImageRefs(draft.value.slots, prompt.value, 1, missing, stagedImages.value.length, promptEl.value)
+    if (updated === null) draft.value.reviewImages = true
+    else prompt.value = updated
+  }
   staged.value = staged.value.filter(item => item.id !== id)
   if (draft.value.quickRetry) delete draft.value.quickRetry.uploaded[id]
   if (!staged.value.length) discardQuickRetry()
@@ -507,9 +533,12 @@ function onDrop(event: DragEvent): void {
 // rather than a DOM drop; redeem it while the person is composing.
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
+  const { imageIndices, documents } = splitDropNames(grant.names)
+  prompt.value = reserveImageRefs(draft.value.slots, prompt.value, stagedImages.value.length + 1, imageIndices.length, promptEl.value)
   staged.value.push({
     id: ++draft.value.attachmentSequence,
-    name: grant.names.join(', ') || t('Dropped files'),
+    name: grant.names.length ? documents.join(', ') : t('Dropped files'),
+    grantImages: imageIndices,
     image: false,
     grantId: grant.grantId,
   })
@@ -670,6 +699,10 @@ function discardFailedSend(): void {
 
 // Trigger (c): the person cleared the composer, so nothing is left to retry.
 watch(() => !prompt.value.trim() && !staged.value.length, empty => {
+  if (empty) {
+    draft.value.slots = []
+    draft.value.reviewImages = false
+  }
   if (quick.value && empty && draft.value.quickRetry && !starting.value) discardQuickRetry()
 })
 
@@ -734,6 +767,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   if (starting.value || inPlacePending.value || !hasProjects.value) return
   const workspace = options.workspace || store.activeWorkspace
   const submitted = homeDraftFor(store, workspace)
+  if (submitted.reviewImages) return
   // The engine refuses an empty first prompt, so the quick bar needs text,
   // except to start voice mode, which sends nothing.
   if (quick.value && !options.rememberOnly && !options.voice && !submitted.prompt.trim()) return
@@ -769,11 +803,14 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         if (!stillHere()) return
       }
     }
+    if (submitted.reviewImages) return
     const items = submitted.staged.slice()
     const text = submitted.prompt
     const message = trimPrompt(text)
     if (quick.value) {
-      if (!message && !options.voice) return
+      // The user sent a nonempty draft above. A HEIC fallback while waiting
+      // can replace the only token with a file attachment.
+      if (!message && !items.length && !options.voice) return
       const project = store.projects.find(p => p.project_id === projectId)
       if (project?.workspace !== workspace) return
       quickError.value = ''
@@ -792,9 +829,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         draft: submitted,
         projectId,
         runtime,
-        items,
-        message,
-        text,
         trackUpload: submitted.progress.trackUpload,
         setNotice: notice => { quickNotice.value = notice },
         fail: failure => { quickError.value = failure; emit('sendFailed') },
@@ -823,9 +857,10 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       if (!attached || !stillHere() || !sendFirst(chatId, message)) {
         // The recovery tray contains only successes. Remove missing numbers
         // from the end so the remaining references still name the right image.
-        const recovery = items.filter(item => item.image).reduceRight((text, item, index) =>
-          cache.uploaded[item.id] ? text : renumberImageRefs(text, index + 1), message)
-        writeChatDraft(chatId, recovery, undefined, { projectId, workspace })
+        const images = draftImages(items)
+        const missing = images.flatMap((item, i) => cache.uploaded[item.id] ? [] : [i])
+        const recovery = reconcileImageRefs(submitted.slots, text, 1, missing, images.length)
+        writeChatDraft(chatId, recovery === null ? text : trimPrompt(recovery), undefined, { projectId, workspace, reviewImages: recovery === null })
         if (!attached) store.pushErrorToast(t('First message not sent'), t('Review the attachments in the new chat and send when ready.'), { noFix: true })
       }
       if (stillHere()) void store.switchChat(chatId, { skipHistory: true, shouldOpen: stillHere })
@@ -879,6 +914,28 @@ defineExpose({
 </script>
 
 <style scoped>
+.finder-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.remove-drop {
+  min-height: var(--touch);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.remove-drop:hover { background: var(--bg3); }
 .home-intake-share {
   display: flex;
   flex-wrap: wrap;

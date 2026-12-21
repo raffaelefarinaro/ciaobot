@@ -525,6 +525,8 @@ struct ConnectionView: View {
     let autoConnectTarget: Origin?
     private let lastServer: LastServerStoring
     @State private var showingOverview = false
+    @State private var wideTitleBar = false
+    @State private var titleBarHosts: [HostRecord] = []
     private let refreshOverview: () -> Void
     private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
@@ -749,22 +751,18 @@ struct ConnectionView: View {
         // nothing.
         .background(alignment: .center) { engineRunningWatcher }
         .frame(minWidth: 480, minHeight: 320)
+        .onGeometryChange(for: Bool.self) { $0.size.width > 800 } action: { wideTitleBar = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)) { _ in
+            titleBarHosts = savedHosts
+        }
         .toolbar {
-            // The server button sits at the title bar's trailing edge, above
-            // the PWA header's own actions; `.navigation` put it beside the
-            // traffic lights. On macOS `.primaryAction` is leading, so the
-            // trailing slot is `.automatic`.
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    showingOverview = true
-                } label: {
-                    Label(serverButtonTitle, systemImage: "server.rack")
-                }
-                .labelStyle(.titleAndIcon).help("Show servers").disabled(busy)
-            }
+            // On macOS .automatic places the controls at the trailing edge.
+            ServerSwitcher(rows: serverRows(titleBarHosts), wide: wideTitleBar, busy: busy,
+                           offersThisMac: offersThisMac, select: switchServer, manage: { showingOverview = true })
         }
         .sheet(isPresented: $showingOverview) {
-            ServerOverview(loadRows: { overviewRows }, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
+            ServerOverview(loadRows: { serverRows(savedHosts) }, connected: origin?.canonicalKey,
+                           offersThisMac: offersThisMac, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
                            rename: { target, name in
                                hostStore.rename(target, label: name)
                            }, forget: forgetOverviewHost,
@@ -778,6 +776,7 @@ struct ConnectionView: View {
                            })
         }
         .onAppear {
+            titleBarHosts = savedHosts
             testHooks?.connectRunningEngine = { self.connectRunningEngine($0, tlsIdentity: $1) }
             testHooks?.connectToAnotherServer = { self.connectToAnotherServer() }
             testHooks?.useThisMac = { self.useThisMac() }
@@ -987,8 +986,10 @@ struct ConnectionView: View {
         }
     }
 
-    private var overviewRows: [ServerSwitchChoices.Row] {
-        var hosts = isTestLaunch ? [] : hostStore.hosts
+    private var savedHosts: [HostRecord] { isTestLaunch ? [] : hostStore.hosts }
+
+    private func serverRows(_ saved: [HostRecord]) -> [ServerSwitchChoices.Row] {
+        var hosts = saved
         // The server this window is connected to always has a row, even if an
         // older build connected before saving it to the host list.
         if let origin, !hosts.contains(where: { $0.origin == origin.canonicalKey }) {
@@ -998,14 +999,6 @@ struct ConnectionView: View {
                                         localMode: engineMode == .local && origin != nil,
                                         localAvailable: engineMode == .local || offersThisMac,
                                         ownPorts: supervisor?.ownPorts ?? [])
-    }
-
-    private var serverButtonTitle: String {
-        guard let origin else { return "Servers" }
-        if engineMode == .local { return ServerSwitchChoices.thisMacLabel }
-        let saved = hostStore.hosts.first { $0.origin == origin.canonicalKey }?.label
-        return ServerSwitchChoices.displayLabel(for: origin, saved: saved ?? HostRecord.defaultLabel(for: origin.canonicalKey),
-                                               ownPorts: supervisor?.ownPorts ?? [], localAvailable: offersThisMac)
     }
 
     private func forgetOverviewHost(_ target: Origin) {

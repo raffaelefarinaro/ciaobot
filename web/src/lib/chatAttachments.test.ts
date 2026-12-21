@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   composeAttachmentBlock,
   formatAttachedFilePath,
+  importDesktopDrop,
   isImageUpload,
   parseImageUploadResults,
   postFormWithProgress,
@@ -85,6 +86,15 @@ describe('postFormWithProgress', () => {
   })
 })
 
+it('keeps Finder selection positions with the server image references', async () => {
+  const response = new Response(JSON.stringify({
+    image_refs: ['converted', 'original'], image_source_indices: [2, 4],
+  }))
+  const result = await importDesktopDrop('grant', { chatId: 'c', projectId: 'p' }, async () => response)
+  expect(result.imageRefs).toEqual(['converted', 'original'])
+  expect(result.imageSourceIndices).toEqual([2, 4])
+})
+
 describe('uploadChatAttachments', () => {
   it('returns named files and drops malformed refs', async () => {
     const post = vi.fn(async () => ({
@@ -126,12 +136,15 @@ describe('parseImageUploadResults', () => {
       { filename: 'bad.tiff', error: 'Unsupported image format: .tiff' },
     ])
     expect(result.refs).toEqual(['web_1.jpg'])
+    expect(result.imageSourceIndices).toEqual([0])
     expect(result.files).toEqual([{ ref: REF, name: 'IMG_2.HEIC' }])
     expect(result.notices).toEqual([{ filename: 'IMG_2.HEIC', message: 'kept as a file' }])
     expect(result.failures).toEqual([{ filename: 'bad.tiff', error: 'Unsupported image format: .tiff' }])
   })
 
   it('reports an image the engine refused with HTTP 200, by name and reason', () => {
+    expect(parseImageUploadResults([{ error: 'refused' }, { ref: 'b' }], 2).imageSourceIndices).toEqual([1])
+    expect(parseImageUploadResults([{ ref: 'b' }], 2).imageSourceIndices).toBeUndefined()
     const result = parseImageUploadResults([
       { ref: 'web_1.png', mime_type: 'image/png', filename: 'ok.png' },
       { filename: 'huge.png', error: 'file too large' },
@@ -156,7 +169,7 @@ describe('parseImageUploadResults', () => {
   })
 
   it('reads a non-array body as empty', () => {
-    expect(parseImageUploadResults({ error: 'x' })).toEqual({ refs: [], files: [], notices: [], failures: [] })
+    expect(parseImageUploadResults({ error: 'x' })).toEqual({ refs: [], imageSourceIndices: [], files: [], notices: [], failures: [] })
   })
 })
 

@@ -499,13 +499,14 @@ describe('native composer dictation', () => {
   })
 
   test('dropping an image keeps recording and merges the image with final speech', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:dictation')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     writeChatDraft(CHAT_ID, 'Compare')
     const { wrapper, store, editor, id } = await dictating()
     const send = vi.spyOn(store, 'sendMessage')
     let finish!: () => void
-    vi.spyOn(store, 'uploadImages').mockImplementationOnce(async chatId => {
+    vi.spyOn(store, 'uploadImagesUnstaged').mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { finish = resolve })
-      store.addPendingImageRefs(chatId, ['shot.png'])
       return { refs: ['shot.png'], files: [], notices: [], failures: [] }
     })
     const shot = new File(['shot'], 'shot.png', { type: 'image/png' })
@@ -513,7 +514,7 @@ describe('native composer dictation', () => {
     await flushPromises()
     expect(finish).toBeDefined()
     expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'cancel', id }))
-    expect(editor.element.value).toBe('Compare')
+    expect(editor.element.value).toBe('Compare [Image 1] ')
     expect(wrapper.get('.composer-bar .send-btn').attributes('disabled')).toBeDefined()
     finish()
     await flushPromises()
@@ -528,18 +529,19 @@ describe('native composer dictation', () => {
     wrapper.unmount()
   })
 
-  test('removing an image updates both the saved draft and live words through Stop', async () => {
+  test('removing an image preserves restored text of unknown ownership through Stop', async () => {
     writeChatDraft(CHAT_ID, 'Compare [Image 1] with [Image 2]')
     const { wrapper, store, editor, id } = await dictating()
     store.addPendingImageRefs(CHAT_ID, ['one.png', 'two.png'])
     await nextTick()
     await wrapper.get('[aria-label="Remove image 1"]').trigger('click')
-    expect(readChatDraft(CHAT_ID)).toBe('Compare with [Image 1]')
-    expect(editor.element.value).toBe('Compare with [Image 1]')
+    expect(readChatDraft(CHAT_ID)).toBe('Compare [Image 1] with [Image 2]')
+    expect(editor.element.value).toBe('Compare [Image 1] with [Image 2]')
+    expect(wrapper.find('.image-review').exists()).toBe(true)
     await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'first please' } }))
     await flushPromises()
-    expect(editor.element.value).toBe('Compare with [Image 1] first please')
+    expect(editor.element.value).toBe('Compare [Image 1] with [Image 2] first please')
     expect(readChatDraft(CHAT_ID)).toBe(editor.element.value)
     wrapper.unmount()
   })

@@ -163,8 +163,7 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "agent_retries",
-        "agent_turn_starts", "agent_creates",
+        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -394,7 +393,6 @@ from ciao.web.chat_broker import (
     reorder_pending_list,
     shared_origin,
     entry_hops,
-    CONTINUATION_ORIGINS,
     over_mode_ceiling,
 )
 from ciao.execution_modes import MODE_RANK
@@ -7957,13 +7955,15 @@ class ProjectChatManager:
         })
         return True
 
-    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None:
+    def _background_followup_scope(
+        self, chat: ChatInfo, *, opening: bool = False,
+    ) -> BackgroundFollowupScope | None:
         project = self._projects.get(chat.project_id)
         service = self._providers.get(chat.chat_id)
         if (
-            project is None or chat.archived or not chat.session_id
+            project is None or chat.archived or (not opening and not chat.session_id)
             or chat.helper or not _runs_over_acp(chat.provider) or self._retired_memory_session(chat)
-            or (service is not None and not getattr(service, "cli_connected", True))
+            or (not opening and service is not None and not getattr(service, "cli_connected", True))
         ):
             return None
         workspace = self._config.workspace(project.workspace)
@@ -8005,18 +8005,21 @@ class ProjectChatManager:
         return None
 
     def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None:
-        if stream.followup_scope is None:
+        expected = stream.followup_scope or stream.opening_scope
+        if expected is None:
             return None
         if (
             self._chats.get(chat.chat_id) is not chat or self._broker.get(chat.chat_id) is not stream
-            or stream.followup_scope != self._background_followup_scope(chat)
+            or expected != self._background_followup_scope(chat, opening=stream.opening_scope is not None)
         ):
             return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
+        # Hand the grant to an open native reply first. The FIFO re-resolves
+        # every attachment before admitting its head again after settlement.
+        if self._native_followups_unsettled(chat.chat_id):
+            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         entry = stream.followup_entry
         if entry is not None and any(self.resolve_image_ref(ref) is None for ref in entry.get("images", [])):
             return PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
-        if self._native_followups_unsettled(chat.chat_id):
-            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         return None
 
     def _native_followups_unsettled(self, chat_id: str) -> bool:
@@ -8458,8 +8461,9 @@ class ProjectChatManager:
         if not_started is not None:
             if self._broker.get(chat_id) is not stream:
                 return
-            if stream.followup_scope is not None:
-                if stream.followup_scope.chat_identity != id(chat):
+            expected = stream.followup_scope or stream.opening_scope
+            if expected is not None:
+                if expected.chat_identity != id(chat):
                     return
             # Repository checks can refuse a first turn or retry before there
             # is a native follow-up scope. Only roll back the admitting chat.
@@ -10214,13 +10218,6 @@ class ProjectChatManager:
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if _reload_continuation:
             stream.foreground_origin = "reload"
-        if (
-            chat_meta is not None and not (unattended or compact or is_retry)
-            and (_queued_followup is not None or include_draft
-                 or origin == "background_run"
-                 or (origin in {"", "retry"} and not _evidence_excluded))
-        ):
-            stream.followup_scope = self._background_followup_scope(chat_meta)
         if _queued_followup is not None and chat_meta is not None:
             stream.followup_entry = _queued_followup
             stream.followup_position = next(
@@ -10235,8 +10232,15 @@ class ProjectChatManager:
         stream.care_dispatch_token = _care_dispatch_token
         if unattended and origin == "loop" and not compact:
             stream.loop_dispatch = _loop_dispatch
-            if _loop_dispatch is not None and chat_meta is not None:
-                stream.followup_scope = self._background_followup_scope(chat_meta)
+        if chat_meta is not None and (
+            stream.loop_dispatch is not None or _reload_continuation
+            or (not (unattended or compact or is_retry)
+                and (_queued_followup is not None or include_draft or origin == "background_run"
+                     or (origin in {"", "retry"} and not _evidence_excluded)))
+        ):
+            stream.followup_scope = self._background_followup_scope(chat_meta)
+            if stream.followup_scope is None:
+                stream.opening_scope = self._background_followup_scope(chat_meta, opening=True)
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
@@ -10321,14 +10325,6 @@ class ProjectChatManager:
                             chat_meta.user_turn_origin[str(turn_index)] = origin
                         if hops > 0:
                             chat_meta.user_turn_hops[str(turn_index)] = hops
-                        elif not (unattended or origin or is_retry):
-                            # The person typed this turn: agent retries start over.
-                            chat_meta.agent_retries = 0
-                        if not (origin in CONTINUATION_ORIGINS or (is_retry and (hops > 0 or unattended))):
-                            # A new run: its turn-start budget starts over. A wake,
-                            # a restart resume or an agent's or unattended retry
-                            # carries on the run it continues.
-                            chat_meta.agent_turn_starts = chat_meta.agent_creates = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if queue_entries:
@@ -10365,6 +10361,9 @@ class ProjectChatManager:
         if chat_meta is not None and turn_index is not None:
             stream.admitted_turn = chat_meta.turn_reference(turn_index)
             stream.admitted_chat_identity = id(chat_meta)
+            stream.stage_run_budget(
+                stream.admitted_turn, origin=origin, hops=hops, unattended=unattended, is_retry=is_retry,
+            )
         if self._retry_generations.get(chat_id, 0) != generation:
             stream.retry_generation = self._retry_generations[chat_id]
         if existing is not None and existing.background:

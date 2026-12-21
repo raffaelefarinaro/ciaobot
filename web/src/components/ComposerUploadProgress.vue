@@ -1,5 +1,5 @@
 <template>
-  <span :class="upload ? 'composer-upload' : 'composer-upload-ready'" :title="phase">
+  <span :class="[upload ? 'composer-upload' : 'composer-upload-ready', { 'reserve-remove': upload && upload.itemId == null }]" :title="phase">
     <span class="sr-only" role="status">{{ phase }}</span>
     <template v-if="upload">
       <progress class="sr-only" max="100" :value="percent" :aria-label="phase"></progress>
@@ -36,7 +36,7 @@ const phase = computed(() => {
   const upload = props.upload
   if (!upload) return `${props.label}: ${t('Completed')}`
   return (percent.value == null ? t('Processing {name}…') : t('Loading {name}…'))
-    .replace('{name}', () => upload.label)
+    .replace('{name}', () => props.label)
 })
 </script>
 
@@ -47,14 +47,15 @@ const phase = computed(() => {
   flex: none;
   color: var(--upload-mint);
 }
-.composer-upload, .file-chip .composer-upload-ready {
+.composer-upload, .composer-upload-ready {
   width: 4ch;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .composer-upload { color: inherit; }
 /* Chat adds its remove button only once the server returns a reference. */
-.composer-upload:last-child { margin-right: calc(24px + var(--space-2)); }
+.reserve-remove { margin-right: calc(24px + var(--space-2)); }
+.image-preview:not(:only-child) .reserve-remove { margin-right: calc(24px + var(--space-1)); }
 .upload-water {
   position: absolute;
   inset: 0;

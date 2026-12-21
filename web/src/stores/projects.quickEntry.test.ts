@@ -131,7 +131,7 @@ describe('discardEmptyChat', () => {
 })
 
 describe('image uploads', () => {
-  it('postImages reports the HTTP status of a refused upload', async () => {
+  it('uploadImagesUnstaged reports the HTTP status of a refused upload', async () => {
     upload.mockResolvedValue({ status: 401, body: {} })
     await expect(useProjectStore().uploadImagesUnstaged('c1', [png()])).rejects.toMatchObject({ status: 401 })
   })
@@ -148,7 +148,7 @@ describe('image uploads', () => {
     expect(store.toasts).toEqual([])
 
     upload.mockResolvedValue({ status: 200, body: [{ ref: 'img-2', filename: 'a.png' }, { filename: 'big.png', error: 'too large' }] })
-    await store.uploadImages('c1', [png()])
+    store.stageImageUpload('c1', await store.uploadImagesUnstaged('c1', [png()]))
     expect(store.pendingImagesFor('c1')).toEqual(['img-2'])
     expect(store.toasts).toHaveLength(1)
   })

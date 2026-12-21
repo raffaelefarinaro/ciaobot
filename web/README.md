@@ -355,6 +355,10 @@ web/
                            /memory, /stats, /settings, /settings/:tab, /quick
     components/           one Vue SFC per feature pane (including HomeIntake, HomeReviewSummary, UsageView (the /stats Usage page; data from lib/usageStats.ts),
                            CommandPaletteModal, FileViewerModal, NotificationBell (the inbox bell and its popover or phone sheet), NotificationInboxList (the inbox body), HomeNoticeWindow, HousekeepingStrip (Home's single "Needs you" list above the composer: workspace-health errors and operator notices, one title, one line and one primary button per row) with NeedsYouRow (the row and its ⋯ menu), and WebhookTriggers)
+    components/TaskSidebarList.vue  the expanded Tasks sidebar loads the board's
+                           lanes on demand. The page owns the read; the list shares
+                           its store. Home and chat get badges from taskSignals
+                           and the shared task list reader in lib/taskRows.ts.
     components/TaskBoardView.vue  the `/tasks` route entry point: a thin wrapper that
                            renders `TaskWorkspaceSurface.vue` and forwards its
                            `open-sidebar` request and the open task's pull-to-close, and
@@ -585,7 +589,11 @@ their separate 2 MiB limit.
 
 Home’s **Pinned** uses the library’s workspace index and saved flag. Opening an artifact follows the revision-checked chat and pin flow. **Add** loads a searchable picker on demand. Chat and task membership, mixed order and preview expansion are browser preferences keyed by workspace. Only typed IDs are stored in the order. Missing IDs survive a partial read, and each item must resolve against its current workspace before display. The library keeps its independent grid/list preference.
 
-The same Pinned instance moves from the right column into a single row between unread replies and ordinary recents at 940px of pane width. Move buttons support touch and keyboard alongside drag. **Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home offers an explicit answer for a connected, simple native question or an open structured input request. Other decisions open the owning chat. A choice alone never sends a message.
+The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets the row or pane’s chat in the selected workspace. `useHomePinOrderStore` synchronizes those actions with Home’s mixed pin order. Pinning appends the chat after saved artifacts that have no local position yet. The store uses Home’s mounted artifact index when available; a direct chat reads the index on pin and rechecks the workspace and chat before writing. Unpinning removes only the chat’s typed ID. Neither action navigates or changes the draft.
+
+The same Pinned instance moves from the right column into a single row between unread replies and ordinary recents at 940px of pane width. In the list and expanded previews, the ⋯ menu offers available moves and **Remove from Home** alongside drag ordering. Crossing the breakpoint closes the menu and returns its focus to the same trigger, or to **Add** if the row is folded or compact. The Add picker stays open across the move. Reordering keeps focus on the moved pin. Removal focuses the next pin, the previous one at the end, or **Add** when empty.
+
+**Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home offers an explicit answer for a connected, simple native question or an open structured input request. Other decisions open the owning chat. A choice alone never sends a message.
 
 Home shows the entire question. A native answer requires an open chat socket at submission and is attempted once. If sending throws, the socket drops or acknowledgement times out, check the chat before trying again. Ordinary chat answers retain their reconnect queue. While an answer for the same request is queued, Home offers **Open chat** and the store blocks a competing Home response. The Add picker reports loading and errors by source, so an artifact refresh leaves chat and task results available.
 
@@ -1007,7 +1015,7 @@ heading bars and project indentation as the loaded sidebar.
   component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
-  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. `ChatTurnActivity.vue` owns the rendering of one completed turn's
+  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. Image batches transfer concurrently and stage in selection order per chat. Each thumbnail shows its own `Image N` label and the batch's measured progress. `ChatTurnActivity.vue` owns the rendering of one completed turn's
   `Activity` disclosure and owns no state — open/closed, the thinking
   preference and the markdown renderer are props, and every action is an emit.
   `ChatPanel` keeps the send path, the @-mention picker, the trace

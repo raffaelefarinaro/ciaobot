@@ -264,6 +264,32 @@ def test_automatic_serve_respects_existing_and_public_listeners() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("no_bytecode,flags", [(1, ["-I", "-B"]), (0, ["-I"])])
+async def test_serve_worker_preserves_engine_bytecode_policy(monkeypatch, no_bytecode, flags):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from ciao import network_addresses
+    from ciao.os_support import processes
+
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(flags=SimpleNamespace(dont_write_bytecode=no_bytecode)))
+    monkeypatch.setattr(network_addresses, "_tailscale_cli", lambda: "/fake/tailscale")
+    monkeypatch.setattr(network_addresses, "_serve_status", lambda cli: {})
+
+    class Launched(Exception):
+        pass
+
+    async def capture(*argv, **kwargs):
+        assert list(argv) == [sys.executable, *flags, network_addresses.__file__, "/fake/tailscale",
+                              "serve", "--https=443", "http://127.0.0.1:8443"]
+        raise Launched
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+    with pytest.raises(Launched):
+        await network_addresses.maintain_tailnet_https(8443)
+
+
+@pytest.mark.asyncio
 async def test_serve_worker_stops_child_when_engine_pipe_closes(tmp_path) -> None:
     import asyncio
     import sys

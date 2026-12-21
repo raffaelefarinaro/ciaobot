@@ -18,6 +18,18 @@ export type UploadNotice = { filename: string; message: string }
 
 const HEIF_NAME_RE = /\.(heic|heif|heics|heifs|hif)$/i
 
+/** Finder grants expose names only. Match the engine's desktop-drop suffixes
+ * until it returns the actual image refs (a HEIC can come back as a file). */
+export function splitDropNames(names: string[]) {
+  const documents: string[] = []
+  const imageIndices: number[] = []
+  names.forEach((name, index) => {
+    if (HEIF_NAME_RE.test(name) || /\.(png|jpe?g|gif|webp)$/i.test(name)) imageIndices.push(index)
+    else documents.push(name)
+  })
+  return { documents, imageIndices }
+}
+
 /** Whether a picked, dropped or pasted file uploads as an image. Some browsers
  *  send an iPhone photo (HEIC) with an empty type; the engine converts it to
  *  JPEG, so it goes with the images rather than the document files. */
@@ -66,6 +78,8 @@ export interface AttachmentUploadResult {
   files: AttachedFile[]
   /** Image refs to stage on the chat, from a desktop drop. */
   imageRefs: string[]
+  /** Positions in the original Finder selection, parallel to imageRefs. */
+  imageSourceIndices?: number[]
   /** Per-file failures the server reported alongside a successful request. */
   failures: UploadFailure[]
   /** Files attached differently from how they were sent, to tell the user about. */
@@ -75,6 +89,8 @@ export interface AttachmentUploadResult {
 export interface ImageUploadResult {
   /** Image refs the engine stored. */
   refs: string[]
+  /** Original multipart positions, parallel to refs, including gaps for failures. */
+  imageSourceIndices?: number[]
   /** Photos the engine kept as plain files because it could not convert them. */
   files: AttachedFile[]
   notices: UploadNotice[]
@@ -85,12 +101,14 @@ export interface ImageUploadResult {
 
 /** Read `POST /api/chats/{id}/images`: one entry per file, with a `ref`, or a
  *  `file_ref` and a `notice` for a HEIC photo kept as a file, or an `error`. */
-export function parseImageUploadResults(body: unknown): ImageUploadResult {
+export function parseImageUploadResults(body: unknown, expectedCount?: number): ImageUploadResult {
   const entries = Array.isArray(body)
     ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string; error?: unknown }[])
     : []
+  const imageSourceIndices = entries.flatMap((entry, index) => typeof entry.ref === 'string' && entry.ref ? [index] : [])
   return {
-    refs: entries.filter(e => typeof e.ref === 'string' && e.ref).map(e => e.ref as string),
+    refs: imageSourceIndices.map(index => entries[index].ref!),
+    imageSourceIndices: expectedCount == null || expectedCount === entries.length ? imageSourceIndices : undefined,
     files: attachedFiles(entries.flatMap(e => (e.file_ref ? [e.file_ref] : []))),
     notices: entries
       .filter(e => e.file_ref && typeof e.notice === 'string')
@@ -205,7 +223,7 @@ async function consumeDesktopDrop(
     }),
   })
   const result = await response.json().catch(() => ({})) as {
-    file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
+    file_refs?: FileRef[]; image_refs?: string[]; image_source_indices?: number[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
   if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
   return result
@@ -236,6 +254,7 @@ export async function importDesktopDrop(
   return {
     files: attachedFiles(result.file_refs),
     imageRefs: result.image_refs || [],
+    imageSourceIndices: result.image_source_indices,
     failures: result.errors || [],
     notices: result.notices || [],
   }

@@ -964,6 +964,7 @@ describe('ProjectSidebar global new chat', () => {
     ] as never
     board.loadedWorkspace = 'personal'
     const wrapper = await mountSidebar('tasks')
+    await vi.dynamicImportSettled()
     const list = wrapper.get('.task-sidebar-list')
     expect(list.findAll('.schedule-group-header').map(h => h.text())).toEqual(['To do', 'In progress', 'In review'])
     const rows = list.findAll('.task-sidebar-item')
@@ -990,6 +991,7 @@ describe('ProjectSidebar global new chat', () => {
   it('loads the task list in the sidebar row shape, and offers Retry when the first read fails', async () => {
     const wrapper = await mountSidebar('tasks')
     expect(wrapper.get('.task-sidebar-list .sidebar-skeleton').text()).toBe('Loading tasks…')
+    await vi.dynamicImportSettled()
 
     const { useTaskBoardStore } = await import('../../stores/taskBoard')
     const board = useTaskBoardStore()
@@ -1029,6 +1031,7 @@ describe('ProjectSidebar global new chat', () => {
       delegatedTask({ id: 'task-b', title: 'Second task', status: 'backlog' }),
     ]
     await wrapper.setProps({ mode: 'tasks' })
+    await vi.dynamicImportSettled()
     expect(wrapper.get('.sidebar-context').element).toBe(context)
     expect(wrapper.findAll('.schedule-item')).toHaveLength(0)
     const tasks = wrapper.findAll<HTMLElement>('.task-sidebar-item')
@@ -1051,6 +1054,7 @@ describe('ProjectSidebar global new chat', () => {
     }] as never
     board.loadedWorkspace = 'personal'
     const wrapper = await mountSidebar('tasks')
+    await vi.dynamicImportSettled()
     const done = wrapper.get('.task-sidebar-item')
     expect(done.find('.schedule-mark').exists()).toBe(false)
     wrapper.unmount()

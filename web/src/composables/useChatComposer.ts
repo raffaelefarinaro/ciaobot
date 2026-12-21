@@ -4,6 +4,7 @@ import {
   isImageUpload,
   postFormWithProgress,
   readDesktopPaths,
+  splitDropNames,
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
@@ -11,9 +12,9 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
+import { clearChatDraft, markImageUpload, needsImageReview, readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
-import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
+import { composerInsertion, missingImageSlots, reconcileImageRefs, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload, type ImageReservations } from './useComposerInputs'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -28,7 +29,8 @@ import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerF
 /** The slice of the project store the composer needs. The Pinia store
  *  satisfies this structurally; a test can pass a plain object of spies. */
 export interface ComposerAttachmentStore {
-  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<Pick<ImageUploadResult, 'refs'> & Partial<Pick<ImageUploadResult, 'files'>>>
+  uploadImagesUnstaged(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult>
+  stageImageUpload(chatId: string, result: ImageUploadResult): void
   addPendingImageRefs(chatId: string, refs: string[]): void
   removePendingImage(chatId: string, index: number): void
   pendingImagesFor(chatId: string): string[]
@@ -95,6 +97,7 @@ export interface ChatComposer {
   removePendingFile(index: number): void
   /** Uploads in flight. Send is disabled while this is non-empty. */
   uploads: Ref<ComposerUpload[]>
+  reviewImages: Ref<boolean>
   handleNativeFileDragEnter(): void
   handleNativeFileDragLeave(): void
   handleNativeFileDrop(event: Event): void
@@ -108,14 +111,60 @@ export interface ChatComposer {
 type DraftSelection = { text: string; start?: number; end?: number }
 type InsertPaths = (token: string, selection: DraftSelection) => void
 // A picker may resolve after its panel unmounts and the user reopens that chat.
-const mountedDrafts = new Map<string, InsertPaths>()
+type CompactImages = (first: number, missing: number[], last: number) => void
+const mountedDrafts = new Map<string, { insertPaths: InsertPaths; compactImages: CompactImages; reviewImages: Ref<boolean> }>()
 const pendingByChat = reactive(new Map<string, number>())
+// Keep reservations across panel remounts. Transfers run concurrently, but
+// only the front batch may append refs to the chat and release its slots.
+type ImageBatch = { images: (File | null)[]; loaded: number; total: number; done: Promise<void> }
+const imageBatches = reactive(new Map<string, ImageBatch[]>())
+
+async function inImageOrder<T>(
+  id: string, images: (File | null)[],
+  transfer: (progress: UploadProgressHandler) => Promise<T>,
+  stage: (result: T) => void,
+  failed: () => void,
+): Promise<void> {
+  if (!imageBatches.has(id)) imageBatches.set(id, [])
+  const queue = imageBatches.get(id)!
+  const previous = queue.at(-1)?.done
+  let release!: () => void
+  const done = new Promise<void>(resolve => { release = resolve })
+  const total = images.reduce((sum, file) => sum + (file?.size ?? 0), 0)
+  const batch = reactive({ images, loaded: 0, total, done })
+  queue.push(batch)
+  try {
+    let result: T
+    try {
+      result = await transfer((loaded, total) => {
+        batch.loaded = loaded
+        batch.total = total
+      })
+      batch.loaded = batch.total
+    } catch (error) {
+      // Even a rejected request must not let the next one jump the queue.
+      await previous
+      failed()
+      throw error
+    }
+    await previous
+    stage(result)
+  } finally {
+    queue.shift()
+    if (!queue.length) {
+      imageBatches.delete(id)
+      markImageUpload(id, false)
+    }
+    release()
+  }
+}
 
 export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const { draftChatId, store } = options
+  const slots: ImageReservations = []
   const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args))
   const postForm: FormPoster = options.postForm ?? postFormWithProgress
-  const { uploads, trackUpload } = useComposerUploads()
+  const { uploads: fileUploads, trackUpload } = useComposerUploads()
 
   const draft = ref(readChatDraft(draftChatId))
   const input = ref<HTMLTextAreaElement>()
@@ -139,13 +188,29 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   let settingPromptHistoryText = false
 
   const chatId = () => toValue(options.chatId)
+  const id = draftChatId || ''
+  const reviewImages = ref(needsImageReview(id, undefined, imageBatches.has(id)))
+  // A reload lost the transfer. A later successful upload cannot resolve it.
+  if (reviewImages.value) writeChatDraft(id, draft.value, undefined, { reviewImages: true })
+  watch(reviewImages, value => {
+    slots.length = 0
+    writeChatDraft(draftChatId, readChatDraft(draftChatId), undefined, { reviewImages: value })
+  }, { flush: 'sync' })
+  const uploads = computed(() => {
+    const batches = imageBatches.get(chatId())
+    if (!batches) return fileUploads.value
+    let index = store.pendingImagesFor(chatId()).length
+    return [...batches.flatMap(batch => batch.images.map(image => ({
+      id: ++index, label: `Image ${index}`, image, loaded: batch.loaded, total: batch.total,
+    }))), ...fileUploads.value]
+  })
 
   let disposed = false
   if (draftChatId && getCurrentScope()) {
-    mountedDrafts.set(draftChatId, insertPaths)
+    mountedDrafts.set(draftChatId, { insertPaths, compactImages, reviewImages })
     onScopeDispose(() => {
       disposed = true
-      if (mountedDrafts.get(draftChatId) === insertPaths) mountedDrafts.delete(draftChatId)
+      if (mountedDrafts.get(draftChatId)?.insertPaths === insertPaths) mountedDrafts.delete(draftChatId)
     })
   }
 
@@ -168,7 +233,9 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   watch(draft, () => autoResize(), { flush: 'post' })
 
   function clearDraft(id: string): void {
-    writeChatDraft(id, '')
+    slots.length = 0
+    reviewImages.value = false
+    clearChatDraft(id)
     draft.value = ''
   }
 
@@ -260,7 +327,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       // fault, so the toast offers no fix chat (as the image path does).
       for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error, { noFix: true })
       if (!result.token) return
-      const insert = mountedDrafts.get(id) ?? (!disposed && id === chatId() ? insertPaths : undefined)
+      const insert = mountedDrafts.get(id)?.insertPaths ?? (!disposed && id === chatId() ? insertPaths : undefined)
       if (insert) insert(result.token, selection)
       else {
         const text = readChatDraft(id)
@@ -286,24 +353,68 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   const totalBytes = (files: File[]) => files.reduce((sum, f) => sum + (f.size || 0), 0)
 
-  async function attachImages(id: string, images: File[]): Promise<void> {
-    // A native final can restore the textarea mid-upload. Only insert tokens
-    // into the editor that received the drop, never into the recovered speech.
-    const editor = input.value
-    try {
-      const { refs, files } = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
-        onProgress => store.uploadImages(id, images, onProgress))
-      // A HEIC fallback staged as a file also counts as a successful attachment.
-      if (refs.length + (files?.length ?? 0) < images.length) options.onAttachmentFailure?.()
-      // Each new image's reference lands in the prompt at the cursor, so the
-      // message says which image it means without a second step. In voice
-      // mode the textarea is showing the voice transcript instead, so the
-      // uploaded image stays staged without writing a token into the draft.
-      const staged = store.pendingImagesFor(id)
-      const tokens = refs.map(r => staged.indexOf(r) + 1).filter(n => n > 0).map(n => `[Image ${n}]`)
-      if (tokens.length && id === chatId() && editor && editor === input.value) {
-        insertTextAtCursor(tokens.join(' '), document.activeElement === input.value)
+  function imageCount(id: string): number {
+    return store.pendingImagesFor(id).length +
+      (imageBatches.get(id)?.reduce((sum, batch) => sum + batch.images.length, 0) ?? 0)
+  }
+
+  function compactImages(first: number, missing: number[], last: number) {
+    const live = options.liveEditor?.()
+    const saved = reconcileImageRefs(live ? slots.slice() : slots, draft.value, first, missing, last, live ? undefined : input.value)
+    const current = live && saved !== null ? reconcileImageRefs(slots, live.value, first, missing, last, input.value) : undefined
+    if (saved === null || current === null) {
+      reviewImages.value = true
+      return
+    }
+    draft.value = saved
+    if (live && current !== undefined) live.value = current
+  }
+
+  function reserveBatch(id: string, sources: number[]) {
+    const projectId = toValue(options.projectId)
+    const workspace = toValue(options.workspace)
+    // Voice mode has no textarea. Never insert into a recovered transcript
+    // or use a different selection when the request finishes.
+    if (input.value && sources.length) {
+      markImageUpload(id, true)
+      const editor = options.liveEditor?.() ?? draft
+      editor.value = reserveImageRefs(slots, editor.value, imageCount(id) + 1, sources.length, input.value)
+    }
+    return (count: number, positions?: number[]) => {
+      const missing = missingImageSlots(sources, count, positions)
+      const target = mountedDrafts.get(id) ?? (!disposed && id === chatId() ? { compactImages, reviewImages } : undefined)
+      if (!missing) {
+        if (target) target.reviewImages.value = true
+        else writeChatDraft(id, readChatDraft(id), undefined, { projectId, workspace, reviewImages: true })
+        options.onAttachmentFailure?.()
+        return
       }
+      if (!missing.length || (target?.reviewImages.value ?? needsImageReview(id, undefined, true))) return
+      const first = store.pendingImagesFor(id).length + 1
+      const last = imageCount(id)
+      if (target) target.compactImages(first, missing, last)
+      else {
+        const text = readChatDraft(id)
+        const updated = reconcileImageRefs(slots, text, first, missing, last)
+        // Only the final queue drain may clear the pending marker.
+        if (updated !== text) writeChatDraft(id, updated ?? text, undefined, {
+          projectId, workspace, reviewImages: updated === null ? true : undefined,
+        })
+      }
+    }
+  }
+
+  async function attachImages(id: string, images: File[]): Promise<void> {
+    const reconcile = reserveBatch(id, images.map((_, i) => i))
+    function stage(result: ImageUploadResult) {
+      const { refs, files } = result
+      reconcile(refs.length, result.imageSourceIndices)
+      store.stageImageUpload(id, result)
+      // A HEIC fallback staged as a file also counts as a successful attachment.
+      if (refs.length + files.length < images.length) options.onAttachmentFailure?.()
+    }
+    try {
+      await inImageOrder(id, images, progress => store.uploadImagesUnstaged(id, images, progress), stage, () => reconcile(0))
     } catch (error) {
       attachmentError('Could not attach images', errorText(error))
     }
@@ -334,8 +445,9 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   /** Drop an image and its `[Image N]` from the prompt; later images move up
    *  one, so their references are renumbered to match what is sent. */
   function removePendingImage(index: number): void {
+    const last = imageCount(chatId())
     store.removePendingImage(chatId(), index)
-    draft.value = renumberImageRefs(draft.value, index + 1)
+    if (!reviewImages.value) compactImages(index + 1, [0], last)
   }
 
   function removePendingFile(index: number): void {
@@ -344,16 +456,23 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   async function importNativeGrant(grant: NativeDropGrant): Promise<void> {
     const id = chatId()
-    try {
-      // Total 0: no bytes leave the browser, so the bar reads "Processing" at once.
-      const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
-        () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch))
+    const { documents, imageIndices } = splitDropNames(grant.names)
+    const reconcile = reserveBatch(id, imageIndices)
+    const redeem = () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch)
+    const transfer = () => documents.length || !imageIndices.length
+      ? trackUpload(uploadLabel(documents.length ? documents : ['files']), 0, redeem)
+      : redeem()
+    function stage(result: Awaited<ReturnType<typeof redeem>>) {
+      reconcile(result.imageRefs.length, result.imageSourceIndices)
       for (const failure of result.failures) {
         attachmentError(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       }
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)
       store.addPendingImageRefs(id, result.imageRefs)
+    }
+    try {
+      await inImageOrder(id, imageIndices.map(() => null), transfer, stage, () => reconcile(0))
     } catch (error) {
       attachmentError('Could not attach file', errorText(error))
     }
@@ -368,6 +487,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     removePendingImage,
     removePendingFile,
     uploads,
+    reviewImages,
     clearDraft,
     persistDraft,
   }
