@@ -568,6 +568,14 @@ and restored messages. Workspace links use the chat's file resolver; uploaded
 images open by URL. External images remain ordinary web links. User attachment
 chips and Markdown document previews keep their existing rendering.
 
+### HTML preview size
+
+Ordinary HTML previews render through 10 MiB. The pinned panel and modal
+check `HEAD /api/workspace-html` alongside the sandboxed frame. On a 413,
+the parent viewer offers **Download Anyway** using the exact resolved path.
+The frame has no download permission. Code editing and snapshots retain
+their separate 2 MiB limit.
+
 ### HTML artifact highlights
 
 Creating an artifact from an HTML file in a chat keeps the current conversation open. The viewer saves a copy, resolves the artifact discussion and replaces the original pin with the managed entry page using the acknowledged pin revision. A newer pin wins. The source file remains available separately. The managed header uses the title from the existing revision check, including after a rename. Library-created artifacts can still have dedicated chats.
@@ -746,22 +754,23 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
 - **One slot, two occupants.** The right-hand slot is the file panel's tile
   (`.chat-split-side`): the same inset, radius, border and shadow, behind the
   same `chat-split-resizer` divider, and the same remembered ratio
-  (`ciao:chat-split-ratio`). A pinned file owns the slot. A terminal takes it
-  when no file has and the pane is wide enough for both columns, and falls
-  back to the full-screen drawer over the pane when it cannot — a phone, a
-  pane too narrow, or a file that has the slot. The tile keeps the terminal
+  (`ciao:chat-split-ratio`). On a desktop with room for both columns, the
+  terminal temporarily hides a pinned file in place. Closing the terminal
+  restores the same viewer and any unsaved edits. Phones and narrow panes
+  use the full-screen drawer. The tile keeps the terminal
   mounted behind it, so the shell survives a hide; the drawer is the same
   overlay the phone has always had.
 - **The shape comes from the room, not from the window.** The terminal's
-  slot needs 360px for the chat column, 360px for the tile and its 24px of
-  inset and grip, so a pane narrower than 744px cannot hold both and gets
+  slot needs 360px for the chat column, 320px for the tile and its 24px of
+  inset and grip, so a pane narrower than 704px cannot hold both and gets
   the drawer instead.
   `ChatLayout` measures the pane with a `ResizeObserver` and tells the pane
   which shape it is in; the pane draws the shape it is told. The phone rule
   still wins over both, so a phone-sized pane is always a drawer. The
   divider's drag clamps belong to the occupant: a file keeps the widths it
   has always had, and the terminal holds the chat column at 360px and the
-  tile at 360px.
+  tile at 320px. On an explicit open, wait for xterm’s input to mount before
+  moving focus from Close. Respect a focus change during loading.
 - `stores/terminal.ts` owns the wire — the HTTP actions, the socket, the
   bounded renderer backpressure and the replay offsets. It also owns the
   grant: it asks for one with an empty body when the browser holds none,
@@ -1212,7 +1221,7 @@ heading bars and project indentation as the loaded sidebar.
 - New PWA actions (state-changing routes) must be documented in `../PWA_API.md` → Agent recipes, or whitelisted in `../tests/test_pwa_api_docs.py`.
 - **The embedded terminal screen** (`lib/terminalRenderer.ts`) is a Vue-free primitive that owns one physical xterm bound to one session. The rules it keeps, and why: the session id is fixed at construction and there is no way to rebind it, because a screen that showed two sessions would be two histories at once; xterm's options object never leaves the module, so input is switched only by `setInputEnabled(boolean)` and starts off — a screen nobody has claimed sends nothing; a write is acknowledged only from xterm's own write callback, and the number it carries is the absolute end offset of the bytes just parsed, so a resume can use it and nothing else; a write that is still queued or in flight when the screen is disposed is **rejected, never resolved**, so a disposal never advances an acknowledged offset and the bytes come back on the next replay; the theme is read from the app's own tokens and resolved to the `rgb()`/`rgba()` values xterm can parse, and a `color-mix()` token is refused rather than passed on; one ResizeObserver, owned by the renderer, measures the screen and is disconnected on dispose. A link in the output (an OSC 8 hyperlink, or a plain `http(s)://` URL found by `@xterm/addon-web-links`) opens in a new tab with `noopener,noreferrer`, in the browser the user is on. Every other scheme is refused, and hovering a link names its host in the screen's tooltip (`Open <host>`). xterm and its fit and web-links addons are imported dynamically, so none of them enters the bundle of a page that shows no terminal — Home's payload is unchanged by the primitive existing. The pane that shows a screen is not in this repository yet.
 
-- **Chat loops are a view of one chat's own automations.** A loop is an interval schedule with `owner_chat_id` (set only by the engine's loop creator); `lib/loops.ts` is the pure helper set (`isOwnedLoop`, `loopsForChat`, `loopRunsLeft`, `loopEndsLabel`, `loopSummary`) and tolerates a row from an engine without the loop fields. `lib/scheduleList.ts` gives loops their own group, listed on the Automations **Loops** page (`/automations/loops`) and last on the title rail, and keeps them out of the sidebar's Next up; the detail page hides Edit on When, Where it runs and Model (lifetime and target are fixed at creation), hides Run now, the pause toggle and the ⋯ menu, and offers one **Stop loop** (confirmed). `components/ChatLoopChip.vue` is the composer-bar chip for the chat's own loops: its menu opens each loop in Automations or stops it. Stop is the existing `DELETE /api/schedules/{id}` through `taskStore.deleteSchedule`, with no confirm (the menu is already the second tap); a 404 means the loop already ended and counts as stopped, any other failure reads inline and keeps the menu open. Times are absolute (`ends 14:30`, with the date when it is not today), there is no countdown or timer, and loops are never paused. A loop that fails is kept in the inbox like any automation.
+- **Chat loops are a view of one chat's own automations.** A loop is an interval schedule with `owner_chat_id` (set only by the engine's loop creator); `lib/loops.ts` is the pure helper set (`isOwnedLoop`, `loopsForChat`, `loopRunsLeft`, `loopEndsLabel`, `loopSummary`) and tolerates a row from an engine without the loop fields. `lib/scheduleList.ts` gives loops their own group, listed on the Automations **Loops** page (`/automations/loops`) and last on the title rail, and keeps them out of the sidebar's Next up; the detail page hides Edit on When, Where it runs and Model (lifetime and target are fixed at creation), hides Run now, the pause toggle and the ⋯ menu, and offers one **Stop loop** (confirmed). `components/ChatLoopChip.vue` is the composer-bar chip for the chat's own loops: its menu opens each loop in Automations or stops it. Stop is the existing `DELETE /api/schedules/{id}` through `taskStore.deleteSchedule`, with no confirm (the menu is already the second tap); a 404 means the loop already ended and counts as stopped, any other failure reads inline and keeps the menu open. Times are absolute (`ends 14:30`, with the date when it is not today), there is no countdown or timer, and loops are never paused. After a later successful turn in the owner chat, `/api/schedules` sets `loop_error_superseded` and leaves `last_status: "error"` intact. The warning drops out of the inbox and the detail page still shows the failed run.
 - **The notification inbox is a derived view, not a source of truth.** The inbox, opened from the bell in `components/NotificationBell.vue` (body in `components/NotificationInboxList.vue`), projects three sources, keyed `chats`, `operator` and `automations`. `chats` is the `projects` chat predicates plus `taskSignals` board review, and carries board-result rows; a memory pass never contributes a row, blocked or not, because its lifecycle stays on Home's memory-insight rows; `operator` is `housekeeping.actions`, package and provider updates included, with `github-star` excluded; `automations` is `tasks.schedules` through `scheduleInWorkspace` and `scheduleNeedsAttention`. `stores/notificationInbox.ts` only adapts those owners and tracks health, and `lib/notificationInbox.ts` is the pure projection. The count is distinct rows, not messages: a chat that needs the user and is unread is one *Needs you* row with an unread marker, a board result owns its review row, and an automation incident suppresses its linked failed chat. `99+` is visual only; the accessible name carries the full number. Reading is not resolving: opening the inbox marks nothing read, opening a chat clears unread through the existing `chat_read` lifecycle, and a pending question or permission stays a row. There is no dismiss, snooze or mark-all-read; resolve at the source. Exact links go to `/chat/<id>`, `/tasks/<id>`, `/schedules/<id>`, `/settings` or `/settings/providers`, and to `/?notice=<key>` for other operator notices. A chat, task or automation whose target has gone re-reads, shows *That item is no longer available* and navigates nowhere. Freshness is per source (`checking`, `ready`, `stale`, `unavailable`); the worst one is the overall status, and an empty list is all clear only when every source is `ready`. Retry calls the owners' read methods only. `init()` runs from `ChatLayout` after bootstrap and `dispose()` on unmount; it installs one focus/visibility listener with a 5-second throttle and a scoped set of watchers, has no timer, and rejects late work with a generation token after a workspace switch. A new source gets a key in `INBOX_SOURCES` and a builder in the store's snapshot table, is seeded in every all-clear test fixture, and never gets a mutation path.
 
 ## Testing

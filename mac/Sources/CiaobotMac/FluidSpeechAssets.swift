@@ -9,16 +9,19 @@ enum FluidSpeechAssets {
         manifest: manifest, defaults: .standard
     )
 
-    static var prefersFluid: Bool { store.preference == .fluid }
+    // Read the choice without constructing the store (manifest I/O and verification).
+    static var prefersFluid: Bool { Store.preference(in: .standard) == .fluid }
     @MainActor static func select(_ engine: Engine) -> Bool { store.select(engine) }
-    static func prewarm() { _ = store }
     static var installedURL: URL? { store.installedURL }
     static var generation: Int { store.generation }
     @MainActor static var status: [String: Any] { store.status }
     #if os(iOS)
     @MainActor static func download(from source: MacVoiceSource) {
         guard let manifest, let entries = try? Entry.parse(manifest) else { return }
-        store.download(owner: source.server.id, using: { entry, target, progress in
+        store.download(owner: source.server.id, onInstalled: {
+            FluidSpeech.invalidate()
+            FluidSpeech.prewarm()
+        }, using: { entry, target, progress in
             guard let index = entries.firstIndex(where: { $0.name == entry.name }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -148,7 +151,7 @@ enum FluidSpeechAssets {
         private let entries: [Entry]?
         private let fetch: Fetch
         private let defaults: UserDefaults
-        private let engineKey = "dictationEngine"
+        private static let engineKey = "dictationEngine"
         private var state: State = .checking
         private var progress = 0.0
         private var version = 0
@@ -260,7 +263,9 @@ enum FluidSpeechAssets {
         }
 
         // Before the picker, every verified installation opted into Fluid.
-        var preference: Engine {
+        var preference: Engine { Self.preference(in: defaults) }
+
+        static func preference(in defaults: UserDefaults) -> Engine {
             guard let value = defaults.string(forKey: engineKey) else { return .fluid }
             return Engine(rawValue: value) ?? .apple
         }
@@ -268,7 +273,7 @@ enum FluidSpeechAssets {
         func select(_ engine: Engine) -> Bool {
             lock.withLock {
                 guard currentURL() != nil else { return false }
-                defaults.set(engine.rawValue, forKey: engineKey)
+                defaults.set(engine.rawValue, forKey: Self.engineKey)
                 return true
             }
         }
@@ -298,9 +303,9 @@ enum FluidSpeechAssets {
                 transferToken = nil
                 self.stamps = stamps
                 if state == .downloading && result == .installed {
-                    defaults.set(Engine.fluid.rawValue, forKey: engineKey)
+                    defaults.set(Engine.fluid.rawValue, forKey: Self.engineKey)
                 } else if state == .removing && result == .absent {
-                    defaults.set(Engine.apple.rawValue, forKey: engineKey)
+                    defaults.set(Engine.apple.rawValue, forKey: Self.engineKey)
                 }
                 if result == .installed || (state == .removing && result == .absent) { version += 1 }
                 state = result
@@ -310,7 +315,8 @@ enum FluidSpeechAssets {
         }
 
         @discardableResult
-        func download(owner: UUID? = nil, using override: Fetch? = nil) -> Task<Void, Never>? {
+        func download(owner: UUID? = nil, onInstalled: @escaping @MainActor @Sendable () -> Void = {},
+                      using override: Fetch? = nil) -> Task<Void, Never>? {
             lock.withLock {
                 guard state == .absent || state == .error else { return nil }
                 let previous = state
@@ -320,7 +326,10 @@ enum FluidSpeechAssets {
                 let task = Task.detached(priority: .utility) { [self] in
                     do {
                         let verified = try await install(fetch: override ?? fetch)
-                        finish(.installed, stamps: verified)
+                        await MainActor.run {
+                            finish(.installed, stamps: verified)
+                            onInstalled()
+                        }
                     } catch { finish(Task.isCancelled ? previous : .error) }
                 }
                 operation = task

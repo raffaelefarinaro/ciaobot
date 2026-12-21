@@ -37,6 +37,7 @@ import SkeletonLoader from './SkeletonLoader.vue'
 // too large to read as text still renders fine, so a source failure must not
 // replace the frame with an error string.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { workspaceDownloadHref } from '../lib/filePaths'
 import {
   isArtifactCommentEvent,
   MAX_ARTIFACT_TYPE_TEXT,
@@ -93,6 +94,29 @@ const frameSrc = computed(
 )
 
 const sourceLines = computed(() => props.source.split('\n'))
+
+// The sandbox hides the frame's HTTP status and disallows downloads. Check
+// metadata in parallel so the parent can offer a trusted, user-initiated link.
+const oversized = ref<{ size: string; href: string }>()
+watch(() => props.view === 'preview' ? frameSrc.value : '', async (url, _, cleanup) => {
+  oversized.value = undefined
+  if (!url) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const response = await fetch(url, { method: 'HEAD', signal: controller.signal, cache: 'no-store' })
+    if (controller.signal.aborted || response.status !== 413) return
+    const path = response.headers.get('X-Ciao-Display-Path')
+    const bytes = Number(response.headers.get('X-Ciao-File-Size'))
+    if (!path || !Number.isSafeInteger(bytes) || bytes <= 0) return
+    oversized.value = {
+      size: (Math.ceil(bytes / 1048576 * 10) / 10).toString(),
+      href: workspaceDownloadHref(decodeURIComponent(path)),
+    }
+  } catch {
+    // The frame still presents the server's fallback if metadata is unavailable.
+  }
+}, { immediate: true })
 
 // A template ref is `undefined` before mount and after the frame unmounts in
 // Code view, so this has to be a truthiness check: `!== null` would leave the
@@ -222,10 +246,14 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
       <slot name="actions" />
     </div>
 
+    <div v-if="oversized" class="hav-limit" role="status">
+      <span>{{ t('This page is {size} MB. The preview limit is 10 MB.').replace('{size}', oversized.size) }}</span>
+      <a class="btn-primary" :href="oversized.href" download>{{ t('Download Anyway') }}</a>
+    </div>
     <!-- `v-if` rather than `v-show`: leaving the frame mounted keeps the
          artifact's script running (timers, listeners) behind the Code view. -->
     <iframe
-      v-if="view === 'preview'"
+      v-else-if="view === 'preview'"
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
@@ -333,6 +361,22 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 .hav-code-line {
   display: block;
   padding: 0 4px;
+}
+.hav-limit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 32px 16px;
+  color: var(--fg2);
+  text-align: center;
+  overflow: auto;
+}
+.hav-limit a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  text-decoration: none;
 }
 .hav-note {
   color: var(--fg2);

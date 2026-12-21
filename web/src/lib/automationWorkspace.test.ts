@@ -37,6 +37,15 @@ describe('automation workspace scoping', () => {
 describe('scheduleNeedsAttention', () => {
   const base = { enabled: true, missed: false, last_status: 'ok' } as Schedule
 
+  it('retires only an owned loop error and keeps independent warnings', () => {
+    const loop = { ...base, owner_chat_id: 'c', last_status: 'error' as const, loop_error_superseded: true }
+    expect(scheduleNeedsAttention(loop)).toBe(false)
+    expect(scheduleNeedsAttention({ ...loop, loop_error_superseded: undefined })).toBe(true)
+    expect(scheduleNeedsAttention({ ...loop, owner_chat_id: '' })).toBe(true)
+    expect(scheduleNeedsAttention({ ...loop, missed: true })).toBe(true)
+    expect(scheduleNeedsAttention({ ...loop, enabled: false, last_status: 'missing-chat' })).toBe(true)
+  })
+
   it('matches the sidebar warning', () => {
     expect(scheduleNeedsAttention({ ...base, enabled: false, last_status: 'missing-chat' })).toBe(true)
     expect(scheduleNeedsAttention({ ...base, missed: true })).toBe(true)

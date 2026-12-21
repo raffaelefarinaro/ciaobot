@@ -10622,6 +10622,22 @@ describe('failed chats count as needs you', () => {
     expect(store.attentionChatCount).toBe(2)
   })
 
+  test('chat_streaming_done refreshes a failed owner loop after a retry', async () => {
+    const { useTaskStore } = await import('./tasks')
+    const tasks = useTaskStore()
+    const loop = { owner_chat_id: 'owner', last_status: 'error' }
+    tasks.schedules = [loop] as typeof tasks.schedules
+    apiGet.mockResolvedValue([{ ...loop, loop_error_superseded: true }])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    sock.onmessage?.({ data: JSON.stringify({
+      type: 'chat_streaming_done', chat_id: 'owner', project_id: 'p1', is_error: false,
+    }) })
+    await vi.waitFor(() => expect(tasks.schedules[0]?.loop_error_superseded).toBe(true))
+    expect(apiGet).toHaveBeenCalledWith('/api/schedules')
+  })
+
   test('chat_streaming_done carries last_error onto the chat and an empty one clears it', () => {
     apiGet.mockResolvedValue([])
     const store = useProjectStore()

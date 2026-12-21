@@ -86,6 +86,14 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   you choose **Apple Dictation**. Switch between the two in Settings → Voice
   without deleting the model. The choice persists across restarts for all
   servers on this device. Removing Fluid resets dictation to Apple.
+  When the app opens or returns to the foreground, it starts loading the selected,
+  verified Fluid model locally. Installing or selecting Fluid also starts a load.
+  This uses neither the microphone nor the network. After microphone permission,
+  standalone dictation waits up to two seconds for the Fluid decoder, sharing
+  any pending load. If it takes longer, that recording uses Apple on-device
+  recognition. A late Fluid result cannot start or switch the recording.
+  Each recording gets its own decoder. A memory warning drops the
+  cached weights, so the next recording may spend longer in `preparing`.
   Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
   Both engines send microphone levels while recording. Apple keeps its incremental
@@ -121,6 +129,12 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.
+- **Download Anyway.** Tap the oversized HTML viewer's link to save the original
+  `.html` or `.htm` in Files. An isolated main-frame listener checks for a real
+  click. The active server's web view streams the attachment to a temporary
+  directory using its existing session. Redirects are refused. Saving, cancelling,
+  changing routes, losing or replacing the sign-in cookie, or a transfer error
+  clears the temporary copy. The app rechecks the session before opening Files.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No

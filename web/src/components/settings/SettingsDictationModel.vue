@@ -16,13 +16,14 @@
       </div>
       <div class="routine-info">
         <span v-if="!engine" class="routine-name">Fluid Speech Pro</span>
-        <p v-if="mobile" class="hint">FluidVoice · CC BY 4.0</p>
-        <p v-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
+        <p v-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
+        <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
         <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
-        <p v-if="macSource && (!needsDownload || canDownload)" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
+        <p v-if="macSource && needsDownload && canDownload" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
         <p v-if="!failed && needsDownload && !canDownload" class="hint" role="status">
           {{ macSource ? t('Connect to your Mac and download this model there first. Then recheck.') : t('Update the Ciaobot iOS app to download models from your Mac.') }}
         </p>
+        <p v-if="mobile" class="hint">FluidVoice · CC BY 4.0</p>
       </div>
       <div class="model-actions">
         <span v-if="failed" class="action-result --error" role="alert">{{ t('Could not update the dictation model. Check its status and try again.') }}</span>
@@ -51,7 +52,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { formatLocale, t } from '../../i18n'
 import type { DictationHandler, DictationOp, DictationStatus } from '../../lib/voiceModels'
-import { isIosClient } from '../../lib/pwaPlatform'
+import { isIosClient, isPhone } from '../../lib/pwaPlatform'
 
 const props = defineProps<{ handler: DictationHandler }>()
 const state = ref<DictationStatus['state']>('checking')
@@ -63,6 +64,7 @@ const canCancel = ref(false)
 const macSource = ref(false)
 const available = ref(false)
 const mobile = computed(() => isIosClient() || macSource.value)
+const localFluid = computed(() => mobile.value && state.value === 'installed' && (!engine.value || engine.value === 'fluid'))
 const needsDownload = computed(() => state.value === 'absent' || state.value === 'error')
 // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
 const canDownload = computed(() => !mobile.value || (macSource.value && available.value))

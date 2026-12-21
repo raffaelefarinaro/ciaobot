@@ -1431,15 +1431,21 @@ final class EngineTakeoverTests: XCTestCase {
     /// The race the lock closes: the command ends after its TERM and before the
     /// KILL is due. The KILL must not follow, and a KILL that is already due
     /// after `finish()` sends nothing.
-    func testACommandThatEndsAfterTermNeverGetsTheKill() async throws {
+    func testACommandThatEndsAfterTermNeverGetsTheKill() throws {
         let sent = SignalRecorder()
         let watchdog = ProcessGroupWatchdog(pid: 1234, grace: 0.2, send: { _, signal in sent.add(signal) })
-        watchdog.arm(after: 0.01)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        var pending: [(delay: TimeInterval, fire: () -> Void)] = []
+        watchdog.arm(after: 0.01) { delay, fire in pending.append((delay, fire)) }
+        let term = try XCTUnwrap(pending.popLast())
+        XCTAssertEqual(term.delay, 0.01)
+        term.fire()
         XCTAssertEqual(sent.signals, [SIGTERM])
+        let kill = try XCTUnwrap(pending.popLast())
+        XCTAssertEqual(kill.delay, 0.2)
         watchdog.finish()
         watchdog.forceKill()
-        try await Task.sleep(nanoseconds: 300_000_000)
+        kill.fire()
+        XCTAssertTrue(pending.isEmpty)
         XCTAssertEqual(sent.signals, [SIGTERM], "no SIGKILL once the command has finished")
     }
 

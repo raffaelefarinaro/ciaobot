@@ -4,7 +4,7 @@ import CommandBody from '../components/needs-you/CommandBody.vue'
 import NeedsYouCard from '../components/NeedsYouCard.vue'
 import { CHAT_ID, chatAction, pendingWrite, renderBody } from './needsYouFixture'
 import { statusRoute } from './terminalFixtures'
-import type { FixtureConfig } from './fixtureBoundary'
+import { activeFixtureBoundary, type FixtureConfig } from './fixtureBoundary'
 
 const COMMAND = 'echo storybook-alpha'
 const props = (state: Parameters<typeof chatAction>[0]) => ({
@@ -114,8 +114,11 @@ export const Typing: Story = {
   play: async ({ canvas, userEvent }) => {
     const type = await canvas.findByRole('button', { name: 'Type it in a terminal' })
     await userEvent.click(type)
-    // The terminal read is held, so the control is blocked while the command is being typed.
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Type it in a terminal' })).toBeDisabled())
+    // Keep focus until the pane is ready, but reject repeat clicks during the held read.
+    await waitFor(() => expect(type).toHaveAttribute('aria-disabled', 'true'))
+    expect(type).toHaveFocus()
+    await userEvent.click(type)
+    expect(activeFixtureBoundary()?.requests).toEqual(['/api/terminal/status'])
     expect(canvas.getByRole('button', { name: 'Copy' })).toBeEnabled()
   },
 }

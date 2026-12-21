@@ -726,7 +726,7 @@ import AutomationSchedulesPage from './AutomationSchedulesPage.vue'
 import AutomationLoopsPage from './AutomationLoopsPage.vue'
 import { automationsPageFor, automationsPagePath } from '../lib/automationsNav'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
-import { isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
+import { actionableRunError, isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { useScheduleArtifacts } from '../composables/useScheduleArtifacts'
 import { isMemoryProject } from '../lib/memoryPass'
@@ -1148,7 +1148,7 @@ function formatWhen(iso: string | null): string {
 
 function scheduleNeedsAttention(s: Schedule): boolean {
   return Boolean(s.missed)
-    || s.last_status === 'error'
+    || actionableRunError(s)
     || s.last_status === 'skipped'
     || s.last_status === 'missing-chat'
 }

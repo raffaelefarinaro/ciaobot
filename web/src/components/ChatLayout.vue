@@ -37,7 +37,7 @@
         class="chat-body"
         :class="{
           'chat-body--split': sideSlotOccupied,
-          'chat-body--terminal': terminalInTile || besideInTile,
+          'chat-body--terminal': terminalDocked || besideInTile,
           'chat-body--pane-focused': besideInTile && focusedPane === 'main',
           'chat-body--window': besideInTile,
         }"
@@ -170,7 +170,7 @@
         v-if="sideTileExists"
         class="chat-split-side"
         :class="{
-          'chat-split-side--terminal': terminalInTile,
+          'chat-split-side--terminal': terminalDocked,
           'chat-split-side--chat': besideInTile,
           'chat-split-side--focused': besideInTile && focusedPane === 'beside',
           'chat-split-side--closed': !sideSlotOccupied,
@@ -190,13 +190,12 @@
           @select-chat="selectInBesidePane"
           @open-sidebar="sidebarCollapsed = false"
         />
-        <PinnedFilePanel v-if="fileInTile" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
-        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" @open="terminalOpen = $event" />
+        <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
+        <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
+        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
-      <!-- The terminal leaves the tile when it cannot have it: a pinned file or
-           a second chat keeps the slot, and the terminal falls back to the
-           drawer over the pane. -->
-      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" @open="terminalOpen = $event" />
+      <!-- The drawer is for narrow panes and phones. -->
+      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
     </div>
     <FileViewerModal v-if="fileViewerMounted" :opener="fileViewerOpener" />
     <ItemPeekHost v-if="itemPeekMounted" />
@@ -475,10 +474,11 @@ function handleSplitDrag(e: MouseEvent) {
   // The floors belong to whoever is in the slot: a file keeps the widths it
   // has always had, and the terminal keeps its own — a chat narrower than
   // that is a sliver, and a shell narrower than that is not a shell. A second
-  // chat is a chat, so it gets the terminal's floors on both sides.
-  const roomy = terminalInTile.value || besideInTile.value
+  // chat keeps the chat floor on both sides.
+  const roomy = terminalDocked.value || besideInTile.value
   const minLeft = roomy ? TERMINAL_CHAT_MIN_PX : MIN_CHAT_PANE_WIDTH
-  const minSide = roomy ? TERMINAL_DOCK_MIN_PX : MIN_SIDE_PANE_WIDTH
+  const minSide = besideInTile.value ? TERMINAL_CHAT_MIN_PX
+    : terminalDocked.value ? TERMINAL_DOCK_MIN_PX : MIN_SIDE_PANE_WIDTH
   const maxLeft = dragContainerWidth - minSide - SIDE_TILE_CHROME
   
   if (maxLeft < minLeft) {
@@ -660,13 +660,11 @@ const chatMainEl = ref<HTMLElement | null>(null)
 // the window: a dock takes its own width, and a chat squeezed to a sliver
 // beside it is not a chat anyone can read.
 //
-// 360px is the chat column's floor when the terminal docks. It is the width
-// the app's own narrow chat uses (the details sit in a drawer under 940px),
-// and it is the same floor the dock has, so a pane that holds one holds the
-// other. Below that the terminal takes the drawer, which is always usable.
+// Keep the composer at its narrow chat width. A terminal can fit a
+// narrower tile because xterm reflows the prompt to the available columns.
 const TERMINAL_CHAT_MIN_PX = 360
 /** The dock's own floor: the tile is never narrower than this. */
-const TERMINAL_DOCK_MIN_PX = 360
+const TERMINAL_DOCK_MIN_PX = 320
 /** The pane has to hold both columns, and the tile's inset and grip. */
 const TERMINAL_DOCK_MIN_PANE_PX =
   TERMINAL_CHAT_MIN_PX + TERMINAL_DOCK_MIN_PX + SIDE_TILE_CHROME
@@ -676,6 +674,16 @@ const terminalDockFits = computed(() => chatMainWidth.value !== null
   && chatMainWidth.value >= TERMINAL_DOCK_MIN_PANE_PX)
 /** Whether the terminal is on screen. The pane owns that, and says so. */
 const terminalOpen = ref(false)
+// A resize can replace the pane. Transfer focus only within this layout and session.
+let pendingTerminalFocus: { session: string; token: number } | undefined
+const terminalFocusHandoff = {
+  save(session: string, token: number) { pendingTerminalFocus = { session, token } },
+  take(session: string) {
+    const pending = pendingTerminalFocus
+    pendingTerminalFocus = undefined
+    return pending?.session === session ? pending.token : undefined
+  },
+}
 let chatMainObserver: ResizeObserver | null = null
 let latestStatusSyncTimer: ReturnType<typeof setInterval> | null = null
 
@@ -770,14 +778,6 @@ watch(
   { immediate: true },
 )
 
-// A file opened from a chat while the split view is available docks beside
-// that chat instead of opening the viewer (stores/fileViewer.ts).
-watch(
-  [activePinKey, isMobile],
-  ([key, mobile]) => fileViewer.setDockTarget(mobile ? '' : key),
-  { immediate: true },
-)
-onBeforeUnmount(() => fileViewer.setDockTarget(''))
 const pinnedFilePath = computed(() => {
   if (isMobile.value) return ''
   return activePinKey.value ? store.pinnedFileFor(activePinKey.value) || '' : ''
@@ -839,7 +839,7 @@ const besideChat = computed(() => {
 const splitFits = computed(() => !isMobile.value && chatMainWidth.value !== null
   && chatMainWidth.value >= SPLIT_CHAT_MIN_PANE_PX)
 const besideInTile = computed(() => !!besideChat.value && splitFits.value)
-/** The pinned file keeps the slot unless a chat was opened beside after it. */
+/** Keep the file mounted behind a docked terminal. */
 const fileInTile = computed(() => !!panelPath.value && !besideInTile.value)
 // The socket and history follow what is on screen.
 watch(() => (besideInTile.value ? besideChat.value!.chat_id : null),
@@ -853,8 +853,7 @@ watch(() => store.bootstrapped && !!besideWanted.value
 watch(besideInTile, (on) => { if (!on) focusedPane.value = 'main' })
 
 /**
- * The terminal occupies the slot: no file or second chat has claimed it, and the pane is
- * wide enough to hold both columns.
+ * Keep the terminal mounted independently of the file and its own visibility.
  *
  * A hidden terminal keeps the slot — it is the same element either way, and
  * the shell it runs in is still there behind the hide.
@@ -862,11 +861,18 @@ watch(besideInTile, (on) => { if (!on) focusedPane.value = 'main' })
 const terminalInTile = computed(() => terminalMounted.value
   && !isMobile.value
   && terminalDockFits.value
-  && !fileInTile.value
   && !besideInTile.value)
+const terminalDocked = computed(() => terminalInTile.value && terminalOpen.value)
+// A file opened behind a docked terminal would silently replace the hidden pin.
+watch(
+  [activePinKey, isMobile, terminalDocked],
+  ([key, mobile, docked]) => fileViewer.setDockTarget(mobile || docked ? '' : key),
+  { immediate: true },
+)
+onBeforeUnmount(() => fileViewer.setDockTarget(''))
 /** The slot is on screen: a pinned file, a second chat, or an open terminal in the tile. */
 const sideSlotOccupied = computed(() => fileInTile.value || besideInTile.value
-  || (terminalInTile.value && terminalOpen.value))
+  || terminalDocked.value)
 /** The slot's tile exists whenever it has an occupant to keep, or the
  *  terminal is mounted: the pane stays in it across a hide. */
 const sideTileExists = computed(() => fileInTile.value || besideInTile.value || terminalMounted.value)
@@ -1886,8 +1892,7 @@ onBeforeUnmount(() => {
   min-width: 240px;
   container-name: chat-pane chat-split;
 }
-/* The terminal's slot keeps the chat column at the width the drag holds it
-   to, so the two floors are the same number on both sides of the divider. */
+/* Match the chat column's drag limit. */
 .chat-body--terminal {
   min-width: 360px;
 }
@@ -2000,8 +2005,7 @@ onBeforeUnmount(() => {
 }
 
 /* Split-screen layout for the right-hand slot. The chat column and the tile
-   share it: a pinned file is in the tile, and so is the terminal when no
-   file has claimed it. Both panes share width 50/50 by default; min-width is
+   share width 50/50 by default; min-width is
    a soft floor during drag so a compressed window can still show chat and
    the tile side by side. */
 .chat-split {
@@ -2036,18 +2040,16 @@ onBeforeUnmount(() => {
 /* The terminal keeps its own floor in the slot: a shell narrower than that
    is not worth looking at. */
 .chat-split-side--terminal {
-  min-width: 360px;
+  min-width: 320px;
 }
-/* A chat in the tile is a full chat pane: the same 360px floor as the terminal, and the
+/* A chat in the tile is a full chat pane: the same 360px floor as the main chat, and the
    container names the chat's own queries answer to. */
 .chat-split-side--chat {
   min-width: 360px;
   container-type: inline-size;
   container-name: chat-pane chat-split;
 }
-/* The slot is closed — the terminal is hidden, or a file owns the tile and
-   the terminal is the drawer over the pane. The tile keeps the terminal
-   mounted behind it, so the shell it runs in survives a hide. */
+/* Hiding the slot keeps the shell mounted. */
 .chat-split-side--closed {
   display: none;
 }
@@ -2118,7 +2120,7 @@ onBeforeUnmount(() => {
   pointer-events: none !important;
 }
 
-@media (max-width: 768px) {
+@media (width < 768px) {
   .chat-layout { position: relative; }
   .chat-split-side { display: none; }
 }

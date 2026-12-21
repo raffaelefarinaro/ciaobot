@@ -134,6 +134,7 @@ enum TakeoverTimeouts {
 /// so no signal can be sent after it returns.
 final class ProcessGroupWatchdog {
     typealias Send = (pid_t, Int32) -> Void
+    typealias Schedule = (TimeInterval, @escaping () -> Void) -> Void
 
     private let pid: pid_t
     private let grace: TimeInterval
@@ -148,13 +149,16 @@ final class ProcessGroupWatchdog {
     }
 
     /// Schedules SIGTERM to the group after `timeout`, and SIGKILL `grace` later.
-    func arm(after timeout: TimeInterval) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [self] in
+    /// The scheduler must defer the callback: the grace timer is armed under the lock.
+    func arm(after timeout: TimeInterval, schedule: @escaping Schedule = { delay, fire in
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { fire() }
+    }) {
+        schedule(timeout) { [self] in
             lock.lock()
             defer { lock.unlock() }
             guard !finished else { return }
             send(pid, SIGTERM)
-            DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [self] in forceKill() }
+            schedule(grace) { [self] in forceKill() }
         }
     }
 

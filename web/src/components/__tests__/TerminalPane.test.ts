@@ -42,7 +42,8 @@ describe('deferred terminal renderer module', () => {
 
   it.each([
     ['workspace', 'owned'], ['workspace', 'moved'],
-    ['chat', 'owned'], ['chat', 'moved'],
+    ['chat', 'owned'], ['chat', 'moved'], ['chat', 'xterm'], ['chat', 'xterm-moved'],
+    ['chat', 'xterm-reopen'],
     ['project', 'owned'], ['project', 'moved'],
     ['workspace', 'hidden'], ['chat', 'navigation'], ['project', 'superseded'],
   ] as const)('guards deferred renderer focus for %s (%s)', async (scope, scenario) => {
@@ -52,7 +53,10 @@ describe('deferred terminal renderer module', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     const loading = new Promise<void>(resolve => { started = resolve })
     let constructed = 0
+    const slowXterm = scenario.startsWith('xterm')
     class DeferredScreen {
+      private inputMounted = !slowXterm
+      readonly ready = slowXterm ? gate.then(() => { this.inputMounted = true }) : Promise.resolve()
       readonly sessionId: string
       private element: HTMLElement
       constructor(options: { sessionId: string; element: HTMLElement }) {
@@ -64,11 +68,15 @@ describe('deferred terminal renderer module', () => {
       write(): Promise<void> { return Promise.resolve() }
       reset(): void {}
       dispose(): void {}
-      focus(): void { this.element.tabIndex = -1; this.element.focus() }
+      focus(): void {
+        if (!this.inputMounted) return
+        this.element.tabIndex = -1
+        this.element.focus()
+      }
     }
     vi.doMock('../../lib/terminalRenderer', async () => {
       started()
-      await gate
+      if (!slowXterm) await gate
       return { TerminalRenderer: DeferredScreen }
     })
     const [{ createPinia: piniaFactory, setActivePinia: activate }, { mount: mountFresh, flushPromises: flushFresh },
@@ -93,11 +101,16 @@ describe('deferred terminal renderer module', () => {
     await loading
     await flushFresh()
     expect(document.activeElement).toBe(scenario === 'navigation' ? opener : wrapper.get('.tp-close').element)
-    if (scenario === 'moved') other.focus()
-    if (scenario === 'hidden') {
+    if (slowXterm) expect(constructed).toBe(1)
+    if (scenario === 'moved' || scenario === 'xterm-moved') other.focus()
+    if (scenario === 'hidden' || scenario === 'xterm-reopen') {
       store.hide()
       await flushFresh()
       expect(document.activeElement).toBe(opener)
+      if (scenario === 'xterm-reopen') {
+        await store.open(target)
+        await flushFresh()
+      }
     }
     if (scenario === 'superseded') {
       other.focus()
@@ -113,8 +126,9 @@ describe('deferred terminal renderer module', () => {
       await newerOpen
     }
     await vi.waitFor(() => expect(constructed).toBe(1))
-    const expected = scenario === 'owned' ? wrapper.get('.tp-surface').element
-      : scenario === 'moved' ? other : opener
+    await flushFresh()
+    const expected = scenario === 'owned' || scenario === 'xterm' || scenario === 'xterm-reopen' ? wrapper.get('.tp-surface').element
+      : scenario === 'moved' || scenario === 'xterm-moved' ? other : opener
     expect(document.activeElement).toBe(expected)
     wrapper.unmount()
     store.dispose()

@@ -174,6 +174,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
                 return
             }
             if op == .apple { FluidSpeech.invalidate() }
+            else { FluidSpeech.prewarm() }
             replyHandler(snapshot, nil)
             return
         }

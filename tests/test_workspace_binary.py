@@ -196,6 +196,34 @@ def test_download_serves_original_as_attachment_without_preview(workspace: Path,
     assert response.headers["content-disposition"] == f'attachment; filename="{filename}"'
 
 
+@pytest.mark.parametrize("name,mib", [("page.html", 10), ("page.html", 50), ("page.HTM", 50)])
+def test_large_html_original_download(workspace: Path, name: str, mib: int) -> None:
+    page = workspace / "docs" / name
+    with page.open("wb") as stream:
+        stream.seek(mib * 1024 * 1024)
+        stream.write(b"\xffend")
+    client = _make_client(workspace)
+    url = "/api/workspace-binary"
+    assert client.get(url, params={"path": f"wrong/{name}", "download": "1"}).status_code == 404
+    assert client.get(url, params={"path": str(page)}).status_code == 415
+    resp = client.get(url, params={"path": str(page), "download": "1"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/octet-stream"
+    assert resp.headers["content-disposition"].startswith("attachment;")
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"] == "no-store"
+    assert len(resp.content) == page.stat().st_size
+    assert resp.content.endswith(b"\xffend")
+
+
+@pytest.mark.parametrize("name", ["page.txt", "page.pdf", "page.png", "page.mhtml"])
+def test_other_downloads_keep_size_cap(workspace: Path, name: str) -> None:
+    with (workspace / name).open("wb") as stream:
+        stream.truncate(50 * 1024 * 1024 + 1)
+    resp = _make_client(workspace).get("/api/workspace-binary", params={"path": name, "download": "1"})
+    assert resp.status_code == 413
+
+
 def test_download_does_not_fuzzy_match_or_widen_the_extension_allowlist(workspace: Path) -> None:
     (workspace / "docs" / "private.pem").write_bytes(b"private")
     client = _make_client(workspace)

@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, screen, waitFor } from 'storybook/test'
 import { defineComponent, h, ref } from 'vue'
 import HtmlArtifactViewer from '../components/HtmlArtifactViewer.vue'
+import { htmlPreviewHeadRoute, SB_HTML_PATH as SB_PATH, SB_HTML_SOURCE as SB_SOURCE } from './fileViewerFixture'
 
 /**
  * The production artifact viewer (#3302, slice B17): props-only owner whose
@@ -11,15 +12,6 @@ import HtmlArtifactViewer from '../components/HtmlArtifactViewer.vue'
  * boundary does not fence; every story asserts the sandbox/iframe attributes
  * the artifact contract depends on. Fixed inert HTML only — no live sources.
  */
-
-const SB_PATH = '/notes/storybook-alpha.html'
-const SB_SOURCE = [
-  '<!doctype html>',
-  '<html><body>',
-  '<p>Fixed inert storybook artifact.</p>',
-  '</body></html>',
-  '',
-].join('\n')
 
 function renderArtifact(props: {
   filePath?: string
@@ -56,6 +48,7 @@ const meta = {
   id: 'html-artifact-viewer',
   title: 'File viewers/HtmlArtifactViewer',
   component: HtmlArtifactViewer,
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(0)] } },
   args: {
     filePath: SB_PATH,
     reloadToken: 0,

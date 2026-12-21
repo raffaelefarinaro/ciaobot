@@ -66,15 +66,18 @@ const store = useTerminalStore()
 /**
  * Whether the pane is in the slot beside the chat.
  *
- * The layout owns the slot: a pinned file takes it, and the terminal takes
- * it when no file has and the pane has room for both columns. The pane only
+ * The layout lends the terminal the file slot when both columns fit. The pane only
  * draws the shape it is told — the tile when it is in the slot, the drawer
  * over the pane when it is not.
  *
  * `chatId` is the chat on screen, as the layout names it (`''` off a chat
  * route); the terminal follows it.
  */
-const props = withDefaults(defineProps<{ inTile?: boolean; chatId?: string }>(), { inTile: false, chatId: '' })
+const props = withDefaults(defineProps<{
+  inTile?: boolean
+  chatId?: string
+  focusHandoff?: { save(session: string, token: number): void; take(session: string): number | undefined }
+}>(), { inTile: false, chatId: '' })
 const emit = defineEmits<{ open: [boolean] }>()
 
 /** The element the screen is mounted into. It exists for the pane's whole life. */
@@ -103,9 +106,8 @@ const isMobile = ref(false)
  * The shape this pane is in.
  *
  * The tile is the slot the pinned file uses too: the same window, the same
- * divider, the same remembered ratio. Everything else — a phone, a pane too
- * narrow for both columns, a pinned file that owns the slot — is the drawer
- * over the pane, which is always usable.
+ * divider, the same remembered ratio. Phones and panes too narrow for both
+ * columns use the drawer.
  */
 const isTile = computed(() => props.inTile && !isMobile.value)
 
@@ -157,6 +159,7 @@ async function openScreen(sessionId: string): Promise<void> {
   releaseScreen()
   const token = screenToken
   const focus = store.focusOpen
+  const restoreToken = props.focusHandoff?.take(sessionId)
   const module = await import('../lib/terminalRenderer')
   // The user may have picked another session, or closed the pane, while the
   // module was loading.
@@ -175,6 +178,13 @@ async function openScreen(sessionId: string): Promise<void> {
   rendererSession = sessionId
   store.attachRenderer(created)
   applyInputState()
+  // xterm builds its textarea in a second lazy import. Focusing sooner
+  // leaves Enter on Close. Recheck ownership after both imports.
+  await created.ready
+  if (token !== screenToken || store.activeSession?.session_id !== sessionId) return
+  if (store.visible && restoreToken === store.focusGeneration && document.activeElement === document.body) {
+    created.focus()
+  }
   if (store.visible && focus && store.focusOpen?.token === focus.token
     && (document.activeElement === focus.opener
       || (closeFocusToken === focus.token && document.activeElement === closeButtonEl.value)
@@ -394,9 +404,11 @@ function captureOpenFocus(): void {
   closeFocusToken = null
   actionFocus = null
   const focus = openFocus
-  void nextTick(() => {
+  void nextTick(async () => {
+    const current = renderer.value
+    if (current) await current.ready
     if (!focus || !store.visible || store.focusOpen?.token !== focus.token
-      || document.activeElement !== focus.opener) return
+      || document.activeElement !== focus.opener || current !== renderer.value) return
     if (renderer.value) focusScreen()
     else if (closeButtonEl.value) {
       closeButtonEl.value.focus()
@@ -449,6 +461,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (props.focusHandoff && store.visible && rendererSession && terminalHasFocus()) {
+    props.focusHandoff.save(rendererSession, store.focusGeneration)
+  }
   window.removeEventListener('resize', onViewport)
   releaseScreen()
 })

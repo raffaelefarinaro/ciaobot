@@ -317,12 +317,12 @@ test('the terminal is the pinned file tile, with the same divider', async ({ pag
   const leftRatio = await page.evaluate(() => Number(localStorage.getItem('ciao:chat-split-ratio')))
   expect(leftRatio * mainBox.width).toBeCloseTo(columnLeft.width, 0)
 
-  // Dragged as far right as it goes, the tile stops at its 360px floor.
+  // Dragged as far right as it goes, the terminal tile stops at its 320px floor.
   await dragDivider(page, divider, 2000)
   await settled(page.locator('.chat-main'))
   const tileBox = (await tile.boundingBox())!
-  expect(tileBox.width).toBeGreaterThanOrEqual(360)
-  expect(tileBox.width).toBeLessThanOrEqual(362)
+  expect(tileBox.width).toBeGreaterThanOrEqual(320)
+  expect(tileBox.width).toBeLessThanOrEqual(322)
   // And it is inside the pane: the floor is a floor, not a clipping.
   expect(tileBox.x + tileBox.width).toBeLessThanOrEqual(mainBox.x + mainBox.width)
   // The drag stopped at that split and wrote it down: the remembered ratio
@@ -350,7 +350,7 @@ test('the terminal is the pinned file tile, with the same divider', async ({ pag
 
 test('a pane too narrow for both columns gets the drawer, not a squeezed chat', async ({ page }) => {
   // 900×800 with the sidebar open leaves the pane 560px: too narrow for a
-  // chat column and the tile's 360px floor side by side.
+  // chat column and the terminal tile's 320px floor side by side.
   await page.setViewportSize({ width: 900, height: 800 })
   await boot(page, CHAT_PATH, COMPOSER)
   await page.locator('.work-inspector-trigger').click()
@@ -387,7 +387,7 @@ test('a pane too narrow for both columns gets the drawer, not a squeezed chat', 
   expect(Math.abs(after.width - columnBox.width)).toBeLessThanOrEqual(1)
 })
 
-test('a pinned file keeps the slot and the terminal falls back to the drawer', async ({ page }) => {
+test('a docked terminal hides the pinned file and closing it restores the same viewer', async ({ page }) => {
   // This chat's own file is pinned by the server, so the slot is taken
   // before the terminal is ever asked for.
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -395,20 +395,25 @@ test('a pinned file keeps the slot and the terminal falls back to the drawer', a
 
   const tile = page.locator('.chat-split-side')
   await expect(tile).toBeVisible()
-  await expect(tile.locator('.pinned-file-panel')).toBeVisible()
+  const file = tile.locator('.pinned-file-panel')
+  await expect(file).toBeVisible()
+  const original = await file.elementHandle()
 
   await page.locator('.work-inspector-trigger').click()
   const details = page.locator('#chat-work-rail')
   await expect(details).toBeVisible()
   await details.locator('.chat-rail-terminal').getByRole('button', { name: 'Open terminal' }).click()
 
-  // The terminal cannot have the slot — the file has it — so it is the
-  // drawer over the pane, and the file keeps the tile.
-  const pane = page.locator('.terminal-pane')
+  const pane = tile.locator('.terminal-pane')
   await expect(pane).toBeVisible()
-  await expect(pane).toHaveClass(/terminal-pane--drawer/)
-  await expect(tile.locator('.terminal-pane')).toHaveCount(0)
-  await expect(tile.locator('.pinned-file-panel')).toBeVisible()
+  await expect(pane).toHaveClass(/terminal-pane--tile/)
+  await expect(file).toBeHidden()
+  expect(await original.evaluate(el => el.isConnected)).toBe(true)
+
+  await pane.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(pane).toBeHidden()
+  await expect(file).toBeVisible()
+  expect(await file.evaluate((el, before) => el === before, original)).toBe(true)
 })
 
 test('a chat with no repository opens the terminal too', async ({ page }) => {

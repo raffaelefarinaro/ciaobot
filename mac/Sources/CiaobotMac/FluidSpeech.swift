@@ -17,40 +17,61 @@ enum FluidSpeech {
 
     // Share weights, never a turn's decoder state. Verification may block,
     // so resolve the installation off the main actor even on first use.
-    private final class Load {
-        let task = Task.detached(priority: .utility) { () throws -> (Int, AsrModels)? in
-            guard let directory = FluidSpeechAssets.installedURL else { return nil }
-            // Initial verification can publish a new generation while waiting.
-            let generation = FluidSpeechAssets.generation
-            try Task.checkCancellation()
-            let models = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
-            return (generation, models)
+    @MainActor final class ModelCache<Weights: Sendable> {
+        typealias Load = Task<(Int, Weights)?, Error>
+        typealias Loader = @Sendable () async throws -> (Int, Weights)?
+        private let loader: Loader
+        private(set) var cached: Load?
+
+        init(loader: @escaping Loader) { self.loader = loader }
+
+        func invalidate() {
+            cached?.cancel()
+            cached = nil
         }
-    }
 
-    @MainActor private static var cached: Load?
-
-    @MainActor static func invalidate() {
-        cached?.task.cancel()
-        cached = nil
-    }
-
-    @MainActor private static func models() async throws -> (Load, Int, AsrModels)? {
-        guard FluidSpeechAssets.prefersFluid else { return nil }
-        let load = cached ?? Load()
-        cached = load
-        do {
-            let result = try await load.task.value
-            guard cached === load else { return nil }
-            guard let (generation, models) = result, generation == FluidSpeechAssets.generation else {
+        // Register synchronously so a memory warning can cancel even a queued warm-up.
+        @discardableResult
+        func start(selected: Bool) -> Load? {
+            guard selected else {
                 invalidate()
                 return nil
             }
-            return (load, generation, models)
-        } catch {
-            if cached === load { invalidate() }
-            throw error
+            if let cached { return cached }
+            let task = Task.detached(priority: .utility, operation: loader)
+            cached = task
+            Task {
+                if (try? await task.value) == nil, cached == task { invalidate() }
+            }
+            return task
         }
+    }
+
+    @MainActor private static let cache = ModelCache<AsrModels> {
+        try Task.checkCancellation()
+        guard let directory = FluidSpeechAssets.installedURL else { return nil }
+        // Initial verification can publish a new generation while waiting.
+        let generation = FluidSpeechAssets.generation
+        try Task.checkCancellation()
+        let models = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+        try Task.checkCancellation()
+        return (generation, models)
+    }
+
+    @MainActor static func invalidate() { cache.invalidate() }
+
+    // Checking file stamps also touches disk. Recheck ownership after suspending:
+    // a picker change or memory warning may already have replaced this load.
+    @MainActor private static func current(_ load: ModelCache<AsrModels>.Load, generation: Int) async throws -> Bool {
+        try Task.checkCancellation()
+        let latest = await Task.detached { FluidSpeechAssets.generation }.value
+        try Task.checkCancellation()
+        guard cache.cached == load else { return false }
+        guard generation == latest else {
+            invalidate()
+            return false
+        }
+        return true
     }
 
     private static var supportedDevice: Bool {
@@ -60,12 +81,9 @@ enum FluidSpeech {
         return false
     }
 
-    static func prewarm() {
+    @MainActor static func prewarm() {
         guard supportedDevice else { return }
-        FluidSpeechAssets.prewarm()
-        #if os(macOS)
-        Task { _ = try? await models() }
-        #endif
+        cache.start(selected: FluidSpeechAssets.prefersFluid)
     }
 
     static func prepare(_ audio: [Float]) -> [Float] {
@@ -87,16 +105,14 @@ enum FluidSpeech {
     }
 
     @MainActor static func decoder() async throws -> Decoder? {
-        guard supportedDevice, let (load, generation, loaded) = try await models() else { return nil }
+        guard supportedDevice else { return nil }
         try Task.checkCancellation()
+        guard let load = cache.start(selected: FluidSpeechAssets.prefersFluid),
+              let (generation, loaded) = try await load.value,
+              try await current(load, generation: generation) else { return nil }
         let manager = AsrManager()
         try await manager.initialize(models: loaded)
-        try Task.checkCancellation()
-        guard cached === load else { return nil }
-        guard generation == FluidSpeechAssets.generation else {
-            invalidate()
-            return nil
-        }
+        guard try await current(load, generation: generation) else { return nil }
         return { audio in
             try Task.checkCancellation()
             let samples = prepare(audio)

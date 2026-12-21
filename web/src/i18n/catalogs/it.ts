@@ -1,4 +1,5 @@
 export default {
+  "Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.": "Fluid Speech Pro trascrive offline sul tuo {device}. L’audio rimane sul dispositivo. Apple gestisce le lingue non supportate e la modalità vocale.",
   "To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.": "Per scegliere un modello di dettatura, aggiorna Ciaobot su questo Mac. Sono necessari un chip Apple e macOS 15 o versioni successive.",
   "Apple Dictation": "Dettatura Apple",
   "Remove Fluid Speech Pro": "Rimuovi Fluid Speech Pro",
@@ -993,6 +994,8 @@ export default {
   "Download for Mac": "Scarica per Mac",
   "Download from Hugging Face": "Scarica da Hugging Face",
   "Download on the App Store": "Scarica dall’App Store",
+  "Download Anyway": "Scarica comunque",
+  "This page is {size} MB. The preview limit is 10 MB.": "Questa pagina pesa {size} MB. Il limite per l’anteprima è di 10 MB.",
   "Download original": "Scarica originale",
   "Downloading…": "Download…",
   "Draft copied.": "Bozza copiata.",

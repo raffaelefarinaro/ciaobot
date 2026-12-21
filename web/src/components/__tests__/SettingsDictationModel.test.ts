@@ -50,6 +50,20 @@ it('keeps Apple active until an explicit download succeeds', async () => {
   expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'download'])
 })
 
+it.each(['iPhone', 'iPad'])('identifies local Fluid transcription on %s only while selected', async device => {
+  vi.stubGlobal('navigator', { userAgent: device })
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce({ ...status('installed'), macSource: true, engine: 'fluid' })
+    .mockResolvedValueOnce({ ...status('installed'), macSource: true, engine: 'apple' })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain(`transcribes offline on your ${device}`)
+  expect(wrapper.text()).not.toContain('Download models')
+  await wrapper.get('[data-dictation-op="apple"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('transcribes offline')
+})
+
 it('keeps removal but never calls the legacy iOS vendor download, including retry', async () => {
   vi.stubGlobal('ciaobotNative', { platform: 'ios' })
   const { render, postMessage } = setup()
@@ -57,6 +71,7 @@ it('keeps removal but never calls the legacy iOS vendor download, including retr
     .mockResolvedValueOnce({ ...status('error'), canRemove: true })
   const wrapper = render()
   await flushPromises()
+  expect(wrapper.text()).toContain('transcribes offline')
   await wrapper.get('[data-dictation-op="remove"]').trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('Update the Ciaobot iOS app')
