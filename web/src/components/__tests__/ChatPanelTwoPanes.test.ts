@@ -169,9 +169,11 @@ describe('two ChatPanels on screen', () => {
   })
 
   it('Send stays disabled while an upload is in flight', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pane')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     const { a, store } = mountTwoPanes()
     let finish: (result: ImageUploadResult) => void = () => {}
-    const upload = vi.spyOn(store, 'uploadImages').mockReturnValue(new Promise<ImageUploadResult>((resolve) => { finish = resolve }))
+    const upload = vi.spyOn(store, 'uploadImagesUnstaged').mockReturnValue(new Promise<ImageUploadResult>((resolve) => { finish = resolve }))
     await flushPromises()
 
     const png = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
@@ -182,7 +184,8 @@ describe('two ChatPanels on screen', () => {
 
     expect(upload).toHaveBeenCalled()
     expect(a.findAll('.pending-attachments .comment-chip')).toHaveLength(1)
-    expect(a.get('.comment-chip progress').attributes('aria-label')).toBe('Loading shot.png…')
+    expect(a.get('.comment-chip progress').attributes('aria-label')).toBe('Loading Image 1…')
+    expect(a.get('.image-preview img').attributes('src')).toBe('blob:pane')
     expect(a.find('.comment-chip-remove').exists()).toBe(false)
     expect(a.find('.send-btn').attributes('disabled')).toBeDefined()
     expect(a.find('.send-btn').attributes('title')).toBe('Wait for the upload to finish')
@@ -190,6 +193,7 @@ describe('two ChatPanels on screen', () => {
     finish({ refs: [], files: [], notices: [], failures: [] })
     await flushPromises()
     expect(a.find('.pending-attachments').exists()).toBe(false)
+    expect(revoke).toHaveBeenCalledWith('blob:pane')
     expect(a.find('.send-btn').attributes('disabled')).toBeUndefined()
   })
 

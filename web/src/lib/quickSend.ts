@@ -10,13 +10,14 @@
 import {
   importDesktopDrop,
   postFormWithProgress,
+  trimPrompt,
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
   type UploadProgressHandler,
 } from './chatAttachments'
 import { QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
-import { renumberImageRefs } from '../composables/useComposerInputs'
+import { draftImages, renumberImageRefs } from '../composables/useComposerInputs'
 import type { NewChatRuntime, useProjectStore } from '../stores/projects'
 
 /** Uploads belong to a single chat and are keyed by stable draft item id. */
@@ -34,6 +35,7 @@ export interface QuickItem {
   image: boolean
   file?: File
   grantId?: string
+  grantImages?: number
   preview?: string
 }
 
@@ -42,13 +44,9 @@ type TrackUpload = <T>(item: QuickItem, total: number, run: (onProgress: UploadP
 export interface QuickSendContext {
   store: ReturnType<typeof useProjectStore>
   /** The submitting workspace's Home draft. */
-  draft: { prompt: string; staged: QuickItem[]; quickRetry: QuickRetry | null }
+  draft: { prompt: string; staged: QuickItem[]; quickRetry: QuickRetry | null; attachmentSequence: number }
   projectId: string
   runtime: NewChatRuntime | undefined
-  items: QuickItem[]
-  /** The trimmed message, and the draft text it came from. */
-  message: string
-  text: string
   trackUpload: TrackUpload
   setNotice(text: string): void
   /** Show the inline failure and report `sendFailed`. */
@@ -63,8 +61,6 @@ interface QuickUpload {
   ok: boolean
   error: string
   notices: string[]
-  imageRefs: string[]
-  files: AttachedFile[]
   chatGone: boolean
   signInRequired: boolean
 }
@@ -81,9 +77,9 @@ function chatGone(error: unknown): boolean {
 /** Upload the staged items into the quick chat, one item per request, without
  *  staging anything in the store. Items already uploaded into this chat are
  *  reused. Never throws. */
-async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId' | 'items'>, retry: QuickRetry): Promise<QuickUpload> {
-  const { store, trackUpload, projectId, items } = ctx
-  const result: QuickUpload = { ok: true, error: '', notices: [], imageRefs: [], files: [], chatGone: false, signInRequired: false }
+async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId'>, items: QuickItem[], retry: QuickRetry): Promise<QuickUpload> {
+  const { store, trackUpload, projectId } = ctx
+  const result: QuickUpload = { ok: true, error: '', notices: [], chatGone: false, signInRequired: false }
   // XHR uploads and desktop drops bypass api.ts's 401 handler: watch their status.
   const noteStatus = (status: number | undefined) => {
     if (status === 401) result.signInRequired = true
@@ -124,43 +120,46 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
         const upload = await trackUpload(item, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else if (!upload.imageRefs.length && !upload.files.length) failed(item.name, 'Drop the files again.')
+        else if (!upload.imageRefs.length && !upload.files.length) failed(item.name || 'images', 'Drop the files again.')
         else retry.uploaded[item.id] = { imageRefs: upload.imageRefs, files: upload.files }
       } else failed(item.name, 'Drop the files again.')
     } catch (error) {
       noteStatus((error as { status?: number } | null)?.status)
-      failed(item.name, errorText(error))
+      failed(item.name || 'images', errorText(error))
     }
   }
   if (result.signInRequired) result.error = 'Sign in to Ciaobot to send.'
-  for (const item of items) {
-    const uploaded = retry.uploaded[item.id]
-    if (!uploaded) continue
-    result.imageRefs.push(...uploaded.imageRefs)
-    result.files.push(...uploaded.files)
-  }
   return result
 }
 
 /** Reconcile the tray with the actual types returned by the upload endpoints. */
 export async function prepareDraftItems(
   ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId'>,
-  draft: QuickSendContext['draft'] & { attachmentSequence: number },
+  draft: QuickSendContext['draft'],
   retry: QuickRetry,
 ): Promise<QuickUpload> {
   const items = draft.staged.slice()
-  const result = await uploadDraftItems({ ...ctx, items }, retry)
+  const result = await uploadDraftItems(ctx, items, retry)
   if (draft.quickRetry !== retry) return result
   for (const item of items) {
     const uploaded = retry.uploaded[item.id]
     if (!uploaded || !draft.staged.includes(item)) continue
     if (item.grantId) {
       // A Finder grant is single-use. Replace it with independently removable chips.
-      draft.staged.splice(draft.staged.indexOf(item), 1)
+      let position = draft.staged.indexOf(item)
+      const reserved = item.grantImages ?? 0
+      const first = draftImages(draft.staged).indexOf(item)
+      for (let i = reserved; i > uploaded.imageRefs.length; i--) {
+        draft.prompt = renumberImageRefs(draft.prompt, first + i)
+      }
+      draft.staged.splice(position, 1)
       delete retry.uploaded[item.id]
-      for (const ref of uploaded.imageRefs) {
+      for (const [index, ref] of uploaded.imageRefs.entries()) {
         const id = ++draft.attachmentSequence
-        draft.staged.push({ id, name: ref, image: true, preview: `/api/images/${ref}` })
+        // An unnamed grant reserved no positions. Append unexpected refs
+        // after already numbered images to preserve their prompt tokens.
+        const at = index < reserved ? position++ : draft.staged.length
+        draft.staged.splice(at, 0, { id, name: ref, image: true, preview: `/api/images/${ref}` })
         retry.uploaded[id] = { imageRefs: [ref], files: [] }
       }
       for (const file of uploaded.files) {
@@ -169,7 +168,7 @@ export async function prepareDraftItems(
         retry.uploaded[id] = { imageRefs: [], files: [file] }
       }
     } else if (item.image && uploaded.files.length) {
-      const index = draft.staged.filter(other => other.image).indexOf(item)
+      const index = draftImages(draft.staged).indexOf(item)
       draft.prompt = renumberImageRefs(draft.prompt, index + 1)
       item.image = false
     }
@@ -179,7 +178,7 @@ export async function prepareDraftItems(
 
 /** Run one quick send. Ends with exactly one `fail` or `created`; never throws. */
 export async function quickSend(ctx: QuickSendContext): Promise<void> {
-  const { store, draft, projectId, runtime, items, message, text } = ctx
+  const { store, draft, projectId, runtime } = ctx
   const runtimeKey = JSON.stringify(runtime ?? null)
   if (draft.quickRetry && (draft.quickRetry.projectId !== projectId || draft.quickRetry.runtimeKey !== runtimeKey)) {
     ctx.discardRetry() // trigger (a): a different project or model
@@ -191,16 +190,26 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
     if (!retry) {
       try {
         const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
-        retry = draft.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+        draft.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+        retry = draft.quickRetry
       } catch (error) { return ctx.fail(`Could not start the chat. ${errorText(error)}`) }
     }
-    const upload = await uploadDraftItems(ctx, retry)
+    // A retry can still convert a photo to a file. Reconcile before reading
+    // the numbered prompt and collecting refs in the tray's final order.
+    const upload = await prepareDraftItems(ctx, draft, retry)
     if (upload.notices.length) ctx.setNotice(upload.notices.join(' '))
     if (upload.chatGone && reused && attempt === 0) { draft.quickRetry = null; continue }
     if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
     if (!upload.ok) return ctx.fail(upload.error)
+    const items = draft.staged.slice()
+    const text = draft.prompt
+    const attachments = items.map(item => retry.uploaded[item.id])
+    if (draft.quickRetry !== retry || attachments.some(item => !item)) return ctx.fail('Review the attachments and try again.')
     try {
-      await store.submitPrompt(retry.chatId, message, { imageRefs: upload.imageRefs, files: upload.files })
+      await store.submitPrompt(retry.chatId, trimPrompt(text), {
+        imageRefs: attachments.flatMap(item => item.imageRefs),
+        files: attachments.flatMap(item => item.files),
+      })
     } catch (error) {
       if (reused && attempt === 0 && chatGone(error)) { draft.quickRetry = null; continue }
       return ctx.fail(`Message not sent. ${errorText(error)}`)

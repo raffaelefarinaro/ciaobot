@@ -152,8 +152,14 @@ export function resizeComposerInput(input?: HTMLTextAreaElement): void {
   else if (height < 80) bar?.classList.remove('tall')
 }
 
-/** Chat tracks a request (possibly a batch); Home already has a staged item. */
-export interface ComposerUpload { id: number; itemId?: number; label: string; loaded: number; total: number }
+/** Finder returns a single-use grant for the whole selection. Reserve its
+ * image positions until the server splits it into individual attachments. */
+export function draftImages<T extends { image: boolean; grantImages?: number }>(items: T[]): T[] {
+  return items.flatMap(item => Array<T>(item.grantImages ?? Number(item.image)).fill(item))
+}
+
+/** A null image is a Finder reservation with no local preview. */
+export interface ComposerUpload { id: number; itemId?: number; image?: File | null; label: string; loaded: number; total: number }
 
 export function useComposerUploads() {
   const uploads = ref<ComposerUpload[]>([])

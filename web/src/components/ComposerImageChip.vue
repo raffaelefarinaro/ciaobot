@@ -1,11 +1,15 @@
 <template>
-  <span class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :title="title">
+  <span class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :title="label">
     <img v-if="url" :src="url" alt="" aria-hidden="true" class="image-preview-thumb" @click="open" />
-    <button type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
+    <button v-if="url" type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
       <span class="comment-chip-note">{{ label }}</span>
     </button>
-    <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="title || label" />
-    <button type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
+    <template v-else>
+      <AppIcon name="image" class="image-preview-thumb" :size="24" />
+      <span class="comment-chip-note">{{ label }}</span>
+    </template>
+    <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="label" />
+    <button v-if="!upload || upload.itemId != null && source" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
@@ -14,17 +18,18 @@ import { t } from '../i18n'
 import { ref, watch } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import ComposerUploadProgress from './ComposerUploadProgress.vue'
+import AppIcon from './AppIcon.vue'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 import './composerAttachments.css'
 
-const props = defineProps<{ source: string | File; label: string; title?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean }>()
+const props = defineProps<{ source: string | File | null; label: string; downloadName?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const viewer = useFileViewerStore()
 const url = ref('')
 
 watch(() => props.source, (source, _, onCleanup) => {
-  if (typeof source === 'string') {
-    url.value = source
+  if (!source || typeof source === 'string') {
+    url.value = source ?? ''
     return
   }
   const preview = URL.createObjectURL(source)
@@ -36,7 +41,9 @@ watch(() => props.source, (source, _, onCleanup) => {
 }, { immediate: true })
 
 function open(): void {
-  if (url.value) viewer.openImageUrl(url.value, props.title || props.label, props.chatId)
+  // The viewer uses this name for Download. Keep the extension and original bytes.
+  const name = props.source instanceof File ? props.source.name : props.downloadName
+  if (url.value) viewer.openImageUrl(url.value, name || props.label, props.chatId)
 }
 </script>
 

@@ -1007,7 +1007,7 @@ heading bars and project indentation as the loaded sidebar.
   component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
-  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. `ChatTurnActivity.vue` owns the rendering of one completed turn's
+  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. Image batches transfer concurrently and stage in selection order per chat. Each thumbnail shows its own `Image N` label and the batch's measured progress. `ChatTurnActivity.vue` owns the rendering of one completed turn's
   `Activity` disclosure and owns no state — open/closed, the thinking
   preference and the markdown renderer are props, and every action is an emit.
   `ChatPanel` keeps the send path, the @-mention picker, the trace

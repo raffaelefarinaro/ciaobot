@@ -499,13 +499,14 @@ describe('native composer dictation', () => {
   })
 
   test('dropping an image keeps recording and merges the image with final speech', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:dictation')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     writeChatDraft(CHAT_ID, 'Compare')
     const { wrapper, store, editor, id } = await dictating()
     const send = vi.spyOn(store, 'sendMessage')
     let finish!: () => void
-    vi.spyOn(store, 'uploadImages').mockImplementationOnce(async chatId => {
+    vi.spyOn(store, 'uploadImagesUnstaged').mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { finish = resolve })
-      store.addPendingImageRefs(chatId, ['shot.png'])
       return { refs: ['shot.png'], files: [], notices: [], failures: [] }
     })
     const shot = new File(['shot'], 'shot.png', { type: 'image/png' })

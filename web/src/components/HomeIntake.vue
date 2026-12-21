@@ -39,18 +39,18 @@
       <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
         <ComposerImageChip
           v-for="(item, index) in stagedImages"
-          :key="item.id"
+          :key="item.grantId ? `grant-${item.id}-${index}` : item.id"
           class="home-intake-attachment"
-          :source="item.file"
+          :source="item.file ?? item.preview ?? null"
+          :download-name="item.name"
           :uploaded="!!draft.quickRetry?.uploaded[item.id]"
           :upload="uploadFor(item.id)"
           :label="`Image ${index + 1}`"
-          :title="item.name"
           :removing-disabled="starting"
           @remove="removeStaged(item.id)"
         />
         <ComposerAttachmentChip
-          v-for="item in staged.filter(item => !item.image)"
+          v-for="item in staged.filter(item => !item.image && item.name)"
           :key="item.id"
           class="home-intake-attachment"
           :name="item.name"
@@ -180,7 +180,7 @@
 <script lang="ts">
 import type { QuickRetry } from '../lib/quickSend'
 
-type StagedItem = { id: number; name: string; preview?: string } & (
+type StagedItem = { id: number; name: string; preview?: string; grantImages?: number } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
   | { grantId?: never; file?: never; image: boolean }
@@ -233,10 +233,10 @@ import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { isImageUpload, readDesktopPaths, trimPrompt } from '../lib/chatAttachments'
+import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
+import { composerInsertion, draftImages, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -435,10 +435,7 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-const stagedImages = computed(() => staged.value.flatMap(item => {
-  const file = item.file ?? item.preview
-  return item.image && file ? [{ id: item.id, name: item.name, file }] : []
-}))
+const stagedImages = computed(() => draftImages(staged.value))
 
 function canRetarget(): boolean {
   if (staged.value.every(item => item.file)) return true
@@ -476,8 +473,8 @@ function stageFiles(files: File[]): void {
 
 function removeStaged(id: number): void {
   quickError.value = ''
-  const index = stagedImages.value.findIndex(item => item.id === id)
-  if (index >= 0) prompt.value = renumberImageRefs(prompt.value, index + 1)
+  prompt.value = stagedImages.value.reduceRight((text, item, index) =>
+    item.id === id ? renumberImageRefs(text, index + 1) : text, prompt.value)
   staged.value = staged.value.filter(item => item.id !== id)
   if (draft.value.quickRetry) delete draft.value.quickRetry.uploaded[id]
   if (!staged.value.length) discardQuickRetry()
@@ -507,9 +504,11 @@ function onDrop(event: DragEvent): void {
 // rather than a DOM drop; redeem it while the person is composing.
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
+  const { imageCount, documents } = splitDropNames(grant.names)
   staged.value.push({
     id: ++draft.value.attachmentSequence,
-    name: grant.names.join(', ') || t('Dropped files'),
+    name: grant.names.length ? documents.join(', ') : t('Dropped files'),
+    grantImages: imageCount,
     image: false,
     grantId: grant.grantId,
   })
@@ -792,9 +791,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         draft: submitted,
         projectId,
         runtime,
-        items,
-        message,
-        text,
         trackUpload: submitted.progress.trackUpload,
         setNotice: notice => { quickNotice.value = notice },
         fail: failure => { quickError.value = failure; emit('sendFailed') },
@@ -823,7 +819,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       if (!attached || !stillHere() || !sendFirst(chatId, message)) {
         // The recovery tray contains only successes. Remove missing numbers
         // from the end so the remaining references still name the right image.
-        const recovery = items.filter(item => item.image).reduceRight((text, item, index) =>
+        const recovery = draftImages(items).reduceRight((text, item, index) =>
           cache.uploaded[item.id] ? text : renumberImageRefs(text, index + 1), message)
         writeChatDraft(chatId, recovery, undefined, { projectId, workspace })
         if (!attached) store.pushErrorToast(t('First message not sent'), t('Review the attachments in the new chat and send when ready.'), { noFix: true })

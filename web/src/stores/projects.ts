@@ -6611,18 +6611,25 @@ export const useProjectStore = defineStore('projects', () => {
    *  convert comes back as a file: it is staged as one, and the user told.
    *  An image the engine refused is not staged, and the user is told which
    *  one and why, so nothing goes out without it unnoticed. */
-  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
-    const result = await postImages(chatId, files, onProgress)
+  function stageImageUpload(chatId: string, result: ImageUploadResult): void {
     addPendingImageRefs(chatId, result.refs)
     if (result.files.length) addPendingFiles(chatId, result.files)
     for (const notice of result.notices) pushUploadNotice(notice)
-    return result
+    reportImageFailures(result)
+  }
+
+  function reportImageFailures(result: ImageUploadResult): void {
+    // A refused image is an input limit, not an engine fault.
+    for (const failure of result.failures) {
+      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+    }
   }
 
   /** Upload images for a comment, which takes image refs only: a HEIC photo
    *  the engine could not convert is not attached there, and the user is told. */
   async function uploadImageRefs(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
-    const result = await postImages(chatId, files, onProgress)
+    const result = await uploadImagesUnstaged(chatId, files, onProgress)
+    reportImageFailures(result)
     for (const notice of result.notices) {
       pushToast({
         chat_id: '',
@@ -6633,34 +6640,20 @@ export const useProjectStore = defineStore('projects', () => {
     return result.refs
   }
 
-  async function postImages(
+  /** Callers own staging and notices. Quick entry must never write shared annotation keys. */
+  async function uploadImagesUnstaged(
     chatId: string,
     files: File[],
     onProgress?: UploadProgressHandler,
-    reportFailures = true,
   ): Promise<ImageUploadResult> {
     const form = new FormData()
-    for (const f of files) form.append(f.name, f)
+    // The engine iterates multipart keys. Two pasted images can both be image.png.
+    files.forEach((file, index) => form.append(`image${index}`, file))
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     // The status lets a caller tell a 401 (sign-in) or 404 (chat gone) apart:
     // XHR uploads never pass through api.ts's 401 handler.
     if (status < 200 || status >= 300) throw Object.assign(new Error('Image upload failed'), { status })
-    const result = parseImageUploadResults(body)
-    // A refused image is an input limit (size, format), not an engine fault:
-    // a fix chat could only restate it, so the toast offers none.
-    if (reportFailures) {
-      for (const failure of result.failures) {
-        pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
-      }
-    }
-    return result
-  }
-
-  /** Upload images into a chat without staging them: no addPendingImageRefs,
-   *  addPendingFiles, failure toasts or notice toasts. The caller owns the
-   *  result (the quick entry page, which must not write shared annotation keys). */
-  async function uploadImagesUnstaged(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
-    return postImages(chatId, files, onProgress, false)
+    return parseImageUploadResults(body)
   }
 
   /** Deliver a chat's first message over HTTP so the caller knows the engine
@@ -7289,7 +7282,7 @@ export const useProjectStore = defineStore('projects', () => {
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, ensureChatInfo, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
-    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImagesUnstaged, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
+    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImagesUnstaged, stageImageUpload, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
     addPendingChatCommentImage, removePendingChatCommentImage,

@@ -18,6 +18,13 @@ export type UploadNotice = { filename: string; message: string }
 
 const HEIF_NAME_RE = /\.(heic|heif|heics|heifs|hif)$/i
 
+/** Finder grants expose names only. Match the engine's desktop-drop suffixes
+ * until it returns the actual image refs (a HEIC can come back as a file). */
+export function splitDropNames(names: string[]) {
+  const documents = names.filter(name => !HEIF_NAME_RE.test(name) && !/\.(png|jpe?g|gif|webp)$/i.test(name))
+  return { documents, imageCount: names.length - documents.length }
+}
+
 /** Whether a picked, dropped or pasted file uploads as an image. Some browsers
  *  send an iPhone photo (HEIC) with an empty type; the engine converts it to
  *  JPEG, so it goes with the images rather than the document files. */

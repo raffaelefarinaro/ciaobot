@@ -1182,22 +1182,26 @@
             v-if="uploads.length || view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
-            <ComposerAttachmentChip
-              v-for="upload in uploads"
-              :key="`upload-${upload.id}`"
-              :name="upload.label"
-              :upload="upload"
-            />
             <ComposerImageChip
               v-for="(ref, i) in view.pendingImages"
               :key="`img-${ref}`"
               :source="`/api/images/${ref}`"
+              :download-name="ref"
               uploaded
               :label="`Image ${i + 1}`"
-              :title="ref"
               :chat-id="chat.chat_id"
               @remove="removePendingImage(i)"
             />
+            <template v-for="upload in uploads" :key="`${upload.image !== undefined ? 'image' : 'file'}-upload-${upload.id}`">
+              <ComposerImageChip
+                v-if="upload.image !== undefined"
+                :source="upload.image"
+                :label="upload.label"
+                :chat-id="chat.chat_id"
+                :upload="upload"
+              />
+              <ComposerAttachmentChip v-else :name="upload.label" :upload="upload" />
+            </template>
             <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"

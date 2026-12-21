@@ -6,20 +6,26 @@
 // attachment paths are all reachable from plain refs and a stub store.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, ref } from 'vue'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
 import { renumberImageRefs } from './useComposerInputs'
 import { recordSentPrompt, readChatDraft, writeChatDraft } from '../lib/chatDrafts'
-import type { FormPoster, UploadProgressHandler } from '../lib/chatAttachments'
+import type { FormPoster, ImageUploadResult, UploadProgressHandler } from '../lib/chatAttachments'
 
 const CHAT_ID = 'chat-1'
 
+function uploaded(...refs: string[]): ImageUploadResult {
+  return { refs, files: [], failures: [], notices: [] }
+}
+
 function makeStore() {
+  const staged = ref<string[]>([])
   return {
-    uploadImages: vi.fn(async (_chatId: string, _files: File[], _onProgress?: UploadProgressHandler) => ({ refs: [] as string[] })),
+    uploadImagesUnstaged: vi.fn(async (_chatId: string, _files: File[], _onProgress?: UploadProgressHandler) => uploaded()),
+    stageImageUpload: vi.fn((_id: string, result: ImageUploadResult) => { staged.value.push(...result.refs) }),
     addPendingImageRefs: vi.fn(),
-    removePendingImage: vi.fn(),
-    pendingImagesFor: vi.fn((_chatId: string) => [] as string[]),
+    removePendingImage: vi.fn((_id: string, index: number) => { staged.value.splice(index, 1) }),
+    pendingImagesFor: vi.fn((_chatId: string) => staged.value),
     addPendingFiles: vi.fn(),
     removePendingFile: vi.fn(),
     pushErrorToast: vi.fn(),
@@ -307,7 +313,7 @@ describe('useChatComposer attachments', () => {
     await composer.handlePaste(event)
 
     expect(event.preventDefault).toHaveBeenCalled()
-    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
   })
 
   it('ignores a paste that carries no image', async () => {
@@ -320,7 +326,7 @@ describe('useChatComposer attachments', () => {
     await composer.handlePaste(event)
 
     expect(event.preventDefault).not.toHaveBeenCalled()
-    expect(store.uploadImages).not.toHaveBeenCalled()
+    expect(store.uploadImagesUnstaged).not.toHaveBeenCalled()
   })
 
   it('drops an image straight into the pending uploads', async () => {
@@ -330,7 +336,7 @@ describe('useChatComposer attachments', () => {
 
     await composer.handleDrop(dropEvent([file]))
 
-    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
     expect(composer.draft.value).toBe('')
     expect(composer.dragOver.value).toBe(false)
   })
@@ -585,7 +591,7 @@ describe('useChatComposer attachments', () => {
 
     await composer.handleFileSelect({ target: pickerInput([photo]) } as unknown as Event)
 
-    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [photo], expect.any(Function))
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledWith(CHAT_ID, [photo], expect.any(Function))
     expect(postForm).not.toHaveBeenCalled()
   })
 
@@ -617,7 +623,7 @@ describe('useChatComposer attachments', () => {
 
     await composer.handleFileSelect({ target: input } as unknown as Event)
 
-    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledWith(CHAT_ID, [file], expect.any(Function))
     expect(input.value).toBe('')
   })
 
@@ -631,8 +637,8 @@ describe('useChatComposer attachments', () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'look at'
     const el = attachTextarea(composer, 'look at')
-    store.uploadImages.mockResolvedValueOnce({ refs: ['b', 'c'] })
-    store.pendingImagesFor.mockReturnValue(['a', 'b', 'c'])
+    store.uploadImagesUnstaged.mockResolvedValueOnce(uploaded('b', 'c'))
+    store.pendingImagesFor(CHAT_ID).push('a')
     const input = document.createElement('input')
     input.type = 'file'
     Object.defineProperty(input, 'files', { value: [imageFile(), imageFile()], configurable: true })
@@ -649,8 +655,7 @@ describe('useChatComposer attachments', () => {
     const el = attachTextarea(composer, 'compare')
     // The engine stored the first image and refused the second (the store
     // names it in an error toast); only the stored one gets a reference.
-    store.uploadImages.mockResolvedValueOnce({ refs: ['a'] })
-    store.pendingImagesFor.mockReturnValue(['a'])
+    store.uploadImagesUnstaged.mockResolvedValueOnce(uploaded('a'))
 
     await composer.handleFileSelect({ target: pickerInput([imageFile('ok.png'), imageFile('huge.png')]) } as unknown as Event)
 
@@ -663,8 +668,7 @@ describe('useChatComposer attachments', () => {
     let live = CHAT_ID
     const { composer, store } = makeComposer({ chatId: () => live })
     attachTextarea(composer, '')
-    store.uploadImages.mockImplementationOnce(async () => { live = 'other-chat'; return { refs: ['a'] } })
-    store.pendingImagesFor.mockReturnValue(['a'])
+    store.uploadImagesUnstaged.mockImplementationOnce(async () => { live = 'other-chat'; return uploaded('a') })
     const input = document.createElement('input')
     input.type = 'file'
     Object.defineProperty(input, 'files', { value: [imageFile()], configurable: true })
@@ -680,8 +684,7 @@ describe('useChatComposer attachments', () => {
     const other = document.createElement('button')
     document.body.appendChild(other)
     other.focus()
-    store.uploadImages.mockResolvedValueOnce({ refs: ['a'] })
-    store.pendingImagesFor.mockReturnValue(['a'])
+    store.uploadImagesUnstaged.mockResolvedValueOnce(uploaded('a'))
     const input = document.createElement('input')
     input.type = 'file'
     Object.defineProperty(input, 'files', { value: [imageFile()], configurable: true })
@@ -716,24 +719,72 @@ describe('useChatComposer attachments', () => {
 
   it('tracks an upload\'s progress until it settles', async () => {
     const { composer, store } = makeComposer()
-    let finish: (result: { refs: string[] }) => void = () => {}
-    store.uploadImages.mockImplementation((_chatId, _files, onProgress) => {
+    let finish!: (result: ImageUploadResult) => void
+    store.uploadImagesUnstaged.mockImplementation((_chatId, _files, onProgress) => {
       onProgress?.(50, 100)
-      return new Promise<{ refs: string[] }>((resolve) => { finish = resolve })
+      return new Promise<ImageUploadResult>((resolve) => { finish = resolve })
     })
     const input = pickerInput([imageFile('shot.png')])
 
     const pending = composer.handleFileSelect({ target: input } as unknown as Event)
-    expect(composer.uploads.value).toEqual([{ id: expect.any(Number), label: 'shot.png', loaded: 50, total: 100 }])
+    expect(composer.uploads.value).toEqual([{ id: expect.any(Number), image: input.files![0], label: 'Image 1', loaded: 50, total: 100 }])
 
-    finish({ refs: [] })
+    finish(uploaded())
     await pending
     expect(composer.uploads.value).toEqual([])
   })
 
+  it('orders concurrent batches by selection and compacts after removal and partial refusal', async () => {
+    const { composer, store } = makeComposer()
+    const el = attachTextarea(composer)
+    // Mirror v-model so the browser caret follows each prompt insertion.
+    const stop = watch(composer.draft, text => { el.value = text })
+    store.pendingImagesFor(CHAT_ID).push('old')
+    let finish!: (result: ImageUploadResult) => void
+    store.uploadImagesUnstaged
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(uploaded('last'))
+    const first = composer.handleDrop(dropEvent([imageFile(), imageFile()]))
+    const second = composer.handleDrop(dropEvent([imageFile()]))
+    await nextTick()
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledTimes(2)
+    expect(store.stageImageUpload).not.toHaveBeenCalled()
+    expect(composer.uploads.value.map(u => u.label)).toEqual(['Image 2', 'Image 3', 'Image 4'])
+    composer.removePendingImage(0)
+    expect(composer.uploads.value.map(u => u.label)).toEqual(['Image 1', 'Image 2', 'Image 3'])
+    finish(uploaded('kept'))
+    await Promise.all([first, second])
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual(['kept', 'last'])
+    expect(composer.draft.value).toBe('[Image 1] [Image 2] ')
+    expect(composer.uploads.value).toEqual([])
+    stop()
+    el.parentElement?.remove()
+  })
+
+  it('keeps progress and prompt numbering when the draft is reopened mid-upload', async () => {
+    const scope = effectScope()
+    const { composer, store } = scope.run(() => makeComposer())!
+    const editor = attachTextarea(composer)
+    let finish!: (result: ImageUploadResult) => void
+    store.uploadImagesUnstaged.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = composer.handleDrop(dropEvent([imageFile()]))
+    scope.stop()
+    editor.parentElement?.remove()
+    const next = effectScope()
+    const reopened = next.run(() => makeComposer({ store }).composer)!
+    reopened.draft.value = 'See'
+    expect(reopened.uploads.value.map(u => u.label)).toEqual(['Image 1'])
+    finish(uploaded('new'))
+    await pending
+    expect(reopened.uploads.value).toEqual([])
+    expect(reopened.draft.value).toBe('See [Image 1] ')
+    expect(readChatDraft(CHAT_ID)).toBe('See [Image 1] ')
+    next.stop()
+  })
+
   it('reports a failed image upload and clears the bar', async () => {
     const { composer, store } = makeComposer()
-    store.uploadImages.mockRejectedValueOnce(new Error('boom'))
+    store.uploadImagesUnstaged.mockRejectedValueOnce(new Error('boom'))
 
     await composer.handleFileSelect({ target: pickerInput([imageFile()]) } as unknown as Event)
 
@@ -751,8 +802,8 @@ describe('useChatComposer attachments', () => {
 
     expect(postForm).toHaveBeenCalledTimes(1)
     expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'a.md' }])
-    expect(store.uploadImages).toHaveBeenCalledTimes(1)
-    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [image], expect.any(Function))
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledTimes(1)
+    expect(store.uploadImagesUnstaged).toHaveBeenCalledWith(CHAT_ID, [image], expect.any(Function))
   })
 
   it('labels a multi-file upload by count', async () => {
