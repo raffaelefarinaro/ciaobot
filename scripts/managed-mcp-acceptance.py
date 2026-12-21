@@ -140,6 +140,136 @@ def validate_smoke_model(model):
         raise ValueError("invalid model selection")
 
 
+def normal_smoke_exchange(events, chat, prompt, session, model):
+    """Consume the broker's chronological AG-UI run, never migrated history or partial runs."""
+    def require(condition):
+        if not condition:
+            raise ValueError("invalid synthetic conversation evidence")
+
+    def identifier(value):
+        require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", value))
+        return value
+
+    validate_smoke_model(model)
+    require(isinstance(events, list) and len(events) >= 6 and all(isinstance(e, dict) for e in events))
+    pending = list(events)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            require(item.get("is_error", False) is False)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+    start, echo, *body, finish = events
+    run = identifier(start.get("runId"))
+    require(start.get("type") == "RUN_STARTED" and start.get("threadId") == chat
+            and start.get("protocolVersion") == "1.0")
+    require(finish.get("type") == "RUN_FINISHED" and finish.get("threadId") == chat
+            and finish.get("runId") == run and finish.get("outcome") == {"type": "success"})
+    value = echo.get("value")
+    require(echo.get("type") == "CUSTOM" and echo.get("name") == "ciao.user_echo"
+            and isinstance(value, dict) and value.get("text") == prompt
+            and type(value.get("turn_index")) is int and value["turn_index"] == 0)
+    result = finish.get("result")
+    require(isinstance(result, dict) and result.get("stopped", False) is False
+            and result.get("session_id", "") in ("", session)
+            and type(result.get("turn_index", 0)) is int and result.get("turn_index", 0) == 0
+            and isinstance(result.get("text"), str))
+    usage = finish.get("usage", [])
+    require(isinstance(usage, list) and all(isinstance(u, dict) for u in usage))
+    reported = [result.get("effective_model"), *(u.get("model") for u in usage)]
+    require(all(m is None or isinstance(m, str) for m in reported))
+    if len({m for m in [model, *reported] if m}) > 1:
+        raise NormalSmokeBlocked("model verification failed")
+
+    # Usage can be published between deltas. No nested speaker, second run,
+    # denial, cancellation, snapshot or unknown control belongs to this case.
+    stream = []
+    for event in events:
+        kind = event.get("type")
+        require("subagentRunId" not in event and "parentRunId" not in event
+                and "parentSubagentRunId" not in event and "parentToolCallId" not in event
+                and ("role" not in event or kind in ("TEXT_MESSAGE_START", "REASONING_MESSAGE_START",
+                                                     "TOOL_CALL_RESULT"))
+                and ("result" not in event or event is finish)
+                and ("outcome" not in event or event is finish)
+                and event.get("threadId", chat) == chat and event.get("runId", run) == run
+                and isinstance(event.get("ciao", {}), dict)
+                and not event.get("ciao", {}).get("parent_tool_use_id")
+                and not event.get("ciao", {}).get("subagent_status"))
+    for event in body:
+        if event.get("type") == "CUSTOM":
+            require(event.get("name") == "ciao.token_usage" and isinstance(event.get("value"), dict))
+        else:
+            stream.append(event)
+
+    index = 0
+
+    def at(kind):
+        return index < len(stream) and stream[index].get("type") == kind
+
+    def take(kind, **fields):
+        nonlocal index
+        require(at(kind) and all(stream[index].get(k) == v for k, v in fields.items()))
+        index += 1
+        return stream[index - 1]
+
+    seen = set()
+
+    def new_message(event):
+        mid = identifier(event.get("messageId"))
+        require(mid not in seen)
+        seen.add(mid)
+        return mid
+
+    def deltas(kind, mid):
+        parts = []
+        while at(kind):
+            part = take(kind, messageId=mid).get("delta")
+            require(isinstance(part, str) and part)
+            parts.append(part)
+        require(parts)
+        return "".join(parts)
+
+    # Tool display is optional; only the independent managed receipt proves dispatch.
+    tool_seen = False
+    while at("REASONING_START") or at("TOOL_CALL_START"):
+        if at("REASONING_START"):
+            mid = new_message(take("REASONING_START"))
+            take("REASONING_MESSAGE_START", messageId=mid, role="reasoning")
+            deltas("REASONING_MESSAGE_CONTENT", mid)
+            take("REASONING_MESSAGE_END", messageId=mid)
+            take("REASONING_END", messageId=mid)
+        else:
+            require(not tool_seen)
+            tool_seen = True
+            # ACP can refine a pending call's display name/input under the
+            # same ID. It still has exactly one result and one receipt.
+            call = identifier(stream[index].get("toolCallId"))
+            displays = set()
+            while at("TOOL_CALL_START"):
+                name = take("TOOL_CALL_START", toolCallId=call).get("toolCallName")
+                require(isinstance(name, str) and name.strip())
+                args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
+                try:
+                    require(isinstance(args, str) and isinstance(json.loads(args), dict))
+                except (json.JSONDecodeError, RecursionError):
+                    raise ValueError("invalid synthetic tool display") from None
+                require((name, args) not in displays)
+                displays.add((name, args))
+                take("TOOL_CALL_END", toolCallId=call)
+            reply = take("TOOL_CALL_RESULT", toolCallId=call, role="tool")
+            new_message(reply)
+            require(isinstance(reply.get("content"), str))
+
+    mid = new_message(take("TEXT_MESSAGE_START", role="assistant"))
+    content = deltas("TEXT_MESSAGE_CONTENT", mid)
+    take("TEXT_MESSAGE_END", messageId=mid)
+    require(index == len(stream) and content.strip() == result["text"].strip())
+    return content.strip()
+
+
 def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved, model=None):
     """Evaluate only the isolated fresh-chat, single-turn context_get smoke."""
     if provider not in ("claude", "codex", "opencode") or expected_surface != "mcp":
@@ -166,35 +296,12 @@ def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detai
             or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
             or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
         raise ValueError("smoke turn or session did not complete successfully")
-    def contains_error(value):
-        pending = [value]
-        while pending:
-            item = pending.pop()
-            if isinstance(item, dict):
-                if item.get("is_error"):
-                    return True
-                pending.extend(item.values())
-            elif isinstance(item, list):
-                pending.extend(item)
-        return False
-    if (not all(isinstance(row, dict) and not contains_error(row) for row in messages)
-            or len([row for row in messages if row.get("role") == "user"]) != 1
-            or len([row for row in messages if row.get("role") == "assistant"]) != 1):
-        raise ValueError("smoke transcript must contain one successful exchange")
-    user = next(row for row in messages if row.get("role") == "user")
-    assistant = next(row for row in messages if row.get("role") == "assistant")
-    content = assistant.get("content")
-    if (user.get("content") != NORMAL_SMOKE_PROMPTS[expected_surface] or not isinstance(content, str)
-            or not isinstance(saved.get("last_response"), str)
-            or content.strip() != f"{chat} {provider}"
-            or saved.get("last_response", "").strip() != content.strip()):
+    content = normal_smoke_exchange(messages, chat, NORMAL_SMOKE_PROMPTS[expected_surface], session, model)
+    if (not isinstance(saved.get("last_response"), str) or content != f"{chat} {provider}"
+            or saved["last_response"].strip() != content):
         raise ValueError("smoke persisted response does not contain the expected chat and provider")
-    if model is not None:
-        validate_smoke_model(model)
-        effective = assistant.get("effective_model")
-        if (detail.get("model") != model or saved.get("model") != model
-                or (effective not in (None, "") and effective != model)):
-            raise NormalSmokeBlocked("model verification failed")
+    if model is not None and (detail.get("model") != model or saved.get("model") != model):
+        raise NormalSmokeBlocked("model verification failed")
 
 
 def candidate_bootstrap(home, user, listener_fd=None):
@@ -789,8 +896,7 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
         if any(row.get("chat_id") == chat_id for row in before):
             raise ValueError("synthetic chat already has managed telemetry")
         messages = authenticated_request("GET", f"/api/chats/{chat_id}/messages")
-        if not isinstance(messages, list) or any(
-                isinstance(row, dict) and row.get("role") in ("user", "assistant") for row in messages):
+        if messages != []:
             raise ValueError("synthetic chat has earlier messages")
         initial = normal_saved_chat(runtime, chat_id)
         if (not isinstance(initial, dict) or initial.get("provider") != provider

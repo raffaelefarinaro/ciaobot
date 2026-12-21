@@ -1,6 +1,7 @@
 """Deterministic acceptance evidence checks; no providers are started here."""
 
 import importlib.util
+import json
 import sys
 import types
 import socket
@@ -181,13 +182,131 @@ def test_normal_provider_routing_rejects_cross_provider_and_untrusted_paths(tmp_
         acceptance.normal_provider_environment(base, "opencode", [str(tmp_path)], opencode_db=str(tmp_path))
 
 
+def smoke_events(provider, **result):
+    from ciao.web.conversation_events import Conversation
+
+    run = Conversation("chat1")
+    return [
+        *run.publish(dict(type="user_echo", text=acceptance.NORMAL_SMOKE_PROMPTS["mcp"], turn_index=0)),
+        *run.publish(dict(type="text_delta", text="chat1 ")),
+        *run.publish(dict(type="text_delta", text=provider)),
+        *run.publish(dict(type="result", text=f"chat1 {provider}", **result)),
+    ]
+
+
+@pytest.mark.parametrize("terminal", ["success", "stopped", "error"])
+async def test_normal_smoke_broker_endpoint(tmp_path, terminal):
+    from starlette.requests import Request
+    from ciao.config import CiaoConfig
+    from ciao.sessions import StateStore
+    from ciao.transcripts import TranscriptStore
+    from ciao.web.chat_broker import ChatStream
+    from ciao.web.project_chats import ProjectChatManager
+    from ciao.web.routes_api import chat_messages
+
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    config = CiaoConfig(pwa_auth_token="test", workspace_root=tmp_path,
+                        state_path=runtime / "state.json", media_root=runtime / "media")
+    pcm = ProjectChatManager(config, state_store=StateStore(config.state_path, tmp_path, config.media_root),
+                             transcript_store=TranscriptStore(runtime, tmp_path / "transcripts"),
+                             path=runtime / "web_projects.json")
+    chat = pcm.create_chat(pcm.create_project("QA", workspace="personal").project_id,
+                           title="Smoke", provider="opencode")
+    cid = chat.chat_id
+    model = "openai/test-model"
+    stream = ChatStream()
+    pcm._broker.register(cid, stream)
+    stream.publish(dict(type="user_echo", text=acceptance.NORMAL_SMOKE_PROMPTS["mcp"], turn_index=0))
+    stream.publish(dict(type="thinking", text="Checking"))
+    stream.publish(dict(type="tool_use", tool_name="context", tool_use_id="call1"))
+    stream.publish(dict(type="tool_use", tool_name="context", tool_use_id="call1", tool_input='{"action":"get"}'))
+    stream.publish(dict(type="tool_result", tool_name="context", tool_use_id="call1", detail="ok"))
+    stream.publish(dict(type="text_delta", text=cid))
+    stream.publish(dict(type="token_usage", input_tokens=10))
+    stream.publish(dict(type="text_delta", text=" opencode"))
+    stream.publish(dict(type="result", text=f"{cid} opencode", effective_model=model,
+                        session_id="session1", is_error=terminal == "error", stopped=terminal == "stopped"))
+    stream.finish()
+    request = Request({"type": "http", "method": "GET", "path": f"/api/chats/{cid}/messages",
+                       "path_params": {"chat_id": cid}, "query_string": b"",
+                       "app": types.SimpleNamespace(state=types.SimpleNamespace(project_chat_manager=pcm))})
+    events = json.loads((await chat_messages(request)).body)
+    row = dict(surface="mcp", tool="context_get", status="ok", error_code="",
+               provider="opencode", chat_id=cid, token_id="t1")
+    detail = dict(chat_id=cid, provider="opencode", user_turn_count=1, session_id="session1",
+                  last_error="", actions=[], model=model)
+    saved = dict(detail, turn_owner="", last_response_status="success", last_response=f"{cid} opencode")
+    args = ([row], "opencode", cid, "mcp", detail, events, saved, model)
+    if terminal == "success":
+        acceptance.normal_provider_smoke_evidence(*args)
+        call = next(i for i, e in enumerate(events) if e["type"] == "TOOL_CALL_START")
+        duplicate = events[:call] + events[call:call + 3] + events[call:]
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence([row], "opencode", cid, "mcp", detail, duplicate, saved, model)
+        reply = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")
+        for change in ({"toolCallId": "other"}, {"ciao": {"is_error": True}}):
+            with pytest.raises(ValueError):
+                acceptance.normal_provider_smoke_evidence(
+                    [row], "opencode", cid, "mcp", detail,
+                    [dict(e, **change) if e is reply else e for e in events], saved, model)
+    else:
+        with pytest.raises(ValueError):
+            acceptance.normal_provider_smoke_evidence(*args)
+
+
+def test_normal_smoke_rejects_incomplete_or_ambiguous_events():
+    prompt = acceptance.NORMAL_SMOKE_PROMPTS["mcp"]
+    events = smoke_events("codex", effective_model="model1", session_id="session1")
+    start, echo, opening, first, second, closing, finish = events
+    result = finish["result"]
+
+    def check(rows):
+        return acceptance.normal_smoke_exchange(rows, "chat1", prompt, "session1", "model1")
+
+    assert check(events) == "chat1 codex"
+    for rows in (
+        [{"role": "user", "content": prompt}, {"role": "assistant", "content": "chat1 codex"}],
+        [{"type": "MESSAGES_SNAPSHOT", "messages": []}, *events],
+        events + events, [start, echo, *events[1:]], [*events, finish],
+        [*events[:-1], *events[2:]], [start, echo, first, opening, second, closing, finish],
+        [*events[:3], None, *events[3:]], [*events[:3], {"type": "RUN_ERROR"}, *events[3:]],
+        [*events[:2], {"type": "CUSTOM", "name": "ciao.prompt_cancelled"}, *events[2:]],
+        [*events[:2], {"type": "CUSTOM", "name": "ciao.tool_denied"}, *events[2:]],
+        [*events[:2], {"type": "TOOL_CALL_START", "toolCallId": "x"}, *events[2:]],
+        [*events[:2], {"type": "REASONING_START", "messageId": "r"}, *events[2:]],
+    ):
+        with pytest.raises(ValueError):
+            check(rows)
+    for index in range(len(events)):
+        with pytest.raises(ValueError):
+            check(events[:index] + events[index + 1:])
+    for event, change in (
+        (start, {"threadId": "other"}), (start, {"runId": ""}),
+        (echo, {"value": {"text": "wrong", "turn_index": 0}}),
+        (echo, {"value": {"text": prompt, "turn_index": 1}}),
+        (opening, {"role": "user"}), (opening, {"subagentRunId": "child"}),
+        (first, {"messageId": "foreign"}), (first, {"delta": 1}),
+        (first, {"ciao": {"is_error": True}}), (closing, {"messageId": ""}),
+        (finish, {"runId": "other"}), (finish, {"threadId": "other"}),
+        (finish, {"outcome": {"type": "cancelled"}}), (finish, {"result": None}),
+        (finish, {"result": dict(result, text="other")}),
+        (finish, {"result": dict(result, stopped=True)}),
+        (finish, {"result": dict(result, turn_index=1)}),
+        (finish, {"result": dict(result, session_id="other")}),
+        (finish, {"result": dict(result, effective_model="other")}),
+        (finish, {"usage": [{"model": "other"}]}),
+    ):
+        with pytest.raises(ValueError):
+            check([dict(e, **change) if e is event else e for e in events])
+
+
 def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
     row = {"surface": "mcp", "tool": "context_get", "status": "ok",
            "error_code": "", "provider": "codex", "chat_id": "chat1", "token_id": "t1"}
     detail = {"chat_id": "chat1", "provider": "codex", "user_turn_count": 1,
               "session_id": "session1", "last_error": "", "actions": []}
-    messages = [{"role": "user", "content": acceptance.NORMAL_SMOKE_PROMPTS["mcp"]},
-                {"role": "assistant", "content": "chat1 codex"}]
+    messages = smoke_events("codex")
     saved = {"provider": "codex", "session_id": "session1", "user_turn_count": 1,
              "turn_owner": "", "last_response_status": "success", "last_error": "",
              "last_response": "chat1 codex"}
@@ -200,20 +319,21 @@ def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
             acceptance.normal_provider_smoke_evidence(rows, "codex", "chat1", "mcp",
                                                        detail, messages, saved)
     for changed in ({**saved, "last_response_status": "error"},
+                    {**saved, "last_response": "other codex"},
                     {**saved, "session_id": "different"}, {**saved, "user_turn_count": 2}):
         with pytest.raises(ValueError):
             acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                        detail, messages, changed)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
-            detail, [messages[0], {**messages[1], "is_error": True}], saved)
+            detail, [messages[0], {**messages[1], "is_error": True}, *messages[2:]], saved)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "cli",
                                                    detail, messages, saved)
     chosen = "opencode/big-pickle"
     with_model = {**detail, "model": chosen}
     saved_model = {**saved, "model": chosen}
-    reported = [messages[0], {**messages[1], "effective_model": chosen}]
+    reported = smoke_events("codex", effective_model=chosen)
     acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                with_model, reported, saved_model, model=chosen)
     with pytest.raises(ValueError):
@@ -224,7 +344,7 @@ def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
                     with_model, reported, {**saved_model, "model": "wrong"}, model=chosen)
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
-                    with_model, [messages[0], {**messages[1], "effective_model": "wrong"}],
+                    with_model, smoke_events("codex", effective_model="wrong"),
                     saved_model, model=chosen)
     acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
                                                with_model, messages, saved_model, model=chosen)
@@ -264,7 +384,6 @@ def test_normal_smoke_accepts_explicit_opencode_data_home_without_db(tmp_path, m
     ("opencode", "mcp", False, "opencode/big-pickle", True)])
 def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         tmp_path, monkeypatch, provider, surface, expire, model, bad_model):
-    import json
     (tmp_path / "workspace/.runtime").mkdir(parents=True)
     token = tmp_path / "workspace/.env"
     token.write_text("PWA_AUTH_TOKEN=scratch-token\n")
@@ -324,8 +443,7 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
             phase["sent"] = True
             return {"ok": True, "chat_id": "chat1"}, []
         if path == "/api/chats/chat1/messages":
-            return ([{"role": "user", "content": acceptance.NORMAL_SMOKE_PROMPTS[surface]},
-                     {"role": "assistant", "content": f"chat1 {provider}"}] if phase["sent"] else []), []
+            return (smoke_events(provider) if phase["sent"] else phase.get("prior", [])), []
         if path == "/api/chats/chat1":
             return (detail if phase["sent"] else initial_detail), []
         pytest.fail("unexpected route")
@@ -337,6 +455,12 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         assert not phase["sent"]
         assert all(not path.endswith("/prompt") for _, path, _ in calls)
         return
+    phase["prior"] = [{"type": "RUN_STARTED", "threadId": "chat1", "runId": "prior"}]
+    with pytest.raises(ValueError, match="earlier messages"):
+        acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234,
+            smoke={"provider": provider, "expect_surface": surface, "model": model}, deadline=10.0)
+    assert not phase["sent"]
+    del phase["prior"]
     after_cleanup = acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234,
                                  smoke={"provider": provider, "expect_surface": surface, "model": model},
                                  deadline=10.0)
@@ -347,6 +471,10 @@ def test_synthetic_normal_smoke_sends_one_turn_and_checks_signed_readback(
         assert all(model.encode() not in body for _, path, body in calls
                    if path != "/api/projects/project1/chats")
     row["status"] = "error"
+    with pytest.raises(ValueError, match="shutdown"):
+        after_cleanup()
+    row["status"] = "ok"
+    phase["sent"] = False
     with pytest.raises(ValueError, match="shutdown"):
         after_cleanup()
 
