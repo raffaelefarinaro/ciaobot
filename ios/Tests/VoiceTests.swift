@@ -420,13 +420,33 @@ final class VoiceTests: XCTestCase {
 
     func testPhononSelectionAndSpeed() {
         #if targetEnvironment(simulator)
-        XCTAssertFalse(PhononPlayback.supports(language: "en-US"))
+        XCTAssertFalse(PhononSpeech.isAvailable)
         #endif
-        XCTAssertFalse(PhononPlayback.supports(language: "it-IT"))
-        XCTAssertEqual(PhononPlayback.rate(output: nil, speed: 3, supported: true), 2)
-        XCTAssertEqual(PhononPlayback.rate(output: "phonon", speed: 0.1, supported: true), 0.5)
-        XCTAssertNil(PhononPlayback.rate(output: "apple", speed: 1, supported: true))
-        XCTAssertNil(PhononPlayback.rate(output: nil, speed: 1, supported: false))
+        XCTAssertEqual(PhononPlayback.languageCode("it-IT"), "it")
+        XCTAssertEqual(PhononPlayback.languageCode("NB_no"), "no")
+        XCTAssertEqual(PhononPlayback.rate(3), 2)
+        XCTAssertEqual(PhononPlayback.rate(0.1), 0.5)
+    }
+
+    @MainActor
+    func testOptionalFailureRetriesOnlyEnglishWithTobyBeforeFirstBuffer() async {
+        let folder = URL(fileURLWithPath: "/fixture")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+        buffer.frameLength = 1
+        for (code, started) in [("it", false), ("en", false), ("en", true)] {
+            var attempts = [URL?]()
+            var delivered = 0
+            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code) { _, url, tag, send in
+                attempts.append(url)
+                XCTAssertEqual(tag, code)
+                if started || url == nil { send(buffer) }
+                if url != nil { throw CocoaError(.fileReadCorruptFile) }
+            } receive: { _, _ in delivered += 1 }
+            XCTAssertEqual(attempts, code == "en" && !started ? [folder, nil] : [folder])
+            XCTAssertEqual(delivered, code == "en" ? 1 : 0)
+            XCTAssertEqual(result, code == "en" ? .finish : .fallback)
+        }
     }
 
     @MainActor

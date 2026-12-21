@@ -667,6 +667,8 @@ The shared scripts inject the historical constant `window.__CIAOBOT_DESKTOP__ = 
 
 **Voice (`ciaoVoice`).** The connected main window and the [New Chat panel](#new-chat-panel)'s `/quick` page capture audio on the Mac. Both need Microphone access. Only Apple recognition also needs Speech Recognition access. The packaged app declares both privacy purposes and the main app's hardened-runtime audio-input entitlement.
 
+**Copy models to iPhone.** The Mac engine makes installed optional Phonon and Fluid Speech Pro files available to authenticated clients. Sign in to this Mac over HTTPS on the iPhone and choose a model in Settings → Voice. The phone verifies and stores its own copy. It runs playback and dictation locally, even after the Mac copy is removed.
+
 **Dictate** defaults to Apple on-device recognition. While you speak, a green waveform marks the insertion point in the composer. You can move the cursor and type elsewhere. Stop inserts the finished transcript at the marker. Send waits for the transcript before submitting the message. Cancel discards the recording and keeps your typing. The page receives microphone levels during recording and a single transcript at the end.
 
 On Apple Silicon with macOS 15 or later, open **Settings > Voice** to download [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml) (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The app ships without the model. Ciaobot verifies and reuses an existing local installation in `~/Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml/`, including one installed with `mac/scripts/install-fluid-speech.py`. Run the script with `--check` to verify it offline.

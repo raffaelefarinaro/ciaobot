@@ -15,9 +15,14 @@ The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
 SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
 The first build needs network access. English replies and Listen work offline,
 starting with the first sentence and streaming 80 ms buffers ahead of playback.
-If assets are missing or damaged, the app checks its cache and tries the pinned
-downloads before falling back to Apple speech. Simulator and other languages
-use Apple speech.
+To add playback voices or dictation, install the model in Settings → Voice on
+the Mac first. Connect the iPhone to that Mac over HTTPS (including Tailscale),
+sign in, then open Settings → Voice on the phone and confirm the copy.
+The phone checks the files against its own catalog. Installed models are shared
+across servers on this device and usable without a connection for inference.
+Removing a phone copy leaves the Mac copy intact. The phone never fetches
+weights from vendors or sends audio or text to the Mac for speech processing.
+Apple speech is available when a local voice is unavailable.
 
 ```bash
 cd ios
@@ -72,7 +77,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   pauses and recognition segments without a silence deadline or 60-second cap.
   Wait for `recording` after `preparing` before speaking.
   Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
-  On a physical iPhone or iPad, Settings → Advanced lets you download or remove
+  On a physical iPhone or iPad, Settings → Voice lets you copy from your Mac or remove
   [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
   (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
   The app verifies the download before use. Fluid needs only microphone permission;

@@ -31,6 +31,7 @@ targets:
       - path: ../mac/Sources/CiaobotMac/FluidInput.swift
       - path: ../mac/Sources/CiaobotMac/FluidSpeechAssets.swift
       - path: ../mac/Sources/CiaobotMac/DictationModelBridge.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceModel.swift
       - path: ../mac/Sources/CiaobotMac/Resources/fluid-speech.sha256
         buildPhase: resources
       - path: ../mac/Sources/CiaobotMac/Resources/FluidSpeechPro-Attribution.txt

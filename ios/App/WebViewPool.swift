@@ -88,15 +88,19 @@ final class WebViewPool: NSObject {
         view.backgroundColor = UIColor(named: "CanvasColor")
         view.underPageBackgroundColor = UIColor(named: "CanvasColor")
         let delegate = NavigationDelegate(origin: server.origin, serverID: server.id)
-        delegate.dictationModel = DictationModelBridge.install(in: controller) { [weak self] page, origin in
+        let paired: (WKWebView) -> Bool = { [weak self] page in
             let model = AppModel.shared
             return self?.loadedView(for: server.id) === page && model.selected?.id == server.id
                 && model.selected?.origin == server.origin && model.pageState[server.id] == .ready
                 && !model.showingAddServer && !model.showingServers
                 && page.window?.windowScene?.activationState == .foregroundActive
                 && page.url.map(server.origin.matches) == true
-                && server.origin.allowsBridge(mainFrame: true, scheme: origin.protocol, host: origin.host, port: origin.port)
         }
+        delegate.voiceModels = IOSVoiceModelBridge.install(on: controller, server: server, paired: paired)
+        delegate.dictationModel = DictationModelBridge.install(in: controller) { page, origin in
+            paired(page) && server.origin.allowsBridge(mainFrame: true, scheme: origin.protocol, host: origin.host, port: origin.port)
+        }
+        delegate.dictationModel?.source = MacVoiceSource(server: server)
         delegate.voice = voice
         objc_setAssociatedObject(view, &NavigationDelegate.key, delegate, .OBJC_ASSOCIATION_RETAIN)
         view.navigationDelegate = delegate
@@ -151,6 +155,10 @@ final class WebViewPool: NSObject {
         voices.removeValue(forKey: serverID)?.stop()
         if let view = views.removeValue(forKey: serverID) {
             let controller = view.configuration.userContentController
+            let delegate = view.navigationDelegate as? NavigationDelegate
+            delegate?.dictationModel?.reset()
+            delegate?.voiceModels?.reset()
+            IOSVoiceModelBridge.uninstall(from: controller)
             DictationModelBridge.uninstall(from: controller)
             controller.removeScriptMessageHandler(forName: "ciaoVoice")
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
@@ -375,6 +383,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     var onFinish: (() -> Void)?
     weak var voice: VoiceBridge?
     weak var dictationModel: DictationModelBridge?
+    weak var voiceModels: IOSVoiceModelBridge?
     weak var launch: QuickActionLaunch?
     init(origin: ServerOrigin, serverID: UUID) {
         self.origin = origin
@@ -412,6 +421,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         launch?.started(navigation)
         dictationModel?.reset()
+        voiceModels?.reset()
         voice?.stop()
     }
 
