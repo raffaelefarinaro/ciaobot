@@ -5214,6 +5214,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (eventsSocket.value && eventsSocket.value.readyState <= WebSocket.OPEN) return
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${proto}//${location.host}/ws/events`)
+    annotations.beginChatPinsSnapshot()
     eventsSocket.value = ws
     lastEventsFrameAt = nowMs()
     let opened = false

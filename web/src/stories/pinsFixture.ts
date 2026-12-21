@@ -56,6 +56,14 @@ const text = (body: string, status = 200) => new Response(body, {
 /** A declaration whose respond() never resolves: the request is held until teardown, as native loading would be. */
 export const held = () => new Promise<never>(() => {})
 
+export function pinVersionRoute(path: string): FixtureRoute {
+  return {
+    method: 'HEAD',
+    path: `/api/workspace-binary?path=${encodeURIComponent(path)}&download=1`,
+    respond: () => new Response(null, { headers: { ETag: '"storybook"' } }),
+  }
+}
+
 /** One call-counting responder: the first read answers `first`, later reads answer `then`. */
 export function workspaceFileThenRoute(path: string, first: string, then: string): FixtureRoute {
   let calls = 0
