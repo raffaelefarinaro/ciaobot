@@ -2066,12 +2066,13 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 return JSONResponse({"error": "chat not found"}, status_code=404)
             return _desktop_drop_in_place(request, pcm, chat, paths)
 
-        image_paths = [
-            path
-            for path in paths
-            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS | HEIF_EXTENSIONS
-        ]
-        regular_paths = [path for path in paths if path not in image_paths]
+        image_paths: list[tuple[int, Path]] = []
+        regular_paths: list[Path] = []
+        for index, path in enumerate(paths):
+            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS | HEIF_EXTENSIONS:
+                image_paths.append((index, path))
+            else:
+                regular_paths.append(path)
         errors: list[dict[str, str]] = []
         notices: list[dict[str, str]] = []
         file_refs: list[dict[str, str]] = []
@@ -2084,7 +2085,10 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             return JSONResponse({"error": "chat not found"}, status_code=404)
         project_id = chat.project_id
         image_refs: list[str] = []
-        for path in image_paths:
+        # Match the original Finder selection even when names repeat or a
+        # preceding photo becomes a file. Never send paths back to the page.
+        image_source_indices: list[int] = []
+        for index, path in image_paths:
             heif = path.suffix.lower() in HEIF_EXTENSIONS
             try:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
@@ -2102,6 +2106,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                     raise
                 attachment = await asyncio.to_thread(pcm.save_image_upload, image_data, path.name)
                 image_refs.append(attachment.path.name)
+                image_source_indices.append(index)
             except HeifNotConverted as exc:
                 # The dropped file is on this host already: hand the agent that
                 # path, as for any other non-image drop, not the media copy.
@@ -2153,6 +2158,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             {
                 "file_refs": file_refs,
                 "image_refs": image_refs,
+                "image_source_indices": image_source_indices,
                 "errors": errors,
                 "notices": notices,
             }
