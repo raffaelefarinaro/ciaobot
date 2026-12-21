@@ -3034,6 +3034,21 @@ const updatesCompact = computed(() => {
   text-decoration: none;
 }
 .settings-back svg { transform: rotate(180deg); }
+@media (max-width: 768px) and (pointer: coarse) {
+  /* Reserve the full hit boxes on either side of the optional server chip.
+     The shared touch-hit margins otherwise overlap menu and Back by 6px. */
+  .settings-pane > .pane-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit) {
+    margin: 0;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit svg),
+  .settings-back svg {
+    width: 22px;
+    height: 22px;
+  }
+}
 /* These cards have standalone headings. The detail title already names the
    same section; retain the original labels for aria-labelledby references. */
 .settings-main:is([data-section="notifications"], [data-section="keyboard"], [data-section="health"], [data-section="updates"], [data-section="skills"], [data-section="subagents"], [data-section="commands"], [data-section="mcp"]) :deep(.card > .settings-card-header .section-title) {
