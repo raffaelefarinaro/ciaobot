@@ -34,8 +34,9 @@ class Machine:
         self.agents = home / "Library" / "LaunchAgents"
         self.agents.mkdir(parents=True)
         self.workspace = home / "Ciaobot"
+        (self.workspace / "personal").mkdir(parents=True)
         (self.workspace / ".runtime").mkdir(parents=True)
-        (self.workspace / ".runtime" / "workspaces.json").write_text("{}")
+        (self.workspace / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
         self.env_root = home / ".local" / "share" / "uv" / "tools" / "ciaobot"
         (self.env_root / "bin").mkdir(parents=True)
         (self.env_root / "bin" / "python").write_text("")
@@ -73,7 +74,9 @@ class Machine:
             json.dumps(
                 {
                     "schema": 1,
-                    "version": "1.10.0",
+                    # Default fixtures exercise a plain service move. All
+                    # identified 1.x installations require upgrade consent.
+                    "version": "2.0.0",
                     "python": str(python or self.env_root / "bin" / "python"),
                     **extra,
                 }
@@ -122,7 +125,7 @@ def serve(
     monkeypatch: pytest.MonkeyPatch,
     machine: Machine,
     *,
-    version: str | None = "1.10.0",
+    version: str | None = "2.0.0",
     pid: int = 4242,
     lock_pid: int | None = 4242,
     lock_workspace: str | None = None,
@@ -356,6 +359,21 @@ def test_registry_must_parse(machine: Machine) -> None:
     assert run_plan(machine).reason == "no_registry"
 
 
+@pytest.mark.parametrize("registry", [
+    "[]", "{}", "null", "42", "[{}]", '{"personal":{"name":"other"}}',
+    '[{"name":"personal"},null]', '[{"name":"personal"},{"name":"personal"}]',
+    '[{"name":null}]', '[{"name":"personal"},{"name":"Personal"}]', '[{"name":"../other"}]',
+])
+def test_stopped_unversioned_service_cannot_bypass_registry_check(machine: Machine, registry: str) -> None:
+    machine.write_plist()
+    runtime = machine.workspace / ".runtime"
+    (runtime / "workspaces.json").write_text(registry)
+    (runtime / "migration").mkdir()
+    for receipt in ("workspace-rooting.json", "logs-split.json"):
+        (runtime / "migration" / receipt).write_text('{"status":"migrated"}')
+    assert run_plan(machine).reason == "no_registry"
+
+
 def test_missing_registry_refuses(machine: Machine) -> None:
     machine.write_plist()
     (machine.workspace / ".runtime" / "workspaces.json").unlink()
@@ -512,6 +530,8 @@ def test_matching_listener_records_version_and_chats(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     machine.write_plist()
+    (machine.workspace / "personal/memory-vault").mkdir(parents=True)
+    (machine.workspace / ".runtime/workspaces.json").write_text('[{"name":"personal"}]')
     serve(monkeypatch, machine, version="1.10.2")
     monkeypatch.setattr(mac_takeover.ciao, "__version__", "1.11.0")
     monkeypatch.setattr(mac_takeover, "restart_blockers", lambda port: [{"chat_id": "a"}, {"chat_id": "b"}])
@@ -774,8 +794,9 @@ def test_safe_resolves_symlinked_protected_paths(machine: Machine) -> None:
 
 def test_workspace_inside_the_env_drops_the_env_candidate(machine: Machine) -> None:
     machine.workspace = machine.env_root / "ws"
+    (machine.workspace / "personal").mkdir(parents=True)
     (machine.workspace / ".runtime").mkdir(parents=True)
-    (machine.workspace / ".runtime" / "workspaces.json").write_text("{}")
+    (machine.workspace / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
     installer_install(machine)
     result = run_plan(machine)
     assert "ciaobot" not in proofs(result)
@@ -889,6 +910,9 @@ def test_module_keeps_its_direct_import_boundary() -> None:
         "ciao.os_support.private",
         "ciao.package_version",
         "ciao.upgrade_preflight",  # stdlib-only receipt check
+        "ciao.legacy_upgrade",
+        "ciao.legacy_backup",
+        "ciao.legacy_listener",
     }
     assert imported <= allowed, imported - allowed
 
@@ -1249,8 +1273,9 @@ def test_plist_is_read_once_and_everything_comes_from_that_read(
     path = machine.write_plist()
     original = path.read_bytes()
     other = machine.home / "Other"
+    (other / "personal").mkdir(parents=True)
     (other / ".runtime").mkdir(parents=True)
-    (other / ".runtime" / "workspaces.json").write_text("{}")
+    (other / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
     real_read = mac_takeover.read_definition
     reads: list[Path] = []
 
@@ -1309,7 +1334,9 @@ def test_unprobeable_job_with_no_known_version_is_refused(machine: Machine) -> N
 
 def test_loaded_job_with_a_receipt_version_is_fine(machine: Machine) -> None:
     machine.write_plist()
-    machine.write_receipt()
+    machine.write_receipt(version="1.10.0")
+    (machine.workspace / "personal/memory-vault").mkdir(parents=True)
+    (machine.workspace / ".runtime/workspaces.json").write_text('[{"name":"personal"}]')
 
     def runner(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, "gui/501/x = {\n}\n", "")
@@ -1377,7 +1404,7 @@ def test_other_registered_workspaces_are_protected(machine: Machine) -> None:
     assert "ciaobot" not in proofs(run_plan(machine))
     registry.write_text(json.dumps([{"name": "x", "vault_root": "../../.local/share/uv/tools/ciaobot/x"}]))
     assert "ciaobot" not in proofs(run_plan(machine))
-    registry.write_text("{}")
+    registry.write_text('[{"name":"personal"}]')
     assert "ciaobot" in proofs(run_plan(machine))
 
 
@@ -1581,13 +1608,31 @@ def test_old_vault_layout_without_receipt_refuses_takeover(machine: Machine) -> 
     assert run_plan(machine).reason == "unfinished_migration"
 
 
-def test_migrated_install_is_not_refused_by_the_preflight(machine: Machine) -> None:
+@pytest.mark.parametrize("overlap", [False, True])
+def test_stopped_unversioned_migrated_install_needs_version_proof(machine: Machine, overlap: bool) -> None:
     machine.write_plist()
+    if overlap:
+        (machine.workspace / "work").mkdir()
+        (machine.workspace / "notes/adopted/sub").mkdir(parents=True)
+        (machine.workspace / ".runtime/workspaces.json").write_text(json.dumps([
+            {"name": "personal", "vault_root": "notes/adopted"},
+            {"name": "work", "vault_root": "notes/adopted/sub"},
+        ]))
     migration = machine.workspace / ".runtime" / "migration"
     migration.mkdir()
     (migration / "workspace-rooting.json").write_text(json.dumps({"status": "migrated"}))
     (migration / "logs-split.json").write_text(json.dumps({"status": "migrated"}))
-    assert run_plan(machine).reason != "unfinished_migration"
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("refuse", "unfinished_migration")
+    assert "verify its version" in result.advice
+    machine.write_receipt(version="1.10.0")
+    if not overlap:
+        (machine.workspace / "personal/memory-vault").mkdir()
+    result = run_plan(machine)
+    if overlap:
+        assert result.action == "refuse"
+    else:
+        assert result.action == "takeover" and result.upgrade_token
 
 
 def test_version_refusals_win_over_the_migration_preflight(machine: Machine) -> None:

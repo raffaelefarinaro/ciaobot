@@ -1,8 +1,8 @@
 """Refuse to upgrade a 1.10 install whose update migrations are half done.
 
-2.0 upgrades from 1.10 only and carries none of the old migration code. 1.10
-records each migration in ``<runtime>/migration/*.json``; this reads those
-receipts and says which 1.10 step to finish before 2.0 takes the install over.
+1.10 records migrations in ``<runtime>/migration/*.json``. The Linux installer
+reports unfinished steps; the Mac app can finish supported layout and log moves
+offline, then runs this same check again before handing over the workspace.
 It reads only, imports nothing from ``ciao`` (the Linux installer runs it from
 the not-yet-installed wheel with ``python -m ciao.upgrade_preflight <workspace>``)
 and never raises.
@@ -209,6 +209,14 @@ def check(install_root: Path, runtime_root: Path) -> Finding | None:
         if logs_state == "ok" and logs.get("status") != "migrated":
             return Finding(_LOGS, _status(logs.get("status")))
 
+        return check_remaining(base, old_layout)
+    except Exception:  # noqa: BLE001 — a preflight must answer, never raise
+        return Finding(_REROOT, "unreadable")
+
+
+def check_remaining(base: Path, old_layout: bool) -> Finding | None:
+    """Check independent tasks even when a Mac layout upgrade is pending."""
+    try:
         # Receipts written before `status` existed record a completed run. A
         # partial re-homing can only be finished while the shared vault exists
         # (1.10's detector needs it); after re-rooting nothing could clear it.
