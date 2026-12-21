@@ -459,6 +459,61 @@ def recent_chats(t):
 
 
 # Stable page anchor / file stem: (scene, poster time in seconds).
+def artifact_home(t):
+    window("Home")
+    box(103, 161, 754, 90, 23, ink, edge)
+    x = txt(128, 206, "Find a hotel near the river.", 36, paper, 0)
+    if t < 0.8:
+        line([(x + 4, 187), (x + 4, 225)], gold)
+    send(804, 206)
+
+    if 1.62 <= t < 3.87:
+        box(178, 264, 604, 208, 22, ink, edge)
+        txt(208, 301, "Add to Home", 31)
+        line([(723, 290), (745, 312)], faint)
+        line([(723, 312), (745, 290)], faint)
+        u = ease((t - 1.95) / 1.05)
+        if u > 0.85:
+            box(193, 330, 574, 62, 14, panel)
+        choices = [("Lisbon budget", "09:15"), ("Packing list", "08:30")]
+        for i, (title, time) in enumerate(choices):
+            y = 361 + i * 65
+            txt(209, y, "+", 34, gold)
+            txt(254, y, title, 29)
+            txt(738, y, time, 24, faint, 0, "rm")
+        pointer(790 - 339 * u, 302 + 67 * u - 36 * sin(pi * u))
+        pulse(451, 369, t - 3.54)
+        return
+
+    txt(107, 297, "Saved to Home", 33)
+    for y in (286, 297, 308):
+        dot(669, y, 2, faint)
+        line([(677, y), (702, y)], faint)
+    box(730, 270, 125, 54, 16, gold)
+    mid(792, 297, "+ Add", 28, ink, 1)
+    box(106, 340, 353, 132, 15, ink, edge)
+    box(117, 350, 331, 70, 10, violet)
+    txt(165, 385, "Porto", 29, ink)
+    line([(256, 385), (291, 385)], ink, 4)
+    line([(280, 374), (291, 385), (280, 396)], ink, 4)
+    txt(308, 385, "Lisbon", 29, ink)
+    txt(125, 446, "Train times", 27)
+    if t < 1.62:
+        u = ease((t - 0.46) / 0.84)
+        pointer(552 + 238 * u, 216 + 86 * u)
+        pulse(790, 302, t - 1.34)
+        return
+
+    box(499, 340, 353, 132, 15, ink, edge)
+    box(510, 350, 331, 70, 10, paper)
+    txt(532, 385, "€300", 35, ink)
+    for i, (width, color) in enumerate([(155, edge), (97, violet), (39, gold)]):
+        box(653, 361 + 19 * i, width, 11, 4, color)
+    txt(518, 446, "Lisbon budget", 27)
+    u = ease((t - 4.05) / 0.8)
+    pointer(451 + 311 * u, 369 + 68 * u)
+
+
 def artifact_chat(t):
     saved = t >= 3.86
     window("Weekend in Lisbon")
@@ -555,6 +610,7 @@ def mobile_voice(t):
 
 
 SCENES = {
+    "artifact-home": (artifact_home, 5.3),
     "artifact-chat": (artifact_chat, 5.3),
     "mobile-voice": (mobile_voice, 5.3),
     "recent-chats": (recent_chats, 3.25),
