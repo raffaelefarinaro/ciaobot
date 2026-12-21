@@ -305,7 +305,7 @@
       </div>
     </template>
 
-    <div v-if="mode === 'tasks'" class="schedules-list task-sidebar-list">
+    <div v-if="mode === 'tasks' && !taskBoardUnavailable" class="schedules-list task-sidebar-list">
       <TaskSidebarList :workspace="store.activeWorkspace" @new-task="emit('new-task')" />
     </div>
 
@@ -986,6 +986,7 @@ import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean
+  taskBoardUnavailable?: boolean
   mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'
   /** The layout can show a second chat beside the open one (a desktop pane wide enough). */
   canOpenBeside?: boolean

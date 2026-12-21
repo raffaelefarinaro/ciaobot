@@ -5,6 +5,7 @@
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
       :mode="viewMode"
+      :task-board-unavailable="taskBoardUnavailable"
       :style="sidebarStyle"
       @toggle="sidebarCollapsed = !sidebarCollapsed"
       @chat-selected="onChatSelected"
@@ -246,7 +247,21 @@ function pendingPage(page: InstanceType<typeof RouteSkeleton>['$props']['page'])
 const MemoryMapView = defineAsyncComponent({ loader: () => import('./MemoryMapView.vue'), ...pendingPage('memory') })
 const ProjectView = defineAsyncComponent({ loader: () => import('./ProjectView.vue'), ...pendingPage('project') })
 const SchedulePanel = defineAsyncComponent({ loader: () => import('./SchedulePanel.vue'), ...pendingPage('schedules') })
-const TaskBoardView = defineAsyncComponent({ loader: () => import('./TaskBoardView.vue'), ...pendingPage('tasks') })
+// The board owns the sidebar's initial read. If its code never loads, keep
+// navigation available and show the recovery action once, in the main pane.
+const taskBoardUnavailable = ref(false)
+const TaskBoardView = defineAsyncComponent({
+  loader: () => {
+    taskBoardUnavailable.value = false
+    return import('./TaskBoardView.vue')
+  },
+  ...pendingPage('tasks'),
+  onError(_error, _retry, fail) {
+    taskBoardUnavailable.value = true
+    fail()
+  },
+  errorComponent: chunkError('Tasks', 'task-board-error'),
+})
 const SettingsView = defineAsyncComponent({
   loader: () => import('./SettingsView.vue'),
   ...pendingPage('settings'),
@@ -1868,6 +1883,14 @@ onBeforeUnmount(() => {
      this box the containing block for the terminal drawer's absolute inset, so
      the phone drawer still covers the pane it is in. */
   contain: layout style;
+}
+
+.task-board-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
 }
 
 /* The chat column: the route's content, and the box the panes answer to.
