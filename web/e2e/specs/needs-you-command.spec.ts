@@ -83,8 +83,40 @@ for (const { width, height, mobile } of [
   { width: 1440, height: 900, mobile: false },
   { width: 390, height: 844, mobile: true },
 ]) {
-  test.describe(`copying a suggested command at ${width}px`, () => {
+  test.describe(`a suggested command at ${width}px`, () => {
     test.use({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile })
+
+    test('Home opens the command for review without typing or accepting it', async ({ page }, testInfo) => {
+      await isolate(page, `home-command-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.request.post('/__fixture__/inbox', { data: { chats: {
+        [CHAT_ID]: { title: 'Ciao release 2.3', last_activity_at: new Date().toISOString(), schedule_id: 'alpha-daily-brief' },
+      } } })
+      await raiseCommand(page, 'echo review-only')
+      const writes: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url().includes('/actions/')) writes.push(request.url())
+      })
+      await boot(page, '/', '.home-command-review')
+      const row = page.getByRole('button', { name: /Review command/ })
+      await settled(row)
+      await expect(row).toContainText('Ciao release 2.3')
+      const review = row.locator('.home-command-review')
+      const project = (await row.locator('.home-chat-project').boundingBox())!
+      const label = (await review.boundingBox())!
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      if (mobile) expect(label.y).toBeGreaterThanOrEqual(project.y + project.height)
+      else expect(label.x).toBeGreaterThan(project.x + project.width)
+      await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`home-${width}.png`) })
+      if (mobile) await review.tap()
+      else await row.press('Enter')
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-command-text code')).toHaveText('echo review-only')
+      await expect(page.locator('.needs-you-card-title')).toHaveText(TITLE)
+      await expect(page.locator('.needs-you-command-text code')).toBeInViewport()
+      expect(await pendingInputs(page)).toEqual([])
+      expect(writes).toEqual([])
+    })
 
     test('shows a banner without resizing the card', async ({ page, context }, testInfo) => {
       await isolate(page, `needs-you-command-copy-${width}-${testInfo.workerIndex}`)

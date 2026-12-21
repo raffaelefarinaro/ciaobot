@@ -2168,6 +2168,7 @@ export default {
   "Retrying this turn shortly": "Baldiger neuer Versuch",
   "Retrying…": "Erneuter Versuch…",
   "Review": "Prüfen",
+  "Review command": "Befehl prüfen",
   "Review deletion again": "Löschung erneut prüfen",
   "Review details": "Details prüfen",
   "Review it, then press Enter in the terminal": "Prüfe den Befehl und drücke im Terminal die Eingabetaste",

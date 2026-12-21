@@ -136,11 +136,14 @@
                         <span class="sr-only">, {{ projectCodeTitle(store.projectFor(chat.chat_id)!.repo!) }}</span>
                       </template>
                     </span>
-                    <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
+                    <span v-if="!reviewCommand(chat) && (entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id))"
                       class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
                     <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                   </template>
                   <template #detail>
+                    <span v-if="reviewCommand(chat)" class="home-command-review">
+                      {{ t('Review command') }} <span aria-hidden="true">→</span>
+                    </span>
                     <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
                       {{ store.chatPendingQuestion(chat.chat_id) }}
                     </span>
@@ -167,7 +170,7 @@
                     <path d="m14 3 7 7m-8-6-4 6-4 1 8 8 1-4 6-6M9 15l-6 6" />
                   </svg>
                 </button>
-                <HomeAnswer v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false"
+                <HomeAnswer v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
                   :chat-id="chat.chat_id" />
               </div>
             </div>
@@ -564,6 +567,14 @@ function relativeActivity(chat: ChatInfo): string {
  */
 function taskBadgeTitle(chat: ChatInfo): string {
   return taskSignals.isDelegatedChat(chat) ? t('Delegated board task') : t('Linked to a board task')
+}
+
+// A sole suggestion is already revealed by the chat's NeedsYouStack on open.
+// Keep HomeAnswer and the status for mixed requests or a command in progress.
+function reviewCommand(chat: ChatInfo): boolean {
+  const actions = store.chatActions[chat.chat_id]
+  return chat.local !== false && actions?.length === 1 && actions[0].kind === 'command'
+    && actions[0].state === 'open' && !store.chatNeedsInput(chat.chat_id) && !store.chatNeedsManualRetry(chat)
 }
 
 function homeRowTitle(chat: ChatInfo): string {
@@ -1015,6 +1026,25 @@ defineExpose({ onArrow })
 
 .home-chat-item--needsYou .home-chat-status {
   color: var(--accent);
+}
+
+.home-command-review {
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@container (width > 560px) {
+  .home-chat-item :deep(.list-row-main:has(.home-command-review)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
+    column-gap: var(--space-4);
+  }
+  .home-command-review {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+  }
 }
 
 .home-chat-time {

@@ -184,6 +184,27 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it('keeps a sole command inside the row and restores mixed requests on update', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo private' },
+      error: '', created_at: 2,
+    }]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    expect(line.findAll('button')).toHaveLength(1)
+    expect(line.get('button').text()).toContain('Review command')
+    expect(line.text()).not.toMatch(/waiting for you|Suggested command|echo private/)
+    expect(line.get('.home-chat-project').text()).toBe('Personal project')
+    expect(line.find('.home-chat-time').exists()).toBe(true)
+    store.chatActions.quiet.push({ ...store.chatActions.quiet[0], id: 'second', kind: 'restart' })
+    await vi.dynamicImportSettled()
+    expect(line.find('.home-command-review').exists()).toBe(false)
+    expect(line.get('.review').text()).toContain('Open chat')
+    wrapper.unmount()
+  })
+
   it('places chat signals above the right-aligned relative time', async () => {
     const wrapper = await mountHome()
     const row = wrapper.find('.home-chat-item:not(.home-chat-item--insight)')

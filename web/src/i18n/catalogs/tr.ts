@@ -2168,6 +2168,7 @@ export default {
   "Retrying this turn shortly": "Bu tur yakında yeniden denenecek",
   "Retrying…": "Yeniden deneniyor…",
   "Review": "İncele",
+  "Review command": "Komutu incele",
   "Review deletion again": "Silmeyi yeniden incele",
   "Review details": "Ayrıntıları incele",
   "Review it, then press Enter in the terminal": "Komutu kontrol et, sonra terminalde Enter’a bas",

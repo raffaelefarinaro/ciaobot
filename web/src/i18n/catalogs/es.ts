@@ -2168,6 +2168,7 @@ export default {
   "Retrying this turn shortly": "Se reintentará en breve",
   "Retrying…": "Reintentando…",
   "Review": "Revisar",
+  "Review command": "Revisar comando",
   "Review deletion again": "Revisar eliminación de nuevo",
   "Review details": "Revisar detalles",
   "Review it, then press Enter in the terminal": "Revísalo y pulsa Intro en el terminal",

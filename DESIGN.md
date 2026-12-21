@@ -303,6 +303,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Show measured transfer progress as a left-to-right mint wave behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
+- In Home’s **Needs you**, a single suggested command has one target: the chat row. Show **Review command →** on the right or below the project in narrow panes. Opening the row only reveals the suggestion in chat.
 - Home and Quick Entry start uploading copies when attached. Keep the draft editable during upload, insert numbered image references at the caret and renumber them on removal. Send waits for the current uploads and reuses their references.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
 - With the empty chat textarea focused and no attachments or blocking cards, Enter or Cmd/Ctrl+Enter invokes **Send now** for the first queued row when available (**Stop reply & send now** during a reply), regardless of the Enter-to-send preference.
