@@ -102,8 +102,8 @@ enum ServerSwitchChoices {
         // label, or the This Mac row's, gains the origin's host and port, so the
         // row can be told apart and the tooltip names the full origin.
         var counts: [String: Int] = [:]
-        if localAvailable { counts[thisMacLabel] = 1 }
-        for row in hostRows { counts[row.label, default: 0] += 1 }
+        if localAvailable { counts[thisMacLabel.lowercased()] = 1 }
+        for row in hostRows { counts[row.label.lowercased(), default: 0] += 1 }
 
         var rows: [Row] = []
         if localAvailable {
@@ -112,10 +112,19 @@ enum ServerSwitchChoices {
             let onThisMac = localMode || (connected.map { isThisMac($0, ownPorts: ownPorts, localAvailable: true) } ?? false)
             rows.append(.thisMac(checked: onThisMac))
         }
-        for row in hostRows {
-            let label = counts[row.label, default: 0] > 1
+        let candidates = hostRows.map { row in
+            counts[row.label.lowercased(), default: 0] > 1
                 ? "\(row.label) (\(HostRecord.defaultLabel(for: row.origin.canonicalKey)))"
                 : row.label
+        }
+        // Different schemes can share a display host. A saved name can also
+        // equal another row's expanded name, or even its canonical origin.
+        // Reserve every origin so falling back cannot create a new collision.
+        let origins = Set(hostRows.map { $0.origin.canonicalKey.lowercased() })
+        let groups = Dictionary(grouping: candidates, by: { $0.lowercased() })
+        for (row, candidate) in zip(hostRows, candidates) {
+            let key = candidate.lowercased()
+            let label = origins.contains(key) || groups[key]?.count != 1 ? row.origin.canonicalKey : candidate
             rows.append(.host(origin: row.origin, label: label, checked: row.checked))
         }
         return rows

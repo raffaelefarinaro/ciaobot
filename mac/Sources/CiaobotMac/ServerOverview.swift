@@ -2,32 +2,11 @@ import CiaobotWidgetData
 import Combine
 import SwiftUI
 
-extension ServerSwitchChoices.Row: Identifiable {
-    var id: String {
-        switch self {
-        case .thisMac: return "local-engine"
-        case .host(let origin, _, _): return origin.canonicalKey
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .thisMac: return ServerSwitchChoices.thisMacLabel
-        case .host(_, let label, _): return label
-        }
-    }
-
-    var current: Bool {
-        switch self {
-        case .thisMac(let checked), .host(_, _, let checked): return checked
-        }
-    }
-}
-
 /// The window owns navigation; this sheet owns only presentation and input.
 struct ServerOverview: View {
     let loadRows: () -> [ServerSwitchChoices.Row]
     let connected: String?
+    let offersThisMac: Bool
     let feed: ChatListProviding?
     let refresh: () -> Void
     let select: (ServerSwitchRequest) -> Void
@@ -115,7 +94,7 @@ struct ServerOverview: View {
     private func row(_ item: ServerSwitchChoices.Row) -> some View {
         HStack {
             Button {
-                if let request = item.switchRequest { open(request) }
+                if let request = item.switchRequest(offersThisMac: offersThisMac) { open(request) }
                 else { dismiss() }
             } label: {
                 HStack {
@@ -138,6 +117,7 @@ struct ServerOverview: View {
                     if item.current { Image(systemName: "checkmark").accessibilityLabel("Current server") }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+                .disabled(!item.current && item.switchRequest(offersThisMac: offersThisMac) == nil)
             if case .host(let target, _, _) = item {
                 Menu {
                     Button("Rename") { name = item.label; renameTarget = target }

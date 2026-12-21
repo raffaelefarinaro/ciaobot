@@ -539,8 +539,11 @@ Four more DEBUG-only controls run the bundled engine against an isolated home (c
 The title bar shows the connected server beside **Manage servers** (the gear).
 Above 800 points, two to four short names appear as segments, with **This Mac**
 first when available. Narrow windows, longer names and larger lists use a
-dropdown with a checkmark. Before connection the dropdown says **Servers**
-and has no checked row. A single connected server shows its name alone beside
+dropdown with a checkmark. Before an external connection the dropdown says
+**Servers** and has no checked row. In local mode without a verified connection
+it says **Not connected**. **This Mac** is unavailable as a switch target
+until the user leaves local mode; the engine's own controls remain available.
+A single connected server shows its name alone beside
 the gear. The gear opens the Servers sheet for adding, renaming, forgetting
 and managing the local engine.
 
@@ -548,6 +551,29 @@ Both layouts use the same choices and switch path as the tray. The highlight
 stays on the current connection while a saved server is checked, and stays
 there if verification fails. The controls are disabled during connection
 checks and sign-in removal. Picking the current server does nothing.
+
+Left and Right move keyboard focus between segments. Return or Space activates
+the focused segment. Resizing to the dropdown clears segment focus without
+switching. Duplicate names gain a host and port. If that still leaves a
+collision (for example HTTP and HTTPS on localhost), the visible and VoiceOver
+labels use the full canonical origins.
+
+For a native resize and keyboard check, run these commands from `mac/` on
+a Mac with a GUI session. The fixture compiles only the toolbar and inert
+server choices. It sends key events directly to its own window and saves
+five PNGs in the scratch directory.
+
+```bash
+scratch=$(mktemp -d "${TMPDIR}/switcher.XXXXXX")
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swiftc \
+  scripts/check-server-switcher.swift Sources/CiaobotMac/ServerSwitcher.swift -o "$scratch/check"
+(
+  cd "$scratch" || exit 1
+  env -i PATH=/usr/bin:/bin HOME="$PWD" CFFIXED_USER_HOME="$PWD" \
+    CIAO_MEMORY_DIR="$PWD/memory" CIAO_WORKSPACE="$PWD/workspace" \
+    CIAO_LAUNCH_AGENTS_DIR="$PWD/agents" ./check
+)
+```
 
 The address and connection checks below apply to external servers. **Ciaobot on This Mac** takes its origin and certificate pin from the supervised bundled engine. See [Bundled engine](#bundled-engine).
 

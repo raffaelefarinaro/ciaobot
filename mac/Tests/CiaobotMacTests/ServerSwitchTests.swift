@@ -10,7 +10,8 @@ final class ServerSwitcherTests: XCTestCase {
         let rows: [ServerSwitchChoices.Row] = [.thisMac(checked: connected)] + labels.enumerated().map {
             .host(origin: Origin("https://server\($0.offset).example")!, label: $0.element, checked: false)
         }
-        return ServerSwitcher(rows: rows, wide: wide, busy: false, select: { _ in XCTFail() }, manage: { XCTFail() })
+        return ServerSwitcher(rows: rows, wide: wide, busy: false, offersThisMac: true,
+                              select: { _ in XCTFail() }, manage: { XCTFail() })
     }
 
     func testSegmentsRequireRoomAndAConnectedChoice() {
@@ -30,12 +31,34 @@ final class ServerSwitcherTests: XCTestCase {
             hosts: [HostRecord(origin: remote.canonicalKey, label: "This Mac")],
             connected: remote, localMode: false, localAvailable: true, ownPorts: []
         )
-        XCTAssertNil(rows[1].switchRequest)
+        XCTAssertNil(rows[1].switchRequest(offersThisMac: true))
         XCTAssertEqual(rows[1].serverHelp, remote.canonicalKey)
-        XCTAssertEqual(rows[0].switchRequest, .thisMac)
-        XCTAssertNil(ServerSwitchChoices.Row.thisMac(checked: true).switchRequest)
-        XCTAssertEqual(ServerSwitchChoices.Row.host(origin: remote, label: "This Mac", checked: false).switchRequest,
-                       .host(remote))
+        XCTAssertEqual(rows[0].switchRequest(offersThisMac: true), .thisMac)
+        XCTAssertNil(ServerSwitchChoices.Row.thisMac(checked: true).switchRequest(offersThisMac: true))
+    }
+
+    func testFailedLocalStartupHasNoSelectionOrLocalActionButCanLeave() throws {
+        let rows = switcher(["Mini"], connected: false).rows
+        let failed = ServerSwitcher(rows: rows, wide: true, busy: false, offersThisMac: false,
+                                    select: { _ in XCTFail() }, manage: { XCTFail() })
+        XCTAssertFalse(failed.showsSegments)
+        XCTAssertEqual(failed.title, "Not connected")
+        XCTAssertFalse(rows.contains(where: \.current))
+        XCTAssertNil(rows[0].switchRequest(offersThisMac: false))
+        let target = try XCTUnwrap(Origin("https://server0.example"))
+        XCTAssertEqual(rows[1].switchRequest(offersThisMac: false), .host(target))
+        XCTAssertEqual(rows[0].switchRequest(offersThisMac: true), .thisMac)
+    }
+
+    func testArrowFocusIsBoundedAndDoesNotChangeTheConnection() {
+        let rows = switcher(["Home", "Lab"]).rows
+        let next = ServerSegments.neighbor(of: rows[0].id, in: rows, forward: true)
+        XCTAssertEqual(next, rows[1].id)
+        XCTAssertEqual(ServerSegments.neighbor(of: rows[1].id, in: rows, forward: false), rows[0].id)
+        XCTAssertEqual(ServerSegments.neighbor(of: rows[0].id, in: rows, forward: false), rows[0].id)
+        XCTAssertEqual(ServerSegments.neighbor(of: rows[2].id, in: rows, forward: true), rows[2].id)
+        XCTAssertNil(ServerSegments.neighbor(of: "forgotten", in: rows, forward: false))
+        XCTAssertEqual(rows.filter(\.current), [.thisMac(checked: true)])
     }
 }
 
@@ -226,6 +249,26 @@ final class ServerSwitchChoicesTests: XCTestCase {
 }
 
 extension ServerSwitchChoicesTests {
+    func testSameDisplayHostWithDifferentSchemesUsesCanonicalOrigins() {
+        let keys = ["http://localhost:80", "https://localhost:443"]
+        let rows = ServerSwitchChoices.rows(hosts: keys.map { record($0) }, connected: Origin(keys[1]),
+                                            localMode: false, localAvailable: false, ownPorts: [])
+        XCTAssertEqual(rows.map(\.label), keys)
+        XCTAssertEqual(rows.filter(\.current).map(\.label), [keys[1]])
+    }
+
+    func testExpandedNamesAndFallbackOriginsCannotBeImpersonatedBySavedLabels() {
+        let records = [
+            record(remote, label: "Work"),
+            record("https://two.example:443", label: "work"),
+            record("https://three.example:443", label: "Work (vps.example:8443)"),
+            record("https://four.example:443", label: remote),
+        ]
+        let rows = ServerSwitchChoices.rows(hosts: records, connected: nil, localMode: false,
+                                            localAvailable: false, ownPorts: [])
+        XCTAssertEqual(rows.map(\.label), [remote, "work (two.example)", records[2].origin, records[3].origin])
+    }
+
     func testRowsWithTheSameLabelGainTheirOriginToStayApart() throws {
         let other = "https://second.example:8443"
         let rows = ServerSwitchChoices.rows(

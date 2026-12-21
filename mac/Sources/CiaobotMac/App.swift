@@ -758,10 +758,11 @@ struct ConnectionView: View {
         .toolbar {
             // On macOS .automatic places the controls at the trailing edge.
             ServerSwitcher(rows: serverRows(titleBarHosts), wide: wideTitleBar, busy: busy,
-                           select: switchServer, manage: { showingOverview = true })
+                           offersThisMac: offersThisMac, select: switchServer, manage: { showingOverview = true })
         }
         .sheet(isPresented: $showingOverview) {
-            ServerOverview(loadRows: { serverRows(savedHosts) }, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
+            ServerOverview(loadRows: { serverRows(savedHosts) }, connected: origin?.canonicalKey,
+                           offersThisMac: offersThisMac, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
                            rename: { target, name in
                                hostStore.rename(target, label: name)
                            }, forget: forgetOverviewHost,
