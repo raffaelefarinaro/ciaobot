@@ -714,6 +714,19 @@ describe('docking beside the chat', () => {
 })
 
 describe('served images', () => {
+  test('releases only viewer-owned URLs on replacement and disposal', () => {
+    const store = useFileViewerStore()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const file = new File(['x'], 'same.png')
+    store.openImageFile(file, file.name)
+    store.openImageUrl('/api/images/served', 'served')
+    expect(revoke.mock.calls).toEqual([['blob:first']])
+    store.openImageFile(file, file.name)
+    store.$dispose()
+    expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:second']])
+  })
+
   test('openImageUrl shows a served image without a workspace fetch', () => {
     const store = useFileViewerStore()
     store.openImageUrl('/api/images/upload-sample.png', 'upload-sample.png', 'chat-1')

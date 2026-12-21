@@ -2072,6 +2072,7 @@ export default {
   "Remote service error": "Uzak hizmet hatası",
   "Remote triggers": "Uzak tetikleyiciler",
   "Remove": "Kaldır",
+  "Remove Finder drop": "Finder’dan bırakılan dosyaları kaldır",
   "Remove Finder drops before changing project or model, then drop them again.": "Proje veya modeli değiştirmeden önce Finder’dan sürüklediğin dosyaları kaldır, ardından yeniden sürükle.",
   "Remove and link the folder again to approve automatic updates.": "Otomatik güncellemeleri onaylamak için klasörü kaldırıp yeniden bağlayın.",
   "Remove from Home": "Ana sayfadan kaldır",

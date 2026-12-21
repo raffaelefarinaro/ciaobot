@@ -614,7 +614,7 @@ describe('HomeIntake', () => {
     let release!: () => void
     importDrop.mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { release = resolve })
-      return { imageRefs: ['native.png'], files: [], notices: [], failures: [] }
+      return { imageRefs: ['native.png'], imageSourceIndices: [0], files: [], notices: [], failures: [] }
     })
     const wrapper = mount(HomeIntake)
     window.dispatchEvent(new CustomEvent('ciao:native-file-drop', { detail: { grantId: 'grant', names: ['shot.png'] } }))
@@ -670,6 +670,40 @@ describe('HomeIntake', () => {
     expect(upload).toHaveBeenCalledTimes(2)
     expect(send).toHaveBeenCalledWith('in-flight', 'See [Image 1] here')
     expect(store.pendingImagesFor('in-flight')).toEqual(['second.png'])
+    wrapper.unmount()
+  })
+
+  it.each([
+    { variant: 'home', names: ['a.png', 'b.png'] },
+    { variant: 'quick', names: ['a.png', 'b.png', 'report.pdf'] },
+    { variant: 'home', names: ['a.png', 'b.png', 'report.pdf'] },
+    { variant: 'quick', names: ['a.png', 'b.png'] },
+  ] as const)('offers one cancellation for a pending $variant Finder drop: $names', async ({ variant, names }) => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal' }] as typeof store.projects
+    vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'cancel' } as ChatInfo)
+    vi.spyOn(store, 'uploadImagesUnstaged').mockResolvedValue(imageResult({ refs: ['later'] }))
+    let release!: () => void
+    importDrop.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve })
+      return { imageRefs: ['a', 'b'], imageSourceIndices: [0, 1], files: [], notices: [], failures: [] }
+    })
+    const wrapper = mount(HomeIntake, { props: { variant } })
+    window.dispatchEvent(new CustomEvent('ciao:native-file-drop', { detail: { grantId: 'grant', names } }))
+    await vi.waitFor(() => expect(wrapper.findAll('.finder-drop progress')).toHaveLength(names.length))
+    const group = wrapper.get('.finder-drop')
+    expect(group.findAll('button')).toHaveLength(1)
+    expect(group.get('button').attributes('aria-label')).toBe(`Remove Finder drop: Image 1, Image 2${names.length === 3 ? ', report.pdf' : ''}`)
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [new File(['x'], 'later.png', { type: 'image/png' })] } })
+    const prompt = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    expect(prompt.element.value.trim()).toBe('[Image 3]')
+    await group.get('button').trigger('click')
+    expect(prompt.element.value.trim()).toBe('[Image 1]')
+    release()
+    await vi.waitFor(() => expect(wrapper.get('.composer-upload-ready').text()).toBe('Image 1: Completed'))
+    expect(wrapper.findAll('.image-preview')).toHaveLength(1)
+    expect(wrapper.find('.finder-drop').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1100,6 +1134,47 @@ describe('HomeIntake quick variant', () => {
     expect(ctx.uploadImagesUnstaged).toHaveBeenCalledTimes(3)
     expect(ctx.uploadImagesUnstaged).toHaveBeenLastCalledWith('new-chat', [second], expect.any(Function))
     expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Compare these', { imageRefs: ['img_1', 'img_2'], files: [] })
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    ctx.wrapper.unmount()
+  })
+
+  it.each([
+    { names: ['a.heic', 'b.png'], indices: [1], expected: 'A:; B: [Image 1]; C: [Image 2]', refs: ['b', 'later'] },
+    { names: ['same.heic', 'info.pdf', 'same.heic'], indices: [2], expected: 'A:; B: [Image 1]; C: [Image 2]', refs: ['b', 'later'] },
+    { names: ['same.heic', 'same.heic'], indices: [0], expected: 'A: [Image 1]; B:; C: [Image 2]', refs: ['b', 'later'] },
+    { names: ['same.heic', 'same.heic'], indices: undefined, expected: 'A:; B:; C: [Image 1]', refs: ['later', 'b'] },
+  ])('reconciles Finder selection $names from source positions $indices', async ({ names, indices, expected, refs }) => {
+    const ctx = setup()
+    const file = { ref: PDF_REF, name: names[0] }
+    const pending = deferred()
+    importDrop.mockImplementationOnce(async () => {
+      await pending.promise
+      return { imageRefs: ['b'], imageSourceIndices: indices, files: [file], notices: [{ filename: file.name, message: 'File' }], failures: [] }
+    })
+    window.dispatchEvent(new CustomEvent('ciao:native-file-drop', { detail: { grantId: 'grant', names } }))
+    await vi.waitFor(() => expect(ctx.wrapper.findAll('.finder-drop .image-preview')).toHaveLength(2))
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ refs: ['later'] }))
+    await ctx.drop(new File(['x'], 'later.png', { type: 'image/png' }))
+    await ctx.prompt().setValue('A: [Image 1]; B: [Image 2]; C: [Image 3]')
+    pending.resolve()
+    await vi.waitFor(() => expect(ctx.prompt().element.value).toBe(expected))
+    await ctx.send()
+    expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', expected, { imageRefs: refs, files: [file] })
+    ctx.wrapper.unmount()
+  })
+
+  it('posts a file-only prompt when a retry converts the sole image token to a file', async () => {
+    const ctx = setup()
+    ctx.submitPrompt.mockRestore()
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ ok: true })
+    ctx.uploadImagesUnstaged
+      .mockRejectedValueOnce(new Error('interrupted'))
+      .mockResolvedValueOnce(imageResult({ files: [{ ref: PDF_REF, name: 'IMG.heic' }] }))
+    await ctx.drop(new File(['a'], 'IMG.heic'))
+    await vi.waitFor(() => expect(ctx.alertText()).toContain('interrupted'))
+    expect(ctx.prompt().element.value.trim()).toBe('[Image 1]')
+    await ctx.send()
+    expect(post).toHaveBeenCalledWith('/api/chats/new-chat/prompt', { prompt: `Attached files:\n- IMG.heic: \`ciao-drop:${PDF_REF}\`` })
     expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
     ctx.wrapper.unmount()
   })

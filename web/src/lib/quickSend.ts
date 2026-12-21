@@ -25,7 +25,7 @@ export interface QuickRetry {
   chatId: string
   projectId: string
   runtimeKey: string
-  uploaded: Record<number, { imageRefs: string[]; files: AttachedFile[] }>
+  uploaded: Record<number, { imageRefs: string[]; imageSourceIndices?: number[]; files: AttachedFile[] }>
 }
 
 /** A staged composer item (`HomeIntake`'s StagedItem). */
@@ -35,7 +35,7 @@ export interface QuickItem {
   image: boolean
   file?: File
   grantId?: string
-  grantImages?: number
+  grantImages?: number[]
   preview?: string
 }
 
@@ -121,7 +121,7 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
         else if (!upload.imageRefs.length && !upload.files.length) failed(item.name || 'images', 'Drop the files again.')
-        else retry.uploaded[item.id] = { imageRefs: upload.imageRefs, files: upload.files }
+        else retry.uploaded[item.id] = upload
       } else failed(item.name, 'Drop the files again.')
     } catch (error) {
       noteStatus((error as { status?: number } | null)?.status)
@@ -147,10 +147,18 @@ export async function prepareDraftItems(
     if (item.grantId) {
       // A Finder grant is single-use. Replace it with independently removable chips.
       let position = draft.staged.indexOf(item)
-      const reserved = item.grantImages ?? 0
+      const reserved = item.grantImages ?? []
+      const sources = uploaded.imageSourceIndices
+      // Only the original grant positions identify survivors. Repeated names
+      // and HEIC fallbacks make filename matching and count-based guesses unsafe.
+      // If an older engine omits the mapping, clear this grant's reservations
+      // and append its images after all other numbered references.
+      const mapped = Array.isArray(sources) && sources.length === uploaded.imageRefs.length
+        && sources.every((source, i) => Number.isInteger(source) && source >= 0 && (!i || source > sources[i - 1]))
+      const retained = new Set(mapped ? sources : [])
       const first = draftImages(draft.staged).indexOf(item)
-      for (let i = reserved; i > uploaded.imageRefs.length; i--) {
-        draft.prompt = renumberImageRefs(draft.prompt, first + i)
+      for (let i = reserved.length - 1; i >= 0; i--) {
+        if (!retained.has(reserved[i])) draft.prompt = renumberImageRefs(draft.prompt, first + i + 1)
       }
       draft.staged.splice(position, 1)
       delete retry.uploaded[item.id]
@@ -158,7 +166,7 @@ export async function prepareDraftItems(
         const id = ++draft.attachmentSequence
         // An unnamed grant reserved no positions. Append unexpected refs
         // after already numbered images to preserve their prompt tokens.
-        const at = index < reserved ? position++ : draft.staged.length
+        const at = mapped && reserved.includes(sources[index]) ? position++ : draft.staged.length
         draft.staged.splice(at, 0, { id, name: ref, image: true, preview: `/api/images/${ref}` })
         retry.uploaded[id] = { imageRefs: [ref], files: [] }
       }

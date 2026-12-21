@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   composeAttachmentBlock,
   formatAttachedFilePath,
+  importDesktopDrop,
   isImageUpload,
   parseImageUploadResults,
   postFormWithProgress,
@@ -83,6 +84,15 @@ describe('postFormWithProgress', () => {
     xhr.onload?.()
     await expect(promise).resolves.toEqual({ status: 500, body: {} })
   })
+})
+
+it('keeps Finder selection positions with the server image references', async () => {
+  const response = new Response(JSON.stringify({
+    image_refs: ['converted', 'original'], image_source_indices: [2, 4],
+  }))
+  const result = await importDesktopDrop('grant', { chatId: 'c', projectId: 'p' }, async () => response)
+  expect(result.imageRefs).toEqual(['converted', 'original'])
+  expect(result.imageSourceIndices).toEqual([2, 4])
 })
 
 describe('uploadChatAttachments', () => {

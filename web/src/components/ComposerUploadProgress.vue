@@ -54,8 +54,8 @@ const phase = computed(() => {
 }
 .composer-upload { color: inherit; }
 /* Chat adds its remove button only once the server returns a reference. */
-.composer-upload:last-child { margin-right: calc(24px + var(--space-2)); }
-.image-preview:not(:only-child) .composer-upload:last-child { margin-right: calc(24px + var(--space-1)); }
+.composer-upload:last-child { margin-right: var(--remove-space, calc(24px + var(--space-2))); }
+.image-preview:not(:only-child) .composer-upload:last-child { margin-right: var(--remove-space, calc(24px + var(--space-1))); }
 .upload-water {
   position: absolute;
   inset: 0;

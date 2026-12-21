@@ -9,7 +9,7 @@
       <span class="comment-chip-note">{{ label }}</span>
     </template>
     <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="label" />
-    <button v-if="!upload || upload.itemId != null && source" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
+    <button v-if="source && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
@@ -34,16 +34,13 @@ watch(() => props.source, (source, _, onCleanup) => {
   }
   const preview = URL.createObjectURL(source)
   url.value = preview
-  onCleanup(() => {
-    if (viewer.imageUrl === preview) viewer.close()
-    URL.revokeObjectURL(preview)
-  })
+  onCleanup(() => URL.revokeObjectURL(preview))
 }, { immediate: true })
 
 function open(): void {
   // The viewer uses this name for Download. Keep the extension and original bytes.
-  const name = props.source instanceof File ? props.source.name : props.downloadName
-  if (url.value) viewer.openImageUrl(url.value, name || props.label, props.chatId)
+  if (props.source instanceof File) viewer.openImageFile(props.source, props.source.name || props.label, props.chatId)
+  else if (url.value) viewer.openImageUrl(url.value, props.downloadName || props.label, props.chatId)
 }
 </script>
 

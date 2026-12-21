@@ -37,20 +37,37 @@
       />
       <!-- Uploads belong to the draft until Send hands their references to the chat. -->
       <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
-        <ComposerImageChip
-          v-for="(item, index) in stagedImages"
-          :key="item.grantId ? `grant-${item.id}-${index}` : item.id"
-          class="home-intake-attachment"
-          :source="item.file ?? item.preview ?? null"
-          :download-name="item.name"
-          :uploaded="!!draft.quickRetry?.uploaded[item.id]"
-          :upload="uploadFor(item.id)"
-          :label="`Image ${index + 1}`"
-          :removing-disabled="starting"
-          @remove="removeStaged(item.id)"
-        />
+        <template v-for="{ item, labels } in imageGroups" :key="item.id">
+          <div v-if="item.grantId" class="finder-drop" role="group" :aria-label="t('Dropped files')">
+            <ComposerImageChip
+              v-for="label in labels" :key="label"
+              class="home-intake-attachment"
+              :source="null" :label="label" :upload="uploadFor(item.id)"
+            />
+            <ComposerAttachmentChip
+              v-if="item.name" class="home-intake-attachment"
+              :name="item.name" :upload="uploadFor(item.id)" grouped
+            />
+            <button
+              type="button" class="remove-drop" :disabled="starting"
+              :aria-label="`${t('Remove Finder drop')}: ${[...labels, item.name].filter(Boolean).join(', ')}`"
+              @click="removeStaged(item.id)"
+            >{{ t('Remove Finder drop') }}</button>
+          </div>
+          <ComposerImageChip
+            v-else
+            class="home-intake-attachment"
+            :source="item.file ?? item.preview ?? null"
+            :download-name="item.name"
+            :uploaded="!!draft.quickRetry?.uploaded[item.id]"
+            :upload="uploadFor(item.id)"
+            :label="labels[0]"
+            :removing-disabled="starting"
+            @remove="removeStaged(item.id)"
+          />
+        </template>
         <ComposerAttachmentChip
-          v-for="item in staged.filter(item => !item.image && item.name)"
+          v-for="item in staged.filter(item => !item.image && !item.grantId)"
           :key="item.id"
           class="home-intake-attachment"
           :name="item.name"
@@ -180,7 +197,7 @@
 <script lang="ts">
 import type { QuickRetry } from '../lib/quickSend'
 
-type StagedItem = { id: number; name: string; preview?: string; grantImages?: number } & (
+type StagedItem = { id: number; name: string; preview?: string; grantImages?: number[] } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
   | { grantId?: never; file?: never; image: boolean }
@@ -436,6 +453,13 @@ watch(() => store.projects, () => {
 
 // ── Attachments ──────────────────────────────────────────────────────
 const stagedImages = computed(() => draftImages(staged.value))
+const imageGroups = computed(() => {
+  let index = 0
+  return staged.value.filter(item => item.image || item.grantId).map(item => ({
+    item,
+    labels: draftImages([item]).map(() => `Image ${++index}`),
+  }))
+})
 
 function canRetarget(): boolean {
   if (staged.value.every(item => item.file)) return true
@@ -504,11 +528,11 @@ function onDrop(event: DragEvent): void {
 // rather than a DOM drop; redeem it while the person is composing.
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
-  const { imageCount, documents } = splitDropNames(grant.names)
+  const { imageIndices, documents } = splitDropNames(grant.names)
   staged.value.push({
     id: ++draft.value.attachmentSequence,
     name: grant.names.length ? documents.join(', ') : t('Dropped files'),
-    grantImages: imageCount,
+    grantImages: imageIndices,
     image: false,
     grantId: grant.grantId,
   })
@@ -772,7 +796,9 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     const text = submitted.prompt
     const message = trimPrompt(text)
     if (quick.value) {
-      if (!message && !options.voice) return
+      // The user sent a nonempty draft above. A HEIC fallback while waiting
+      // can replace the only token with a file attachment.
+      if (!message && !items.length && !options.voice) return
       const project = store.projects.find(p => p.project_id === projectId)
       if (project?.workspace !== workspace) return
       quickError.value = ''
@@ -875,6 +901,29 @@ defineExpose({
 </script>
 
 <style scoped>
+.finder-drop {
+  --remove-space: 0px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.remove-drop {
+  min-height: var(--touch);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.remove-drop:hover { background: var(--bg3); }
 .home-intake-share {
   display: flex;
   flex-wrap: wrap;

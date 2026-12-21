@@ -2072,6 +2072,7 @@ export default {
   "Remote service error": "Error del servicio remoto",
   "Remote triggers": "Activadores remotos",
   "Remove": "Quitar",
+  "Remove Finder drop": "Quitar los archivos del Finder",
   "Remove Finder drops before changing project or model, then drop them again.": "Quita los archivos arrastrados desde Finder antes de cambiar de proyecto o modelo y vuelve a arrastrarlos después.",
   "Remove and link the folder again to approve automatic updates.": "Quita y vuelve a vincular la carpeta para aprobar las actualizaciones automáticas.",
   "Remove from Home": "Quitar de Inicio",

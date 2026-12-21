@@ -401,9 +401,9 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   async function importNativeGrant(grant: NativeDropGrant): Promise<void> {
     const id = chatId()
-    const { documents, imageCount } = splitDropNames(grant.names)
+    const { documents, imageIndices } = splitDropNames(grant.names)
     const redeem = () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch)
-    const transfer = () => documents.length || !imageCount
+    const transfer = () => documents.length || !imageIndices.length
       ? trackUpload(uploadLabel(documents.length ? documents : ['files']), 0, redeem)
       : redeem()
     function stage(result: Awaited<ReturnType<typeof redeem>>) {
@@ -415,7 +415,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       store.addPendingImageRefs(id, result.imageRefs)
     }
     try {
-      await inImageOrder(id, Array(imageCount).fill(null), transfer, stage)
+      await inImageOrder(id, imageIndices.map(() => null), transfer, stage)
     } catch (error) {
       attachmentError('Could not attach file', errorText(error))
     }

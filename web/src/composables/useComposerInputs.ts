@@ -154,8 +154,8 @@ export function resizeComposerInput(input?: HTMLTextAreaElement): void {
 
 /** Finder returns a single-use grant for the whole selection. Reserve its
  * image positions until the server splits it into individual attachments. */
-export function draftImages<T extends { image: boolean; grantImages?: number }>(items: T[]): T[] {
-  return items.flatMap(item => Array<T>(item.grantImages ?? Number(item.image)).fill(item))
+export function draftImages<T extends { image: boolean; grantImages?: number[] }>(items: T[]): T[] {
+  return items.flatMap(item => item.grantImages?.map(() => item) ?? (item.image ? [item] : []))
 }
 
 /** A null image is a Finder reservation with no local preview. */

@@ -6659,17 +6659,17 @@ export const useProjectStore = defineStore('projects', () => {
   /** Deliver a chat's first message over HTTP so the caller knows the engine
    *  accepted it. Lays out `trimPrompt(text)` and `composeAttachmentBlock(files)` as
    *  prepareMessage does (prompt, blank line, attachment block). Never reads or
-   *  writes annotation state or localStorage. Throws before posting when the
-   *  text is blank; throws the ApiError on refusal. */
+   *  writes annotation state or localStorage. A photo kept as a file can
+   *  leave just the attachment block after its image token is removed. */
   async function submitPrompt(
     chatId: string,
     text: string,
     attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
   ): Promise<void> {
     const typed = trimPrompt(text)
-    if (!typed) throw new Error('Type a message to send.')
     const block = composeAttachmentBlock(attachments.files ?? [])
-    const prompt = block ? `${typed}\n\n${block}` : typed
+    const prompt = [typed, block].filter(Boolean).join('\n\n')
+    if (!prompt) throw new Error('Type a message to send.')
     const images = attachments.imageRefs?.length ? attachments.imageRefs : undefined
     await api.post<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/prompt`, images ? { prompt, images } : { prompt })
   }

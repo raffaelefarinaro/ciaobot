@@ -21,8 +21,13 @@ const HEIF_NAME_RE = /\.(heic|heif|heics|heifs|hif)$/i
 /** Finder grants expose names only. Match the engine's desktop-drop suffixes
  * until it returns the actual image refs (a HEIC can come back as a file). */
 export function splitDropNames(names: string[]) {
-  const documents = names.filter(name => !HEIF_NAME_RE.test(name) && !/\.(png|jpe?g|gif|webp)$/i.test(name))
-  return { documents, imageCount: names.length - documents.length }
+  const documents: string[] = []
+  const imageIndices: number[] = []
+  names.forEach((name, index) => {
+    if (HEIF_NAME_RE.test(name) || /\.(png|jpe?g|gif|webp)$/i.test(name)) imageIndices.push(index)
+    else documents.push(name)
+  })
+  return { documents, imageIndices }
 }
 
 /** Whether a picked, dropped or pasted file uploads as an image. Some browsers
@@ -73,6 +78,8 @@ export interface AttachmentUploadResult {
   files: AttachedFile[]
   /** Image refs to stage on the chat, from a desktop drop. */
   imageRefs: string[]
+  /** Positions in the original Finder selection, parallel to imageRefs. */
+  imageSourceIndices?: number[]
   /** Per-file failures the server reported alongside a successful request. */
   failures: UploadFailure[]
   /** Files attached differently from how they were sent, to tell the user about. */
@@ -212,7 +219,7 @@ async function consumeDesktopDrop(
     }),
   })
   const result = await response.json().catch(() => ({})) as {
-    file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
+    file_refs?: FileRef[]; image_refs?: string[]; image_source_indices?: number[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
   if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
   return result
@@ -243,6 +250,7 @@ export async function importDesktopDrop(
   return {
     files: attachedFiles(result.file_refs),
     imageRefs: result.image_refs || [],
+    imageSourceIndices: result.image_source_indices,
     failures: result.errors || [],
     notices: result.notices || [],
   }
