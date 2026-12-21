@@ -62,16 +62,16 @@
 
     <section>
       <h2>2.3 candidate results</h2>
-      <p>We ran each task three times on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/f09d04dd7ea7ef523aa1754139de420900d10c28">f09d04dd7ea7</a>. Terra passed all 69 scored trials. In one, it created the correct tasks but returned an authentication error. Three more attempts stopped before any tool call and passed on rerun.</p>
-      <p>Haiku missed two memory drafts and one reminder check. In one inbox trial, it gave the correct read-only command in prose but omitted the approval card. On the 22 tasks shared with the earlier 2.3 candidate, Haiku gained one pass and Terra held steady. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
+      <p>We ran each task three times on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/b8e725e207a3854136eeaa6a85583ec0942d96ab">b8e725e207a3</a>. Terra again passed all 69 trials. Both models raised the correct read-only authorization card in all three blocked inbox trials.</p>
+      <p>Haiku passed 63 trials, down from 65. The checks rejected two memory drafts, two reminder schedules and one login card. The sixth miss was a grading error: Haiku correctly said it had no phone number for the contact. Claude Code used its usual signed-in home this time, which may have changed the context it received. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · GPT-6.1 Terra</th></tr></thead>
           <tbody>
-            <tr><td>Trials passed</td><td><strong>65 / 69</strong></td><td><strong>69 / 69</strong></td></tr>
-            <tr><td>Blocked inbox (M9)</td><td>2 / 3</td><td>3 / 3</td></tr>
-            <tr><td>Median context per trial</td><td>111k tokens</td><td>73k tokens</td></tr>
-            <tr><td>Median time per trial</td><td>15.3 s</td><td>23.0 s</td></tr>
+            <tr><td>Trials passed</td><td><strong>63 / 69</strong></td><td><strong>69 / 69</strong></td></tr>
+            <tr><td>Blocked inbox (M9)</td><td>3 / 3</td><td>3 / 3</td></tr>
+            <tr><td>Median context per trial</td><td>181k tokens</td><td>72k tokens</td></tr>
+            <tr><td>Median time per trial</td><td>25.3 s</td><td>25.1 s</td></tr>
           </tbody>
         </table>
       </div>
