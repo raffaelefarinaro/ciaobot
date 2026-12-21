@@ -1796,7 +1796,10 @@ class ChatStreaming:
         # ``user_stopped`` on the stream before the provider reacts, so an
         # explicit stop is read from the same object the drive loop cancels.
         stream = self._host._broker.get(chat_id)
-        if stream is not None and stream.opening_scope is not None and request.prompt_entry_check is not None:
+        if (
+            stream is not None and (stream.opening_scope or stream.followup_scope)
+            and request.prompt_entry_check is not None
+        ):
             check = request.prompt_entry_check
 
             def check_opening_provider() -> PromptNotStartedEvent | None:
@@ -1900,24 +1903,31 @@ class ChatStreaming:
             # consumer that inspects the outcome on the terminal event sees the
             # rotated session and committed context marker.
             sdk_sid = provider.current_session_id
-            if sdk_sid and stream is not None and (opening := stream.opening_scope) is not None:
-                # Bind only the session opened by this admission. Never transfer
-                # ownership to a replacement chat, provider or different resume.
-                if (
+            result_sid = (event.session_id or sdk_sid) if isinstance(event, ResultEvent) else None
+            expected = (stream.opening_scope or stream.followup_scope) if stream is not None else None
+            if (
+                stream is not None and expected is not None
+                and (not isinstance(event, ResultEvent) or event.prompt_not_sent)
+                and (stream.opening_scope or sdk_sid != chat.session_id or result_sid and result_sid != chat.session_id)
+            ):
+                # Neither a setup diagnostic nor the live SDK id can overwrite a
+                # concurrent change. Only ACP can attest a missing-resume fallback.
+                owned = (
                     self._host._chats.get(chat_id) is chat
                     and self._host._providers.get(chat_id) is provider
                     and self._host._broker.get(chat_id) is stream
-                    and opening == self._host._background_followup_scope(chat, opening=True)
-                    and (not opening.session_id or opening.session_id == sdk_sid)
+                    and expected == self._host._background_followup_scope(chat, opening=True)
+                )
+                candidate = sdk_sid or result_sid
+                replaced = request.resume_session == expected.session_id and request.replacement_session_id == candidate
+                if (
+                    not owned or (result_sid and sdk_sid and result_sid != sdk_sid)
+                    or (expected.session_id and candidate and expected.session_id != candidate and not replaced)
                 ):
-                    stream.followup_scope = opening._replace(session_id=sdk_sid)
+                    sdk_sid = result_sid = None
+                elif sdk_sid:
+                    stream.followup_scope = expected._replace(session_id=sdk_sid)
                     stream.opening_scope = None
-                elif not isinstance(event, ResultEvent):
-                    # Setup status must not overwrite a concurrent session change.
-                    sdk_sid = None
-            elif isinstance(event, PromptNotStartedEvent):
-                # A refused prompt cannot rotate an established chat.
-                sdk_sid = None
             if sdk_sid:
                 changed = False
                 if sdk_sid != chat.session_id:
@@ -1938,7 +1948,6 @@ class ChatStreaming:
                     chat.context_session_id = ""
                     self._host._save()
             if isinstance(event, ResultEvent):
-                result_sid = event.session_id or provider.current_session_id
                 changed = False
                 # Retire the initial delegation's model requirement only when
                 # a prompt completes successfully. Failed or stopped turns can

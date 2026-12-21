@@ -217,7 +217,7 @@ class FakeAgent:
             self.managed_server = _dump(mcp_servers[0])
             await self.managed_mcp_call(discover=True)
         if self.scenario.get("load_error"):
-            raise acp.RequestError(-32002, str(self.scenario["load_error"]))
+            raise acp.RequestError(-32002, str(self.scenario["load_error"]), self.scenario.get("load_error_data"))
         if self.scenario.get("load_hang"):
             await asyncio.Event().wait()
         if self.scenario.get("load_delay"):

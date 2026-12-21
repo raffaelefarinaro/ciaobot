@@ -262,6 +262,21 @@ class AgentSessionRegistry:
                 self._links[credential] = "" if completed and item.execution_active else None
             self.revoke(token)
 
+    def release_for_late_reply(self, credential: str, token: str) -> bool:
+        """A guarded pre-write refusal can hand the discovered link back to an open reply."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                item is None or item.execution_started or not item.discovered
+                or item.expires_at <= int(time.time()) or self._links.get(credential) != token
+                or self._by_key.get((item.principal.chat_id, item.principal.provider)) != token
+                or credential not in self._discovered_links or credential in self._rejected_links
+            ):
+                return False
+            self.revoke(token)
+            self._links[credential] = ""
+            return True
+
     def begin_late_execution(self, credential: str, token: str, *, unattended: bool) -> bool:
         """Link a late turn's fresh grant to the live process and open its execution."""
         with self._lock:

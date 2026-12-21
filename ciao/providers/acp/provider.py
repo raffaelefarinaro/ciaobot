@@ -582,8 +582,10 @@ def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[s
 class AcpHandle(ActiveHandle):
     session: AcpSession | None
     attachment: ManagedMcpAttachment | None = None
+    stopped: bool = False
 
     async def stop(self) -> None:
+        self.stopped = True
         attachment = self.attachment
         if attachment is not None and attachment.registry is not None:
             attachment.registry.stop_execution(attachment.bearer)
@@ -796,7 +798,6 @@ class AcpProvider(BaseProvider):
                 await self.disconnect()
             if attachment is not None:
                 self._managed_attachment = attachment
-                self._managed_unattended = bool(request.unattended)
             if self._connection is None:
                 phase = "connection_start"
                 if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
@@ -847,6 +848,16 @@ class AcpProvider(BaseProvider):
                 async with asyncio.timeout(timeout):
                     session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
             turn_session = session
+            # Stop can arrive during discovery or apply, before a prompt is
+            # writable. A native reply may already be open on this session.
+            handle.session = session
+            if handle.stopped:
+                await session.cancel()
+            request.replacement_session_id = session.session_id if replaced else None
+            if session is not previous_session:
+                # A pending foreground request supplies no attendance to a
+                # native reply. Only a successful write establishes that.
+                self._managed_unattended = True
             if attachment is not None:
                 phase = "discovery"
                 assert registry is not None and self._mcp_link is not None
@@ -907,18 +918,32 @@ class AcpProvider(BaseProvider):
             for event in applied:
                 yield self._seen(event)
 
-            def defer_prompt() -> None:
+            def defer_prompt(refused: StreamEvent | None = None) -> None:
                 # Keep the session for the native drain. Close the grant before
                 # yielding: background calls can arrive during the refusal.
                 if attachment is not None:
                     assert registry is not None
-                    registry.complete_linked_turn(credential, attachment.bearer, completed=False)
+                    if (
+                        isinstance(refused, PromptNotStartedEvent) and refused.reason == "native_work_resumed"
+                        and session.own_late_turn_open and self.late_turn_hook is not None
+                        and registry.release_for_late_reply(credential, attachment.bearer)
+                    ):
+                        self._arm_late_managed_turn()
+                    else:
+                        registry.complete_linked_turn(credential, attachment.bearer, completed=False)
+                    if (
+                        isinstance(refused, PromptNotStartedEvent) and refused.reason == "scope_changed"
+                        and session is not previous_session
+                    ):
+                        # Let finally disconnect the unclaimed session. Its
+                        # native events must never drain into the new owner.
+                        return
                 self._managed_attachment = None
 
             phase = "prepare_prompt"
             if attachment is not None:
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    defer_prompt()
+                    defer_prompt(refusal)
                     yield refusal
                     return
             try:
@@ -935,7 +960,7 @@ class AcpProvider(BaseProvider):
                 phase = "begin_execution"
                 assert attachment is not None and registry is not None
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    defer_prompt()
+                    defer_prompt(refusal)
                     raise PromptDispatchRefused(refusal)
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended
@@ -945,6 +970,7 @@ class AcpProvider(BaseProvider):
                 try:
                     phase = "prompt"
                     write()
+                    self._managed_unattended = bool(request.unattended)
                 except BaseException:
                     # A write error need not prove the peer received no bytes.
                     # Close the grant immediately and keep the normal error path.
@@ -953,7 +979,6 @@ class AcpProvider(BaseProvider):
                     managed_started = False
                     raise
 
-            handle.session = session
             if attachment is None:
                 register_handle(handle)
             try:
@@ -1108,6 +1133,7 @@ class AcpProvider(BaseProvider):
                 ),
             )
         finally:
+            handle.session = None  # Also detach on early exits from setup.
             register_handle(None)
             if attachment is not None and registry is not None:
                 if not notified and attachment.on_turn_end is not None:
@@ -1339,10 +1365,14 @@ class AcpProvider(BaseProvider):
         link = self._mcp_link
         if hook is None or link is None:
             return
+        registry, credential = link
+        # Issuing a fresh grant supersedes the current one. Wait for the
+        # guarded refusal to relinquish a pending foreground grant first.
+        if self._managed_attachment is not None and registry.resolve(credential) == self._managed_attachment.bearer:
+            return
         attachment = hook()
         if attachment is None:
             return
-        registry, credential = link
         attachment_registry = attachment.registry
         if attachment_registry is None or attachment_registry is not registry:
             if attachment_registry is not None:

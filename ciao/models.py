@@ -160,6 +160,8 @@ class AgentRequest:
     managed_mcp: ManagedMcpAttachment | None = None
     # Last host-side ownership check before a managed provider enters a queued prompt.
     prompt_entry_check: Callable[[], PromptNotStartedEvent | None] | None = None
+    # ACP's explicit replacement of a missing resume, scoped to this one request.
+    replacement_session_id: str | None = field(default=None, init=False, repr=False, compare=False)
     # Tools the spawned CLI must refuse to call. Forwarded to the Claude adapter as
     # ``_meta.claudeCode.options.disallowedTools``. Lets per-workspace policy
     # (the trim catalog denies plus workspace extras, e.g. ``Bash``) reach the subprocess
