@@ -3,6 +3,7 @@
 ## v2.3.0 - 2026-12-20
 
 **Heads up:**
+- **Moving from 1.x on Mac?** Open Ciaobot 2.3.0 and choose **Use Ciaobot on This Mac**. Supported installations can [upgrade directly](https://www.raffaelefarinaro.com/ciaobot/migrate.html#mac). Finish active chats before choosing **Upgrade now**, or choose **Later**. The app verifies a workspace backup, checks startup and attempts to restore the previous installation if the upgrade fails. The migration also preserves chat transcripts ignored by Git.
 - **Voice:** Apple handles dictation by default. Install Fluid Speech Pro (about 652 MB) or optional Phonon voices in Settings → Voice on your Mac first. On iPhone and iPad, use companion 1.2.0 build 11 or later and connect over HTTPS to your Mac running 2.3.0. Open Settings → Voice to copy compatible models. Speech processing stays on the device. You can remove each copy independently.
 - **Claude Code:** If you use `/claude-api` or `/plugin-authoring`, turn them back on in Settings → Providers → Claude Code → Advanced → Bundled skills.
 - **Email drafts:** Agents can no longer open a new email draft card. Ask for the draft in chat and copy it into your mail app.

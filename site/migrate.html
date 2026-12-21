@@ -48,8 +48,8 @@
       <h1>Moving from 1.x to 2.0</h1>
       <p class="lead">Ciaobot 2.0 is one app on the Mac and a one-line install on Linux, and it talks to Claude, Codex and OpenCode the same way. Your workspace folder, notes, vault and chats come along unchanged. This page covers how to get there and what is different once you have.</p>
       <ul class="toc" aria-label="On this page">
-        <li><a href="#bridge">Start with engine 1.10.0</a></li>
         <li><a href="#mac">On a Mac</a></li>
+        <li><a href="#bridge">When you need engine 1.10.0</a></li>
         <li><a href="#linux">On Linux</a></li>
         <li><a href="#windows">On Windows</a></li>
         <li><a href="#agents">Your agents</a></li>
@@ -60,7 +60,8 @@
     </section>
 
     <section id="bridge">
-      <h2>Start with engine 1.10.0</h2>
+      <h2>When you need engine 1.10.0</h2>
+      <p><strong>On a Mac, start with the <a href="#mac">guided upgrade</a>.</strong> Follow the steps below only if the app directs you here. Supported Mac installations can skip this step.</p>
       <p>If your engine already runs 1.10.0, go straight to your platform below. If it runs an earlier version, first update that installation to <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.10.0">1.10.0</a>. Keep the same workspace and verify that it opens with your chats and notes before starting the second upgrade. This is the engine version, not the version of the Mac companion app.</p>
       <p>On a Mac or Windows install with the <code>ciao update stage</code> command, request the exact release, even after 2.0 becomes latest:</p>
       <pre><code>ciao update stage --version 1.10.0
@@ -74,8 +75,10 @@ ciao update status</code></pre>
       <h2>On a Mac</h2>
       <p>2.0 runs on Apple silicon Macs with macOS 14 or newer. An Intel Mac can still use Ciaobot by connecting to a server running elsewhere.</p>
       <ol>
-        <li><strong>Download the Ciaobot app.</strong> Once you’re on 1.10.0, get the DMG from the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/latest">latest release</a>. The 1.x updater in Settings can no longer fetch the latest release. After this manual install, the app updates itself.</li>
-        <li><strong>Open it.</strong> On first launch the app finds your 1.x engine and offers to move it. If chats are still running it asks first, and you can choose <em>Later</em>. It then stops the old background service, starts its own engine on the same workspace and port, and moves the old engine's files to the Trash. If anything fails it puts the old engine back.</li>
+        <li><strong>Leave the old installation in place.</strong> Download the Mac app (2.3.0 or later) from the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/latest">latest release</a>. You can skip the 1.x Settings updater.</li>
+        <li>Open the app and choose <strong>Use Ciaobot on This Mac</strong>. If you see <strong>Upgrade now</strong>, finish active chats before approving. Choose <strong>Later</strong> to leave the old installation unchanged. For custom installations, follow the guidance shown in the app.</li>
+        <li>The app verifies a private workspace backup, migrates supported layouts locally and checks the new engine and workspace before cleanup. This includes chat transcripts ignored by Git.</li>
+        <li>If the upgrade fails, the app attempts to restore the old installation. If it cannot confirm recovery, keep the installation and backups in place and contact support.</li>
       </ol>
       <p><strong>Kept:</strong> your workspace folder with its <code>.env</code>, notes, vault and chats, every other workspace, <code>~/.ciao</code>, and any source checkout. <strong>Moved to the Trash:</strong> the old engine's tool environment and install record, its <code>uv</code> copy and the <code>~/.local/bin/ciao</code> command (or the old <code>Ciaobot Server.app</code>).</p>
       <p>Two things work differently after the move. There is no <code>ciao</code> command in the terminal any more. And the engine runs while the app runs: turn on <strong>Start at Login</strong>, and on a Mac mini with nobody at the keyboard also turn on automatic login, or nothing answers after a restart.</p>
