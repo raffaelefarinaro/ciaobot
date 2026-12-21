@@ -30,7 +30,7 @@ const HomeArtifactPicker = defineAsyncComponent({
   loadingComponent: () => h(SkeletonLoader, { label: t('Loading…'), count: 2 }),
   errorComponent: () => h('p', { role: 'alert' }, t('Could not load artifacts.')),
 })
-const props = defineProps<{ workspace: string; wide?: boolean }>()
+const props = defineProps<{ workspace: string; wide?: boolean; rail?: HTMLElement }>()
 const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
@@ -116,6 +116,12 @@ function dismiss() {
   picker.value?.close()
   add.value.focus()
 }
+function onPickerKeydown(event: KeyboardEvent) {
+  // Chromium otherwise consumes the first Escape to clear a nonempty search.
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+  event.preventDefault()
+  dismiss()
+}
 async function change(row: HomePin) {
   if ((row.artifact && busy.value) || projects.activeWorkspace !== props.workspace) return
   const session = picking.value
@@ -169,60 +175,64 @@ defineExpose({ pinChat })
 </script>
 
 <template>
-  <DockedWindow class="home-pins" :class="{ bar: compact && pins.length && !loadError && !taskError && items }"
-    :title="t('Pinned')" collapsible :inline="!wide" @keydown.esc="options = ''">
-    <template #head="{ closed }">
-      <button v-if="pins.length && !closed" class="btn-icon"
-        :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
-        :aria-expanded="expanded" @click="expanded = !expanded; options = ''">
-        <AppIcon :name="expanded ? 'list' : 'grid'" />
-      </button>
-      <button ref="add" class="btn-small" :aria-label="t('Add')" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ t('Add') }}</span></button>
-    </template>
-    <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
-      <button class="btn-small" @click="load">{{ t('Retry') }}</button>
-    </p>
-    <p v-if="taskError" role="alert">{{ t('Could not load tasks.') }}
-      <button class="btn-small" @click="tasks.reload(workspace)">{{ t('Retry') }}</button>
-    </p>
-    <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
-    <SkeletonLoader v-if="!items && !loadError" :label="t('Loading artifacts…')" variant="custom">
-      <div class="sk-block" />
-    </SkeletonLoader>
-    <div ref="strip" :class="{ compact, expanded, list: wide && !expanded }">
-      <article v-for="(row, i) in visible" :key="row.key" draggable="true"
-        @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
-        @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
-        <RouterLink class="open" :to="row.path" :title="row.title" draggable="false">
-          <span v-if="expanded && row.artifact" class="thumbnail" aria-hidden="true">
-            <iframe :src="artifactPreview(workspace, row.artifact, true)" sandbox="" loading="lazy"
-              tabindex="-1" inert :title="row.title" />
-          </span>
-          <span class="type"><ActivityGlyph v-if="row.working" kind="working" />
-            <AppIcon v-else :name="row.artifact ? 'doc' : row.kind === 'Chat' ? 'comment' : 'task'" />
-            {{ t(row.kind) }}</span>
-          <strong>{{ row.title }}</strong>
-          <span v-if="expanded && row.detail" class="detail">{{ row.detail }}</span>
-          <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
-        </RouterLink>
-        <button v-if="!compact" class="btn-icon dots" :aria-expanded="options === row.key"
-          :aria-label="t('More actions for {title}').replace('{title}', () => row.title)"
-          @click="options = options === row.key ? '' : row.key">•••</button>
-        <RouterLink v-if="expanded && row.artifact && projectName(row.artifact)" class="project-link"
-          :to="`/project/${row.artifact.project_id}`">{{ projectName(row.artifact) }}</RouterLink>
-        <div v-if="!compact && options === row.key" class="tools" @keydown.esc="options = ''; strip?.querySelectorAll<HTMLButtonElement>('.dots')[i]?.focus()">
-          <button class="btn-small" :disabled="!i" @click="move(row.key, i - 1)">{{ t('Move up') }}</button>
-          <button class="btn-small" :disabled="i === pins.length - 1" @click="move(row.key, i + 1)">{{ t('Move down') }}</button>
-          <button class="btn-small" :disabled="!!row.artifact && (!!busy || loading)" @click="change(row)">{{ t('Remove from Home') }}</button>
-          <RouterLink v-if="row.artifact" :to="row.path">{{ t('Open chat') }}</RouterLink>
-        </div>
-      </article>
-      <button v-if="visible.length < pins.length" class="btn-small more" @click="showMore">
-        {{ t('+{n} more').replace('{n}', String(pins.length - visible.length)) }}
-      </button>
-    </div>
-  </DockedWindow>
-  <dialog ref="picker" :aria-label="t('Add to Home')" @keydown.stop @cancel.prevent="dismiss">
+  <!-- Reparenting an open native dialog removes it from the modal top layer
+       and blurs the search field. Only move the pin controls across the pane. -->
+  <Teleport :to="rail" :disabled="!wide || !rail">
+    <DockedWindow class="home-pins" :class="{ bar: compact && pins.length && !loadError && !taskError && items }"
+      :title="t('Pinned')" collapsible :inline="!wide" @keydown.esc="options = ''">
+      <template #head="{ closed }">
+        <button v-if="pins.length && !closed" class="btn-icon"
+          :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
+          :aria-expanded="expanded" @click="expanded = !expanded; options = ''">
+          <AppIcon :name="expanded ? 'list' : 'grid'" />
+        </button>
+        <button ref="add" class="btn-small" :aria-label="t('Add')" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ t('Add') }}</span></button>
+      </template>
+      <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
+        <button class="btn-small" @click="load">{{ t('Retry') }}</button>
+      </p>
+      <p v-if="taskError" role="alert">{{ t('Could not load tasks.') }}
+        <button class="btn-small" @click="tasks.reload(workspace)">{{ t('Retry') }}</button>
+      </p>
+      <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
+      <SkeletonLoader v-if="!items && !loadError" :label="t('Loading artifacts…')" variant="custom">
+        <div class="sk-block" />
+      </SkeletonLoader>
+      <div ref="strip" :class="{ compact, expanded, list: wide && !expanded }">
+        <article v-for="(row, i) in visible" :key="row.key" draggable="true"
+          @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
+          @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
+          <RouterLink class="open" :to="row.path" :title="row.title" draggable="false">
+            <span v-if="expanded && row.artifact" class="thumbnail" aria-hidden="true">
+              <iframe :src="artifactPreview(workspace, row.artifact, true)" sandbox="" loading="lazy"
+                tabindex="-1" inert :title="row.title" />
+            </span>
+            <span class="type"><ActivityGlyph v-if="row.working" kind="working" />
+              <AppIcon v-else :name="row.artifact ? 'doc' : row.kind === 'Chat' ? 'comment' : 'task'" />
+              {{ t(row.kind) }}</span>
+            <strong>{{ row.title }}</strong>
+            <span v-if="expanded && row.detail" class="detail">{{ row.detail }}</span>
+            <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
+          </RouterLink>
+          <button v-if="!compact" class="btn-icon dots" :aria-expanded="options === row.key"
+            :aria-label="t('More actions for {title}').replace('{title}', () => row.title)"
+            @click="options = options === row.key ? '' : row.key">•••</button>
+          <RouterLink v-if="expanded && row.artifact && projectName(row.artifact)" class="project-link"
+            :to="`/project/${row.artifact.project_id}`">{{ projectName(row.artifact) }}</RouterLink>
+          <div v-if="!compact && options === row.key" class="tools" @keydown.esc="options = ''; strip?.querySelectorAll<HTMLButtonElement>('.dots')[i]?.focus()">
+            <button class="btn-small" :disabled="!i" @click="move(row.key, i - 1)">{{ t('Move up') }}</button>
+            <button class="btn-small" :disabled="i === pins.length - 1" @click="move(row.key, i + 1)">{{ t('Move down') }}</button>
+            <button class="btn-small" :disabled="!!row.artifact && (!!busy || loading)" @click="change(row)">{{ t('Remove from Home') }}</button>
+            <RouterLink v-if="row.artifact" :to="row.path">{{ t('Open chat') }}</RouterLink>
+          </div>
+        </article>
+        <button v-if="visible.length < pins.length" class="btn-small more" @click="showMore">
+          {{ t('+{n} more').replace('{n}', String(pins.length - visible.length)) }}
+        </button>
+      </div>
+    </DockedWindow>
+  </Teleport>
+  <dialog ref="picker" :aria-label="t('Add to Home')" @keydown.stop="onPickerKeydown" @cancel.prevent="dismiss">
     <header>
       <h2>{{ t('Add to Home') }}</h2>
       <button class="btn-icon" :aria-label="t('Close')" @click="dismiss"><AppIcon name="close" /></button>

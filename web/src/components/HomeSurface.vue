@@ -9,10 +9,9 @@
         <HomeWelcomeCard v-if="welcome?.pending" />
         <HomeSetupCard />
         <HomeRecentChats ref="homeRecentRef" :pinned="chatPins" @pin="pins?.pinChat($event)" @choose-new-chat="emit('choose-new-chat', $event)">
-          <Teleport v-if="projects.bootstrapped && projects.activeWorkspace" :to="rail" :disabled="!wide || !rail">
-            <HomePins ref="pins" :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" :wide="wide"
-              @pins="chatPins = $event" />
-          </Teleport>
+          <HomePins v-if="projects.bootstrapped && projects.activeWorkspace" ref="pins"
+            :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" :wide="wide"
+            :rail="rail" @pins="chatPins = $event" />
         </HomeRecentChats>
       </div>
       <div class="home-rail">

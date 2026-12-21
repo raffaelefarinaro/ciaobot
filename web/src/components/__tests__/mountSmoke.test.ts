@@ -256,8 +256,7 @@ function makeRouter() {
 beforeEach(() => {
   setActivePinia(createPinia())
   config.global.stubs = {
-    // The boolean stub remounts HomePins on every parent render. Its initial
-    // pin event then triggers another render as soon as Home finishes loading.
+    // Keep teleported children mounted across renders like the real Home rail.
     Teleport: TeleportStub,
   }
 })

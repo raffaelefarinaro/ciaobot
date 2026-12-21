@@ -222,7 +222,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   ordinary recents. Only expanded previews load inert artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
   Offer move buttons alongside drag and keep removal separate from deletion.
-  Return focus to Add after saving or dismissing the picker.
+  Keep the picker modal, its search focused and the filter intact when the pane
+  resizes. Escape closes it even with a query. Return focus to the visible
+  Add button after saving or dismissing the picker.
   The library shares this browser preference and separates archived work.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.

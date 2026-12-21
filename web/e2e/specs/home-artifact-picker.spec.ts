@@ -6,6 +6,51 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 test.use({ serviceWorkers: 'block' })
 
 for (const width of [1440, 390]) {
+  test(`Add stays modal across a Home resize from ${width}px`, async ({ page }, info) => {
+    await isolate(page, `home-modal-${info.workerIndex}-${width}`)
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(() => {
+      localStorage.setItem('ciao-setup-card-dismissed', '1')
+      localStorage.setItem('ciao-theme', window.innerWidth > 940 ? 'light' : 'dark')
+    })
+    const wide = '.home-rail .home-pins'
+    const compact = '.home-main .home-pins'
+    await boot(page, '/', width === 1440 ? wide : compact)
+    const draft = page.locator('.home-intake textarea').first()
+    await draft.fill('Keep this draft')
+    const add = page.locator('.home-pins [aria-haspopup=dialog]')
+    await add.click()
+    const dialog = page.getByRole('dialog', { name: 'Add to Home' })
+    const search = dialog.getByRole('searchbox')
+    await search.fill('second')
+    await expect(dialog.getByRole('button', { name: /alpha second conversation/ })).toBeVisible()
+    await expect(search).toBeFocused()
+    await expect(page.locator('dialog:modal')).toHaveCount(1)
+    const next = width === 1440 ? 390 : 1440
+    await page.setViewportSize({ width: next, height: 900 })
+    await expect(page.locator(next === 1440 ? wide : compact)).toBeVisible()
+    await expect(page.locator('dialog:modal')).toHaveCount(1)
+    await expect(search).toBeFocused()
+    await expect(search).toHaveValue('second')
+    await expect(dialog.getByRole('button', { name: /alpha second conversation/ })).toBeVisible()
+    const accent = await page.locator('#ciao-app').evaluate(el => getComputedStyle(el).getPropertyValue('--accent'))
+    expect(await dialog.evaluate(el => getComputedStyle(el).getPropertyValue('--accent'))).toBe(accent)
+    await expect(draft).toHaveValue('Keep this draft')
+    await page.screenshot({ path: info.outputPath(`picker-${next}.png`) })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(add).toBeInViewport()
+    await expect(add).toBeFocused()
+    await expect(draft).toHaveValue('Keep this draft')
+    await page.keyboard.press('2')
+    await expect(page.locator('#ciao-app')).toHaveAttribute('data-workspace-name', 'beta')
+    await expect(draft).toHaveValue('')
+    await add.click()
+    await expect(search).toHaveValue('')
+    await expect(dialog.getByRole('button', { name: /beta second conversation/ })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: /alpha second conversation/ })).toHaveCount(0)
+  })
+
   test(`mixed pins and the Home draft at ${width}px`, async ({ page }, info) => {
     await isolate(page, `mixed-home-${info.workerIndex}-${width}`)
     await page.setViewportSize({ width, height: 940 })
