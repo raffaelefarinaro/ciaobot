@@ -136,7 +136,7 @@
                         <span class="sr-only">, {{ projectCodeTitle(store.projectFor(chat.chat_id)!.repo!) }}</span>
                       </template>
                     </span>
-                    <span v-if="!reviewCommand(chat) && (entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id))"
+                    <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
                       class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
                     <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                   </template>
@@ -170,8 +170,10 @@
                     <path d="m14 3 7 7m-8-6-4 6-4 1 8 8 1-4 6-6M9 15l-6 6" />
                   </svg>
                 </button>
-                <HomeAnswer v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
-                  :chat-id="chat.chat_id" />
+                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
+                  class="home-answer" @vue:before-unmount="reviewCommand(chat) && returnAnswerFocus($event)">
+                  <HomeAnswer :chat-id="chat.chat_id" />
+                </div>
               </div>
             </div>
 
@@ -221,7 +223,7 @@
 
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, type VNode } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
@@ -541,6 +543,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (taskSignals.isAwaitingReview(task)) return t('ready for review')
     if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
+  if (tier === 'needsYou' && reviewCommand(chat)) return ''
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
 
@@ -575,6 +578,14 @@ function reviewCommand(chat: ChatInfo): boolean {
   const actions = store.chatActions[chat.chat_id]
   return chat.local !== false && actions?.length === 1 && actions[0].kind === 'command'
     && actions[0].state === 'open' && !store.chatNeedsInput(chat.chat_id) && !store.chatNeedsManualRetry(chat)
+}
+
+// Check ownership immediately before removal, while the focused control still
+// exists. A later tick could steal focus from another row or the composer.
+function returnAnswerFocus({ el }: VNode) {
+  if (el instanceof HTMLElement && el.contains(document.activeElement)) {
+    el.parentElement?.querySelector<HTMLElement>('.home-chat-item')?.focus()
+  }
 }
 
 function homeRowTitle(chat: ChatInfo): string {
@@ -856,7 +867,8 @@ defineExpose({ onArrow })
   min-width: 0;
 }
 .chat-line { display: grid; grid-template-columns: minmax(0,1fr) auto; }
-.chat-line > :not(.home-chat-item, .pin-chat) { grid-column: 1 / -1; }
+.home-answer { display: grid; grid-column: 1 / -1; min-width: 0; }
+.home-answer:empty, .home-chat-status:empty { display: none; }
 .pin-chat { align-self: center; min-width: var(--touch); min-height: var(--touch); }
 .home-tier .home-tier-label {
   align-items: center;

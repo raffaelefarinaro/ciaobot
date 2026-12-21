@@ -205,6 +205,28 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('returns focus only when the removed answer still owns it (inside: %s)', async inside => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [
+      { id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' }, error: '', created_at: 2 },
+      { id: 'other', kind: 'restart', origin: 'engine', state: 'open', params: {}, error: '', created_at: 3 },
+    ]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    const row = line.get('.home-chat-item').element
+    const elsewhere = wrapper.get<HTMLButtonElement>('.home-chat-item[title="Needs an answer"]').element
+    const answer = line.get<HTMLButtonElement>('.review').element
+    answer.focus()
+    expect(document.activeElement).toBe(answer)
+    store.chatActions.quiet.pop()
+    if (!inside) elsewhere.focus()
+    await nextTick()
+    expect(line.find('.review').exists()).toBe(false)
+    expect(document.activeElement).toBe(inside ? row : elsewhere)
+    wrapper.unmount()
+  })
+
   it('places chat signals above the right-aligned relative time', async () => {
     const wrapper = await mountHome()
     const row = wrapper.find('.home-chat-item:not(.home-chat-item--insight)')
@@ -918,6 +940,19 @@ describe('delegated task chats on Home', () => {
   function rowFor(wrapper: Awaited<ReturnType<typeof mountWithTask>>, title: string) {
     return wrapper.findAll('.home-chat-item').find(row => row.text().includes(title))!
   }
+
+  it.each(['blocked', 'needs_input'] as const)('keeps %s beside a sole command', async outcome => {
+    const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: outcome })
+    useProjectStore().chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' },
+      error: '', created_at: 2,
+    }]
+    await nextTick()
+    const row = rowFor(wrapper, 'A quiet chat')
+    expect(row.get('.home-chat-status').text()).toBe(outcome.replace('_', ' '))
+    expect(row.get('.home-command-review').text()).toContain('Review command')
+    wrapper.unmount()
+  })
 
   it('files a task waiting on the user under needs you and names its outcome', async () => {
     const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: 'needs_input' })
