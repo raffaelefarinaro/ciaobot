@@ -88,8 +88,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   servers on this device. Removing Fluid resets dictation to Apple.
   When the app opens or returns to the foreground, it starts loading the selected,
   verified Fluid model locally. Installing or selecting Fluid also starts a load.
-  This uses neither the microphone nor the network. An early tap waits for that
-  same load. Each recording gets its own decoder. A memory warning drops the
+  This uses neither the microphone nor the network. After microphone permission,
+  standalone dictation waits up to two seconds for the Fluid decoder, sharing
+  any pending load. If it takes longer, that recording uses Apple on-device
+  recognition. A late Fluid result cannot start or switch the recording.
+  Each recording gets its own decoder. A memory warning drops the
   cached weights, so the next recording may spend longer in `preparing`.
   Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
@@ -126,6 +129,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.
+- **Download Anyway.** Tap the oversized HTML viewer's link to save the original
+  `.html` or `.htm` in Files. An isolated main-frame listener checks for a real
+  click. The active server's web view streams the attachment to a temporary
+  directory using its existing session. Redirects are refused. Saving, cancelling,
+  leaving the page or a transfer error clears the temporary copy.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No

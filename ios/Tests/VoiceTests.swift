@@ -211,6 +211,65 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testStalledFluidFallsBackOnceAndIgnoresLateDecoder() async {
+        await checkStalledFluid(cancel: false)
+    }
+
+    @MainActor
+    func testCancellingStalledFluidReturnsBeforeLoadAndNeverStartsApple() async {
+        await checkStalledFluid(cancel: true)
+    }
+
+    @MainActor
+    private func checkStalledFluid(cancel: Bool) async {
+        let (clock, expire) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        // Like the shared model task, this does not stop when its waiter is cancelled.
+        let load = Task { for await _ in gate { break } }
+        let waiting = expectation(description: "decoder waiting on shared weights")
+        let finished = expectation(description: "request finishes while weights are still unavailable")
+        let late = expectation(description: "late decoder returns after request ended")
+        var appleStarts = 0
+        var microphoneRequests = 0
+        let request = Task { @MainActor in
+            defer { finished.fulfill() }
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: .current, monitoring: false, modern: true, dictationLanguage: "auto",
+                    decoder: {
+                        waiting.fulfill()
+                        await load.value
+                        XCTAssertTrue(Task.isCancelled)
+                        late.fulfill()
+                        return { _ in "late" }
+                    },
+                    waitForFluidDeadline: { for await _ in clock { break } },
+                    microphone: { prompt in
+                        XCTAssertTrue(prompt)
+                        microphoneRequests += 1
+                        return true
+                    },
+                    speech: { _ in XCTFail("Unexpected legacy prompt"); return false },
+                    start: { _, _ in appleStarts += 1; return nil }, result: { _ in })
+                XCTFail("Stalled Fluid should not start recording")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch VoiceRecognition.Failure.unavailable {
+                XCTAssertFalse(cancel)
+            } catch { XCTFail("Unexpected failure: \(error)") }
+        }
+        await fulfillment(of: [waiting], timeout: 2)
+        if cancel { request.cancel() } else { expire.yield() }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertFalse(load.isCancelled)
+        release.finish()
+        expire.finish()
+        await fulfillment(of: [late], timeout: 2)
+        XCTAssertEqual(microphoneRequests, 1)
+        XCTAssertEqual(appleStarts, cancel ? 0 : 1)
+    }
+
+    @MainActor
     func testCancelledFluidPreparationDoesNotStartAppleRecognition() async {
         let preparation = Task { @MainActor in
             try await VoiceRecognition.prepare(
