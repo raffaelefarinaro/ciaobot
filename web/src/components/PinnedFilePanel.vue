@@ -691,7 +691,10 @@ async function load(version?: string | null): Promise<void> {
   }
   const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(props.filePath)
   kind.value = isImg ? 'image' : fileViewerKindForPath(cleanPath.value)
-  if (kind.value !== 'video') baseline = version ? Promise.resolve(version) : previewVersion(target)
+  // Memory owns its note refreshes through refreshAfterWrite, independent of chat turns.
+  if (!props.inMemoryMap && kind.value !== 'video') {
+    baseline = version ? Promise.resolve(version) : previewVersion(target)
+  }
   if (isImg) {
     loading.value = false
     error.value = ''
@@ -814,7 +817,7 @@ async function saveEdits(): Promise<void> {
       return
     }
     ++checkSeq
-    baseline = previewVersion(cleanPath.value)
+    if (!props.inMemoryMap) baseline = previewVersion(cleanPath.value)
     content.value = editBuffer.value
     isEditingText.value = false
     editBuffer.value = ''
