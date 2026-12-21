@@ -34,8 +34,9 @@ class Machine:
         self.agents = home / "Library" / "LaunchAgents"
         self.agents.mkdir(parents=True)
         self.workspace = home / "Ciaobot"
+        (self.workspace / "personal").mkdir(parents=True)
         (self.workspace / ".runtime").mkdir(parents=True)
-        (self.workspace / ".runtime" / "workspaces.json").write_text("{}")
+        (self.workspace / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
         self.env_root = home / ".local" / "share" / "uv" / "tools" / "ciaobot"
         (self.env_root / "bin").mkdir(parents=True)
         (self.env_root / "bin" / "python").write_text("")
@@ -355,6 +356,21 @@ def test_runtime_root_directory_must_exist(machine: Machine) -> None:
 def test_registry_must_parse(machine: Machine) -> None:
     machine.write_plist()
     (machine.workspace / ".runtime" / "workspaces.json").write_text("{not json")
+    assert run_plan(machine).reason == "no_registry"
+
+
+@pytest.mark.parametrize("registry", [
+    "[]", "{}", "null", "42", "[{}]", '{"personal":{"name":"other"}}',
+    '[{"name":"personal"},null]', '[{"name":"personal"},{"name":"personal"}]',
+    '[{"name":null}]', '[{"name":"personal"},{"name":"Personal"}]', '[{"name":"../other"}]',
+])
+def test_stopped_unversioned_service_cannot_bypass_registry_check(machine: Machine, registry: str) -> None:
+    machine.write_plist()
+    runtime = machine.workspace / ".runtime"
+    (runtime / "workspaces.json").write_text(registry)
+    (runtime / "migration").mkdir()
+    for receipt in ("workspace-rooting.json", "logs-split.json"):
+        (runtime / "migration" / receipt).write_text('{"status":"migrated"}')
     assert run_plan(machine).reason == "no_registry"
 
 
@@ -778,8 +794,9 @@ def test_safe_resolves_symlinked_protected_paths(machine: Machine) -> None:
 
 def test_workspace_inside_the_env_drops_the_env_candidate(machine: Machine) -> None:
     machine.workspace = machine.env_root / "ws"
+    (machine.workspace / "personal").mkdir(parents=True)
     (machine.workspace / ".runtime").mkdir(parents=True)
-    (machine.workspace / ".runtime" / "workspaces.json").write_text("{}")
+    (machine.workspace / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
     installer_install(machine)
     result = run_plan(machine)
     assert "ciaobot" not in proofs(result)
@@ -1256,8 +1273,9 @@ def test_plist_is_read_once_and_everything_comes_from_that_read(
     path = machine.write_plist()
     original = path.read_bytes()
     other = machine.home / "Other"
+    (other / "personal").mkdir(parents=True)
     (other / ".runtime").mkdir(parents=True)
-    (other / ".runtime" / "workspaces.json").write_text("{}")
+    (other / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
     real_read = mac_takeover.read_definition
     reads: list[Path] = []
 
@@ -1386,7 +1404,7 @@ def test_other_registered_workspaces_are_protected(machine: Machine) -> None:
     assert "ciaobot" not in proofs(run_plan(machine))
     registry.write_text(json.dumps([{"name": "x", "vault_root": "../../.local/share/uv/tools/ciaobot/x"}]))
     assert "ciaobot" not in proofs(run_plan(machine))
-    registry.write_text("{}")
+    registry.write_text('[{"name":"personal"}]')
     assert "ciaobot" in proofs(run_plan(machine))
 
 

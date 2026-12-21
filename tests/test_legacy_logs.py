@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -168,6 +169,98 @@ def test_identical_native_metadata_allows_deduplication(tmp_path: Path) -> None:
     assert subprocess.check_output(["/usr/bin/xattr", "-p", "com.example.test", target]).strip() == b"same"
     assert b"deny writeattr" in subprocess.check_output(["/bin/ls", "-led", target])
     assert json.loads(_receipt(runtime).read_text())["merged"] == 1
+
+
+@pytest.mark.parametrize("metadata", ["mode", "acl", "flags", "xattr"])
+def test_directory_metadata_conflict_blocks_all_moves(tmp_path: Path, metadata: str) -> None:
+    runtime = _install(tmp_path, 2)
+    _write(tmp_path / "Logs/Chats/chat-0/earlier")
+    shared = tmp_path / "Logs/Chats/chat-1"
+    target = tmp_path / "work/Logs/Chats/chat-1"
+    _write(shared / "provider/new.md")
+    _write(target / "provider/existing.md")
+    folder = shared / "provider"
+    if metadata == "mode":
+        shared.chmod(0o700)
+        target.chmod(0o750)
+    elif metadata == "xattr" and sys.platform == "linux":
+        os.setxattr(folder, "user.test", b"original")
+    elif sys.platform != "darwin":
+        pytest.skip("macOS native metadata")
+    elif metadata == "acl":
+        subprocess.run(["/bin/chmod", "+a", "everyone deny writeattr", folder], check=True)
+    elif metadata == "flags":
+        os.chflags(folder, folder.stat().st_flags | stat.UF_HIDDEN)
+    else:
+        subprocess.run(["/usr/bin/xattr", "-w", "com.example.test", "original", folder], check=True)
+
+    before = _snapshot(tmp_path)
+    for run in (validate, migrate):
+        with pytest.raises(ValueError, match="conflicting"):
+            run(tmp_path, runtime)
+        assert _snapshot(tmp_path) == before
+        assert not _receipt(runtime).exists()
+
+
+def test_merge_renames_new_subtree_with_directory_metadata(tmp_path: Path) -> None:
+    runtime = _install(tmp_path)
+    shared = tmp_path / "Logs/Chats/chat-0"
+    target = tmp_path / "personal/Logs/Chats/chat-0"
+    folder = shared / "provider/new"
+    empty = folder / "empty"
+    empty.mkdir(parents=True)
+    _write(folder / "session.md")
+    _write(target / "provider/old.md")
+    folder.chmod(0o750)
+    empty.chmod(0o710)
+    if sys.platform == "darwin":
+        for path in (shared / "provider", target / "provider", folder, empty):
+            subprocess.run(["/usr/bin/xattr", "-w", "com.example.test", "keep", path], check=True)
+            subprocess.run(["/bin/chmod", "+a", "everyone deny writeattr", path], check=True)
+            os.chflags(path, path.stat().st_flags | stat.UF_HIDDEN)
+    before = {path.relative_to(shared): path.stat() for path in (folder, empty)}
+    validate(tmp_path, runtime)
+    migrate(tmp_path, runtime)
+    assert not shared.exists()
+    assert (target / "provider/new/session.md").read_bytes() == b"test"
+    assert (target / "provider/old.md").read_bytes() == b"test"
+    for rel, info in before.items():
+        after = (target / rel).stat()
+        assert os.path.samestat(info, after)
+        assert info.st_mode == after.st_mode
+    if sys.platform == "darwin":
+        for rel in (Path("provider"), *before):
+            destination = target / rel
+            assert destination.stat().st_flags & stat.UF_HIDDEN
+            assert b"deny writeattr" in subprocess.check_output(["/bin/ls", "-led", destination])
+            assert subprocess.check_output(
+                ["/usr/bin/xattr", "-p", "com.example.test", destination]
+            ).strip() == b"keep"
+    assert json.loads(_receipt(runtime).read_text())["merged"] == 1
+
+
+@pytest.mark.parametrize("change", ["source", "destination"])
+def test_directory_metadata_change_during_merge_blocks_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    runtime = _install(tmp_path)
+    shared = tmp_path / "Logs/Chats/chat-0"
+    target = tmp_path / "personal/Logs/Chats/chat-0"
+    (shared / "new").mkdir(parents=True)
+    target.mkdir(parents=True)
+    rename = os.rename
+
+    def change_after_move(name: str, dest: str, **kwargs: int) -> None:
+        rename(name, dest, **kwargs)
+        path = shared if change == "source" else target / "new"
+        path.chmod(stat.S_IMODE(path.stat().st_mode) ^ 0o010)
+
+    monkeypatch.setattr(os, "rename", change_after_move)
+    with pytest.raises(ValueError, match="verification"):
+        migrate(tmp_path, runtime)
+    assert not _receipt(runtime).exists()
+    if change == "source":
+        assert shared.is_dir()
 
 
 def test_pre_registry_validation_matches_layout_inference(tmp_path: Path) -> None:

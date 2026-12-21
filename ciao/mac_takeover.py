@@ -1014,10 +1014,13 @@ def plan(
         registry = []
     else:
         try:
-            registry = json.loads(
-                read_definition(registry_path, max_bytes=_MAX_REGISTRY).data.decode("utf-8")
-            )
-        except (DefinitionReadError, ValueError):
+            raw_registry = read_definition(registry_path, max_bytes=_MAX_REGISTRY).data.decode("utf-8")
+            registry = json.loads(raw_registry)
+            # A stopped service may have no version receipt. Never let startup
+            # silently bootstrap a replacement or drop malformed registrations.
+            if not legacy_upgrade.valid_registry(registry):
+                return _refuse("no_registry", label, **known)
+        except (DefinitionReadError, ValueError, RecursionError):
             return _refuse("no_registry", label, **known)
 
     # 5. program kind.

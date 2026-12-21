@@ -16,6 +16,25 @@ from ciao import legacy_backup, legacy_layout, legacy_logs, upgrade_preflight
 from ciao.os_support.definition import DefinitionReadError, read_definition
 
 
+def valid_registry(registry: object) -> bool:
+    """Reject rows the engine would silently omit, replace or merge at startup."""
+    from ciao.workspaces import WORKSPACE_NAME_RE
+
+    if not isinstance(registry, (list, dict)) or not registry:
+        return False
+    seen: set[str] = set()
+    for key, row in (registry.items() if isinstance(registry, dict) else enumerate(registry)):
+        if not isinstance(row, dict):
+            return False
+        name = row.get("name", key)
+        if (not isinstance(name, str) or not WORKSPACE_NAME_RE.fullmatch(name)
+                or name.casefold() in seen or (isinstance(registry, dict) and key != name)
+                or not isinstance(row.get("vault_root", name), str)):
+            return False
+        seen.add(name.casefold())
+    return True
+
+
 def _inputs(root: Path, runtime: Path) -> str:
     """Fingerprint approval-relevant metadata, not changing chat contents."""
     if runtime != root / ".runtime" or runtime.is_symlink():
@@ -40,7 +59,7 @@ def _inputs(root: Path, runtime: Path) -> str:
         digest.update(os.fsencode(path.relative_to(root)) + b"\0" + record.sha256.encode())
         if path == runtime / "workspaces.json":
             registry = json.loads(record.data)
-            if not isinstance(registry, (list, dict)) or not registry:
+            if not valid_registry(registry):
                 raise ValueError("Open the old Ciaobot and check that it lists your workspaces.")
     return digest.hexdigest()
 

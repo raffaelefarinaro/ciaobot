@@ -323,6 +323,66 @@ def test_active_move_must_identify_its_own_destination(tmp_path: Path) -> None:
         layout.validate(tmp_path, runtime)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("owner,alias", [
+    ("notes/adopted", "Notes/adopted"),
+    ("notes/Café", "notes/Cafe\u0301"),
+    ("work", "Work"),
+    ("Logs", "logs"),
+    ("skills", "SKILLS"),
+    ("personal/commands", "personal/Commands"),
+    ("templates-src", "TEMPLATES-SRC"),
+])
+def test_adopted_vault_cannot_hide_under_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str, alias: str, reverse: bool,
+) -> None:
+    runtime = tmp_path / ".runtime"
+    for name in ("personal", "work"):
+        (tmp_path / name).mkdir()
+    (tmp_path / owner / "sub").mkdir(parents=True)
+    other = owner if owner.startswith("notes/") else "notes/other"
+    (tmp_path / other).mkdir(parents=True, exist_ok=True)
+    rows = [{"name": "personal", "vault_root": f"{alias}/sub"},
+            {"name": "work", "vault_root": other}]
+    put(runtime / "workspaces.json", rows[::-1] if reverse else rows)
+    put(runtime / "migration/workspace-rooting.json", {"status": "migrated"})
+
+    # Use the real directory aliases on default APFS. On case-sensitive or
+    # normalization-sensitive filesystems emulate only the OS lookup, leaving
+    # the registry paths distinct and the directory identities real.
+    if not (tmp_path / alias).exists():
+        original = layout._stat
+        aliases = dict(zip(Path(alias).parts, Path(owner).parts, strict=True))
+
+        def lookup(path: Path) -> os.stat_result:
+            if path.is_relative_to(tmp_path):
+                parts = path.relative_to(tmp_path).parts
+                path = tmp_path.joinpath(*(aliases.get(part, part) for part in parts))
+            return original(path)
+
+        monkeypatch.setattr(layout, "_stat", lookup)
+    before = snapshot(tmp_path)
+    for run in (layout.validate, layout.migrate):
+        with pytest.raises(ValueError):
+            run(tmp_path, runtime)
+    assert snapshot(tmp_path) == before
+
+
+def test_adopted_siblings_can_share_a_parent(tmp_path: Path) -> None:
+    runtime = tmp_path / ".runtime"
+    rows = []
+    for name in ("personal", "work"):
+        (tmp_path / name).mkdir()
+        (tmp_path / "notes" / name).mkdir(parents=True)
+        rows.append({"name": name, "vault_root": f"notes/{name}"})
+    put(runtime / "workspaces.json", rows)
+    put(runtime / "migration/workspace-rooting.json", {"status": "migrated"})
+    before = snapshot(tmp_path)
+    layout.validate(tmp_path, runtime)
+    layout.migrate(tmp_path, runtime)
+    assert snapshot(tmp_path) == before
+
+
 def test_rechecks_destinations_before_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = tmp_path / ".runtime"
     put(tmp_path / "memory-vault/personal/People/A.md", "note")

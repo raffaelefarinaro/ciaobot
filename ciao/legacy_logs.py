@@ -40,29 +40,34 @@ def _entry(parent: int, name: str) -> os.stat_result | None:
     return info
 
 
+def _seal(fd: int, info: os.stat_result, data: bytes = b"") -> bytes:
+    """Include native file and directory metadata, ignoring copy-specific timestamps."""
+    seal = hashlib.sha256(data)
+    try:
+        attributes = legacy_backup._attributes(fd)
+    except ValueError:
+        raise ValueError("Check chat archive attributes and resource forks before retrying.") from None
+    seal.update(json.dumps([
+        info.st_mode, info.st_uid, info.st_gid, getattr(info, "st_flags", 0), attributes,
+    ]).encode())
+    if sys.platform == "linux":
+        # The backup helper is Darwin-only. Linux exposes POSIX ACLs as xattrs.
+        for key in sorted(os.listxattr(fd)):
+            value = os.getxattr(fd, key)
+            seal.update(os.fsencode(key) + b"\0" + len(value).to_bytes(8))
+            seal.update(value)
+    _check(os.fstat(fd), info, content=True)
+    return seal.digest()
+
+
 def _digest(parent: int, name: str, expected: os.stat_result) -> bytes:
-    """Compare both forks and access metadata, ignoring copy-specific timestamps."""
     with os.fdopen(os.open(name, _READ, dir_fd=parent), "rb") as stream:
         fd = stream.fileno()
         info = os.fstat(fd)
         _check(info, expected, content=True)
-        seal = hashlib.sha256(hashlib.file_digest(stream, "sha256").digest())
-        try:
-            attributes = legacy_backup._attributes(fd)
-        except ValueError:
-            raise ValueError("Check chat file attributes and resource forks before retrying.") from None
-        seal.update(json.dumps([
-            info.st_mode, info.st_uid, info.st_gid, getattr(info, "st_flags", 0), attributes,
-        ]).encode())
-        if sys.platform == "linux":
-            # The backup helper is Darwin-only. Linux exposes POSIX ACLs as xattrs.
-            for key in sorted(os.listxattr(fd)):
-                value = os.getxattr(fd, key)
-                seal.update(os.fsencode(key) + b"\0" + len(value).to_bytes(8))
-                seal.update(value)
-        _check(os.fstat(fd), expected, content=True)
+        digest = _seal(fd, info, hashlib.file_digest(stream, "sha256").digest())
     _check(_entry(parent, name), expected, content=True)
-    return seal.digest()
+    return digest
 
 
 @dataclass(frozen=True)
@@ -141,7 +146,7 @@ class _Folders:
             directory = path / rel
             if not self.seen.setdefault(directory, DirectoryIdentity.from_stat(info)).matches(info):
                 raise ValueError(_CHANGED)
-            entries[rel] = _Item(info, None)
+            entries[rel] = _Item(info, _seal(fd, info) if hash_files else None)
             for name in sorted(os.listdir(fd)):
                 child = _entry(fd, name)
                 if child is None:
@@ -235,24 +240,27 @@ def _merge(fs: _Folders, source: Path, target: Path, files: _Tree, existing: _Tr
         fs.directory(folder, create=True)
     if not existing:
         _move(fs, source, target, files[Path(".")], None)
-        expected = files
-    else:
-        expected = existing.copy()
-        for rel, item in files.items():
-            if item.directory:
-                fs.directory(target / rel, create=True)
-                with fs.open(target / rel) as fd:
-                    expected[rel] = _Item(os.fstat(fd), None)
-            else:
-                _move(fs, source / rel, target / rel, item, existing.get(rel))
-                expected.setdefault(rel, item)
-        for rel, item in reversed(files.items()):
-            if item.directory:
-                directory = source / rel
-                with fs.open(directory.parent) as parent:
-                    _check(_entry(parent, directory.name), item.info)
-                    os.rmdir(directory.name, dir_fd=parent)
-    return expected
+        return files
+
+    # Rename each new subtree intact, including empty folders and their ACLs.
+    # Descendants whose parent wasn't in the destination travel with that rename.
+    for rel, item in files.items():
+        if rel.parent in existing and not (item.directory and rel in existing):
+            _move(fs, source / rel, target / rel, item, existing.get(rel))
+    for rel, item in reversed(files.items()):
+        if not item.directory or rel not in existing:
+            continue
+        directory = source / rel
+        with fs.open(directory.parent) as parent, fs.open(target / rel) as dst:
+            # Moving children changes directory timestamps. Compare fresh metadata
+            # against both original seals before discarding the empty source.
+            with fs.open(directory) as src:
+                info = os.fstat(src)
+                if _seal(dst, os.fstat(dst)) != item.digest or _seal(src, info) != item.digest:
+                    raise ValueError(_CHANGED)
+            _check(_entry(parent, directory.name), info, content=True)
+            os.rmdir(directory.name, dir_fd=parent)
+    return files | existing
 
 
 def _write_receipt(fs: _Folders, path: Path, result: dict[str, Any]) -> None:
@@ -339,7 +347,11 @@ def _split(root: Path, runtime: Path, *, apply: bool) -> None:
                     a, b = files[rel], existing[rel]
                     if a.directory != b.directory or a.digest != b.digest:
                         raise ValueError(_CONFLICT)
-                    if not apply and not a.directory:
+                    if not apply and a.directory:
+                        with fs.open(source / rel) as src, fs.open(target / rel) as dst:
+                            if _seal(src, a.info) != _seal(dst, b.info):
+                                raise ValueError(_CONFLICT)
+                    elif not apply:
                         with fs.open((source / rel).parent) as src, fs.open((target / rel).parent) as dst:
                             if _digest(src, rel.name, a.info) != _digest(dst, rel.name, b.info):
                                 raise ValueError(_CONFLICT)

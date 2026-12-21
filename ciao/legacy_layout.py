@@ -330,16 +330,49 @@ def _infer(vault: Path, receipt: dict[str, Any]) -> list[dict[str, str]]:
     return [{"name": name} for name in sorted(names or ["personal"])]
 
 
+def _directory_id(path: Path) -> DirectoryIdentity:
+    info = _stat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(_LAYOUT)
+    return DirectoryIdentity.from_stat(info)
+
+
+def _reserved_ids(parent: Path) -> set[DirectoryIdentity]:
+    """Identify protected directories by their actual names, without opening links."""
+    protected = set()
+    with pinned_directory(parent) as fd:
+        for name in os.listdir(fd):
+            if not name.startswith(".") and name.casefold() not in _RESERVED:
+                continue
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                protected.add(DirectoryIdentity.from_stat(info))
+    return protected
+
+
 def _destinations(
     root: Path, rows: dict[str, dict[str, Any]], *,
     creating: bool = False, pruned: frozenset[str] = frozenset(),
 ) -> None:
     """Verify every registration, including adopted folders kept in place."""
-    paths: list[Path] = []
+    protected = _reserved_ids(root)
+    agents: dict[DirectoryIdentity, str] = {}
+    for name in rows:
+        agent = root / name
+        if creating and not _kind(agent):
+            continue
+        identity = _directory_id(agent)
+        if identity in agents or identity in protected:
+            raise ValueError(_LAYOUT)
+        agents[identity] = name
+        protected.update(_reserved_ids(agent))
+
+    # On APFS two spellings can reach the same directory. Compare each
+    # component, in both registration orders; sibling vaults may share parents.
+    vaults: set[DirectoryIdentity] = set()
+    ancestors: set[DirectoryIdentity] = set()
     for name, row in rows.items():
         agent = root / name
-        if not creating and _kind(agent) != "dir":
-            raise ValueError(_LAYOUT)
         raw = row.get("vault_root") or name
         target = root / raw
         if raw == name and not creating:
@@ -350,8 +383,6 @@ def _destinations(
             raise ValueError(_REGISTRY)
         if target == root and len(rows) != 1:
             raise ValueError(_LAYOUT)
-        if target == agent or any(target.is_relative_to(root / n) for n in rows if n != name):
-            raise ValueError(_LAYOUT)
         if target != agent / _VAULT and _kind(agent / _VAULT):
             raise ValueError(_LAYOUT)
         # 1.10 removed an empty source instead of creating its destination.
@@ -360,14 +391,23 @@ def _destinations(
         if name in pruned and target == agent / _VAULT and not _kind(target):
             continue
         folder = root
+        identity = _directory_id(root)
         for part in target.relative_to(root).parts:
             folder /= part
-            if part.startswith(".") or part in (*_CATALOG, "Logs") or _kind(folder) != "dir":
+            identity = _directory_id(folder)
+            if folder != agent / _VAULT and (
+                part.startswith(".") or part.casefold() in _RESERVED or identity in protected
+            ):
                 raise ValueError(_REGISTRY)
-        if any(target.is_relative_to(other) or other.is_relative_to(target)
-               or os.path.samestat(_stat(target), _stat(other)) for other in paths):
+            if identity in agents and (agents[identity] != name or folder == target):
+                raise ValueError(_LAYOUT)
+            if identity in vaults:
+                raise ValueError(_LAYOUT)
+            if folder != target:
+                ancestors.add(identity)
+        if identity in ancestors:
             raise ValueError(_LAYOUT)
-        paths.append(target)
+        vaults.add(identity)
 
 
 def _verify(root: Path, receipt: dict[str, Any], *, planned: list[str] | None = None) -> None:

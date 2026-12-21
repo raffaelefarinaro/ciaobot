@@ -292,6 +292,7 @@ def legacy_install(machine: Machine, version: str = "1.9.0") -> None:
     installer_install(machine)
     machine.write_receipt(version=version)
     root = machine.workspace
+    (root / "personal").rmdir()
     runtime = root / ".runtime"
     (runtime / "workspaces.json").write_text('[{"name":"personal","vault_root":"personal"}]')
     (root / ".env").write_text("PWA_PORT=8443\n")
@@ -933,8 +934,9 @@ def test_finish_drops_candidates_that_shelter_the_workspace(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     machine.workspace = machine.env_root / "ws"
+    (machine.workspace / "personal").mkdir(parents=True)
     (machine.workspace / ".runtime").mkdir(parents=True)
-    (machine.workspace / ".runtime" / "workspaces.json").write_text("{}")
+    (machine.workspace / ".runtime" / "workspaces.json").write_text('[{"name":"personal"}]')
     takeover_id = apply_to_pointer_written(machine, monkeypatch)
     healthy_engine(monkeypatch, machine)
     # The journal (as only a tampered journal could) also names the env root
