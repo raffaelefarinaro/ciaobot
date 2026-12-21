@@ -7,6 +7,7 @@ const ORPHAN_DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 interface DraftEntry {
+  reviewImages?: boolean
   text: string
   projectId: string
   updatedAt: number
@@ -59,10 +60,11 @@ function readDrafts(storage: DraftStorage): Record<string, DraftEntry> {
         }
       } else if (value && typeof value === 'object' && typeof (value as { text?: unknown }).text === 'string') {
         const entry = value as Partial<DraftEntry>
-        if (entry.text) {
+        if (entry.text || entry.reviewImages === true) {
           const hasTimestamp = typeof entry.updatedAt === 'number'
           out[chatId] = {
-            text: entry.text,
+            text: entry.text ?? '',
+            ...(entry.reviewImages === true && { reviewImages: true }),
             projectId: typeof entry.projectId === 'string' ? entry.projectId : '',
             updatedAt: hasTimestamp ? (entry.updatedAt as number) : Date.now(),
             workspace: typeof entry.workspace === 'string' ? entry.workspace : '',
@@ -136,19 +138,25 @@ export function readChatDraft(
   return readDrafts(storage)[chatId]?.text || ''
 }
 
+export function needsImageReview(chatId: string, storage: DraftStorage | null = defaultStorage()): boolean {
+  return storage ? readDrafts(storage)[chatId]?.reviewImages === true : false
+}
+
 export function writeChatDraft(
   chatId: string | null | undefined,
   text: string,
   storage: DraftStorage | null = defaultStorage(),
-  opts?: { projectId?: string; workspace?: string },
+  opts?: { projectId?: string; workspace?: string; reviewImages?: boolean },
 ): void {
   if (!chatId || !storage) return
 
   try {
     const drafts = readDrafts(storage)
-    if (text) {
+    const reviewImages = opts?.reviewImages ?? drafts[chatId]?.reviewImages
+    if (text || reviewImages) {
       drafts[chatId] = {
         text,
+        ...(reviewImages && { reviewImages }),
         projectId: opts?.projectId ?? drafts[chatId]?.projectId ?? '',
         updatedAt: Date.now(),
         workspace: opts?.workspace ?? drafts[chatId]?.workspace ?? '',
@@ -167,7 +175,7 @@ export function clearChatDraft(
   chatId: string | null | undefined,
   storage: DraftStorage | null = defaultStorage(),
 ): void {
-  writeChatDraft(chatId, '', storage)
+  writeChatDraft(chatId, '', storage, { reviewImages: false })
 }
 
 /**
@@ -183,6 +191,7 @@ export function readOrphanCandidates(
   const now = Date.now()
   const out: OrphanDraft[] = []
   for (const [chatId, entry] of Object.entries(readDrafts(storage))) {
+    if (!entry.text) continue
     if (validChatIds.has(chatId)) continue
     if (now - entry.updatedAt > ORPHAN_DRAFT_MAX_AGE_MS) continue
     out.push({

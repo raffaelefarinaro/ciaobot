@@ -127,19 +127,50 @@ export function composerInsertion(text: string, token: string, start = text.leng
   return { text: inserted + separator + after, caret: inserted.length + 1 }
 }
 
-/** Insert once at selection time. Keep the DOM in sync synchronously so a
- * second selection in the same tick starts after the first reservation. */
-export function reserveImageRefs(text: string, first: number, count: number, el?: HTMLTextAreaElement | null): string {
-  const tokens = Array.from({ length: count }, (_, i) => `[Image ${first + i}]`).filter(token => !text.includes(token))
+// An empty slot has no known insertion. Only an unchanged insertion is ours
+// to delete. Losing this transient evidence (e.g. reload) defaults to review.
+export type ImageReservations = (string | undefined)[]
+
+/** Keep the DOM in sync so a second selection starts after the first reservation. */
+export function reserveImageRefs(slots: ImageReservations, text: string, first: number, count: number, el?: HTMLTextAreaElement | null): string {
+  if (!count) return text
+  slots.length = first
+  const tokens: string[] = []
+  for (let n = first; n < first + count; n++) {
+    const token = `[Image ${n}]`
+    if (!text.includes(token)) {
+      slots[n] = text
+      tokens.push(token)
+    }
+  }
   if (!tokens.length) return text
   const at = el?.value === text ? el.selectionStart : text.length
   // Attaching an image must not delete the selected words even on failure.
   const insertion = composerInsertion(text, tokens.join(' '), at, at)
+  slots.forEach((snapshot, n) => { if (snapshot === text) slots[n] = insertion.text })
   if (el && el.value === text) {
     el.value = insertion.text
     el.setSelectionRange(insertion.caret, insertion.caret)
   }
   return insertion.text
+}
+
+/** Refuse the whole edit if it could delete user text or renumber a literal.
+ * A unique, manually typed reference to a survivor can still move with it. */
+export function reconcileImageRefs(
+  slots: ImageReservations, text: string, first: number, missing: number[], last: number, el?: HTMLTextAreaElement | null,
+): string | null {
+  if (!missing.length) return text
+  for (let n = first + missing[0]; n <= last; n++) {
+    const token = `[Image ${n}]`
+    if (!text.includes(token)) continue
+    if (slots[n] === undefined || text.indexOf(token) !== text.lastIndexOf(token)
+      || (missing.includes(n - first) && slots[n] !== text)) return null
+  }
+  const updated = compactImageRefs(text, first, missing, last, el)
+  for (const i of [...missing].reverse()) slots.splice(first + i, 1)
+  slots.forEach((snapshot, n) => { if (snapshot === text) slots[n] = updated })
+  return updated
 }
 
 /** A full legacy result is ordered. A partial result needs positions:

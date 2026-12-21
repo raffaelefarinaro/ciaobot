@@ -655,8 +655,8 @@ describe('HomeIntake', () => {
     const reopened = mount(HomeIntake)
     const field = reopened.get<HTMLTextAreaElement>('#home-intake-prompt')
     expect(field.element.value.trim()).toBe('[Image 1] [Image 2]')
-    await field.setValue('Check [Image 2] after [Image 1] today')
-    field.element.setSelectionRange(32, 37, 'backward')
+    await field.setValue('Check [Image 2] after today')
+    field.element.setSelectionRange(22, 27, 'backward')
     finish(imageResult({ files: [{ name: 'a.heic', ref: PDF_REF }] }))
     await vi.waitFor(() => expect(field.element.value).toBe('Check [Image 1] after today'))
     expect(field.element.value.slice(field.element.selectionStart, field.element.selectionEnd)).toBe('today')
@@ -807,8 +807,9 @@ describe('HomeIntake', () => {
     const wrapper = mount(HomeIntake)
     const ok = new File(['a'], 'ok.png', { type: 'image/png' })
     const huge = new File(['b'], 'huge.png', { type: 'image/png' })
+    await wrapper.get('#home-intake-prompt').setValue('Compare')
     await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [ok, huge] } })
-    await wrapper.get('#home-intake-prompt').setValue('Compare [Image 1] [Image 2]')
+    expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value.trim()).toBe('Compare [Image 1] [Image 2]')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
@@ -1185,7 +1186,8 @@ describe('HomeIntake quick variant', () => {
     await vi.waitFor(() => expect(ctx.wrapper.findAll('.finder-drop .image-preview')).toHaveLength(2))
     ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ refs: ['later'] }))
     await ctx.drop(new File(['x'], 'later.png', { type: 'image/png' }))
-    await ctx.prompt().setValue('A: [Image 1]; B: [Image 2]; C: [Image 3]')
+    // Manually reference the surviving image; the missing token was deleted by the user.
+    await ctx.prompt().setValue(indices[0] === 0 ? 'A: [Image 1]; B:; C: [Image 3]' : 'A:; B: [Image 2]; C: [Image 3]')
     const el = ctx.prompt().element
     el.setSelectionRange(el.value.indexOf('C:'), el.value.indexOf('C:') + 2, 'backward')
     pending.resolve()
@@ -1230,6 +1232,19 @@ describe('HomeIntake quick variant', () => {
     ctx.wrapper.unmount()
   })
 
+  it('keeps literal references during a HEIC fallback and holds Quick Entry for review', async () => {
+    const ctx = setup()
+    const text = 'Explain the literal [Image 1] syntax and [Image 1]'
+    await ctx.prompt().setValue(text)
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ files: [{ ref: PDF_REF, name: 'a.heic' }] }))
+    await ctx.drop(new File(['x'], 'a.heic'))
+    await ctx.send()
+    expect(ctx.prompt().element.value).toBe(text)
+    expect(ctx.submitPrompt).not.toHaveBeenCalled()
+    expect(ctx.wrapper.find('.image-review').exists()).toBe(true)
+    ctx.wrapper.unmount()
+  })
+
   it('posts a file-only prompt when a retry converts the sole image token to a file', async () => {
     const ctx = setup()
     ctx.submitPrompt.mockRestore()
@@ -1253,9 +1268,10 @@ describe('HomeIntake quick variant', () => {
       .mockRejectedValueOnce(new Error('interrupted'))
       .mockResolvedValueOnce(imageResult({ refs: ['second'] }))
       .mockResolvedValueOnce(imageResult({ files: [file] }))
+    await ctx.prompt().setValue('See')
     await ctx.drop(new File(['a'], 'IMG.heic'), new File(['b'], 'b.png', { type: 'image/png' }))
     await vi.waitFor(() => expect(ctx.alertText()).toContain('interrupted'))
-    await ctx.prompt().setValue('See [Image 1] [Image 2]')
+    expect(ctx.prompt().element.value.trim()).toBe('See [Image 1] [Image 2]')
     await ctx.send()
     expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'See [Image 1]', { imageRefs: ['second'], files: [file] })
     ctx.wrapper.unmount()

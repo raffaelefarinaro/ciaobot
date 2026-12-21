@@ -12,9 +12,9 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
+import { clearChatDraft, needsImageReview, readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
-import { compactImageRefs, composerInsertion, missingImageSlots, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
+import { composerInsertion, missingImageSlots, reconcileImageRefs, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload, type ImageReservations } from './useComposerInputs'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -112,8 +112,7 @@ type DraftSelection = { text: string; start?: number; end?: number }
 type InsertPaths = (token: string, selection: DraftSelection) => void
 // A picker may resolve after its panel unmounts and the user reopens that chat.
 type CompactImages = (first: number, missing: number[], last: number) => void
-const mountedDrafts = new Map<string, { insertPaths: InsertPaths; compactImages: CompactImages }>()
-const reviews = new WeakMap<ComposerAttachmentStore, Set<string>>()
+const mountedDrafts = new Map<string, { insertPaths: InsertPaths; compactImages: CompactImages; reviewImages: Ref<boolean> }>()
 const pendingByChat = reactive(new Map<string, number>())
 // Keep reservations across panel remounts. Transfers run concurrently, but
 // only the front batch may append refs to the chat and release its slots.
@@ -159,8 +158,7 @@ async function inImageOrder<T>(
 
 export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const { draftChatId, store } = options
-  const reviewByChat = reviews.get(store) ?? reactive(new Set<string>())
-  reviews.set(store, reviewByChat)
+  const slots: ImageReservations = []
   const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args))
   const postForm: FormPoster = options.postForm ?? postFormWithProgress
   const { uploads: fileUploads, trackUpload } = useComposerUploads()
@@ -187,10 +185,11 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   let settingPromptHistoryText = false
 
   const chatId = () => toValue(options.chatId)
-  const reviewImages = computed({
-    get: () => reviewByChat.has(chatId()),
-    set: value => { if (value) reviewByChat.add(chatId()); else reviewByChat.delete(chatId()) },
-  })
+  const reviewImages = ref(needsImageReview(draftChatId || ''))
+  watch(reviewImages, value => {
+    slots.length = 0
+    writeChatDraft(draftChatId, readChatDraft(draftChatId), undefined, { reviewImages: value })
+  }, { flush: 'sync' })
   const uploads = computed(() => {
     const batches = imageBatches.get(chatId())
     if (!batches) return fileUploads.value
@@ -202,7 +201,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   let disposed = false
   if (draftChatId && getCurrentScope()) {
-    mountedDrafts.set(draftChatId, { insertPaths, compactImages })
+    mountedDrafts.set(draftChatId, { insertPaths, compactImages, reviewImages })
     onScopeDispose(() => {
       disposed = true
       if (mountedDrafts.get(draftChatId)?.insertPaths === insertPaths) mountedDrafts.delete(draftChatId)
@@ -228,8 +227,9 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   watch(draft, () => autoResize(), { flush: 'post' })
 
   function clearDraft(id: string): void {
-    reviewByChat.delete(id)
-    writeChatDraft(id, '')
+    slots.length = 0
+    reviewImages.value = false
+    clearChatDraft(id)
     draft.value = ''
   }
 
@@ -354,8 +354,14 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   function compactImages(first: number, missing: number[], last: number) {
     const live = options.liveEditor?.()
-    draft.value = compactImageRefs(draft.value, first, missing, last, live ? undefined : input.value)
-    if (live) live.value = compactImageRefs(live.value, first, missing, last, input.value)
+    const saved = reconcileImageRefs(live ? slots.slice() : slots, draft.value, first, missing, last, live ? undefined : input.value)
+    const current = live && saved !== null ? reconcileImageRefs(slots, live.value, first, missing, last, input.value) : undefined
+    if (saved === null || current === null) {
+      reviewImages.value = true
+      return
+    }
+    draft.value = saved
+    if (live && current !== undefined) live.value = current
   }
 
   function reserveBatch(id: string, sources: number[]) {
@@ -365,24 +371,25 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     // or use a different selection when the request finishes.
     if (input.value && sources.length) {
       const editor = options.liveEditor?.() ?? draft
-      editor.value = reserveImageRefs(editor.value, imageCount(id) + 1, sources.length, input.value)
+      editor.value = reserveImageRefs(slots, editor.value, imageCount(id) + 1, sources.length, input.value)
     }
     return (count: number, positions?: number[]) => {
       const missing = missingImageSlots(sources, count, positions)
+      const target = mountedDrafts.get(id) ?? (!disposed && id === chatId() ? { compactImages, reviewImages } : undefined)
       if (!missing) {
-        reviewByChat.add(id)
+        if (target) target.reviewImages.value = true
+        else writeChatDraft(id, readChatDraft(id), undefined, { projectId, workspace, reviewImages: true })
         options.onAttachmentFailure?.()
         return
       }
-      if (!missing.length || reviewByChat.has(id)) return
+      if (!missing.length || (target?.reviewImages.value ?? needsImageReview(id))) return
       const first = store.pendingImagesFor(id).length + 1
       const last = imageCount(id)
-      const compact = mountedDrafts.get(id)?.compactImages ?? (!disposed && id === chatId() ? compactImages : undefined)
-      if (compact) compact(first, missing, last)
+      if (target) target.compactImages(first, missing, last)
       else {
         const text = readChatDraft(id)
-        const updated = compactImageRefs(text, first, missing, last)
-        if (updated !== text) writeChatDraft(id, updated, undefined, { projectId, workspace })
+        const updated = reconcileImageRefs(slots, text, first, missing, last)
+        if (updated !== text) writeChatDraft(id, updated ?? text, undefined, { projectId, workspace, reviewImages: updated === null })
       }
     }
   }

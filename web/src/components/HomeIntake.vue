@@ -36,7 +36,7 @@
         :hover="hoverZone"
       />
       <!-- Uploads belong to the draft until Send hands their references to the chat. -->
-      <ImageReferenceReview v-if="draft.reviewImages" :disabled="starting || draft.progress.uploads.length > 0" @confirm="draft.reviewImages = false" />
+      <ImageReferenceReview v-if="draft.reviewImages" :disabled="starting || draft.progress.uploads.length > 0" @confirm="draft.slots = []; draft.reviewImages = false" />
       <div v-if="staged.length" class="pending-attachments" role="group" :aria-label="t('Attachments')">
         <template v-for="{ item, labels } in imageGroups" :key="item.id">
           <div v-if="item.grantId" class="finder-drop" role="group" :aria-label="t('Dropped files')">
@@ -204,6 +204,7 @@ type StagedItem = { id: number; name: string; preview?: string; grantImages?: nu
   | { grantId?: never; file?: never; image: boolean }
 )
 interface HomeDraft {
+  slots: ImageReservations
   reviewImages?: boolean
   editor?: HTMLTextAreaElement
   prompt: string
@@ -233,7 +234,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   }
   let draft = drafts.get(workspace)
   if (!draft) {
-    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
+    draft = reactive({ prompt: '', slots: [], staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
     drafts.set(workspace, draft)
   }
   return draft
@@ -257,7 +258,7 @@ import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import ImageReferenceReview from './ImageReferenceReview.vue'
-import { compactImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
+import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -491,14 +492,18 @@ function stageFiles(files: File[]): void {
   for (const file of files) {
     staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || t('pasted image'), image: isImageUpload(file), file })
   }
-  prompt.value = reserveImageRefs(prompt.value, first + 1, stagedImages.value.length - first, promptEl.value)
+  prompt.value = reserveImageRefs(draft.value.slots, prompt.value, first + 1, stagedImages.value.length - first, promptEl.value)
   if (files.length) prepareAttachments()
 }
 
 function removeStaged(id: number): void {
   quickError.value = ''
   const missing = stagedImages.value.flatMap((item, i) => item.id === id ? [i] : [])
-  if (!draft.value.reviewImages) prompt.value = compactImageRefs(prompt.value, 1, missing, stagedImages.value.length, promptEl.value)
+  if (!draft.value.reviewImages) {
+    const updated = reconcileImageRefs(draft.value.slots, prompt.value, 1, missing, stagedImages.value.length, promptEl.value)
+    if (updated === null) draft.value.reviewImages = true
+    else prompt.value = updated
+  }
   staged.value = staged.value.filter(item => item.id !== id)
   if (draft.value.quickRetry) delete draft.value.quickRetry.uploaded[id]
   if (!staged.value.length) discardQuickRetry()
@@ -529,7 +534,7 @@ function onDrop(event: DragEvent): void {
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
   const { imageIndices, documents } = splitDropNames(grant.names)
-  prompt.value = reserveImageRefs(prompt.value, stagedImages.value.length + 1, imageIndices.length, promptEl.value)
+  prompt.value = reserveImageRefs(draft.value.slots, prompt.value, stagedImages.value.length + 1, imageIndices.length, promptEl.value)
   staged.value.push({
     id: ++draft.value.attachmentSequence,
     name: grant.names.length ? documents.join(', ') : t('Dropped files'),
@@ -694,6 +699,10 @@ function discardFailedSend(): void {
 
 // Trigger (c): the person cleared the composer, so nothing is left to retry.
 watch(() => !prompt.value.trim() && !staged.value.length, empty => {
+  if (empty) {
+    draft.value.slots = []
+    draft.value.reviewImages = false
+  }
   if (quick.value && empty && draft.value.quickRetry && !starting.value) discardQuickRetry()
 })
 
@@ -850,8 +859,8 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         // from the end so the remaining references still name the right image.
         const images = draftImages(items)
         const missing = images.flatMap((item, i) => cache.uploaded[item.id] ? [] : [i])
-        const recovery = compactImageRefs(message, 1, missing, images.length)
-        writeChatDraft(chatId, recovery, undefined, { projectId, workspace })
+        const recovery = reconcileImageRefs(submitted.slots, text, 1, missing, images.length)
+        writeChatDraft(chatId, recovery === null ? text : trimPrompt(recovery), undefined, { projectId, workspace, reviewImages: recovery === null })
         if (!attached) store.pushErrorToast(t('First message not sent'), t('Review the attachments in the new chat and send when ready.'), { noFix: true })
       }
       if (stillHere()) void store.switchChat(chatId, { skipHistory: true, shouldOpen: stillHere })

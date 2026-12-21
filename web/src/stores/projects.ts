@@ -32,7 +32,7 @@ import { foregroundPushDecision } from '../lib/foregroundPush'
 import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
-import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
 import type {
@@ -5935,6 +5935,7 @@ export const useProjectStore = defineStore('projects', () => {
     corrections?: LiveDictation['corrections'],
     _deferredAttempt = 0,
   ): boolean {
+    if (needsImageReview(chatId)) return false
     // A native V2 form owns the turn until its reply/cancel is acknowledged.
     // Do not silently dismiss it by sending an unrelated composer message.
     if (activeQuestions.value[chatId]?.some(q => q.requestId) && !nativeQuestionIsDead(chatId)) {
@@ -6666,6 +6667,7 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
   ): Promise<void> {
+    if (needsImageReview(chatId)) throw new Error('Review the attachments and try again.')
     const typed = trimPrompt(text)
     const block = composeAttachmentBlock(attachments.files ?? [])
     const prompt = [typed, block].filter(Boolean).join('\n\n')

@@ -17,7 +17,7 @@ import {
   type UploadProgressHandler,
 } from './chatAttachments'
 import { QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
-import { compactImageRefs, draftImages, missingImageSlots } from '../composables/useComposerInputs'
+import { reconcileImageRefs, draftImages, missingImageSlots, type ImageReservations } from '../composables/useComposerInputs'
 import type { NewChatRuntime, useProjectStore } from '../stores/projects'
 
 /** Uploads belong to a single chat and are keyed by stable draft item id. */
@@ -47,6 +47,7 @@ export interface QuickSendContext {
   draft: {
     prompt: string; staged: QuickItem[]; quickRetry: QuickRetry | null; attachmentSequence: number
     reviewImages?: boolean
+    slots: ImageReservations
     editor?: HTMLTextAreaElement
   }
   projectId: string
@@ -149,7 +150,9 @@ export async function prepareDraftItems(
     if (missing === null) draft.reviewImages = true
     if (!missing?.length || draft.reviewImages) return
     const images = draftImages(draft.staged)
-    draft.prompt = compactImageRefs(draft.prompt, images.indexOf(item) + 1, missing, images.length, draft.editor)
+    const updated = reconcileImageRefs(draft.slots, draft.prompt, images.indexOf(item) + 1, missing, images.length, draft.editor)
+    if (updated === null) draft.reviewImages = true
+    else draft.prompt = updated
   }
   for (const item of items) {
     const uploaded = retry.uploaded[item.id]

@@ -662,6 +662,31 @@ describe('useChatComposer attachments', () => {
     expect(composer.reviewImages.value).toBe(false)
   })
 
+  it.each([
+    'Explain the literal [Image 1] syntax',
+    'Explain [Image 1] and [Image 1] again',
+  ])('preserves existing literal tokens on failure: %s', async text => {
+    const { composer, store } = makeComposer()
+    composer.draft.value = text
+    attachTextarea(composer, text)
+    store.uploadImagesUnstaged.mockRejectedValueOnce(new Error('offline'))
+    await composer.handleDrop(dropEvent([imageFile()]))
+    expect(composer.draft.value).toBe(text)
+    expect(readChatDraft(CHAT_ID)).toBe(text)
+  })
+
+  it('preserves ambiguous duplicates typed during an upload and requires review', async () => {
+    const { composer, store } = makeComposer()
+    const el = attachTextarea(composer)
+    store.uploadImagesUnstaged.mockResolvedValueOnce({ ...uploaded('b'), imageSourceIndices: [1] })
+    const pending = composer.handleDrop(dropEvent([imageFile(), imageFile()]))
+    const text = 'Literal [Image 1] and [Image 1] vs [Image 2]'
+    el.value = composer.draft.value = text
+    await pending
+    expect(composer.draft.value).toBe(text)
+    expect(composer.reviewImages.value).toBe(true)
+  })
+
   it('writes each uploaded image reference into the prompt', async () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'look at'
@@ -727,13 +752,14 @@ describe('useChatComposer attachments', () => {
     other.remove(); el.parentElement?.remove()
   })
 
-  it('removing an image drops its reference and renumbers the later ones', () => {
+  it('removing an image preserves manually entered references for review', () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'see [Image 1] vs [Image 2] and [Image 3]'
     store.pendingImagesFor(CHAT_ID).push('a', 'b', 'c')
     composer.removePendingImage(1)
     expect(store.removePendingImage).toHaveBeenCalledWith(CHAT_ID, 1)
-    expect(composer.draft.value).toBe('see [Image 1] vs and [Image 2]')
+    expect(composer.draft.value).toBe('see [Image 1] vs [Image 2] and [Image 3]')
+    expect(composer.reviewImages.value).toBe(true)
   })
 
   it('compacts only references within the reserved range', () => {
