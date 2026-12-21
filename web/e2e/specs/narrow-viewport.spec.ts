@@ -1,4 +1,4 @@
-import { toolCall } from '../../src/test/agUiFixtures'
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, openChatDetails, seedInbox, settled, TOUCH_FLOOR } from '../support/app'
 
@@ -450,6 +450,36 @@ test.describe('narrow viewport', () => {
       overflow,
       `document scrolls ${overflow}px past the viewport; widest unclipped: ${JSON.stringify(culprits)}`,
     ).toBeLessThanOrEqual(0)
+  })
+
+  test('only the last comment before new message text has a divider', async ({ page }, info) => {
+    const comment = (source: string, quote: string, note: string) => [
+      '<user-comment-reference>',
+      `<reference-source>${source}</reference-source>`,
+      `<quoted-text>${quote}</quoted-text>`,
+      `<user-comment>${note}</user-comment>`,
+      '</user-comment-reference>',
+    ].join('\n')
+    const chat = comment('Assistant message, paragraph 1', 'Should I add this to the existing notes?', 'Yes, append it.')
+    const doc = comment('Brief.md (line 12)', 'The team will review the draft on Tuesday.', 'Change Tuesday to Friday.')
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: doc, turn_index: 0 },
+      { role: 'assistant', content: 'Updated.', turn_index: 0 },
+      { role: 'user', content: [chat, doc, 'Please send me the revised draft.'].join('\n\n'), turn_index: 1 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const cards = page.locator('.message.user user-comment-reference')
+    await expect(cards).toHaveCount(3)
+    for (const [width, theme] of [[390, 'light'], [1440, 'dark']] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.emulateMedia({ colorScheme: theme })
+      await expect(cards.nth(0)).toHaveCSS('border-bottom-width', '0px')
+      await expect(cards.nth(1)).toHaveCSS('border-bottom-width', '0px')
+      await expect(cards.nth(2)).toHaveCSS('border-bottom-width', '1px')
+      const bubble = page.locator('.message.user').last()
+      await expect(bubble).toContainText('Please send me the revised draft.')
+      await bubble.screenshot({ path: info.outputPath(`comment-divider-${width}.png`) })
+    }
   })
 
   test('a reply shows its actions on a phone and keeps them inside its turn', async ({ page }) => {

@@ -187,6 +187,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
+- In a sent message, separate the last chat or document comment from the
+  user's new text with one thin rule. Omit it when comments stand alone.
 - The Projects heading groups three icon buttons: Search chats, New project (+), and Completed projects. Keep their translated titles and accessible names. The collapsed rail keeps its search shortcut.
 
 - Show assistant images only in the file viewer. Use the image description
