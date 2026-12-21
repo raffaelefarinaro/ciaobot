@@ -5,6 +5,54 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 // both the service worker and page routes intercept this fixture's requests.
 test.use({ serviceWorkers: 'block' })
 
+test('pin actions close across the dock breakpoint and return focus to visible controls', async ({ page }, info) => {
+  await isolate(page, `pin-breakpoint-${info.workerIndex}`)
+  const resize = (width: number) => page.setViewportSize({ width, height: 900 })
+  await resize(1440)
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-setup-card-dismissed', '1')
+    localStorage.setItem('ciao.home.alpha.pins', '["chat:alpha-chat-1","chat:alpha-chat-2"]')
+  })
+  await boot(page, '/', '.home-rail .home-pins')
+  const pins = page.locator('.home-pins')
+  const fold = pins.getByRole('button', { name: 'Pinned', exact: true })
+  const dots = pins.locator('.dots').last()
+  const menu = page.getByRole('menu')
+  const add = pins.getByRole('button', { name: 'Add', exact: true })
+  await fold.press('Enter')
+  await expect(fold).toHaveAttribute('aria-expanded', 'false')
+  await resize(1100)
+  await pins.getByRole('button', { name: 'Expand pinned previews' }).press('Enter')
+  await dots.press('Enter')
+  await expect(menu.getByRole('menuitem').first()).toBeFocused()
+  await resize(1440)
+  await expect(fold).toHaveAttribute('aria-expanded', 'false')
+  await expect(menu).toHaveCount(0)
+  await expect(add).toBeFocused()
+  await expect(add).toBeInViewport()
+
+  await fold.press('Enter')
+  await dots.press('Enter')
+  await expect(menu.getByRole('menuitem').first()).toBeFocused()
+  await resize(1100)
+  await expect(page.locator('.home-main .home-pins')).toBeVisible()
+  await expect(menu).toHaveCount(0)
+  await expect(dots).toBeFocused()
+  await expect(dots).toBeVisible()
+
+  // Compact mode has no row triggers at all.
+  await resize(1440)
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  await pins.getByRole('button', { name: 'Collapse pinned previews' }).press('Enter')
+  await expect(pins.getByRole('button', { name: 'Expand pinned previews' })).toBeVisible()
+  await dots.press('Enter')
+  await expect(menu.getByRole('menuitem').first()).toBeFocused()
+  await resize(1100)
+  await expect(dots).toHaveCount(0)
+  await expect(menu).toHaveCount(0)
+  await expect(add).toBeFocused()
+})
+
 for (const width of [1440, 390]) {
   test(`Add stays modal across a Home resize from ${width}px`, async ({ page }, info) => {
     await isolate(page, `home-modal-${info.workerIndex}-${width}`)

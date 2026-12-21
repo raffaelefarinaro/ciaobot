@@ -54,6 +54,21 @@ const actionError = ref('')
 const strip = ref<HTMLElement>()
 const capacity = ref(1)
 const dragging = ref('')
+// The dock keeps its folded body mounted. Re-key only the dropdown roots
+// when moving the strip so a portalled menu cannot outlive its visible anchor.
+watch(() => props.wide, async () => {
+  const active = document.activeElement
+  const buttons = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')
+  if (!buttons || picking.value) return
+  const index = [...buttons].findIndex(button => button === active
+    || (button.ariaExpanded === 'true' && active?.closest('.pin-menu')))
+  if (index < 0) return
+  await nextTick()
+  if (document.activeElement !== document.body || picking.value) return
+  const trigger = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[index]
+  const target = trigger?.getClientRects().length ? trigger : add.value
+  target?.focus()
+})
 const taskError = computed(() => tasks.healthWorkspace === props.workspace && tasks.health.error)
 const tasksLoading = computed(() => !taskError.value && tasks.loadedWorkspace !== props.workspace)
 const choices = computed(() => {
@@ -211,7 +226,7 @@ function projectName(a: Artifact) {
             <span v-if="expanded && row.detail" class="detail">{{ row.detail }}</span>
             <time :class="{ 'sr-only': compact }">{{ row.meta }}</time>
           </RouterLink>
-          <DropdownMenuRoot v-if="!compact" :modal="false">
+          <DropdownMenuRoot v-if="!compact" :key="wide ? 'rail' : 'inline'" :modal="false">
             <DropdownMenuTrigger class="btn-icon dots" :aria-label="t('More actions for {title}').replace('{title}', () => row.title)">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
