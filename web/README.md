@@ -568,6 +568,14 @@ and restored messages. Workspace links use the chat's file resolver; uploaded
 images open by URL. External images remain ordinary web links. User attachment
 chips and Markdown document previews keep their existing rendering.
 
+### HTML preview size
+
+Ordinary HTML previews render through 10 MiB. The pinned panel and modal
+check `HEAD /api/workspace-html` alongside the sandboxed frame. On a 413,
+the parent viewer offers **Download Anyway** using the exact resolved path.
+The frame has no download permission. Code editing and snapshots retain
+their separate 2 MiB limit.
+
 ### HTML artifact highlights
 
 Creating an artifact from an HTML file in a chat keeps the current conversation open. The viewer saves a copy, resolves the artifact discussion and replaces the original pin with the managed entry page using the acknowledged pin revision. A newer pin wins. The source file remains available separately. The managed header uses the title from the existing revision check, including after a rename. Library-created artifacts can still have dedicated chats.

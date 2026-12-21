@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import HtmlArtifactViewer from '../HtmlArtifactViewer.vue'
 
 function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$props']> = {}) {
@@ -17,6 +17,35 @@ function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$pr
 }
 
 describe('HtmlArtifactViewer', () => {
+  it('discards stale size checks and downloads the exact resolved file outside the sandbox', async () => {
+    const oversized = () => new Response(null, { status: 413, headers: {
+      'X-Ciao-File-Size': '12582912',
+      'X-Ciao-Display-Path': encodeURIComponent('/vault/first & last.html'),
+    } })
+    let resolveOld!: (response: Response) => void
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(new Promise<Response>(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce(new Response(null))
+      .mockResolvedValueOnce(oversized())
+    const wrapper = mountViewer()
+    try {
+      expect(fetch.mock.calls[0][1]?.method).toBe('HEAD')
+      await wrapper.setProps({ filePath: 'new.html' })
+      resolveOld(oversized())
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(true)
+      await wrapper.setProps({ reloadToken: 43 })
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.get('a[download]').attributes('href')).toBe('/api/workspace-binary?path=%2Fvault%2Ffirst%20%26%20last.html&download=1')
+      await wrapper.setProps({ view: 'code' })
+      expect(wrapper.find('a[download]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      fetch.mockRestore()
+    }
+  })
+
   it('renders the artifact in a frame by default', () => {
     const frame = mountViewer().get('iframe')
     expect(frame.attributes('title')).toBe('Artifact preview: dashboard.html')

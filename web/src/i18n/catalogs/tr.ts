@@ -993,6 +993,8 @@ export default {
   "Download for Mac": "Mac için indir",
   "Download from Hugging Face": "Hugging Face’ten indir",
   "Download on the App Store": "App Store’dan indir",
+  "Download Anyway": "Yine de indir",
+  "This page is {size} MB. The preview limit is 10 MB.": "Bu sayfa {size} MB. Önizleme sınırı 10 MB.",
   "Download original": "Orijinali indir",
   "Downloading…": "İndiriliyor…",
   "Draft copied.": "Taslak kopyalandı.",

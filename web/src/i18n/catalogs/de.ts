@@ -993,6 +993,8 @@ export default {
   "Download for Mac": "Für Mac laden",
   "Download from Hugging Face": "Von Hugging Face herunterladen",
   "Download on the App Store": "Im App Store laden",
+  "Download Anyway": "Trotzdem herunterladen",
+  "This page is {size} MB. The preview limit is 10 MB.": "Diese Seite ist {size} MB groß. Die Vorschau ist auf 10 MB begrenzt.",
   "Download original": "Original herunterladen",
   "Downloading…": "Wird heruntergeladen…",
   "Draft copied.": "Entwurf kopiert.",

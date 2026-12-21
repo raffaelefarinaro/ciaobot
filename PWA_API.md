@@ -116,7 +116,7 @@ edited text or sends mail.
 | GET | `/api/chats/{chat_id}/worktree-changes` | On-demand bounded diff of the chat's recorded worktree or linked checkout; authenticated, read-only, `Cache-Control: no-store` |
 | GET | `/api/workspace-dir?path=...&chat_id=...` | Read-only folder listing for the folder browser, confined to the workspace, vault and (with `chat_id` or `project_id`) that workspace's agent root, vault and the project's linked repo. With a chat or project and no `path`, it lists the project's own vault folder (the project page's Browse files passes `project_id`); an unknown `project_id` is 404. A file path answers 400 `{error:"not_a_directory", kind:"file", path}` so one request classifies a link |
 | POST | `/api/workspace-file` | Write user-edited text file (extension allowlist). Optional `expected_content`: the save happens only when the file exists and holds exactly that text, else 409 `{error, code: "file_changed"}` and nothing is written (the proposal Reject and Undo send the text they read); without it the save is unconditional |
-| GET | `/api/workspace-html` | Render an `.html` artifact as `text/html` in a sandboxing CSP (panel Preview) |
+| GET, HEAD | `/api/workspace-html` | Preview `.html` or `.htm` under a sandboxing CSP. HEAD checks eligibility without rendering. Ordinary files up to 10 MiB inclusive. |
 | GET, POST | `/api/artifacts` | List a workspace’s artifacts or create one from a title and optional HTML file |
 | GET, PATCH, DELETE | `/api/artifacts/{artifact_id}` | Inspect, rename, link, save to Home, archive, restore or permanently remove |
 | GET | `/api/artifacts/{artifact_id}/preview` | Sandboxed published page; `thumbnail=1` disables scripts |
@@ -124,7 +124,7 @@ edited text or sends mail.
 | POST | `/api/artifacts/{artifact_id}/restore` | Restore using `{"revision":"…","expected_revision":"current head"}`; a stale head returns 409 |
 | POST | `/api/artifacts/{artifact_id}/chat` | Return `{"chat_id":"…","path":"…"}` for the source conversation or a dedicated discussion, with the canonical path to the managed HTML. |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
-| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking. `download=1` serves the original bytes as an attachment for the existing binary, text and image allowlists, with exact path matching and the same 50 MB cap. |
+| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MiB), including inline MP4 with byte-range seeking. `download=1` streams original bytes as an attachment for the binary, text and image allowlists, with exact path matching. Only `.html` and `.htm` attachments are exempt from the 50 MiB cap. |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
 | POST | `/api/libreoffice-install` | Install LibreOffice via Homebrew Cask (macOS); no restart needed |
 | POST | `/api/workspace-open` | Open a workspace file (or directory) with the OS default app on the machine running Ciao; loopback clients only (403 otherwise) |
@@ -1728,7 +1728,7 @@ A managed `schedule` call (MCP `create` or `update`) whose result saved a schedu
 
 Membership is the registered workspace of the chat's project, and nothing else. A missing project, an empty or unregistered workspace, or an invalid root never falls back to the primary workspace or the install root. The workspace's agent root and nested vault are searched, never the install root, so legacy install-relative spellings such as `memory-vault/work/README.md` are not discovered; use the vault-relative path or an absolute path inside the vault. A vault that equals or contains the install root, a root shared by two workspaces, or a root that contains another workspace's vault fails closed. Legacy installs with `vault_root="."` therefore get all-null rows by design.
 
-Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive search, and no environment or percent expansion. Relative inputs resolve against each root and must stay inside it. Absolute paths and `~/` paths are accepted only when their canonical form is inside a root. `~otheruser`, UNC, device, network-share and foreign drive forms are null. A single final `:line` (1 through 2147483647) is stripped, and a malformed, zero or overflowing suffix is null. Only regular files with the viewers' extensions and caps are returned: HTML 2 MiB, other text 50 MiB with **Display anyway** above 10 MiB, image 15 MiB, binary 50 MiB. Excluded: `.env`, `.example`, extensionless files, directories and special files. A file is never read or converted. A repo is searched only in code mode, never for a memory-pass chat, and a recorded worktree that is gone or belongs to another repo is unavailable, with no main-checkout substitute. Nothing about the repo is published. The viewers still serve allowlisted absolute host paths by design.
+Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive search, and no environment or percent expansion. Relative inputs resolve against each root and must stay inside it. Absolute paths and `~/` paths are accepted only when their canonical form is inside a root. `~otheruser`, UNC, device, network-share and foreign drive forms are null. A single final `:line` (1 through 2147483647) is stripped, and a malformed, zero or overflowing suffix is null. Only regular files with the viewers' extensions and caps are returned: HTML 10 MiB, other text 50 MiB with **Display anyway** above 10 MiB, image 15 MiB, binary 50 MiB. Excluded: `.env`, `.example`, extensionless files, directories and special files. A file is never read or converted. A repo is searched only in code mode, never for a memory-pass chat, and a recorded worktree that is gone or belongs to another repo is unavailable, with no main-checkout substitute. Nothing about the repo is published. The viewers still serve allowlisted absolute host paths by design.
 
 **Folder listing (`GET /api/workspace-dir`)**
 
@@ -1767,7 +1767,7 @@ the managed `artifact` tool to publish against that revision. The rendered
 page can read the JSON in `document.getElementById('artifact-data').textContent`.
 No network permission is added to the frame.
 
-**HTML artifacts (`GET /api/workspace-html`)**
+**HTML artifacts (`GET` and `HEAD /api/workspace-html`)**
 
 Registered `Artifacts/{active,archived}/<id>/index.html` pins use exact paths.
 Preview loads the managed revision with embedded JSON and local images under
@@ -1777,7 +1777,8 @@ artifact with the same filename.
 
 `.html` is in the `/api/workspace-file` text allowlist, so it already served as `text/plain` for the panel's Code view. `workspace-html` is the Preview side: the same file as `text/html`, under its own policy so the PWA can embed model-authored markup in a frame.
 
-- Query `?path=` (workspace-relative or absolute, fuzzy-resolved like its siblings), `.html`/`.htm` only (415 otherwise), capped at 2 MB (413 over it). The cap deliberately matches the text viewer and `MAX_SNAPSHOT_BYTES`, so a file cannot be renderable but unreadable, or have history but refuse to render.
+- Query `?path=` (workspace-relative or absolute, fuzzy-resolved like its siblings), `.html`/`.htm` only (415 otherwise). Ordinary files preview through 10 MiB inclusive. HTML source, editing and snapshots retain their separate 2 MiB limit.
+- HEAD uses the same session, path, type and size checks without reading the HTML or rendering a managed revision. GET and HEAD return 413 above the ordinary preview limit with `X-Ciao-File-Size` (decimal bytes) and `X-Ciao-Display-Path` (percent-encoded resolved absolute path). Use the encoded value as `path` in `/api/workspace-binary?download=1&path=…` to download the exact original, even above 50 MiB.
 - Errors (400/403/404/413/415) keep their status but return a small static HTML page under its own CSP (`default-src 'none'`, `sandbox`, `frame-ancestors 'self'`) with `X-Frame-Options: SAMEORIGIN`, so the Preview frame shows a readable reason instead of the browser's "refused to connect" page. The 413 page names the file size and points to Download.
 - Response headers: `_ARTIFACT_CSP` (`default-src 'none'`, `script-src 'unsafe-inline'`, `style-src 'unsafe-inline'`, `img-src data:`, `media-src data:`, `font-src data:`, `connect-src 'none'`, `form-action 'none'`, `base-uri 'none'`, `frame-ancestors 'self'`, `sandbox allow-scripts`), plus `X-Frame-Options: SAMEORIGIN` and `Cache-Control: no-cache`.
 - Self-contained audio and video may use `data:` URLs. Network media and `blob:` URLs remain blocked, so artifacts do not need relative asset paths or access to workspace APIs.
