@@ -99,7 +99,7 @@ does not read or change a Linux engine's start-at-sign-in state: an
 administrator who disabled the unit re-enables it with
 `sudo systemctl enable --now ciaobot`.
 
-Settings → Restart drains active chat work and re-executes the backend. A direct
+Settings → Server → Restart drains active chat work and re-executes the backend. A direct
 `systemctl stop/restart` is an administrative stop, not that application drain:
 wait for active work to finish first. Systemd allows up to 120 seconds for shutdown.
 
@@ -210,7 +210,7 @@ service account), copies the account's Claude Code sessions to the new folder's
 name, repoints `WorkingDirectory=` and `CIAO_WORKSPACE` in
 `/etc/systemd/system/ciaobot.service`, runs `daemon-reload` and starts the unit.
 If the engine does not come back, everything is put back. It refuses a folder
-the service account cannot enter. Settings → Advanced → Ciaobot folder shows this command
+the service account cannot enter. Settings → Server → Ciaobot folder shows this command
 instead of a Move button, since the service account cannot stop its own unit.
 To undo, move it back.
 

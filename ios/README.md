@@ -107,7 +107,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   switch. The operation ID, countdown and original 60-second recording cap
   survive the switch. Manual finish and expiry stop capture and drain the
   last task; a silent replacement keeps the earlier words.
-- **Pairing.** Scan the QR code in Settings → Devices (or
+- **Pairing.** Scan the QR code in Settings → Devices & access (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.
