@@ -123,6 +123,18 @@ export function focusSetting(pane: HTMLElement, heading: HTMLElement, selector: 
   // Resolve the intended control before checking availability. Widening a
   // disabled Save to its parent or skipping ahead can land on Discard.
   const control = 'button:not([tabindex="-1"]), input:not([type="hidden"]), select, summary, a[href]'
+  function disabled(target: HTMLElement) {
+    return target.matches(':disabled') || !!target.closest('[aria-disabled="true"]')
+  }
+  function firstControl(row: HTMLElement) {
+    const first = row.querySelector<HTMLElement>(control)
+    if (!first || !disabled(first)) return first
+    // Only alternatives for a single setting are interchangeable. Keep
+    // mixed action rows and groups with no available choice waiting.
+    const group = first.closest('.font-scale-row, .device-choices, [role="radiogroup"]')
+    if (!group || !row.contains(group)) return first
+    return Array.from(group.querySelectorAll<HTMLElement>(control)).find(item => !disabled(item)) ?? first
+  }
   let waitingFor: HTMLElement | undefined
   const focusMatch = () => {
     const match = pane.querySelector<HTMLElement>(selector)
@@ -134,10 +146,10 @@ export function focusSetting(pane: HTMLElement, heading: HTMLElement, selector: 
     // Asset rows expose their own details. Never click an action within them.
     const asset = row.matches('.skill-row')
     if (asset && !row.classList.contains('expanded')) row.click()
-    const interactive = asset || match.matches('button, input, select, summary, a[href]') ? match : row.querySelector<HTMLElement>(control)
+    const interactive = asset || match.matches('button, input, select, summary, a[href]') ? match : firstControl(row)
     if (!interactive && row.querySelector('[aria-busy="true"]')) return
     const target = interactive ?? row
-    if (target.matches(':disabled') || target.closest('[aria-disabled="true"]')) {
+    if (disabled(target)) {
       // Keep focus on the heading during a refresh. The observer can still
       // focus this control if it becomes available before the user moves on.
       if (waitingFor !== target) {
