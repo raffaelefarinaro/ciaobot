@@ -611,9 +611,12 @@ For chats, replace the events socket without waiting for the old socket to close
 
 Chat, Home and quick entry show a provider logo beside the model, falling back to provider text for an unknown logo or unnamed model. Their tooltips, accessible names and the task hand-over chip read `<provider> · <model>` with the registry's `short_label` (`Claude Code`, `Codex`, `OpenCode`, `Antigravity`) and the model's readable name. `lib/modelSections.ts` matches Claude Code's `default` entry to the one concrete row it runs (`modelAliases` then maps a stored `default` to that row in every `ModelSelector`; ambiguous or unreadable descriptions keep a "Claude Code's pick" row) and names it by its `description` in `provider_catalog_evidence` (the concrete model it runs) and shows the provider alone until that is known; provider defaults are no longer badged. `lib/newChatModel.ts` resolves the workspace default for Home and task hand-overs (the workspace's model override for its provider, else the catalog's provider default): the list highlights it, picking it while following the default stores nothing, and after a pin a *Use workspace default (…)* row clears the pin. Home reads the model catalog when it mounts and after every workspace switch (the switch clears the store's catalog), so the chip names the model before the picker opens and keeps its width; on a cold engine each read starts each provider's catalog probe once (up to 25 s, cached afterwards), which is the accepted cost. Task hand-overs resolve the default against the active workspace, the only catalog the task store holds; the hand-over sheet closes on a switch. Home and the chat composer use the same `ComposerModelPicker.vue` chip and `ModelSelector` picker; both offer **Refresh**, which forces `/api/models?refresh=1` in a chat and `/api/models?workspace=<name>&refresh=1` on Home; provider catalogs are cached for one hour and stale entries are refreshed in the background hourly. `ModelSelector` ignores outside presses that come from a footer menu marked `data-model-picker-menu`. `model-chip-stable.spec.ts` checks the chip's box is identical open and closed and the popover's width at 1280×800, 1280×900 and 390px.
 
-In a narrow chat split, the composer hides the send shortcut hint to make
-room for its controls. The provider label can ellipsise if space is still
-tight; the model button retains its full accessible name and tooltip.
+The chat toolbar responds to `chat-composer` width. It drops the send hint,
+then reduces Model and an active Loop to icons as space runs out. Both keep
+their full accessible names and tooltips. The normal five controls share one
+row; extra controls for recording, files or background work may wrap.
+Chat loads `ChatVoiceButtons` only when the native bridge offers voice.
+`composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
 
 ### Native chat voice
 
@@ -685,6 +688,10 @@ the bare digits it displays. An overlay owns its keys while open; do not
 navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
 Keep composing/IME input out of both paths.
+
+Desktop `chat-pane` widths under 386px keep Close and show a two-line title
+beside the same ⋯ menu phones use for Chat details and Archive. Open the title
+to read the full name and project above recent chats.
 
 Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
 chat's title, also from the composer. The recents popover is the only open

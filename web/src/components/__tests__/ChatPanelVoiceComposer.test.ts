@@ -83,6 +83,7 @@ async function mountPanel() {
     attachTo: document.body,
     global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
   })
+  await vi.dynamicImportSettled()
   await flushPromises()
   return { wrapper, store }
 }

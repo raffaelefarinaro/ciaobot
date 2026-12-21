@@ -189,6 +189,120 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
   await expect(page.locator('.message.user')).toContainText('Keep the draft in the chat composer')
 })
 
+for (const layout of ['split', 'touch split', 'phone']) {
+  const phone = layout === 'phone'
+  const touch = layout !== 'split'
+  test.describe(`active loop in a ${layout} chat`, () => {
+    test.use({ isMobile: phone, hasTouch: touch })
+    test('the title stays readable and five controls fit one row', async ({ page }, info) => {
+      await isolate(page, `compact-${info.project.name}-${info.workerIndex}`)
+      await page.addInitScript(theme => {
+        localStorage.setItem('ciao-theme', theme)
+        if (theme === 'light') localStorage.setItem('ciao-font-scale', '1.5')
+        Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      }, layout === 'touch split' ? 'light' : 'dark')
+      const title = 'Preparing the Ciaobot 2.3.0 release'
+      await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
+        const response = await route.fetch()
+        const json = await response.json()
+        const adjust = (chat: { chat_id: string }) => chat.chat_id === 'beta-chat-1'
+          ? { ...chat, title, model: 'GPT-6.3 Astra Fast with a very long model name' } : chat
+        await route.fulfill({ response, json: Array.isArray(json) ? json.map(adjust) : adjust(json) })
+      })
+      await page.route('**/api/schedules*', route => route.fulfill({ json: [{
+        schedule_id: 'release', title: 'Release', enabled: true, frequency: 'interval',
+        owner_chat_id: 'beta-chat-1', web_chat_id: 'beta-chat-1', interval_minutes: 5,
+      }] }))
+      await page.setViewportSize({ width: phone ? 280 : 1600, height: 800 })
+      await boot(page, '/chat/beta-chat-1', COMPOSER)
+      const panel = page.locator('.chat-panel')
+      const bar = panel.locator('.composer-bar')
+      const more = panel.getByRole('button', { name: /More chat actions/ })
+      const current = panel.locator('.title-rail-item[aria-current="page"]')
+      await expect(bar.locator('.chat-loop-chip')).toBeVisible()
+      for (const chip of await bar.locator('.composer-chip').all()) {
+        const label = await chip.getAttribute('title')
+        expect(label).toBeTruthy()
+        await expect(chip).toHaveAccessibleName(label!)
+      }
+      await expect(bar.locator('.dictate')).toBeVisible()
+      await expect(current.locator('.chat-title')).toHaveText(title)
+      if (!phone) await expect(page.locator('.pinned-file-panel')).toBeVisible()
+      await settled(panel)
+      for (const width of [260, 280, 320, 360, 385, 386, 408, 430, 440, 480, 560, ...(phone ? [] : [820])]) {
+        if (phone) {
+          await page.setViewportSize({ width, height: 800 })
+        } else {
+          const handle = (await page.locator('.chat-split-resizer').boundingBox())!
+          const left = (await panel.boundingBox())!.x
+          await page.mouse.move(handle.x + handle.width / 2, 300)
+          await page.mouse.down()
+          await page.mouse.move(left + width, 300)
+          await page.mouse.up()
+        }
+        await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(width)
+        if (width === 280 || width === 820 || (phone && width === 386)) {
+          await expect(bar.locator('.compact-model')).toBeVisible({ visible: width !== 820 })
+          await expect(bar.locator('.chat-loop-chip__label:visible')).toHaveCount(width === 280 ? 0 : 1)
+          await panel.screenshot({ path: info.outputPath(`chat-${width}.png`), animations: 'disabled' })
+        }
+        if (!phone) {
+          await expect(more).toBeVisible({ visible: width < 386 })
+          await expect(panel.locator('.chat-archive-btn')).toBeVisible({ visible: width >= 386 })
+          await expect(panel.locator('.close-btn')).toBeVisible()
+          if (width === 280) {
+            const name = current.locator('.chat-title')
+            expect((await name.boundingBox())!.width).toBeGreaterThan(130)
+            const lines = await name.evaluate(el => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))
+            expect(lines).toBeCloseTo(2, 1)
+            await expect(name).toHaveCSS('text-align', 'left')
+            await current.press('Enter')
+            await expect(page.locator('.current-chat-name strong')).toHaveText(title)
+            await expect(page.locator('.current-chat-name')).toContainText('General')
+            await page.screenshot({ path: info.outputPath('title.png'), animations: 'disabled' })
+            await page.keyboard.press('Escape')
+            await expect(current).toBeFocused()
+            await more.press('Enter')
+            await expect(page.getByRole('menuitem', { name: 'Chat details' })).toBeVisible()
+            await expect(page.getByRole('menuitem', { name: 'Archive', exact: true })).toBeVisible()
+            await panel.screenshot({ path: info.outputPath('chat-menu.png'), animations: 'disabled' })
+            await page.screenshot({ path: info.outputPath('split.png'), animations: 'disabled' })
+            await page.keyboard.press('Escape')
+            await expect(more).toBeFocused()
+            await more.press('Enter')
+            await page.getByRole('menuitem', { name: 'Chat details' }).press('Enter')
+            await expect(panel.getByRole('button', { name: 'Hide chat details' })).toBeFocused()
+            await page.keyboard.press('Escape')
+            await expect(more).toBeFocused()
+            await current.dblclick()
+            await expect(panel.locator('.title-input')).toBeFocused()
+            await page.keyboard.press('Escape')
+            await bar.locator('.model-picker-summary').press('Enter')
+            await expect(page.locator('.model-selector')).toBeVisible()
+            await page.keyboard.press('Escape')
+            await bar.locator('.chat-loop-chip').press('Enter')
+            await expect(page.getByRole('menuitem', { name: 'Stop loop' })).toBeVisible()
+            await page.keyboard.press('Escape')
+          }
+        }
+        for (const draft of ['', 'Ready to send']) {
+          await page.locator(COMPOSER).fill(draft)
+          await expect(bar.getByRole('button', { name: draft ? 'Send message' : 'Start voice mode' })).toBeVisible()
+          const boxes = await bar.locator('button:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
+          expect(boxes, `${width}px`).toHaveLength(5)
+          for (const box of boxes) {
+            expect(box.y + box.height / 2).toBeCloseTo(boxes[0].y + boxes[0].height / 2, 0)
+            if (touch) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+          }
+          expect(await spillingComposerChips(page)).toEqual([])
+          expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+        }
+        await page.locator(COMPOSER).fill('')
+      }
+    })
+  })
+}
+
 for (const phone of [false, true]) {
   test.describe(phone ? 'phone with dictation' : 'desktop with pinned file', () => {
     test.use({ viewport: { width: phone ? 320 : 1246, height: 800 }, isMobile: phone, hasTouch: phone })
@@ -228,7 +342,7 @@ for (const phone of [false, true]) {
       expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
       expect(await spillingComposerChips(page)).toEqual([])
       await expect(bar.locator('.composer-kbd')).toBeHidden()
-      await expect(bar.locator('.chat-loop-chip__label--short')).toBeVisible()
+      await expect(bar.locator('.chat-loop-chip__label--short')).toBeVisible({ visible: !phone })
       for (const button of await bar.locator('button:visible').all()) {
         await expect(button).toBeInViewport({ ratio: 1 })
         await button.click({ trial: true })
