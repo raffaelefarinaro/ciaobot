@@ -3,7 +3,7 @@
     <span class="sr-only" role="status">{{ phase }}</span>
     <template v-if="upload">
       <progress class="sr-only" max="100" :value="percent" :aria-label="phase"></progress>
-      <span class="upload-water" aria-hidden="true" :style="{ '--fill': percent == null ? '100%' : `${percent}%` }">
+      <span class="upload-water" aria-hidden="true" :style="{ '--fill': `${transfer?.fill ?? 0}%` }">
         <svg viewBox="0 0 600 36" preserveAspectRatio="none">
           <path d="M0 14 C54 6 65 4 116 4 S224 25 300 14 C354 6 365 4 416 4 S524 25 600 14 V36 H0Z" />
         </svg>
@@ -27,11 +27,15 @@ import type { ComposerUpload } from '../composables/useComposerInputs'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ upload?: ComposerUpload; label: string }>()
-const percent = computed(() => {
+const transfer = computed<{ id: number; fill: number } | undefined>(previous => {
   const u = props.upload
-  if (u && u.total > 0 && u.loaded < u.total) return Math.min(99, Math.round(u.loaded / u.total * 100))
-  return undefined
+  if (!u) return undefined
+  const prior = previous?.id === u.id ? previous.fill : 0
+  const measured = u.total <= 0 ? 0 : u.loaded >= u.total ? 100 : Math.min(99, Math.round(u.loaded / u.total * 100))
+  return { id: u.id, fill: Math.max(prior, measured) }
 })
+const percent = computed(() => props.upload && props.upload.total > 0 && transfer.value && transfer.value.fill < 100
+  ? transfer.value.fill : undefined)
 const phase = computed(() => {
   const upload = props.upload
   if (!upload) return `${props.label}: ${t('Completed')}`
@@ -64,7 +68,7 @@ const phase = computed(() => {
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--upload-mint) 17%, transparent);
-  clip-path: inset(0 calc(100% - var(--fill)) 0 0 round 0 12px 12px 0);
+  clip-path: inset(0 0 0 calc(100% - var(--fill)) round 12px 0 0 12px);
 }
 .upload-water svg {
   position: absolute;
@@ -81,7 +85,7 @@ const phase = computed(() => {
   .upload-water svg + svg { animation-duration: 5s; }
 }
 @keyframes flow {
-  from { transform: translateX(-50%); }
-  to { transform: translateX(0); }
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
 }
 </style>

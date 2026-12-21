@@ -1187,25 +1187,21 @@
             class="pending-attachments"
           >
             <ComposerImageChip
-              v-for="(ref, i) in view.pendingImages"
-              :key="`img-${ref}`"
-              :source="`/api/images/${ref}`"
-              :download-name="ref"
-              uploaded
-              :label="`Image ${i + 1}`"
+              v-for="(image, i) in composer.imageChips.value"
+              :key="image.key"
+              :source="image.source"
+              :download-name="image.ref"
+              :uploaded="!!image.ref"
+              :upload="image.upload"
+              :label="image.label"
               :chat-id="chat.chat_id"
               @remove="removePendingImage(i)"
             />
-            <template v-for="upload in uploads" :key="`${upload.image !== undefined ? 'image' : 'file'}-upload-${upload.id}`">
-              <ComposerImageChip
-                v-if="upload.image !== undefined"
-                :source="upload.image"
-                :label="upload.label"
-                :chat-id="chat.chat_id"
-                :upload="upload"
-              />
-              <ComposerAttachmentChip v-else :name="upload.label" :upload="upload" />
-            </template>
+            <ComposerAttachmentChip
+              v-for="upload in uploads.filter(u => u.image === undefined)"
+              :key="`file-upload-${upload.id}`"
+              :name="upload.label" :upload="upload"
+            />
             <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
