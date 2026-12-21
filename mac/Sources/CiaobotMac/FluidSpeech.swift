@@ -36,6 +36,7 @@ enum FluidSpeech {
     }
 
     @MainActor private static func models() async throws -> (Load, Int, AsrModels)? {
+        guard FluidSpeechAssets.prefersFluid else { return nil }
         let load = cached ?? Load()
         cached = load
         do {

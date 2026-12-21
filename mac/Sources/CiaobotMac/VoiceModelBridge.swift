@@ -13,6 +13,7 @@ enum VoiceModelRequest {
         case "list", "terminal", "stop":
             return request.count == 1
         case "choose":
+            if request["voice"] != nil { return VoiceModel.validVoiceChoice(request) }
             guard request.count == 2, let id = request["model"] else { return false }
             return id == "apple" || VoiceModelLibrary.supportedLanguages[id] != nil
         case "download", "remove":
@@ -35,9 +36,11 @@ enum VoiceModelRequest {
 final class VoiceModelGesture {
     private let gesture = DocumentClickGesture()
     private var pickerValue: String?
+    private var voice: String?
 
-    func record(pickerValue: String?, generation: Int) {
+    func record(pickerValue: String?, voice: String? = nil, generation: Int) {
         self.pickerValue = pickerValue
+        self.voice = voice
         gesture.record(generation: generation)
     }
 
@@ -45,7 +48,7 @@ final class VoiceModelGesture {
         guard gesture.isPending(generation: generation) else { return false }
         defer { clear() }
         if let pickerValue {
-            return request["action"] == "choose" && request["model"] == pickerValue
+            return request["action"] == "choose" && request["model"] == pickerValue && request["voice"] == voice
         }
         return request["action"] != "choose"
     }
@@ -53,6 +56,7 @@ final class VoiceModelGesture {
     func clear() {
         gesture.clear()
         pickerValue = nil
+        voice = nil
     }
 }
 
@@ -75,15 +79,16 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
         controller.addUserScript(WKUserScript(source: """
             addEventListener('click', event => {
               if (event.isTrusted && location.pathname === '/settings/advanced' &&
-                  !event.target.closest?.('select#voice-model-picker, button[data-dictation-op]')) {
+                  !event.target.closest?.('select#voice-model-picker, select#voice-speaker-picker, button[data-dictation-op]')) {
                 window.webkit.messageHandlers.voiceModelIntent.postMessage('click')
               }
             }, true)
             addEventListener('change', event => {
               const picker = event.target
               if (event.isTrusted && location.pathname === '/settings/advanced' &&
-                  picker instanceof HTMLSelectElement && picker.id === 'voice-model-picker') {
-                window.webkit.messageHandlers.voiceModelIntent.postMessage({picker: picker.value})
+                  picker instanceof HTMLSelectElement) {
+                const request = (() => { \(VoiceModel.pickerRequest) })()
+                if (request) window.webkit.messageHandlers.voiceModelIntent.postMessage(request)
               }
             }, true)
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
@@ -103,9 +108,10 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == Self.intent, accepts(message),
               let coordinator, message.webView?.window?.isKeyWindow == true else { return }
-        let picker = (message.body as? [String: String])?["picker"]
-        guard picker != nil || message.body as? String == "click" else { return }
-        gesture.record(pickerValue: picker, generation: coordinator.committedDocumentGeneration)
+        let picker = message.body as? [String: String]
+        guard picker?["model"] != nil || message.body as? String == "click" else { return }
+        gesture.record(pickerValue: picker?["model"], voice: picker?["voice"],
+                       generation: coordinator.committedDocumentGeneration)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,

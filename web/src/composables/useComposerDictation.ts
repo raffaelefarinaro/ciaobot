@@ -33,8 +33,8 @@ export interface ComposerDictationOptions {
 /**
  * Native dictation straight into a composer's textarea (Ciaobot for Mac and
  * iPhone). The textarea, its focus, selection and draft stay mounted while
- * speech arrives; manual edits survive recognition revisions, and only the
- * final result is written to `draft`. Shared by the chat composer and Home's
+ * the microphone runs; manual edits rebase the insertion point, and only the
+ * stopped take is written to `draft`. Shared by the chat composer and Home's
  * (and /quick's) intake composer.
  */
 export function useComposerDictation(
@@ -91,7 +91,7 @@ export function useComposerDictation(
     return el.selectionStart === speechSelection.start && el.selectionEnd === speechSelection.end
   }
   // Anchor a manual selection in the unchanged suffix to the end of the
-  // textarea, even when the recognizer shortens the last partial on Stop.
+  // textarea when the final replaces the original selection.
   function rebaseSelection(el: WritingField, text: string): DraftRange {
     const before = el.value
     const delta = text.length - before.length
@@ -172,15 +172,15 @@ export function useComposerDictation(
         window.removeEventListener('pagehide', voice.saveDictation)
       })
     }, { flush: 'sync' })
-    // v-model replaces the native value on each partial. Follow the insertion
-    // point until the user moves into another part of the draft to edit it.
+    // Programmatic edits (e.g. attachment tokens) can replace the native
+    // value. Preserve the keyboard selection independently of the marker.
     let restoreSelection: (() => void) | undefined
     watch(inputText, text => {
       const el = input.value
       if (!voice.inline || !el || composition.value !== undefined) return
       const { scrollTop } = el
       const selection = el.value !== text && !followsSpeech(el) ? rebaseSelection(el, text) : undefined
-      speechSelection = { start: voice.selectionEnd, end: voice.selectionEnd }
+      speechSelection = { start: voice.speechCaret, end: voice.selectionEnd }
       if (el.value === text) return
       restoreSelection = () => {
         options.resize()

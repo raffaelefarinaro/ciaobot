@@ -30,14 +30,14 @@ final class IOSVoiceModelTests: XCTestCase {
         return URL(fileURLWithPath: String(cString: path)).appending(path: UUID().uuidString)
     }()
 
-    private func library() -> IOSVoiceModelLibrary {
+    private func library(_ optional: VoiceModel? = nil) -> IOSVoiceModelLibrary {
         let suite = UUID().uuidString
         addTeardownBlock { [root] in
             try? FileManager.default.removeItem(at: root)
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         return IOSVoiceModelLibrary(root: root, defaults: UserDefaults(suiteName: suite)!,
-                                    catalog: [VoiceModel.catalog[0], model])
+                                    catalog: [VoiceModel.catalog[0], optional ?? model])
     }
 
     func testAttributionIncludesSourceAndLicense() {
@@ -65,6 +65,11 @@ final class IOSVoiceModelTests: XCTestCase {
         ] { XCTAssertNil(IOSVoiceModelGesture.request(request, at: url)) }
         var gesture = IOSVoiceModelGesture()
         let now = ContinuousClock.now
+        let named = ["action": "choose", "model": VoiceModel.multivoice, "voice": "a.x"]
+        XCTAssertEqual(IOSVoiceModelGesture.request(named, at: url), named)
+        XCTAssertNil(IOSVoiceModelGesture.request(["action": "choose", "model": model.id, "voice": "a.x"], at: url))
+        gesture.record(named)
+        XCTAssertFalse(gesture.consume(["action": "choose", "model": VoiceModel.multivoice, "voice": "b.x"]))
         XCTAssertFalse(gesture.consume(choose))
         gesture.record(choose)
         XCTAssertFalse(gesture.consume(download))
@@ -78,11 +83,51 @@ final class IOSVoiceModelTests: XCTestCase {
         XCTAssertFalse(gesture.consume(download))
     }
 
+    func testVerifiedBuiltInNamesAndOfflineChoice() async throws {
+        let config = #"{"voices":[{"name":"a.x"},{"name":"b.x"}]}"#
+        let item = VoiceModel(id: VoiceModel.multivoice, languages: ["en"], revision: "fixture", files: [
+            .init("config.json", 42, "9eec296bcd4072377e1d5d39c7560b9844e16c789730ea92d44fe60b69f082d6"),
+        ])
+        let service = library(item)
+        var inventory = Set<String>()
+        let offline = Source(ids: [])
+        let choose = ["action": "choose", "model": item.id, "voice": "b.x"]
+        let absent = await service.handle(choose, source: offline, available: &inventory)
+        XCTAssertEqual(absent["error"] as? String, "invalid")
+        let folder = root.appending(path: item.id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "config.json")
+        try Data(config.utf8).write(to: url)
+        let result = await service.handle(choose, source: offline, available: &inventory)
+        XCTAssertNil(result["error"])
+        let rows = try XCTUnwrap(result["models"] as? [[String: Any]])
+        XCTAssertNil(rows.first?["voices"])
+        XCTAssertEqual(rows.last?["voices"] as? [String], ["a.x", "b.x"])
+        XCTAssertEqual(rows.last?["selectedVoice"] as? String, "b.x")
+        XCTAssertTrue(service.offers("b.x", for: item.id))
+        XCTAssertFalse(service.offers("unknown", for: item.id))
+        XCTAssertEqual(service.selection(language: "en", output: nil)?.id, item.id)
+        let invalid = await service.handle(["action": "choose", "model": item.id, "voice": "unknown"],
+                                           source: offline, available: &inventory)
+        XCTAssertEqual(invalid["error"] as? String, "invalid")
+        XCTAssertEqual(service.voice(for: item, directory: folder), "b.x")
+        try Data(config.replacingOccurrences(of: "b.x", with: "c.x").utf8).write(to: url)
+        XCTAssertNil(service.voice(for: item, directory: folder))
+        let damaged = await service.handle(choose, source: offline, available: &inventory)
+        XCTAssertEqual(damaged["error"] as? String, "invalid")
+        XCTAssertNil((damaged["models"] as? [[String: Any]])?.last?["voices"])
+        _ = await service.handle(["action": "remove", "model": item.id], source: offline, available: &inventory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(config.utf8).write(to: url)
+        XCTAssertEqual(service.voice(for: item, directory: folder), "a.x")
+    }
+
     func testSelectionRemovalAndOfflineUse() async throws {
         let service = library()
         var inventory = Set<String>()
         let list = await service.handle(["action": "list"], source: Source(), available: &inventory)
         XCTAssertEqual(list["macSource"] as? Bool, true)
+        XCTAssertEqual(list["supportsVoicePicker"] as? Bool, true)
         XCTAssertNil(list["cli"])
         XCTAssertEqual(list["hasGlobalChoice"] as? Bool, false)
         XCTAssertEqual(list["selectedModel"] as? String, VoiceModel.bundled)

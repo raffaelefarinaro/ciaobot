@@ -1,4 +1,8 @@
 export default {
+  "To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.": "Para elegir un modelo de dictado, actualiza Ciaobot en este Mac. Se requiere un chip de Apple y macOS 15 o posterior.",
+  "Apple Dictation": "Dictado de Apple",
+  "Remove Fluid Speech Pro": "Eliminar Fluid Speech Pro",
+  "Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.": "El dictado se procesa en este dispositivo. Detén la grabación para insertar el texto en la posición del cursor. Apple se encarga de los idiomas no compatibles y del modo de voz.",
   "Connect to your Mac and download this model there first. Then recheck.": "Conéctate a tu Mac y descarga primero este modelo en el Mac. Luego vuelve a comprobarlo.",
   "Download models from your connected Mac. They run on this device even when disconnected.": "Descarga modelos desde el Mac conectado. Funcionan en este dispositivo incluso sin conexión.",
   "Update the Ciaobot iOS app to download models from your Mac.": "Actualiza la app de Ciaobot para iOS para descargar modelos desde tu Mac.",

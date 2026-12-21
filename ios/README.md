@@ -20,6 +20,8 @@ the Mac first. Connect the iPhone to that Mac over HTTPS (including Tailscale),
 sign in, then open Settings → Voice on the phone and confirm the copy.
 The phone checks the files against its own catalog. Installed models are shared
 across servers on this device and usable without a connection for inference.
+After copying Phonon 4.5M, choose one of its built-in voices in **Voice**.
+The phone remembers the choice independently of the Mac until you remove the model.
 Removing a phone copy leaves the Mac copy intact. The phone never fetches
 weights from vendors or sends audio or text to the Mac for speech processing.
 Apple speech is available when a local voice is unavailable.
@@ -80,9 +82,15 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   On a physical iPhone or iPad, Settings → Voice lets you copy from your Mac or remove
   [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
   (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
-  The app verifies the download before use. Fluid needs only microphone permission;
+  A verified copy selects Fluid. Existing installations keep using Fluid until
+  you choose **Apple Dictation**. Switch between the two in Settings → Voice
+  without deleting the model. The choice persists across restarts for all
+  servers on this device. Removing Fluid resets dictation to Apple.
+  Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
-  The page receives microphone levels and a final transcript after Stop. Finish
+  Both engines send microphone levels while recording. Apple keeps its incremental
+  recognition results on device. After Stop the page receives one transcript to
+  insert at the saved caret. Finish a Fluid recording
   before 30 minutes to stay within the audio buffer limit. Unsupported languages,
   missing models, initialization failures and Simulator use Apple on-device
   recognition. A failure after capture starts reports an error without replaying audio.

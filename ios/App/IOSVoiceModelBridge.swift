@@ -8,6 +8,7 @@ struct IOSVoiceModelGesture {
         guard url?.path == "/settings/advanced", url?.fragment == "voice-models",
               let request = body as? [String: String], let action = request["action"] else { return nil }
         if action == "list" { return request.count == 1 ? request : nil }
+        if request["voice"] != nil { return VoiceModel.validVoiceChoice(request) ? request : nil }
         guard request.count == 2, let id = request["model"] else { return nil }
         if action == "choose" && id == "apple" { return request }
         guard VoiceModel.catalog.contains(where: { $0.id == id }),
@@ -78,8 +79,10 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
               }, true)
               addEventListener('change', event => {
                 const picker = event.target
-                if (allowed(event) && picker instanceof HTMLSelectElement && picker.id === 'voice-model-picker')
-                  send({action: 'choose', model: picker.value})
+                if (allowed(event) && picker instanceof HTMLSelectElement) {
+                  const request = (() => { \(VoiceModel.pickerRequest) })()
+                  if (request) send(request)
+                }
               }, true)
               addEventListener('pagehide', () => send('reset'), true)
               document.addEventListener('visibilitychange', () => { if (document.hidden) send('reset') })
@@ -140,7 +143,11 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
             guard valid() else { replyHandler(nil, Self.refusal); return }
             let library = IOSVoiceModelLibrary.shared
             if let id = request["model"], let action = request["action"] {
-                let approved = await confirm(action: action, id: id, view: view)
+                if let voice = request["voice"], !library.offers(voice, for: id) {
+                    replyHandler(library.snapshot(available: available, error: "invalid"), nil)
+                    return
+                }
+                let approved = await confirm(action: action, id: id, voice: request["voice"], view: view)
                 guard valid() else { replyHandler(nil, Self.refusal); return }
                 guard approved else {
                     replyHandler(library.snapshot(available: available, error: "cancelled"), nil)
@@ -165,10 +172,10 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         }
     }
 
-    private func confirm(action: String, id: String, view: WKWebView) async -> Bool {
+    private func confirm(action: String, id: String, voice: String?, view: WKWebView) async -> Bool {
         guard let presenter = view.window?.rootViewController, presenter.presentedViewController == nil,
               presenter.viewIfLoaded?.window === view.window else { return false }
-        let label = id == "apple" ? "Apple" : id == VoiceModel.bundled ? "Phonon · Toby" : id
+        let label = id == "apple" ? "Apple" : id == VoiceModel.bundled ? "Phonon · Toby" : voice.map { "\($0) · \(id)" } ?? id
         let verb = action == "remove" ? "Remove" : action == "download" ? "Download and use" : "Use"
         var detail = action == "remove" ? "Remove this model from this device for all servers?"
             : "This voice will apply to all servers on this device. Apple handles unsupported languages."

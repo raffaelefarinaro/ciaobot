@@ -54,6 +54,7 @@ final class VoiceModelLibrary {
         let id = request["model"] ?? ""
         let language = request["language"] ?? ""
         let model = catalog.first { $0.id == id }
+        if request["voice"] != nil && !VoiceModel.validVoiceChoice(request) { return snapshot(error: "invalid") }
         // A page may list without a click. Never queue parallel scans of a gigabyte of weights.
         guard !busy else { return snapshot(error: "busy") }
         busy = true
@@ -75,7 +76,10 @@ final class VoiceModelLibrary {
             Set(catalog.filter { $0.id == VoiceModel.bundled || $0.verifiedDirectory(in: root) != nil }.map(\.id))
         }.value
         if error == nil && (action == "choose" || action == "download") {
-            if request.count == 2 && (id == "apple" || installed.contains(id)) {
+            if installed.contains(id), let model, request["voice"] != nil,
+               model.chooseVoice(request, directory: root.appendingPathComponent(id), defaults: defaults) {
+                defaults.set(id, forKey: Self.key)
+            } else if request.count == 2 && (id == "apple" || installed.contains(id)) {
                 defaults.set(id, forKey: Self.key)
             } else {
                 error = "invalid"
@@ -90,6 +94,7 @@ final class VoiceModelLibrary {
                 error = "invalid"
             }
         } else if error == nil && action == "remove" {
+            if let model { defaults.removeObject(forKey: model.voiceKey) }
             if let chosen = defaults.string(forKey: Self.key) {
                 if chosen == id { defaults.removeObject(forKey: Self.key) }
             } else {
@@ -113,13 +118,13 @@ final class VoiceModelLibrary {
     }
 
     private func snapshot(error: String?) -> [String: Any] {
-        let rows: [[String: Any]] = catalog.map {
-            ["id": $0.id, "languages": $0.languages, "bytes": $0.files.reduce(0) { $0 + $1.size },
-             "installed": installed.contains($0.id)]
+        let rows = catalog.map {
+            $0.row(installed: installed.contains($0.id), root: root, defaults: defaults)
         }
         let choice = Self.globalChoice(in: defaults)
         let hasLegacy = defaults.dictionary(forKey: Self.key)?.isEmpty == false
         var response: [String: Any] = ["models": rows, "selections": selections,
+            "supportsVoicePicker": true,
             "selectedModel": choice ?? (hasLegacy ? "legacy" : VoiceModel.bundled),
             "hasGlobalChoice": choice != nil,
             "cli": error == "login" ? "login" : cli.status, "cliLocation": cli.location]

@@ -9,14 +9,42 @@ final class FluidSpeechAssetsTests: XCTestCase {
     private var fixture: String { "\(digest) 3 Encoder.mlmodelc/weight.bin\n\(digest) 3 LICENSE" }
 
     override func tearDown() {
+        UserDefaults.standard.removePersistentDomain(forName: support.lastPathComponent)
         try? FileManager.default.removeItem(at: support)
         super.tearDown()
     }
 
     private func makeStore(fetch: @escaping FluidSpeechAssets.Fetch) async -> FluidSpeechAssets.Store {
-        let store = FluidSpeechAssets.Store(support: support, manifest: fixture, fetch: fetch)
+        let defaults = UserDefaults(suiteName: support.lastPathComponent)!
+        let store = FluidSpeechAssets.Store(support: support, manifest: fixture, defaults: defaults, fetch: fetch)
         _ = await Task.detached { store.installedURL }.value
         return store
+    }
+
+    func testDeviceChoiceSurvivesVerificationAndRemovalResetsIt() async throws {
+        let fetch: FluidSpeechAssets.Fetch = { _, target, _ in try Data("abc".utf8).write(to: target) }
+        let store = await makeStore(fetch: fetch)
+        XCTAssertEqual(store.status["engine"] as? String, "apple")
+        XCTAssertFalse(store.select(.fluid))
+        await store.download()?.value
+        XCTAssertEqual(store.status["engine"] as? String, "fluid")
+        // Simulate a verified installation from before this preference existed.
+        UserDefaults.standard.removePersistentDomain(forName: support.lastPathComponent)
+        let upgraded = await makeStore(fetch: fetch)
+        XCTAssertEqual(upgraded.status["engine"] as? String, "fluid")
+        XCTAssertTrue(upgraded.select(.apple))
+        let reopened = await makeStore(fetch: fetch)
+        XCTAssertEqual(reopened.status["engine"] as? String, "apple")
+        XCTAssertEqual(reopened.installedURL?.path, root.path)
+        XCTAssertTrue(reopened.select(.fluid))
+        XCTAssertEqual(reopened.status["engine"] as? String, "fluid")
+        await reopened.remove()?.value
+        XCTAssertEqual(reopened.preference, .apple)
+        await reopened.download()?.value
+        XCTAssertEqual(reopened.status["engine"] as? String, "fluid")
+        try FileManager.default.removeItem(at: root.appendingPathComponent("LICENSE"))
+        XCTAssertEqual(reopened.status["engine"] as? String, "apple")
+        XCTAssertFalse(reopened.select(.fluid))
     }
 
     func testRejectsUntrustedPathsAndDuplicateNames() throws {

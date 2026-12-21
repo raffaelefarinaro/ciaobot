@@ -117,6 +117,9 @@
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
         <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+        <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
+          {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+        </p>
         <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
         <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
       </template>

@@ -15,6 +15,41 @@ function setup() {
   return { render, postMessage }
 }
 
+it('changes the active engine without removing the model and respects a declined switch', async () => {
+  const { render, postMessage } = setup()
+  const apple = { ...status('installed'), engine: 'apple' as const }
+  const fluid = { ...apple, engine: 'fluid' as const }
+  postMessage.mockResolvedValueOnce(fluid).mockResolvedValueOnce(fluid).mockResolvedValueOnce(apple).mockResolvedValueOnce(fluid)
+  const wrapper = render()
+  await flushPromises()
+  const button = (op: string) => wrapper.get(`[data-dictation-op="${op}"]`)
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  await button('apple').trigger('click')
+  await flushPromises()
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  await button('apple').trigger('click')
+  await flushPromises()
+  expect(button('apple').attributes('aria-pressed')).toBe('true')
+  expect(button('remove').text()).toBe('Remove Fluid Speech Pro')
+  await button('fluid').trigger('click')
+  await flushPromises()
+  expect(button('fluid').attributes('aria-pressed')).toBe('true')
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'apple', 'apple', 'fluid'])
+})
+
+it('keeps Apple active until an explicit download succeeds', async () => {
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValueOnce({ ...status('absent'), engine: 'apple' })
+    .mockResolvedValueOnce({ ...status('installed'), engine: 'fluid' })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.get('[data-dictation-op="fluid"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-dictation-op="download"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[data-dictation-op="fluid"]').attributes('aria-pressed')).toBe('true')
+  expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'download'])
+})
+
 it('keeps removal but never calls the legacy iOS vendor download, including retry', async () => {
   vi.stubGlobal('ciaobotNative', { platform: 'ios' })
   const { render, postMessage } = setup()

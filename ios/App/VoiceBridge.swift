@@ -13,20 +13,20 @@ enum PhononPlayback {
     }
 
     @MainActor
-    static func stream(_ parts: [String], directory: URL?, code: String,
-                       render: (String, URL?, String, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void = PhononSpeech.render,
+    static func stream(_ parts: [String], directory: URL?, code: String, voice: String?,
+                       render: (String, URL?, String, String?, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void = PhononSpeech.render,
                        receive: @escaping @MainActor (Int, AVAudioPCMBuffer) -> Void) async -> Result {
         if Task.isCancelled { return .cancelled }
         if let directory {
             let result = await stream(parts, render: { part, send in
-                try await render(part, directory, code, send)
+                try await render(part, directory, code, voice, send)
             }, receive: receive)
             if result != .fallback { return result }
         }
         // Toby can only replace failed English synthesis before the first buffer.
         guard code == "en" else { return .fallback }
         return await stream(parts, render: { part, send in
-            try await render(part, nil, code, send)
+            try await render(part, nil, code, nil, send)
         }, receive: receive)
     }
 
@@ -229,7 +229,15 @@ enum DictationPhase {
     case authorizing
     case continuous
     case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
-    case finalizing(until: Instant)
+    case finalizing(until: Instant, sharesPartials: Bool)
+
+    var sharesPartials: Bool {
+        switch self {
+        case .authorizing, .continuous: false
+        case .recording: true
+        case .finalizing(_, let shares): shares
+        }
+    }
 
     var deadline: Instant? {
         switch self {
@@ -240,7 +248,7 @@ enum DictationPhase {
             // The dock filters out 350 ms of brief pauses before showing its three-second countdown.
             let silence = (activity ?? changed) + .milliseconds(3350)
             return min(silence, changed + .seconds(6), limit)
-        case .finalizing(let until): return until
+        case .finalizing(let until, _): return until
         }
     }
 
@@ -269,7 +277,7 @@ enum DictationPhase {
         switch self {
         case .authorizing: return .completeEmpty
         case .recording, .continuous:
-            self = .finalizing(until: now + .seconds(8))
+            self = .finalizing(until: now + .seconds(8), sharesPartials: sharesPartials)
             return .endAudio
         case .finalizing: return .waitForResult
         }
@@ -1225,6 +1233,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func partial(_ text: String) {
+        // Apple keeps revising the internal transcript even after Stop.
+        guard dictation?.sharesPartials == true else { return }
         emit("partial", text: text)
         if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
     }
@@ -1347,7 +1357,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             emit("loading", text: "Preparing Phonon…")
             synthesis = Task { [weak self, token] in
                 let directory = await IOSVoiceModelLibrary.shared.directory(for: model)
-                let result = await PhononPlayback.stream(phrases ?? [text], directory: directory, code: code) { [weak self] index, buffer in
+                let voice = IOSVoiceModelLibrary.shared.voice(for: model, directory: directory)
+                let result = await PhononPlayback.stream(phrases ?? [text], directory: directory, code: code, voice: voice) { [weak self] index, buffer in
                     guard let self, self.token == token, self.speaker === speaker else { return }
                     if self.player == nil {
                         self.emit("ready")

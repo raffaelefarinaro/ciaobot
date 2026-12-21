@@ -49,6 +49,48 @@ final class VoiceModelLibraryTests: XCTestCase {
         try Data("fixture-secret".utf8).write(to: token)
     }
 
+    func testVerifiedVoiceTableChoicePersistenceAndRemoval() async throws {
+        let config = #"{"fuser":{"prepend":[]},"conditioners":[{"type":"lut","name":"voice_name","lut":{"default_value":"b.x","possible_values":["a.x","b.x","c.x"]}}]}"#
+        let item = VoiceModel(id: VoiceModel.multivoice, languages: ["en"], revision: "fixture", files: [
+            .init("config.json", 144, "e4d405eb8dae180c491b9d239376a7b8bcca97d5b90a8ece3ad605bb6e78b731"),
+            model.files[1],
+        ])
+        let service = library([item])
+        let defaults = UserDefaults(suiteName: suite)!
+        let folder = root.appendingPathComponent(item.id)
+        let choice = ["action": "choose", "model": item.id, "voice": "c.x"]
+        let absent = await service.handle(choice)
+        XCTAssertEqual(absent["error"] as? String, "invalid")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(config.utf8).write(to: folder.appendingPathComponent("config.json"))
+        let weights = folder.appendingPathComponent("model.q8.gguf")
+        try Data("123".utf8).write(to: weights)
+        defaults.set("stale", forKey: item.voiceKey)
+        func row(_ result: [String: Any]) throws -> [String: Any] {
+            try XCTUnwrap((result["models"] as? [[String: Any]])?.first)
+        }
+        let listed = try row(await service.handle(["action": "list"]))
+        XCTAssertEqual(listed["voices"] as? [String], ["b.x", "a.x", "c.x"])
+        XCTAssertEqual(listed["selectedVoice"] as? String, "b.x")
+        let result = await service.handle(choice)
+        XCTAssertNil(result["error"])
+        XCTAssertEqual(result["selectedModel"] as? String, item.id)
+        XCTAssertEqual(try row(result)["selectedVoice"] as? String, "c.x")
+        _ = await service.handle(["action": "choose", "model": "apple"])
+        let invalid = await service.handle(["action": "choose", "model": item.id, "voice": "C.x"])
+        XCTAssertEqual(invalid["error"] as? String, "invalid")
+        XCTAssertEqual(invalid["selectedModel"] as? String, "apple")
+        let restored = await library([item]).handle(["action": "choose", "model": item.id])
+        XCTAssertEqual(try row(restored)["selectedVoice"] as? String, "c.x")
+        try Data("124".utf8).write(to: weights)
+        let damaged = await service.handle(choice)
+        XCTAssertEqual(damaged["error"] as? String, "invalid")
+        XCTAssertNil(try row(damaged)["voices"])
+        XCTAssertNil(try row(damaged)["selectedVoice"])
+        _ = await service.handle(["action": "remove", "model": item.id])
+        XCTAssertNil(defaults.object(forKey: item.voiceKey))
+    }
+
     func testCatalogAndBoundary() async throws {
         let service = library(VoiceModel.catalog)
         let response = await service.handle(["action": "list"])
@@ -56,6 +98,7 @@ final class VoiceModelLibraryTests: XCTestCase {
         XCTAssertEqual(response["hasGlobalChoice"] as? Bool, false)
         let rows = try XCTUnwrap(response["models"] as? [[String: Any]])
         XCTAssertEqual(rows.count, 20)
+        XCTAssertTrue(rows.allSatisfy { $0["voices"] == nil && $0["selectedVoice"] == nil })
         XCTAssertEqual(Set(rows.compactMap { $0["id"] as? String }).count, 20)
         let languages = VoiceModelLibrary.supportedLanguages
         XCTAssertEqual(languages["phonon-31m-en"], ["en"])

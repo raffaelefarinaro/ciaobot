@@ -11,6 +11,7 @@
       <div class="setting-row">
         <p v-if="mobile" class="hint source-info">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
         <div class="picker">
+          <label for="voice-model-picker">{{ t('Model') }}</label>
           <select id="voice-model-picker" v-model="chosen" :aria-label="t('Model')" class="routine-select" :disabled="!!busy" @change="choose">
             <option v-if="active === 'legacy'" disabled value="legacy">{{ t('Phonon · by language') }}</option>
             <option value="apple">Apple</option>
@@ -18,6 +19,14 @@
               {{ title(item.id) }}<template v-if="!mobile"> · {{ item.installed ? t('On this Mac') : size(item.bytes) }}</template>
             </option>
           </select>
+        </div>
+        <div v-if="model?.installed && (library.supportsVoicePicker || !mobile)" class="picker">
+          <template v-if="library.supportsVoicePicker">
+            <label for="voice-speaker-picker">{{ t('Voice') }}</label>
+            <select id="voice-speaker-picker" class="routine-select" :value="selectedVoice" :disabled="!!busy || voices.length < 2" @change="chooseVoice">
+              <option v-for="voice in voices" :key="voice.key" :value="voice.key" :data-model="voice.model" :data-voice="voice.voice">{{ voice.label }}</option>
+            </select>
+          </template>
           <template v-if="model?.installed && !mobile">
             <button v-if="busy === 'preview'" class="btn-secondary btn-small" @click="stopPreview">{{ t('Stop') }}</button>
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
@@ -77,13 +86,33 @@ const chosen = ref(includedModel)
 const names = computed(() => new Intl.DisplayNames(formatLocale.value, { type: 'language' }))
 const name = (code: string) => names.value.of(code) ?? code
 const size = (bytes: number) => `${(bytes / 1e6).toLocaleString(formatLocale.value, { maximumFractionDigits: 1 })} MB`
-function title(id: string) {
+function title(id: string, showCount = true) {
   const [, count, language, variant] = id.split('-')
   const label = language === 'multilingual' ? t('Multilingual') : name(language)
-  return `Phonon ${count.toUpperCase()} · ${label}${variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
+  return `Phonon ${count.toUpperCase()} · ${label}${showCount && variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
 }
 
 const model = computed(() => library.value?.models.find(item => item.id === chosen.value))
+// Each voice belongs to a checkpoint. Choosing it also activates that model.
+const voices = computed(() => (library.value?.models ?? []).filter(item => item.installed).flatMap(item => {
+  const names = item.voices?.length ? item.voices : [undefined]
+  return names.map(voice => ({
+    key: JSON.stringify([item.id, voice]),
+    model: item.id,
+    voice,
+    label: `${voice ?? (item.id === includedModel ? 'Toby' : t('Default'))} · ${title(item.id, false)}`,
+  }))
+}))
+const selectedVoice = computed(() => {
+  const item = model.value
+  return JSON.stringify([item?.id, item?.selectedVoice ?? item?.voices?.[0]])
+})
+async function chooseVoice(event: Event) {
+  const picker = event.target as HTMLSelectElement
+  const choice = voices.value.find(item => item.key === picker.value)
+  if (choice) await run({ action: 'choose', model: choice.model, ...(choice.voice ? { voice: choice.voice } : {}) })
+  picker.value = selectedVoice.value
+}
 const canDownload = computed(() => library.value?.macSource === true && model.value?.available === true)
 const active = computed(() => !library.value?.hasGlobalChoice && output.value === 'apple'
   ? 'apple' : library.value?.selectedModel ?? includedModel)
@@ -137,7 +166,10 @@ onUnmounted(stopPreview)
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; }
+.picker + .picker { margin-top: var(--space-3); }
+.picker label { flex: 0 0 5rem; font-weight: 500; }
+.picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
+.picker button.btn-secondary.btn-small { min-height: var(--touch); }
 .source-info { margin-bottom: var(--space-2); }
 .model-info {
   display: flex;

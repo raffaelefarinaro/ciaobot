@@ -2,11 +2,15 @@ import CryptoKit
 import Foundation
 
 enum FluidSpeechAssets {
+    enum Engine: String { case apple, fluid }
+
     private static let store = Store(
         support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
-        manifest: manifest
+        manifest: manifest, defaults: .standard
     )
 
+    static var prefersFluid: Bool { store.preference == .fluid }
+    @MainActor static func select(_ engine: Engine) -> Bool { store.select(engine) }
     static func prewarm() { _ = store }
     static var installedURL: URL? { store.installedURL }
     static var generation: Int { store.generation }
@@ -143,14 +147,18 @@ enum FluidSpeechAssets {
         private let support: URL?
         private let entries: [Entry]?
         private let fetch: Fetch
+        private let defaults: UserDefaults
+        private let engineKey = "dictationEngine"
         private var state: State = .checking
         private var progress = 0.0
         private var version = 0
         private var stamps: [Entry.Stamp] = []
         private var operation: Task<Void, Never>?
 
-        init(support: URL?, manifest: String?, fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
+        init(support: URL?, manifest: String?, defaults: UserDefaults,
+             fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
             self.support = support
+            self.defaults = defaults
             entries = manifest.flatMap { try? Entry.parse($0) }
             self.fetch = fetch
             ready.enter()
@@ -251,10 +259,25 @@ enum FluidSpeechAssets {
             return lock.withLock { currentURL() }
         }
 
+        // Before the picker, every verified installation opted into Fluid.
+        var preference: Engine {
+            guard let value = defaults.string(forKey: engineKey) else { return .fluid }
+            return Engine(rawValue: value) ?? .apple
+        }
+
+        func select(_ engine: Engine) -> Bool {
+            lock.withLock {
+                guard currentURL() != nil else { return false }
+                defaults.set(engine.rawValue, forKey: engineKey)
+                return true
+            }
+        }
+
         var status: [String: Any] {
             lock.withLock {
-                _ = currentURL()
-                var result: [String: Any] = ["state": state.rawValue, "progress": progress]
+                let engine: Engine = currentURL() == nil ? .apple : preference
+                var result: [String: Any] = ["state": state.rawValue, "progress": progress,
+                                             "engine": engine.rawValue]
                 if state == .error {
                     result["canRemove"] = (try? destination()).map { containsOnlyModelFiles($0) } ?? false
                 }
@@ -274,6 +297,11 @@ enum FluidSpeechAssets {
                 transferOwner = nil
                 transferToken = nil
                 self.stamps = stamps
+                if state == .downloading && result == .installed {
+                    defaults.set(Engine.fluid.rawValue, forKey: engineKey)
+                } else if state == .removing && result == .absent {
+                    defaults.set(Engine.apple.rawValue, forKey: engineKey)
+                }
                 if result == .installed || (state == .removing && result == .absent) { version += 1 }
                 state = result
                 progress = result == .installed ? 1 : 0

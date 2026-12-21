@@ -1578,6 +1578,7 @@ describe('ProjectSidebar accessible context menus', () => {
       await input.trigger('keyup', { key: 'Enter' })
       await input.trigger('blur')
       expect(save).not.toHaveBeenCalled()
+      await input.trigger('focusout')
       speech('final', 'New project')
       await flushPromises()
       expect(save).toHaveBeenCalledTimes(1)

@@ -174,6 +174,7 @@ describe('ArchiveTaskDialog', () => {
     expect(button('Mark done').disabled).toBe(true)
     button('Mark done').click()
     expect(apiPost).not.toHaveBeenCalled()
+    find<HTMLButtonElement>('[aria-label="Stop dictation"]').click()
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Verified' } }))
     await settle()
     expect(apiPost).not.toHaveBeenCalled()

@@ -6,7 +6,7 @@ import AppKit
 #endif
 
 enum DictationModelOperation: String {
-    case status, download, cancel, remove
+    case status, download, cancel, remove, apple, fluid
 
     static func request(_ body: Any, at url: URL?) -> Self? {
         guard url?.path == "/settings/advanced", url?.fragment == "voice-models",
@@ -20,6 +20,7 @@ enum DictationModelOperation: String {
         case .status: true
         case .download: state == "absent" || state == "error"
         case .cancel: state == "downloading"
+        case .apple, .fluid: state == "installed"
         case .remove: state == "installed" || (state == "error" && canRemove)
         }
     }
@@ -165,6 +166,15 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
               let view = message.webView, view.window?.isKeyWindow == true,
               allowed(op) else {
             replyHandler(nil, refusal)
+            return
+        }
+        if op == .apple || op == .fluid {
+            guard FluidSpeechAssets.select(op == .apple ? .apple : .fluid) else {
+                replyHandler(nil, refusal)
+                return
+            }
+            if op == .apple { FluidSpeech.invalidate() }
+            replyHandler(snapshot, nil)
             return
         }
         if op == .cancel {

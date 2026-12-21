@@ -252,6 +252,7 @@ final class VoiceTests: XCTestCase {
     func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
         let start = ContinuousClock.now
         var phase = DictationPhase.continuous
+        XCTAssertFalse(phase.sharesPartials)
         var words = DictationWords()
         var progress = SilenceProgress()
         _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
@@ -264,8 +265,10 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(words.terminal(final: false, phase: phase, at: later, noSpeech: true), .rearm("one"))
         XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: true)), "one two")
         XCTAssertEqual(phase.finish(at: later), .endAudio)
+        XCTAssertFalse(phase.sharesPartials)
+        XCTAssertEqual(words.update(.init(text: "two more", start: 0, end: 2, settled: true)), "one two more")
         XCTAssertEqual(phase.deadline, later + .seconds(8))
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two"))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two more"))
     }
 
     @MainActor
@@ -437,7 +440,8 @@ final class VoiceTests: XCTestCase {
         for (code, started) in [("it", false), ("en", false), ("en", true)] {
             var attempts = [URL?]()
             var delivered = 0
-            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code) { _, url, tag, send in
+            let result = await PhononPlayback.stream(["Hello."], directory: folder, code: code, voice: "a.x") { _, url, tag, voice, send in
+                XCTAssertEqual(voice, url == nil ? nil : "a.x")
                 attempts.append(url)
                 XCTAssertEqual(tag, code)
                 if started || url == nil { send(buffer) }
@@ -699,7 +703,9 @@ final class VoiceTests: XCTestCase {
     func testRepeatedFinishPreservesPendingTranscript() {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start), .endAudio)
+        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start + .seconds(3)), .waitForResult)
         XCTAssertNil(phase.partial("late", at: start + .seconds(4)))
         XCTAssertEqual(phase.deadline, start + .seconds(8))
