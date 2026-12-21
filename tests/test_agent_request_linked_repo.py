@@ -307,9 +307,14 @@ async def test_off_loop_read_rechecks_repository_before_dispatch(tmp_path, monke
     threads = []
     real = commands.read_vault_file
 
+    async def unlink_repo():
+        manager.get_project(chat.project_id).repo_path = ""
+
     def relink(*args, **kwargs):
         threads.append(threading.get_ident())
-        loop.call_soon_threadsafe(setattr, manager.get_project(chat.project_id), "repo_path", "")
+        # A fast worker can finish before asyncio wraps its future. Require
+        # the loop to apply the scope change before the read returns.
+        asyncio.run_coroutine_threadsafe(unlink_repo(), loop).result(timeout=5)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(commands, "read_vault_file", relink)

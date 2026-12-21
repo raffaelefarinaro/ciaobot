@@ -11,6 +11,7 @@ import logging
 import sys
 import socket
 import threading
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
@@ -1433,6 +1434,19 @@ async def test_crash_mid_turn_provider_yields_no_adapter_stderr(
             return opened
 
         monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+
+        # EOF can precede asyncio recording the exit. Exercise the dead-process
+        # branch, where the credential still points to the revoked grant.
+        prompt = AcpSession.prompt
+
+        async def prompt_after_exit(self: AcpSession, *args: Any, **kwargs: Any) -> AsyncIterator[StreamEvent]:
+            async with aclosing(prompt(self, *args, **kwargs)) as stream:
+                async for event in stream:
+                    if isinstance(event, ResultEvent):
+                        await _until(lambda: self._connection.exit_code is not None)
+                    yield event
+
+        monkeypatch.setattr(AcpSession, "prompt", prompt_after_exit)
 
     provider = FakeAcpProvider(config.workspace_root, config=config)
     try:
