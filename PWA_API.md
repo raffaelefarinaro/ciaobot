@@ -1434,6 +1434,14 @@ Managed Queue GETs wait briefly for a busy workspace registry, then return
 503 if it remains busy. A changed registration returns 409. The server
 does not retry POSTs.
 
+`GET /api/memory/managed-queue?workspace=<name>&summary=1` replaces the capture
+and proposal arrays with `actionable_proposals`: pending items plus approved,
+unapplied items outside external Care. Each batch checks up to 256 receipts in
+ID order. Continue with `&after=<next_after>` even for a zero count until a
+match or the end. A positive count with a cursor is a lower bound. Questions
+retain their independent page and `questions_after` cursor. The default list
+and exact question lookups are unchanged.
+
 `GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
 question regardless of its page or either cursor. It returns the same page
 shape with just that question, empty `captures` and `proposals`, and both

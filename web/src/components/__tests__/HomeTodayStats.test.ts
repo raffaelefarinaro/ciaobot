@@ -65,11 +65,14 @@ describe('HomeTodayStats', () => {
     wrapper.unmount()
   })
 
-  it('shows a dash in every row while loading, with no spinner', () => {
+  it('keeps the labels and announces loading once for five decorative count skeletons', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
 
-    expect(wrapper.findAll('strong').map(node => node.text())).toEqual(Array(5).fill('—'))
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('Loading usage')
+    expect(wrapper.findAll('dt + dd .sk-line[aria-hidden="true"]')).toHaveLength(5)
+    expect(wrapper.text()).not.toContain('—')
     expect(wrapper.find('.home-today-avg').exists()).toBe(false)
     expect(wrapper.find('.spinner, [role="progressbar"], [aria-busy="true"]').exists()).toBe(false)
     wrapper.unmount()
@@ -106,11 +109,11 @@ describe('HomeTodayStats', () => {
   it('keeps the averaging period available only to screen readers', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
-    expect(wrapper.get('.sr-only').text()).toBe('Averages over the last 30 days.')
+    expect(wrapper.get('p.sr-only').text()).toBe('Averages over the last 30 days.')
     wrapper.unmount()
   })
 
-  it('reloads when the workspace changes and reads a dash until the new stats arrive', async () => {
+  it('replaces old counts with skeletons until the new workspace answers', async () => {
     get
       .mockResolvedValueOnce({ today: TODAY })
       .mockReturnValueOnce(new Promise(() => {}))
@@ -123,7 +126,8 @@ describe('HomeTodayStats', () => {
     await flushPromises()
 
     expect(get).toHaveBeenLastCalledWith('/api/stats?workspace=work&range=30')
-    expect(wrapper.findAll('strong').map(node => node.text())).toEqual(Array(5).fill('—'))
+    expect(wrapper.findAll('dd .sk-line')).toHaveLength(5)
+    expect(wrapper.find('strong').exists()).toBe(false)
     wrapper.unmount()
   })
 })

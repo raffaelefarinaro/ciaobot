@@ -310,9 +310,10 @@ describe('real connected owner', () => {
     expect(second.host.querySelector('strong')?.textContent).toBe('12')
   })
 
-  it.each(['loading', 'failed'] as const)('%s keeps the real owner’s five dashes without invented status UI', async state => {
+  it.each(['loading', 'failed'] as const)('%s distinguishes pending counts from unavailable values', async state => {
     const fixture = await mount(state)
-    expect([...fixture.host.querySelectorAll('strong')].map(el => el.textContent)).toEqual(Array(5).fill('—'))
+    expect(fixture.host.querySelectorAll('dd .sk-line')).toHaveLength(state === 'loading' ? 5 : 0)
+    expect([...fixture.host.querySelectorAll('strong')].map(el => el.textContent)).toEqual(state === 'loading' ? [] : Array(5).fill('—'))
     expect(fixture.host.querySelectorAll('.home-today-avg')).toHaveLength(0)
     expect(fixture.boundary.requests).toEqual([path])
     expect(fixture.boundary.violations).toEqual([])

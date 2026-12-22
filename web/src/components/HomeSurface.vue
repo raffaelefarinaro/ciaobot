@@ -183,7 +183,8 @@ defineExpose({
   box-shadow: 0 10px 28px -14px rgb(26 26 46 / 28%);
 }
 
-.home-rail > :deep(.home-pins + .home-review-summary) {
+/* HomePins also renders its Add dialog between the two sections. */
+.home-rail > :deep(.home-pins ~ .home-review-summary) {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
@@ -209,7 +210,7 @@ defineExpose({
 }
 @media (max-width: 767px) {
   .home-rail > :deep(.home-pins) { display: none; }
-  .home-rail > :deep(.home-pins + .home-review-summary) {
+  .home-rail > :deep(.home-pins ~ .home-review-summary) {
     margin-top: 0;
     padding-top: 0;
     border-top: 0;

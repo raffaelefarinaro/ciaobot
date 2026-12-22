@@ -189,9 +189,11 @@ function projectName(a: Artifact) {
       <button class="btn-small" @click="tasks.reload(workspace)">{{ t('Retry') }}</button>
     </p>
     <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
-    <SkeletonLoader v-if="!items && !loadError" :label="t('Loading artifacts…')" variant="custom">
+    <SkeletonLoader v-if="!loadError && (!items || (!pins.length && tasksLoading))"
+      :label="items ? t('Loading tasks') : t('Loading artifacts…')" variant="custom">
       <div class="sk-block" />
     </SkeletonLoader>
+    <p v-else-if="!pins.length && !loadError && !taskError" class="home-pins-empty">{{ t('Nothing pinned yet') }}</p>
     <div ref="strip" :class="{ expanded, list: !expanded }">
       <article v-for="(row, i) in pins" :key="row.key" draggable="true"
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
@@ -256,6 +258,7 @@ function projectName(a: Artifact) {
 .home-pins-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 44px; margin-bottom: 6px; }
 .home-pins-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-pins-actions { display: flex; align-items: center; gap: 0; }
+.home-pins-empty { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
 .type { display: flex; gap: var(--space-2); align-items: center; }
 dialog > header { display: flex; gap: var(--space-2); align-items: center; }
 .home-pins-head h2 { margin: 0 auto 0 0; font-size: var(--text-sm); color: var(--fg2); }

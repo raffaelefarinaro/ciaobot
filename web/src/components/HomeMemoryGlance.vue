@@ -70,7 +70,7 @@ const queuePath = computed(() => {
   const path = memorySectionPath('queue')
   if (unsureList.value?.counts.waiting || managed.counts?.questions) return path
   if (proposalList.value?.counts.waiting) return `${path}?section=skills`
-  return managed.counts?.captured ? `${path}?section=managed` : path
+  return managed.counts?.proposals ? `${path}?section=managed` : path
 })
 const changesPath = memorySectionPath('changes')
 
@@ -88,23 +88,23 @@ function withRefresh(words: string, error: string): string {
 const queueWords = computed(() => {
   const waiting = unsureList.value?.counts.waiting
   const list = proposalList.value
-  const n = list?.counts.waiting
   const counts = managed.counts
+  const n = (list?.counts.waiting ?? 0) + (counts?.proposals ?? 0)
+  const moreProposals = list?.truncated || counts?.moreProposals
   const parts: string[] = []
   if (waiting) parts.push((unsure.error ? t('{n} waiting in Unsure on last check') : t('{n} waiting in Unsure')).replace('{n}', String(waiting)))
   if (counts?.questions) parts.push(counts.questions === 1 && !counts.moreQuestions
     ? t('1 open question')
     : t('{n} open questions').replace('{n}', `${counts.questions}${counts.moreQuestions ? '+' : ''}`))
-  if (n) parts.push(n === 1 && !list?.truncated
+  if (n) parts.push(n === 1 && !moreProposals
     ? t('1 proposal')
-    : t('{n} proposals').replace('{n}', `${n}${list?.truncated ? '+' : ''}`))
-  if (counts?.captured) parts.push(t('{n} captured').replace('{n}', `${counts.captured}${counts.more ? '+' : ''}`))
+    : t('{n} proposals').replace('{n}', `${n}${moreProposals ? '+' : ''}`))
   const notices: string[] = []
   if (unsure.error) notices.push(waiting ? t('Could not refresh.') : t('Could not read Unsure.'))
   if (proposals.error) notices.push(list ? t('Could not refresh proposals.') : t('Could not read proposals.'))
   else if (list && ((!list.found && list.folder_state !== 'missing') || list.skipped || list.truncated)) notices.push(t('Proposal list incomplete.'))
   if (managed.failed) notices.push(t('Could not refresh captured activity or questions.'))
-  else if (counts && ((!counts.captured && counts.more) || (!counts.questions && counts.moreQuestions))) notices.push(t('Queue check incomplete.'))
+  else if (counts && ((!counts.proposals && counts.moreProposals) || (!counts.questions && counts.moreQuestions))) notices.push(t('Queue check incomplete.'))
   return [parts.length ? `${parts.join(' · ')}.` : '', ...notices].filter(Boolean).join(' ')
 })
 

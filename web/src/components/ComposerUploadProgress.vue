@@ -68,7 +68,7 @@ const phase = computed(() => {
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--upload-mint) 17%, transparent);
-  clip-path: inset(0 0 0 calc(100% - var(--fill)) round 12px 0 0 12px);
+  clip-path: inset(0 calc(100% - var(--fill)) 0 0 round 0 12px 12px 0);
 }
 .upload-water svg {
   position: absolute;
@@ -85,7 +85,7 @@ const phase = computed(() => {
   .upload-water svg + svg { animation-duration: 5s; }
 }
 @keyframes flow {
-  from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
+  from { transform: translateX(-50%); }
+  to { transform: translateX(0); }
 }
 </style>

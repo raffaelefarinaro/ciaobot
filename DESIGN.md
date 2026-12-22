@@ -122,6 +122,12 @@ Captured activity sections. Unsure and Proposals stay mounted to retain undo;
 only the visible section handles review shortcuts. Old Unsure, Skills and proposal
 bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
 proposal links have a separate read-only view.
+
+Home’s **At a glance** shows Memory Queue for waiting Unsure items, open
+questions, actionable proposals or a failed or incomplete read. Captures alone
+leave no row or divider. Keep capture counts out of mixed summaries and show
+Changes independently.
+
 On wide panes the Unsure and Proposals lists and their named detail regions
 scroll independently within the available height, including when the rail stacks
 below the queue. At short layouts the page can scroll to keep controls reachable.
@@ -216,7 +222,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   then decisions, failures and unread replies. Keep pinned chats in these
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
-  inside one Home sidebar card. While the card is docked beside the chats,
+  inside one Home sidebar card. Separate the two visible sections with one
+  hairline. Once Pinned has loaded, show **Nothing pinned yet** in secondary
+  text below its heading if empty. While the card is docked beside the chats,
   neither section has a collapse control. Keep **Add** available and separate
   preview expansion from folding. When the pane is 940px or less and the card
   stacks below the chats in one column, keep a collapse chevron on **At a
@@ -318,7 +326,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - In Home and Quick Entry, give each pending Finder drop one **Remove Finder drop** action. Offer individual removal once the engine returns the attachments. Keep an open image preview visible through confirmation.
 - Reserve image references at selection time. Preserve later edits, selections and literal examples. Remove or renumber only references the composer can identify as its own. If ownership or image order is unclear, or a reload interrupted an upload, keep the prompt intact and require confirmation before sending.
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
-- Grow the mint fill from the right edge toward the left behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
+- Grow the mint fill from left to right behind each stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
 - Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**.
 - In Home’s **Needs you**, a single suggested command has one target: the chat row. Show **Review command →** on the right or below the project in narrow panes. Opening the row only reveals the suggestion in chat.
@@ -362,6 +370,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - An idle chat with an automatic retry appears under **Waiting to retry** with a clock, timing when known, and the failure reason when available. Live work retains its working mark and mentions any scheduled retry second. Manual retries and failures without an automatic retry appear under **Needs you** when idle.
 - The live Working line names the step the main agent is taking now. Once its update has ended, it says what the turn waits on, from live evidence only: the newest step of the subagent whose events are the latest (**Subagent · Reading a.py**, its description instead of *Subagent* when the turn has several), a background agent or shell the engine tracks, or that subagent without a nameable step; otherwise just **Waiting…**. It never repeats a step that has finished. The trace stays one collapsed line; opening it shows that subagent's card as running and open, with its newest steps last and the earlier ones counted above them.
 - The agent's latest text stays readable under the collapsed Working line, drawn as the open trace's newest text step (the trace's gutter rule, message glyph and text style, never as reply prose, so it does not read as an answer), from its first streamed word until the next text replaces it or the turn ends. The Working line keeps naming the current step meanwhile. Keep Working visible until the reply can replace it in the same render or the turn ends without a reply. Draw the reply once and follow it to the bottom even when it is taller than the viewport. A reader who scrolled up stays put. Interim text folds into the finished trace. An open trace shows the text as its newest step, never twice. Text taller than ten lines is clipped with **Show more**; expanding keeps the reader's scroll position. A new text replaces the old one in place with only an opacity fade (none under reduced motion) and is announced politely once, when it is finished.
+- On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. See [loading placeholders](web/README.md#loading-placeholders).
 - A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. A shortcut has one owner; a blocking prompt can claim workspace digits only while showing them on its own choices.

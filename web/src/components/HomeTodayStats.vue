@@ -4,11 +4,13 @@
       <h3 id="home-today-title" class="rail-title">{{ t('Today') }}</h3>
       <router-link to="/stats" class="home-today-link">{{ t('Usage') }}</router-link>
     </div>
+    <span v-if="loading" class="sr-only" role="status">{{ t('Loading usage') }}</span>
     <dl class="rail-kvs home-today-list">
       <div v-for="row in rows" :key="row.key" class="rail-kv">
         <dt>{{ t(row.label) }}</dt>
         <dd>
-          <strong>{{ formatCount(row.value) }}</strong>
+          <span v-if="loading" class="sk-line home-today-count" aria-hidden="true"></span>
+          <strong v-else>{{ formatCount(row.value) }}</strong>
           <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
         </dd>
       </div>
@@ -24,11 +26,13 @@ import { usagePayload, normalizeToday, formatAverage, formatCount, type UsageTod
 import { useProjectStore } from '../stores/projects'
 
 const projects = useProjectStore()
-const today = ref<UsageToday | null>(null)
+// Undefined is a pending request; null is a settled, unavailable result.
+const today = ref<UsageToday | null>()
+const loading = computed(() => today.value === undefined)
 let requestId = 0
 async function load() {
   const id = ++requestId
-  today.value = null
+  today.value = undefined
   try {
     const payload = await usagePayload(projects.activeWorkspace, 30)
     if (id === requestId) today.value = normalizeToday(payload)
@@ -86,6 +90,7 @@ const rows = computed(() => {
   margin: 0;
 }
 .home-today-list strong { font-variant-numeric: tabular-nums; }
+.home-today-count { width: 3ch; }
 .home-today-avg {
   order: -1;
   color: var(--fg3);
