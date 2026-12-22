@@ -105,7 +105,15 @@ export function latestContextUsage(
     const report = usage && fromUsage(usage)
     if (report) return reading(report)
     // A window size without occupancy is all ACP retains after compaction.
-    if (usage?.context_size || usage?.contextSize) return { ...NONE, compacted: true }
+    if (usage?.context_size || usage?.contextSize) {
+      // Size alone does not prove a compaction. Look for a confirmed
+      // boundary, without borrowing an earlier reading.
+      for (let j = i - 1; j >= 0; j--) {
+        if (items[j].origin === 'compaction') return { ...NONE, compacted: true }
+        if (items[j].role === 'assistant' && items[j].usage) break
+      }
+      return { ...NONE, compacted: live?.usage === null }
+    }
     previous = true
   }
   if (!live) return NONE

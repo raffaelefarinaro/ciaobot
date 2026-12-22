@@ -194,7 +194,8 @@ describe('AgentContextSection', () => {
   })
 
   it('keeps usage unknown rather than inventing a percentage', async () => {
-    const wrapper = await mountSection({ contextPct: null })
+    const wrapper = await mountSection({ contextPct: null, hasSession: true })
+    expect(wrapper.get('.agent-context-compact').text()).toBe('Compact')
     expect(wrapper.get('.cd-heading').text()).toBe('Context')
     expect(wrapper.find('.agent-context-usage-note').exists()).toBe(false)
     expect(wrapper.find('[role="meter"]').exists()).toBe(false)

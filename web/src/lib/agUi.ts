@@ -565,10 +565,11 @@ export function conversationReducer({
       _commitStreamingTextToTimeline(chatId)
     }
     if (!effects && event.activity_count) {
-      const timeline = streamingTimeline.value[chatId] ||= []
-      const last = timeline.at(-1)
-      if (last?.kind === 'tool' && last.activityCount) last.activityCount += event.activity_count
-      else timeline.push({ kind: 'tool', content: '…', activityCount: event.activity_count })
+      // Keep one contiguous tool block even when skills or MCP calls
+      // separate two collapsed batches. Detail uses the same block ordinal.
+      _pushToolLine(chatId, '…', event.toolCallId)
+      const last = streamingTimeline.value[chatId].at(-1)
+      if (last?.kind === 'tool') last.activityCount = (last.activityCount ?? 0) + event.activity_count - 1
       return
     }
 

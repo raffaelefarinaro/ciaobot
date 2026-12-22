@@ -149,7 +149,7 @@ import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
 import ScheduleCard from './ScheduleCard.vue'
 import { computed, shallowReactive, watch } from 'vue'
-import { activityStep, readRunActivity, type RunActivity } from '../lib/runActivity'
+import type { RunActivity } from '../lib/runActivity'
 import {
   activityLines,
   fileCardBasename,
@@ -188,7 +188,7 @@ const props = defineProps<{
 const scheduleSteps = computed(() => props.steps.filter(step => step.tool_name === '_schedule' && step.schedule))
 // A trace can span several runs (including hidden continuations). Never write
 // detail into the store: a late read must not replace a reconnect or live tail.
-type Detail = RunActivity | 'loading' | 'error' | 'stale'
+type Detail = { rows: RunActivity; resolve: typeof import('../lib/runActivity').activityStep } | 'loading' | 'error' | 'stale'
 const cache = shallowReactive(new Map<string, Detail>())
 const requests = computed(() => {
   const runs = new Map<string, number>()
@@ -205,6 +205,7 @@ async function fetchActivity(revision: string, slot: number) {
   cache.set(revision, 'loading')
   try {
     if (!props.chatId) throw new Error('Missing chat')
+    const { readRunActivity, activityStep } = await import('../lib/runActivity')
     const detail = await readRunActivity(props.chatId, slot, revision)
     if (!requests.value.has(revision)) return
     for (const step of props.steps) {
@@ -212,7 +213,7 @@ async function fetchActivity(revision: string, slot: number) {
         throw new Error('Activity incomplete')
       }
     }
-    cache.set(revision, detail)
+    cache.set(revision, { rows: detail, resolve: activityStep })
   } catch (error) {
     const status = (error as { status?: number })?.status
     if (requests.value.has(revision)) cache.set(revision, status === 404 || status === 409 ? 'stale' : 'error')
@@ -237,7 +238,7 @@ const bodySteps = computed(() => props.steps.flatMap(step => {
   if (step.tool_name === '_schedule') return []
   if (!step.activity) return [step]
   const detail = cache.get(step.activity.revision)
-  return detail instanceof Map ? [activityStep(step, detail)] : []
+  return typeof detail === 'object' ? [detail.resolve(step, detail.rows)] : []
 }))
 
 // The file row's verb, from the tool's recorded action.
