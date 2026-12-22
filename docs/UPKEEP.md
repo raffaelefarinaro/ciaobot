@@ -131,7 +131,7 @@ Kept so the question does not come back every quarter.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Built-in Google Workspace (`gws` CLI) | removed | Removed for 2.0 (#3535): the CLI is dormant (last release 0.22.5, 2026-03-31) and Google access belongs to the agent CLI (hosted Google connectors, or `workspace-mcp` as a CLI-started MCP server). Nothing left to pin or regenerate. |
+| Built-in Google Workspace (`gws` CLI) | removed | Removed for 2.0 (#3535). Agents use Google's official `gwscli` (recommended) or the built-in Google connectors in Claude and Codex. Nothing to pin or regenerate in Ciaobot. |
 | Renovate / Dependabot | rejected | The update set is small and mostly needs judgement — the Node floor is a paired edit, and majors on `starlette`/`cryptography` want a human reading the changelog. A bot would either be noisy or need the same suppressions. Revisit if the dependency count grows. |
 | Auto-adopting safe npm/Python updates at release time | rejected | `--apply` used to do this for `claude-agent-sdk` only, deliberately; since #3138 C2b nothing is auto-applied. Widening `AUTO_UPDATE_KEYS` makes a release carry unreviewed upgrades it never gated. Keep bumps on their own PRs. |
 | Deterministic browser tests only | rejected | The specs pin routing, sockets and named regressions, but they cannot say "this layout collapsed" or "a toast fired for a quiet action". Both halves run at release; see `/ciao-release` `tasks/`. |
