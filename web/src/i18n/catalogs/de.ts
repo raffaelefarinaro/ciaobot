@@ -3408,5 +3408,13 @@ export default {
   "← swipe left to reject": "← zum Ablehnen nach links wischen",
   "↑ ↓ move · acting moves to the next": "↑ ↓ navigieren · nach einer Aktion geht es weiter",
   "★ Star on GitHub": "★ Stern auf GitHub geben",
-  "★ Starred — thank you!": "★ Stern vergeben – danke!"
+  "★ Starred — thank you!": "★ Stern vergeben – danke!",
+  "Composer options": "Eingabeoptionen",
+  "Copies the file into the chat": "Kopiert die Datei in den Chat",
+  "Images and documents": "Bilder und Dokumente",
+  "Inserts the path; nothing is copied": "Fügt den Pfad ein; nichts wird kopiert",
+  "Speak your message": "Nachricht sprechen",
+  "Talk with Ciao": "Mit Ciao sprechen",
+  "Loop": "Schleife",
+  "{n} loops": "{n} Schleifen",
 }
