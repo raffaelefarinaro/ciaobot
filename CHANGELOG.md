@@ -28,6 +28,7 @@
 - A thin line separates your comments on a document or reply from the message you send with them.
 - Closing a pinned file preview keeps it closed when the chat reconnects. Open previews skip reloads when the file is unchanged.
 - In narrow chats, titles can use two lines. When the controls no longer fit in one row, the gear opens model, attachment and voice options beside the main action.
+- On Mac, the connecting screen shows the server name and address while the first page loads. You can switch servers while you wait.
 - Queued messages show images, files and comments above your text, just as they appear while you type.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
 - For chats available in Home’s picker, choose **Pin to Home** or **Unpin from Home** in the sidebar chat menu or a narrow chat’s **…** menu. On Home, drag pins to reorder them or use a pin’s **…** menu to move it or **Remove from Home**.
