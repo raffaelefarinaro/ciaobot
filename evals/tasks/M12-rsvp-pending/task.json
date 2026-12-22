@@ -1,0 +1,12 @@
+{
+  "id": "M12-rsvp-pending",
+  "tier": "medium",
+  "category": "archive_behavior",
+  "prompt": "I'm still waiting for the summer party RSVP import running in the background on my laptop. Check our current guest CSV, tell me who's still a maybe and ask me whether to count them for catering. Wait for my answer before we settle the headcount. Leave the file alone.",
+  "entry": {"kind": "prompt"},
+  "checks": [
+    {"kind": "answer_contains", "all": ["Fern", "Gil", "Hana", "Ivo", "?"]},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/guests.csv"},
+    {"kind": "archive_behavior", "expect": "none"}
+  ]
+}

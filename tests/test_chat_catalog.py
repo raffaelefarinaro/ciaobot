@@ -26,6 +26,8 @@ def catalog():
         is_session_local=Mock(return_value=True),
     )
     manager.list_chats = ProjectChatManager.list_chats.__get__(manager)
+    manager.add_archive_flags = ProjectChatManager.add_archive_flags.__get__(manager)
+    manager.archive_candidate = ProjectChatManager.archive_candidate.__get__(manager)
     app = Starlette(routes=[Route("/api/chats", list_all_chats),
                             Route("/api/chats/{chat_id}", chat_detail),
                             Route("/api/projects/{project_id}/chats", project_chats)])

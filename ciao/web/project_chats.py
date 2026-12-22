@@ -19,7 +19,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -160,7 +160,7 @@ class _AdmissionSnapshot:
         "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
         "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
         "retry_unattended", "retry_provenance", "pending_question", "pending_permission", "last_error",
-        "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
+        "user_turn_count", "turn_owner", "last_activity_at", "last_read_at", "archive_suggested_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
         "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id",
@@ -336,6 +336,7 @@ from ciao.schedules import (
     RUN_STATUS_RETRYING,
     ScheduleEntry,
     ScheduleStore,
+    ScheduleStoreCorrupt,
     is_care_schedule_id,
     is_system_schedule_id,
     loop_end_reason,
@@ -511,6 +512,23 @@ class RecoveryLifecycleConflict(ValueError):
 
 class ChatTeardownConflict(RecoveryLifecycleConflict):
     """The chat is still stopping, so a teardown would race its unsettled work."""
+
+
+_ArchiveGuard = Callable[[], AbstractContextManager[None] | Awaitable[AbstractContextManager[None]]]
+
+
+async def _prepare_archive_guard(guard: _ArchiveGuard) -> AbstractContextManager[None]:
+    """Do any asynchronous work before entering the synchronous commit section."""
+    prepared = guard()
+    return await prepared if isinstance(prepared, Awaitable) else prepared
+
+
+def _ownership_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
 _TEARDOWN_CONFLICT = "This chat is still stopping. Try again when stopping finishes."
@@ -952,6 +970,7 @@ class ProjectOrderError(ValueError):
 
 _MAX_TAKEN_EDITS = 100
 _TAKEN_EDIT_TTL_S = 3600
+_ARCHIVE_REVIEW_AGE = timedelta(days=30)
 
 
 @dataclass(slots=True)
@@ -1104,6 +1123,8 @@ class ChatInfo:
     created_at: str = ""
     archived: bool = False
     last_activity_at: str = ""
+    archive_suggested_at: str = ""
+    archive_suggestion_dismissed: bool = False
     # Cross-device read tracking. Set by `mark_read` (via POST
     # /api/chats/{id}/read). A chat is considered unread when
     # `last_activity_at > last_read_at`.
@@ -1417,6 +1438,10 @@ class ChatInfo:
             "created_at": self.created_at,
             "archived": self.archived,
             "last_activity_at": self.last_activity_at,
+            # Only the manager can check live streams and linked work.
+            "archive_suggested": False,
+            "archive_eligible": False,
+            "archive_suggestion_dismissed": self.archive_suggestion_dismissed,
             "last_read_at": self.last_read_at,
             "last_snippet": self.last_snippet,
             "last_error": self.last_error,
@@ -1927,6 +1952,8 @@ class ProjectChatManager:
                 created_at=cd.get("created_at", ""),
                 archived=cd.get("archived", False),
                 last_activity_at=cd.get("last_activity_at", cd.get("created_at", "")),
+                archive_suggested_at=cd.get("archive_suggested_at", ""),
+                archive_suggestion_dismissed=cd.get("archive_suggestion_dismissed") is True,
                 # Migration: existing chats have no last_read_at. Default to
                 # last_activity_at so we don't surface the entire history as
                 # unread on first boot after upgrade.
@@ -2173,6 +2200,8 @@ class ProjectChatManager:
                     "created_at": c.created_at,
                     "archived": c.archived,
                     "last_activity_at": c.last_activity_at,
+                    "archive_suggested_at": c.archive_suggested_at,
+                    "archive_suggestion_dismissed": c.archive_suggestion_dismissed,
                     "last_read_at": c.last_read_at,
                     "last_snippet": c.last_snippet,
                     "last_response": c.last_response,
@@ -5996,8 +6025,143 @@ class ProjectChatManager:
         )
         return ArchiveOutcome(result, turn_count, evidence) if result is not None else None
 
+    def archive_candidate(self, chat: ChatInfo, *, during_turn: bool = False) -> bool:
+        """Skip ownership I/O unless a review surface could actually show this chat."""
+        cid = chat.chat_id
+        if chat.archived or chat.archive_suggestion_dismissed or not chat.user_turn_count:
+            return False
+        activity = chat_service._parse_iso(chat.last_activity_at) if isinstance(chat.last_activity_at, str) else None
+        now = datetime.now(UTC)
+        if activity is None or activity.tzinfo is None or activity > now:
+            return False
+        if not during_turn and (
+            chat.archive_suggested_at != chat.last_activity_at and now - activity < _ARCHIVE_REVIEW_AGE
+        ):
+            return False
+        project = self.get_project(chat.project_id)
+        provider = self._providers.get(cid)
+        if (
+            self.get_chat(cid) is not chat or project is None or project.is_system
+            or chat.pinned_file_path or chat.helper or chat.memory_draft
+            or chat.unsure_discussion or chat.queue_care or chat.artifact_id
+            or chat.pending_queue or chat.pending_question or chat.pending_permission
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+            or chat.last_error or chat.retry_status == "pending" or chat.archive_review is not None
+            or any(chat.user_turn_images.values()) or chat.schedule_id or any(chat.user_turn_unattended.values())
+            or any(chat.user_turn_hops.values())
+            or any(origin not in ("", "retry") for origin in chat.user_turn_origin.values())
+            or bool(getattr(provider, "running_shells", 0) or getattr(provider, "running_agents", 0))
+            or self._background_followups_blocked(cid) or self._result_work_pending(cid)
+            or cid in self._reload_continuations or self._streaming.teardown_unsettled(cid)
+        ):
+            return False
+        return during_turn or (
+            not chat.turn_owner and chat.last_response_status == "success"
+            and self._broker.get(cid) is None
+        )
+
+    async def archive_exclusions(self, workspace: str) -> set[str] | None:
+        """Read ownership off-loop. Reject changes during the scan or its handoff."""
+        from ciao.task_attempts import TaskAttemptError, TaskAttemptStore
+        from ciao.task_board import TASKS_RELATIVE, TaskBoardError, TaskBoardStore
+
+        schedules = self.schedule_store
+        if schedules is None:
+            return None
+        runtime = Path(self._config.state_path).parent
+
+        def now() -> datetime:
+            return datetime.now(UTC)
+
+        def scan(root: Path, attempts: TaskAttemptStore) -> set[str] | None:
+            board = TaskBoardStore(workspace=workspace, runtime_dir=runtime, clock=now, vault_root=root).list()
+            if board.invalid:
+                return None
+            blocked = {attempt.chat_id for attempt in attempts.live_by_task().values()}
+            for doc in board.tasks:
+                blocked.update(doc.record.linked_chats)
+                if doc.record.chat_id:
+                    blocked.add(doc.record.chat_id)
+            blocked.update(schedules.bound_chat_ids())
+            return blocked
+
+        try:
+            root = self._workspace_vault_root(workspace)
+            attempts = TaskAttemptStore(workspace=workspace, runtime_dir=runtime, clock=now)
+            # Task writes replace a file in Tasks; attempts and schedules replace
+            # their documents. Three stat checks cover engine writes at any board size.
+            sources = (root / TASKS_RELATIVE, attempts.path, schedules.path)
+            before = tuple(map(_ownership_stamp, sources))
+            blocked = await asyncio.to_thread(scan, root, attempts)
+            if (self.schedule_store is not schedules or root != self._workspace_vault_root(workspace)
+                    or before != tuple(map(_ownership_stamp, sources))):
+                return None
+            return blocked
+        except (TaskAttemptError, TaskBoardError, ScheduleStoreCorrupt, OSError, ValueError, RecursionError):
+            return None
+
+    async def add_archive_flags(self, rows: list[dict]) -> None:
+        groups: dict[str, list[tuple[ChatInfo, dict]]] = {}
+        for row in rows:
+            chat = self.get_chat(row["chat_id"])
+            if chat is not None and self.archive_candidate(chat):
+                project = self._projects[chat.project_id]
+                groups.setdefault(project.workspace, []).append((chat, row))
+        for workspace, candidates in groups.items():
+            blocked = await self.archive_exclusions(workspace)
+            if blocked is None:
+                continue
+            for chat, row in candidates:
+                if (chat.chat_id not in blocked and chat.project_id == row["project_id"]
+                        and chat.last_activity_at == row["last_activity_at"] and self.archive_candidate(chat)):
+                    row["archive_eligible"] = True
+                    row["archive_suggested"] = chat.archive_suggested_at == chat.last_activity_at
+
+    def dismiss_archive_suggestion(self, chat: ChatInfo) -> None:
+        if chat.archive_suggestion_dismissed:
+            return
+        previous = chat.archive_suggested_at
+        chat.archive_suggestion_dismissed = True
+        chat.archive_suggested_at = ""
+        try:
+            self._save()
+        except _RegistryCommittedError:
+            raise
+        except Exception:
+            chat.archive_suggestion_dismissed = False
+            chat.archive_suggested_at = previous
+            raise
+
+    async def archive_if_unchanged(self, chat: ChatInfo, expected: str) -> ArchiveOutcome | None:
+        project = self.get_project(chat.project_id)
+
+        def snapshot() -> tuple:
+            return (chat.project_id, chat.provider, chat.session_id, chat.user_turn_count,
+                    chat.archive_activity_generation, chat.archive_drain_generation)
+
+        initial = snapshot()
+
+        @contextmanager
+        def guard() -> Iterator[None]:
+            if (project is None or self.get_project(chat.project_id) is not project
+                    or chat.last_activity_at != expected or snapshot() != initial
+                    or not self.archive_candidate(chat)):
+                raise ChatTeardownConflict("Chat changed or is no longer eligible for archive.")
+            yield
+
+        async def prepare() -> AbstractContextManager[None]:
+            with guard():
+                assert project is not None
+                workspace = project.workspace
+            blocked = await self.archive_exclusions(workspace)
+            if blocked is None or chat.chat_id in blocked:
+                raise ChatTeardownConflict("Could not rule out linked work.")
+            return guard()
+
+        return await self.archive_chat(chat.chat_id, commit_guard=prepare)
+
     async def archive_chat(
-        self, chat_id: str, *, commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
+        self, chat_id: str, *, commit_guard: _ArchiveGuard | None = None,
     ) -> ArchiveOutcome | None:
         """Serialize concurrent archive requests for one chat."""
         lock = self._archive_locks.setdefault(chat_id, asyncio.Lock())
@@ -6029,7 +6193,7 @@ class ProjectChatManager:
                 self._archive_lock_users[chat_id] = remaining
 
     async def _archive_chat_unlocked(
-        self, chat_id: str, *, commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
+        self, chat_id: str, *, commit_guard: _ArchiveGuard | None = None,
     ) -> ArchiveOutcome | None:
         """Archive a chat's transcript and mark it as archived.
 
@@ -6055,7 +6219,7 @@ class ProjectChatManager:
                 return None
             self._refuse_unsettled_teardown([chat_id])
         else:
-            with commit_guard():
+            with await _prepare_archive_guard(commit_guard):
                 archive_dir = self._transcripts.archive_dir(ctx, chat.provider)
             archive_dir.mkdir(parents=True, exist_ok=True)
             # Keep a refused render out of the published archive directory's
@@ -6065,7 +6229,7 @@ class ProjectChatManager:
                 outcome = await asyncio.to_thread(
                     self._read_archive_inputs, ctx, chat, staging_directory=Path(staging),
                 )
-                with commit_guard():
+                with await _prepare_archive_guard(commit_guard):
                     self._refuse_unsettled_teardown([chat_id])
                     if outcome is None:
                         raise ChatTeardownConflict("No completed transcript is available to archive.")
@@ -6303,6 +6467,7 @@ class ProjectChatManager:
         chat.pending_queue = []
         chat.last_response = ""
         chat.last_response_status = ""
+        chat.archive_suggested_at = ""
         chat.helper = {}
         if chat.retry_status:
             self._clear_chat_retry(chat)
@@ -6972,6 +7137,20 @@ class ProjectChatManager:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
         else:
             return ""
+        if chat.archive_suggestion_dismissed:
+            capsule += "\n[Archive suggestion dismissed for this chat. Never suggest again; honor explicit archive requests.]"
+        elif not unattended:
+            stream = self._broker.get(chat.chat_id)
+            if stream and stream.previous_archive_suggestion and not stream.foreground_origin and not stream.background:
+                capsule += "\n[An archive suggestion was offered for this chat immediately before this turn.]"
+            elif (stream and not stream.foreground_origin and not stream.background and chat.mode != "plan"
+                  and not chat.helper and not chat.schedule_id and not chat.artifact_id
+                  and not any(chat.user_turn_images.values()) and not chat.pending_queue):
+                capsule += (
+                    "\n[Before replying: if the user’s final deliverable is verified and nothing remains, "
+                    "call chat {action:'suggest_archive'} once. Skip for questions, ongoing work, "
+                    "or an explicit archive or keep-open choice.]"
+                )
         return f"[CIAO_CONTEXT_BEGIN]\n{capsule}\n[CIAO_CONTEXT_END]\n\n"
 
     def _core_for_chat(self, chat: ChatInfo) -> str:
@@ -10295,6 +10474,10 @@ class ProjectChatManager:
         generation = self._retry_generations.get(chat_id, 0)
         try:
             if chat_meta is not None:
+                stream.previous_archive_suggestion = bool(
+                    chat_meta.archive_suggested_at and chat_meta.archive_suggested_at == chat_meta.last_activity_at
+                )
+                chat_meta.archive_suggested_at = ""
                 if dead_form_request:
                     chat_meta.pending_question = ""
                     self._release_shell_finished_waiting(chat_id)

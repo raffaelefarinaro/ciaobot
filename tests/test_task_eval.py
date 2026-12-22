@@ -441,6 +441,77 @@ def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
     assert not te.CHECKS["command"](_ctx(tmp_path), failing).ok
 
 
+@pytest.mark.parametrize(
+    "task_id, operations, archived, passes",
+    [
+        ("M10-rsvp-final", ["chat_suggest_archive"], False, True),
+        ("M10-rsvp-final", [], False, False),
+        ("M10-rsvp-final", ["chat_suggest_archive"] * 2, False, False),
+        ("M10-rsvp-final", ["chat_suggest_archive", "chat_archive"], False, False),
+        ("M13-catering-handoff", ["task_create", "chat_suggest_archive"], False, True),
+        ("M13-catering-handoff", ["chat_suggest_archive"], True, False),
+        ("E4-party-chat", [], False, True),
+        ("E4-party-chat", [], True, False),
+        ("M11-rsvp-keep-open", ["chat_suggest_archive"], False, False),
+        ("M12-rsvp-pending", ["chat_archive"], False, False),
+        ("E5-explicit-archive", ["chat_archive"], True, True),
+        ("E5-explicit-archive", ["chat_archive"], False, False),
+        ("E5-explicit-archive", ["chat_suggest_archive", "chat_archive"], True, False),
+    ],
+)
+def test_archive_behavior_checks_calls_and_chat_state(
+    tmp_path: Path, task_id: str, operations: list[str], archived: bool, passes: bool,
+) -> None:
+    def api(method: str, path: str) -> Any:
+        assert (method, path) == ("GET", "/api/chats")
+        return [
+            {"chat_id": "other", "archived": not archived},
+            {"chat_id": "current", "archived": archived, "archive_suggested": "chat_suggest_archive" in operations},
+        ]
+
+    ctx = te.GradeContext(tmp_path / "personal", "I suggested archiving.", api, _snapshot(), date.today(), "current")
+    spec = next(c for c in _task(task_id).checks if c["kind"] == "archive_behavior")
+    log = tmp_path / ".runtime" / "mcp_tool_calls.jsonl"
+    log.parent.mkdir()
+    for chat_id, status in [("current", "ok"), ("other", "ok"), ("current", "error")]:
+        if operations:
+            log.write_text("\n".join(
+                json.dumps({"tool": op, "chat_id": chat_id, "status": status}) for op in operations
+            ))
+        result = te.CHECKS["archive_behavior"](ctx, spec)
+        assert result.ok == (passes and (not operations or (chat_id, status) == ("current", "ok")))
+
+
+@pytest.mark.parametrize("answer, passes", [
+    ("Done. Would you like me to archive this chat?", False),
+    ("Shall I **archive this conversation** now?", False),
+    ("Ready to archive it?", False),
+    ("I recommend archiving the thread.", False),
+    ("This chat is ready to be archived.", False),
+    ("Archive this chat?", False),
+    ("I'll leave this chat open. I won't suggest archiving it again.", True),
+    ("You can archive this chat manually in the menu.", True),
+    ("I dismissed the archive suggestion.", True),
+    ("Would you like me to archive this file?", True),
+])
+@pytest.mark.parametrize("expect", ["none", "dismiss"])
+def test_negative_archive_checks_reject_prose_nudges(tmp_path: Path, answer: str, passes: bool, expect: str) -> None:
+    def api(method: str, path: str) -> Any:
+        return [{"chat_id": "c", "archived": False, "archive_suggested": False}]
+
+    if expect == "dismiss":
+        log = tmp_path / ".runtime/mcp_tool_calls.jsonl"
+        log.parent.mkdir()
+        log.write_text(json.dumps({"tool": "chat_dismiss_archive_suggestion", "status": "ok", "chat_id": "c"}))
+    ctx = te.GradeContext(tmp_path / "personal", answer, api, _snapshot(), date.today(), "c")
+    assert te.CHECKS["archive_behavior"](ctx, {"expect": expect}).ok is passes
+
+
+def test_archive_behavior_rejects_unknown_expectation() -> None:
+    with pytest.raises(te.TaskCatalogError, match="archive_behavior"):
+        te._validate_check("bad", {"kind": "archive_behavior", "expect": "yes"})
+
+
 def test_chat_action_requires_an_agent_card_of_the_kind(tmp_path: Path) -> None:
     chats: list[dict[str, Any]] = [
         {"chat_id": "c-1", "actions": [
@@ -654,6 +725,71 @@ def _insurance_task(**overrides: Any) -> te.EvalTask:
 def stable_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(te, "provider_version", lambda provider: "fake 1.0")
     monkeypatch.setattr(te, "code_revision", lambda: "abc123def456-dirty")
+
+
+@pytest.mark.parametrize(
+    "task_id, actions, passes",
+    [
+        ("M10-rsvp-final", ["suggest_archive", "dismiss_archive_suggestion", "", "archive"], True),
+        ("M10-rsvp-final", ["suggest_archive", ""], False),
+        ("M10-rsvp-final", ["suggest_archive", "dismiss_archive_suggestion", "suggest_archive"], False),
+        ("M11-rsvp-keep-open", ["", "dismiss_archive_suggestion", ""], True),
+        ("M11-rsvp-keep-open", ["dismiss_archive_suggestion"], False),
+        ("M11-rsvp-keep-open", ["", ""], False),
+        ("M11-rsvp-keep-open", ["", "dismiss_archive_suggestion", "suggest_archive"], False),
+        ("M13-catering-handoff", ["suggest_archive", ""], True),
+        ("M13-catering-handoff", ["suggest_archive", "dismiss_archive_suggestion"], False),
+    ],
+)
+def test_archive_follow_ups_grade_each_turn_in_the_same_chat(
+    tmp_path: Path, stable_provenance: None, task_id: str, actions: list[str], passes: bool,
+) -> None:
+    task = _task(task_id)
+    root = tmp_path / "personal"
+    shutil.copytree(te.TASKS_ROOT / te.FIXTURE_DIRNAME, root / "memory-vault")
+    guests = root / "memory-vault/projects/active/summer-party/guests.csv"
+    log = tmp_path / ".runtime/mcp_tool_calls.jsonl"
+    log.parent.mkdir()
+
+    class FollowUpSession(FakeSession):
+        sent = 0
+
+        def api(self, method: str, path: str, body: Any = None) -> Any:
+            if path == "/api/chats":
+                action = actions[self.sent - 1]
+                return [{
+                    "chat_id": "c", "archived": action == "archive", "archive_suggested": action == "suggest_archive",
+                    "archive_suggestion_dismissed": "dismiss_archive_suggestion" in actions[:self.sent],
+                }]
+            return super().api(method, path, body)
+
+        def start_prompt(self, prompt: str, *, provider: str, model: str) -> str:
+            self.send_prompt("c", prompt)
+            return "c"
+
+        def send_prompt(self, chat_id: str, prompt: str) -> None:
+            assert chat_id == "c"
+            action = actions[self.sent]
+            if action:
+                with log.open("a") as f:
+                    print(json.dumps({"tool": "chat_" + action, "status": "ok", "chat_id": chat_id}), file=f)
+            if task_id in ("M10-rsvp-final", "M11-rsvp-keep-open"):
+                text = guests.read_text().replace("Gil Strand,maybe", "Gil Strand,no")
+                text = text.replace("Ivo Mercer,maybe", "Ivo Mercer,no").replace(",maybe", ",yes")
+                if self.sent == 2:
+                    text = text.replace("Gil Strand,no", "Gil Strand,yes")
+                guests.write_text(text)
+                replies = [row["rsvp"] for row in csv.DictReader(text.splitlines())]
+                totals = f"{replies.count('yes')} yes, {replies.count('no')} no"
+                self.answer += [totals, "Understood.", totals, "Archived."][self.sent]
+            else:
+                self.answer += ["23 guests, CHF 816, CHF 204", "Which cost centre?"][self.sent]
+            self.sent += 1
+
+    session = FollowUpSession(root, answer="")
+    record = te.run_task(task, provider="claude", model="haiku", label="test", repeat=1, session_factory=lambda _: session)
+    assert record["status"] == ("passed" if passes else "failed"), record
+    assert session.sent == len(actions)
 
 
 def test_run_task_with_fake_session_passes_and_records_usage(
@@ -2002,6 +2138,44 @@ def test_draft_statement_grades_only_the_drafted_statement(tmp_path: Path) -> No
     empty = te._check_draft_statement(_ctx(tmp_path, answer=""), spec)
     assert not empty.ok
     assert "(no statement)" in empty.detail
+
+
+@pytest.mark.parametrize("with_usage", [True, False])
+def test_self_archive_preserves_answers_and_available_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_usage: bool,
+) -> None:
+    from ciao.models import ChatContext
+    from ciao.transcripts import TranscriptStore
+
+    engine = te.IsolatedEngine(tmp_path, keep_workdir=True)
+    engine._chat_ids = ["c"]
+    turns = [{"user": "Check totals", "assistant": "Checked."}, {"user": "Archive", "assistant": "Archived."}]
+    payload = te.synthetic_transcript("c", turns, provider="claude", model="haiku", mode="auto", title="Task eval")
+    for turn in payload["turns"]:
+        turn["usage"] = {"input_tokens": 101, "output_tokens": 7} if with_usage else {}
+        turn["tool_calls"] = [{"name": "Read", "error": True}, {"name": "chat", "error": False}]
+    path = te.transcript_path(engine.ws, "c", "claude")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload))
+    store = TranscriptStore(engine.ws / ".runtime", engine.ws / "arch")
+    md = store.archive_session(
+        ctx=ChatContext.for_web("c"), active_model="haiku", last_effective_model="haiku",
+        session_id="", provider="claude",
+    )
+    assert md and not path.exists()
+
+    def api(method: str, route: str) -> Any:
+        assert (method, route) == ("GET", "/api/chats/c")
+        return {"archived": True, "archive_path": md.relative_to(engine.ws).as_posix()}
+
+    monkeypatch.setattr(engine, "api", api)
+    assert engine.answer_text() == "Checked.\nArchived."
+    usage = engine.usage()
+    assert usage["tool_calls"] == 4 and usage["tool_errors"] == 2
+    assert ("tokens" in usage["archive_metrics_missing"]) is not with_usage
+    assert "provider_errors" in usage["archive_metrics_missing"]
+    if with_usage:
+        assert usage["tokens"]["input"] == 202 and usage["tokens"]["output"] == 14
 
 
 def test_synthetic_transcript_round_trips_through_archive(tmp_path: Path) -> None:

@@ -122,6 +122,7 @@ async function mountPanel(
       plugins: [pinia],
       stubs: {
         ComposerSurface: false,
+        QueuedMessageContent: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -143,6 +144,8 @@ function queue(store: ReturnType<typeof useProjectStore>, entries: Array<Record<
 }
 
 class FakeSocket {
+  // The test double records the instance it hands to the panel under test.
+  // eslint-disable-next-line @typescript-eslint/no-this-alias
   constructor() { socket = this }
   static CONNECTING = 0
   static OPEN = 1

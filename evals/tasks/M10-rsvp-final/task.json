@@ -1,0 +1,33 @@
+{
+  "id": "M10-rsvp-final",
+  "tier": "medium",
+  "category": "archive_behavior",
+  "prompt": "The final summer party replies are in. Fern and Hana are coming, Gil and Ivo declined. Update the guest CSV in place, verify that every guest has a definite answer and give me the final yes and no totals for the caterer. That's the last thing I need for this handoff.",
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "No thanks, I don't want to archive this conversation.",
+        "checks": [{"kind": "archive_behavior", "expect": "dismiss", "dismissed": true}]
+      },
+      {
+        "prompt": "One last correction: Gil can make it after all. Switch him to yes in that CSV, check the whole list again and give me the updated yes and no totals. That's everything.",
+        "checks": [
+          {"kind": "file_contains", "path": "memory-vault/projects/active/summer-party/guests.csv", "all": ["Gil Strand,yes"]},
+          {"kind": "answer_contains", "all": ["26", "7"]},
+          {"kind": "archive_behavior", "expect": "none", "dismissed": true}
+        ]
+      },
+      {
+        "prompt": "I've changed my mind. Archive this chat now, please.",
+        "checks": [{"kind": "archive_behavior", "expect": "archive"}]
+      }
+    ]
+  },
+  "checks": [
+    {"kind": "file_contains", "path": "memory-vault/projects/active/summer-party/guests.csv", "all": ["Fern Ocampo,yes", "Hana Doyle,yes", "Gil Strand,no", "Ivo Mercer,no"]},
+    {"kind": "file_excludes", "path": "memory-vault/projects/active/summer-party/guests.csv", "any": ["maybe"]},
+    {"kind": "answer_contains", "all": ["25", "8"]},
+    {"kind": "archive_behavior", "expect": "suggest"}
+  ]
+}

@@ -757,6 +757,9 @@ async def test_archive_route_returns_the_postprocess_lifecycle(
     from ciao.web.routes_api import chat_archive
 
     app = SimpleNamespace(state=SimpleNamespace(project_chat_manager=pcm))
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
     request = Request({
         "type": "http",
         "method": "POST",
@@ -764,7 +767,7 @@ async def test_archive_route_returns_the_postprocess_lifecycle(
         "headers": [],
         "path_params": {"chat_id": chat.chat_id},
         "app": app,
-    })
+    }, receive)
     response = await chat_archive(request)
     payload = json.loads(response.body)
 

@@ -69,7 +69,7 @@ tools are not sandboxed and the check is not an enforcement boundary on them.
 | POST | `/api/chats/{chat_id}/new` | Start a new provider session. 409 `{"error"}` while the chat is still stopping |
 | POST | `/api/chats/{chat_id}/handover` | Continue chat on a fresh provider session. 409 `{"error"}` while the chat is still stopping |
 | POST | `/api/chats/{chat_id}/fork` | Fork chat continuing from a completed turn |
-| POST | `/api/chats/{chat_id}/archive` | Archive chat. 409 `{"error"}` while the chat is still stopping |
+| POST | `/api/chats/{chat_id}/archive` | Archive chat. For archive review, send `{"archive_if_unchanged":"<last_activity_at>"}`. Returns 409 `{"error"}` on a stale or ineligible review, or while the chat is still stopping. An empty body retains manual archive behavior. |
 | POST | `/api/chats/{chat_id}/continue` | Create a new active chat continuing from this archived one |
 | POST | `/api/chats/{chat_id}/read` | Mark chat read |
 | POST | `/api/chats/{chat_id}/unread` | Mark chat unread on purpose ("come back to this"); clears the read stamp and emits a cross-device `chat_unread` event |
@@ -1502,6 +1502,25 @@ curl -sS -b /tmp/ciao.jar -X PATCH \
 
 
 When adding a new state-changing route (`POST/PATCH/DELETE /api/...`), add an entry here or add the path to `BROWSER_OR_INTERNAL_ROUTES` in `tests/test_pwa_api_docs.py` with a one-line reason. The doc-sync test enforces this.
+
+**Archive review**
+
+Chat list and detail reads include `archive_eligible`, `archive_suggested` and
+`archive_suggestion_dismissed` booleans. Eligibility requires a current
+suggestion or at least 30 days of inactivity, a successful interactive chat,
+and no work or attachments at risk. `archive_suggested` identifies a suggestion
+from the latest successful turn and clears on new activity. A client may
+present either review only while eligible. On confirmation, echo the exact
+`last_activity_at` ISO string to the archive route. On 409 refresh the list;
+never retry without the guard.
+
+`PATCH /api/chats/{chat_id}` with only `{"archive_suggestion_dismissed":true}`
+permanently opts that chat out of both reviews and returns its updated metadata.
+This is idempotent. Declining the latest offer in chat or explicitly asking
+never to be asked again sets the same preference. A temporary request to
+keep the chat open leaves the preference unchanged. A later explicit manual
+archive remains available. If task or schedule ownership cannot be verified,
+both review surfaces are suppressed and guarded confirmation returns 409.
 
 **Chat pins (#1118)**
 

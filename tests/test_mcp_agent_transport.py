@@ -238,6 +238,132 @@ async def test_sdk_archive_another_chat(tmp_path, monkeypatch, case):
         postprocess.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["success", "error", "stopped", "queue_removed", "automation", "refusal",
+                                  "opt_out", "later_opt_out", "temporary", "broken_schedule"])
+async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
+    from ciao.models import ResultEvent
+    from ciao.schedules import ScheduleStore
+    from ciao.task_board import TaskBoardStore
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    pcm.schedule_store = ScheduleStore(config.state_path.parent)
+    if case == "broken_schedule":
+        pcm.schedule_store.path.write_text("{")
+    owner = threading.get_ident()
+    board_list = TaskBoardStore.list
+    scans = []
+
+    def read_board(store):
+        scans.append(threading.get_ident())
+        return board_list(store)
+
+    monkeypatch.setattr(TaskBoardStore, "list", read_board)
+    config.persist_workspace_registry()
+    project, chat = _chat(pcm)
+    other = pcm.create_chat(project.project_id, title="Untouched")
+    service = pcm._mcp_service
+    plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
+    service.bind(plane)
+    app = create_app(config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+
+    async def flags():
+        row = chat.to_dict()
+        await pcm.add_archive_flags([row])
+        return row["archive_suggested"], row["archive_eligible"]
+
+    async def run(prompt, *, refusal=False, permanent=False, skip=False):
+        attachment = service.attachment_for_chat(chat, project)
+        token = attachment.bearer
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def provider_turn(chat_id, prompt, **kwargs):
+            pcm._broker.get(chat_id).managed_mcp = attachment
+            entered.set()
+            await finish.wait()
+            yield ResultEvent(type="result", result="Done", is_error=case == "error", stopped=case == "stopped")
+
+        monkeypatch.setattr(pcm, "stream_chat", provider_turn)
+        unattended = case == "automation"
+        stream = pcm.start_stream(chat.chat_id, prompt, unattended=unattended)
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert await flags() == (False, False)
+            async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        await session.list_tools()
+                        assert service.registry.begin_execution(token, unattended=unattended)
+                        context = await session.call_tool("context", {"action": "get"})
+                        assert context.structuredContent["ok"], context
+
+                        async def call(action, **args):
+                            result = await session.call_tool("chat", {"action": action, **args})
+                            return result.structuredContent or {}
+
+                        dismiss = "dismiss_archive_suggestion"
+                        for action in ("suggest_archive", dismiss):
+                            with pytest.raises(McpError, match="Tool request rejected"):
+                                await call(action, chat_id=other.chat_id)
+                        if permanent:
+                            assert not stream.previous_archive_suggestion
+                            assert not (await call(dismiss)).get("ok")
+                            assert (await call(dismiss, permanent=True))["data"]["archive_suggestion_dismissed"]
+                        elif refusal:
+                            assert stream.previous_archive_suggestion
+                            for _ in range(2):
+                                assert (await call(dismiss))["data"]["archive_suggestion_dismissed"]
+                            assert not (await call("suggest_archive"))["data"]["suggestion_pending"]
+                        elif skip:
+                            if case == "temporary":
+                                assert not (await call(dismiss)).get("ok")
+                        else:
+                            assert not (await call(dismiss)).get("ok")
+                            if unattended:
+                                assert not (await call(dismiss, permanent=True)).get("ok")
+                            result = await call("suggest_archive")
+                            assert result["ok"] is (not unattended), result
+                        assert await flags() == (False, False)
+                        if case == "queue_removed":
+                            assert pcm.queue_message(chat.chat_id, "Wait", entry_id="wait")
+                            assert pcm.remove_queue(chat.chat_id, "wait")
+        finally:
+            service.registry.end_execution(token)
+            finish.set()
+            async with asyncio.timeout(5):
+                while not stream.done:
+                    await asyncio.sleep(0.01)
+        assert not chat.archived and not other.archived and not other.archive_suggestion_dismissed
+        assert not plane._deferred_actions
+
+    async with app.router.lifespan_context(app):
+        if case == "temporary":
+            await run("Keep this chat open for now", skip=True)
+            assert not chat.archive_suggestion_dismissed
+            return
+        if case == "opt_out":
+            await run("Never ask me to archive this chat again", permanent=True)
+            assert chat.archive_suggestion_dismissed
+            return
+        await run("Finish the work")
+        offered = case in {"success", "refusal", "later_opt_out"}
+        if offered:
+            assert scans and owner not in scans
+        assert (await flags())[0] is offered
+        if case == "later_opt_out":
+            await run("One more thing", skip=True)
+            await run("Never ask me to archive this chat again", permanent=True)
+            assert chat.archive_suggestion_dismissed
+        if case == "refusal":
+            await run("No, keep chatting", refusal=True)
+            assert await flags() == (False, False)
+            assert _make_manager(tmp_path).get_chat(chat.chat_id).archive_suggestion_dismissed
+
+
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
                                   "send_during_render", "queue_then_remove", "schedule", "webhook", "loop",
                                   "request_during_turn", "approved_watcher",

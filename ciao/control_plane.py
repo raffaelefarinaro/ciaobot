@@ -2473,6 +2473,33 @@ class CiaoControlPlane:
         require_idle_target()
         return archive()
 
+    def suggest_archive(
+        self, principal: AgentPrincipal, *, dismiss: bool = False, permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Stage an advisory on the verified execution only. No deferred archive."""
+        chat = self.pcm.get_chat(principal.chat_id)
+        stream = self.pcm._broker.get(principal.chat_id)
+        if (
+            chat is None or stream is None or stream.execution is None
+            or stream.background or stream.foreground_origin or stream.user_stopped
+            or stream.has_pending or not self._person_typed_turn(principal)
+            or self._unattended_turn(principal)
+        ):
+            raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
+        if chat.archive_suggestion_dismissed:
+            return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True,
+                        "suggestion_pending": False})
+        if dismiss:
+            if not permanent and (not stream.previous_archive_suggestion or stream.admitted_turn != stream.execution.turn):
+                raise ControlPlaneError("invalid_action", "No prior archive suggestion for this turn.")
+            self.pcm.dismiss_archive_suggestion(chat)
+            stream.archive_suggestion = None
+            return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True})
+        if not self.pcm.archive_candidate(chat, during_turn=True):
+            raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
+        stream.archive_suggestion = (stream.execution, chat.archive_activity_generation)
+        return _ok({"chat_id": principal.chat_id, "suggestion_pending": True})
+
     def request_managed_chat_archive(
         self, principal: AgentPrincipal, chat_id: str = "", *, after_background: bool = False,
         follow_up: bool = False,

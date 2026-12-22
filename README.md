@@ -47,6 +47,10 @@ Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the comp
 
 Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript. You can also link a shared folder or Git checkout of Markdown notes as a reference alongside your private workspace.
 
+Ciaobot can suggest archiving when work is finished. Choose **Keep chatting** or say “Don’t ask me to archive this chat again” to stop future suggestions for that chat, including in the weekly review. You can still archive it manually.
+
+Once a week, you can review chats idle for at least 30 days. Select which ones to archive, dismiss individual chats permanently, or choose **Next week** to postpone the review. Suggestions never archive a chat on their own. The transcript stays in your vault. Archiving removes uploaded chat images, so chats with images are excluded from suggestions.
+
 Attach a document to give your agent the file in its original format. Uploaded documents are saved in the project folder.
 
 For a dashboard you'll revisit, choose **Create artifact** in the HTML viewer or start in **Artifacts**. Save it to Home, open its chat to make changes, and choose **Keep updated** to schedule a refresh. For example, ask for last week's orders every Monday at 08:00 and specify which changes to flag. Each artifact has its own vault folder and can optionally link to a project. Removing it from Home leaves its routines running. Archiving pauses them.

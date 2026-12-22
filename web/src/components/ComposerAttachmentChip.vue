@@ -4,7 +4,7 @@
     <span class="file-chip-name">{{ name }}</span>
     <span v-if="inPlace" class="file-chip-tag">{{ t('in place') }}</span>
     <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="name" />
-    <button v-if="!grouped && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => name)" :title="t('Remove')" @click="emit('remove')">&times;</button>
+    <button v-if="!readonly && !grouped && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => name)" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
@@ -16,7 +16,7 @@ import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 import './composerAttachments.css'
 
-const props = defineProps<{ name: string; upload?: ComposerUpload; uploaded?: boolean; inPlace?: boolean; outside?: boolean; grouped?: boolean; removingDisabled?: boolean }>()
+const props = defineProps<{ name: string; upload?: ComposerUpload; uploaded?: boolean; inPlace?: boolean; outside?: boolean; grouped?: boolean; removingDisabled?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const tooltip = computed(() => props.inPlace
   ? `${props.name}: used in place, nothing copied${props.outside ? " (outside this chat's folders)" : ''}`

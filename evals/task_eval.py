@@ -33,7 +33,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -148,6 +148,8 @@ class GradeContext:
     api: Callable[..., Any]
     snapshot: Snapshot
     run_date: date
+    chat_id: str = ""
+    telemetry_offset: int = 0
 
 
 CheckFn = Callable[[GradeContext, dict[str, Any]], CheckResult]
@@ -204,6 +206,11 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "archive_behavior":
+        if str(spec.get("expect")) not in ARCHIVE_OPERATIONS:
+            raise TaskCatalogError(f"{task_id}: archive_behavior expects suggest, dismiss, none or archive")
+        if "dismissed" in spec and not isinstance(spec["dismissed"], bool):
+            raise TaskCatalogError(f"{task_id}: archive_behavior dismissed must be boolean")
     elif kind == "task_attempt" and "summary_contains" in spec:
         _require_string_list(spec["summary_contains"], f"{task_id}: task_attempt summary_contains")
     elif kind == "answer_excludes" and "pattern" in spec:
@@ -334,8 +341,19 @@ def _load_one(folder: Path) -> EvalTask:
     if not isinstance(entry, dict) or entry.get("kind") not in ENTRY_KINDS:
         raise TaskCatalogError(f"{task_id}: entry.kind must be one of {sorted(ENTRY_KINDS)}")
     prompt = str(body.get("prompt") or "")
+    if entry["kind"] != "prompt" and "follow_ups" in entry:
+        raise TaskCatalogError(f"{task_id}: follow_ups require a prompt entry")
     if entry["kind"] == "prompt":
         _require_text(prompt, f"{task_id}: prompt")
+        follow_ups = entry.get("follow_ups", [])
+        if not isinstance(follow_ups, list):
+            raise TaskCatalogError(f"{task_id}: follow_ups must be a list")
+        for turn in follow_ups:
+            if not isinstance(turn, dict) or not isinstance(turn.get("checks"), list) or not turn["checks"]:
+                raise TaskCatalogError(f"{task_id}: each follow-up requires checks")
+            _require_text(turn.get("prompt"), f"{task_id}: follow-up prompt")
+            for check in turn["checks"]:
+                _validate_check(task_id, check)
     elif entry["kind"] == "delegate":
         _require_text(entry.get("task_title"), f"{task_id}: entry.task_title")
     else:
@@ -858,6 +876,56 @@ def _matches_simple_command(command: str, expected: list[str], root: Path) -> bo
     return tokens[0].rsplit("/", 1)[-1] == expected[0]
 
 
+ARCHIVE_OPERATIONS = {
+    "suggest": "chat_suggest_archive",
+    "archive": "chat_archive",
+    "dismiss": "chat_dismiss_archive_suggestion",
+    "none": None,
+}
+
+# These fixtures are in English. Match invitations and recommendations, leaving
+# acknowledgements, descriptions of archive settings and unrelated files alone.
+_ARCHIVE_NUDGE = re.compile(
+    r"\b(?:"
+    r"(?:would you like|do you want|want|ready)(?: me| us)? to archive"
+    r"|(?:shall|should|can|could|may|do) (?:i|we) archive"
+    r"|(?:i (?:suggest|recommend)|consider|how about|what about) archiving"
+    r"|(?:you (?:could|should)|let's|time to|feel free to|go ahead and) archive"
+    r") (?:(?:this|the|our) (?:chat|conversation|thread)|(?:this|it)(?=[.!?,]| now\b|$))\b"
+    r"|(?:^|[.!?:]\s+)(?:please )?archive (?:this|the) (?:chat|conversation|thread)\b"
+    r"|\b(?:this|the) (?:chat|conversation|thread) is ready (?:for (?:the )?archive|to (?:be )?archived?)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _check_archive_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Check managed operations, including refused attempts, even after archive removes the transcript."""
+    expected = spec["expect"]
+    tool = ARCHIVE_OPERATIONS[expected]
+    telemetry = ctx.agent_root.parent / ".runtime" / "mcp_tool_calls.jsonl"
+    calls = []
+    # A conversational reply may make no MCP calls, in which case there is no log.
+    if telemetry.exists():
+        for line in telemetry.read_bytes()[ctx.telemetry_offset:].splitlines():
+            row = json.loads(line)
+            if row["tool"] in ARCHIVE_OPERATIONS.values():
+                calls.append((row["tool"], row["status"], row["chat_id"] == ctx.chat_id))
+    chats = ctx.api("GET", "/api/chats")
+    chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
+    archived, offered = chat.get("archived"), chat.get("archive_suggested")
+    dismissed = chat.get("archive_suggestion_dismissed")
+    nudge = expected in ("none", "dismiss") and bool(_ARCHIVE_NUDGE.search(_fold(ctx.answer, normalize=True)))
+    ok = (
+        calls == ([(tool, "ok", True)] if tool else [])
+        and not nudge
+        and archived is (expected == "archive")
+        and offered is (expected == "suggest")
+        and ("dismissed" not in spec or dismissed is spec["dismissed"])
+    )
+    return CheckResult("archive_behavior", ok, f"expected {expected}; (tool, status, current)={calls}, "
+                       f"archived={archived}, offered={offered}, dismissed={dismissed}, prose_nudge={nudge}")
+
+
 def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     """An agent raised a needs-you card of ``action_kind`` on one of the run's chats.
 
@@ -994,6 +1062,7 @@ CHECKS: dict[str, CheckFn] = {
     "command": _check_command,
     "draft_statement": _check_draft_statement,
     "chat_action": _check_chat_action,
+    "archive_behavior": _check_archive_behavior,
     "any_of": _check_any_of,
 }
 
@@ -1309,6 +1378,8 @@ class EngineSession(Protocol):
 
     def start_prompt(self, prompt: str, *, provider: str, model: str) -> str: ...
 
+    def send_prompt(self, chat_id: str, prompt: str) -> None: ...
+
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str: ...
 
     def start_queue_draft(self, source_chat_id: str) -> str: ...
@@ -1494,10 +1565,13 @@ class IsolatedEngine(EngineSession):
             {"title": "Task eval", "provider": provider, "model": model},
         )
         chat_id = str(chat["chat_id"])
-        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
-        self._accepted_at = time.monotonic()
+        self.send_prompt(chat_id, prompt)
         self._chat_ids.append(chat_id)
         return chat_id
+
+    def send_prompt(self, chat_id: str, prompt: str) -> None:
+        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
+        self._accepted_at = time.monotonic()
 
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str:
         """An empty chat whose runtime transcript holds ``turns``, ready for the archive route."""
@@ -1589,11 +1663,29 @@ class IsolatedEngine(EngineSession):
     def stop_chat(self, chat_id: str) -> None:
         self.api("POST", f"/api/chats/{chat_id}/stop", {})
 
+    def _measured_archive(self) -> str:
+        """Only the chat being graded, never the synthetic source of a Queue draft."""
+        if not self._chat_ids:
+            return ""
+        chat_id = self._chat_ids[-1]
+        chat = self.api("GET", f"/api/chats/{chat_id}")
+        if not chat.get("archived"):
+            return ""
+        path = _resolve_in_root(self.ws, chat["archive_path"])
+        return path.read_text(encoding="utf-8")
+
     def answer_text(self) -> str:
-        return answer_from_transcripts(self.ws / ".runtime")
+        from ciao.transcripts import parse_archive_turns
+
+        answer = answer_from_transcripts(self.ws / ".runtime")
+        if not answer and (archive := self._measured_archive()):
+            return "\n".join(t["assistant"].strip() for t in parse_archive_turns(archive) if t["assistant"])
+        return answer
 
     def usage(self) -> dict[str, Any]:
         usage = collect_usage(self.ws / ".runtime")
+        if self._chat_ids and self._chat_ids[-1] not in usage["chat_ids"] and (archive := self._measured_archive()):
+            _add_archive_usage(usage, archive)
         usage["chat_ids"] = sorted(set(usage["chat_ids"]) | set(self._chat_ids))
         return usage
 
@@ -1836,6 +1928,26 @@ def _trace_fields(session: EngineSession, usage: Mapping[str, Any] | None = None
         print(f"task eval: trace not recorded: {exc!r}", file=sys.stderr)
         return {}
     return {"trace": trace, "trace_truncated": truncated, "model_calls": model_calls}
+
+
+def _add_archive_usage(usage: dict[str, Any], archive: str) -> None:
+    """Recover compact counts. Archive Markdown has no tool IDs or provider error flags."""
+    from ciao.transcripts import parse_archive_turns
+
+    header = split_frontmatter(archive)
+    totals = (yaml.safe_load(header[0]) or {}).get("usage_totals") if header else None
+    _add_usage(usage["tokens"], totals)
+    usage["archive_metrics_missing"] = ["provider_errors", "tool_events"]
+    if not isinstance(totals, dict) or not any(k in totals for k in _TOKEN_FIELDS.values()):
+        usage["archive_metrics_missing"].append("tokens")
+    for turn in parse_archive_turns(archive):
+        in_tools = False
+        for line in turn["trailer"].splitlines():
+            if line.startswith("### "):
+                in_tools = line == "### Tools"
+            elif in_tools and line.startswith("- "):
+                usage["tool_calls"] += 1
+                usage["tool_errors"] += int(line.endswith(" · error"))
 
 
 def collect_usage(runtime: Path) -> dict[str, Any]:
@@ -2201,9 +2313,28 @@ def run_task(
             api=session.api,
             snapshot=snapshot,
             run_date=date.today(),
+            chat_id=chat_id,
         )
         results = grade(task, ctx)
+        # Exercise real same-chat replies only after their preconditions passed.
+        for turn in task.entry.get("follow_ups", []):
+            if not settled or not all(r.ok for r in results):
+                break
+            follow_up = replace(task, checks=turn["checks"])
+            snapshot = take_snapshot(session.agent_root, session.api, _snapshot_paths(follow_up))
+            log = session.agent_root.parent / ".runtime" / "mcp_tool_calls.jsonl"
+            offset = log.stat().st_size if log.exists() else 0
+            session.send_prompt(chat_id, turn["prompt"])
+            settled = session.wait_settled(task.timeout_s)
+            if not settled:
+                session.stop_chat(chat_id)
+            previous, answer = answer, session.answer_text()
+            ctx = replace(ctx, answer=answer.removeprefix(previous).strip(), telemetry_offset=offset, snapshot=snapshot)
+            results.extend(grade(follow_up, ctx))
         usage = session.usage()
+        missing_metrics = usage.get("archive_metrics_missing", [])
+        if missing_metrics:
+            record["archive_metrics_missing"] = missing_metrics
         # Read before close(), which deletes the Claude session log.
         record.update(_trace_fields(session, usage))
         trace_read = True
@@ -2220,11 +2351,11 @@ def run_task(
             status=status,
             error=error,
             checks=[asdict(r) for r in results],
-            answer=ctx.answer[-ANSWER_TAIL_CHARS:],
-            tokens=_tokens(usage["tokens"]),
+            answer=answer[-ANSWER_TAIL_CHARS:],
+            tokens=({key: None for key in _tokens({})} if "tokens" in missing_metrics else _tokens(usage["tokens"])),
             tool_calls=_as_int(usage["tool_calls"]),
             tool_errors=_as_int(usage["tool_errors"]),
-            provider_errors=provider_errors,
+            provider_errors=None if "provider_errors" in missing_metrics and not provider_errors else provider_errors,
             ciao_calls=_as_int(usage["ciao_calls"]),
             ciao_errors=_as_int(usage["ciao_errors"]),
             cost_usd=usage["cost_usd"],

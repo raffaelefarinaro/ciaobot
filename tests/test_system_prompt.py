@@ -27,6 +27,30 @@ def _capabilities() -> str:
     return "\n".join(parts)
 
 
+def test_archive_suggestion_is_advisory_and_only_for_finished_work() -> None:
+    text = managed_mcp_core()
+    rule = next(line for line in text.splitlines() if "chat {action:'suggest_archive'}" in line)
+    for condition in (
+        "current interactive chat", "substantive work", "verified", "no pending follow-up",
+        "never archives", "casual chat", "open questions", "background", "keep the chat open",
+        "Length alone never qualifies",
+    ):
+        assert condition in rule
+    assert "Only archive on explicit request. Then skip the suggestion" in text
+    refusal = next(line for line in text.splitlines() if "chat {action:'dismiss_archive_suggestion'}" in line)
+    assert "Never suggest again" in refusal and "even on later turns" in refusal
+    assert "explicit permanent opt-out" in refusal and "even without a prior offer" in refusal
+    assert "chat {action:'dismiss_archive_suggestion', permanent:true}" in refusal
+    assert "clearly declines this chat's archive offer" in refusal
+    assert "only if clearly answering that offer" in refusal and "Unrelated refusals" in refusal
+    assert "Keep it open for now" in refusal and "this turn only" in refusal
+    assert "later explicit archive request still applies" in refusal
+    assert "chat {action:'archive', after_background:true}" in text
+    guide = _stock("skills", "ciao-capabilities", "references", "workspaces-and-chats.md")
+    assert "chat {action:'suggest_archive'}" in guide
+    assert "leaves the chat open" in guide
+
+
 def test_new_vault_notes_require_frontmatter() -> None:
     text = managed_mcp_core()
     assert "Before durable writes or proposal curation, read `" in text
