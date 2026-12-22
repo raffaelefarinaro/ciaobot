@@ -240,6 +240,7 @@
              map, the markdown cache and the file-viewer wiring. -->
         <ChatTurnActivity
           v-if="item.kind === 'trace'"
+          :chat-id="props.chatId"
           :steps="item.steps"
           :outputs="item.outputs"
           :outputs-open="Boolean(openOutputs[i])"
@@ -250,6 +251,7 @@
           :render-activity-line="renderActivityLine"
           :duration-ms="turnDurationAfter(i)"
           @toggle="toggleTrace(traceKeys[i])"
+          @reload-history="store.loadMessages(props.chatId, { background: true })"
           @toggle-thinking="toggleThinking"
           @body-click="onTraceBodyClick(traceKeys[i], $event)"
           @toggle-outputs="toggleOutputs(i)"
@@ -434,17 +436,8 @@
                   <span class="sr-only">, {{ openOutputs[i] ? 'expanded' : 'collapsed' }}</span>
                 </button>
                 <ul v-if="openOutputs[i]" :id="domId(`outputs-${i}`)" class="outputs-list">
-                  <li v-for="(f, fi) in item.outputs" :key="fi" class="outputs-row">
-                    <button
-                      type="button"
-                      class="outputs-link"
-                      @click.stop="openFileCard(f.file_path)"
-                      :title="f.file_path"
-                    >
-                      <span class="outputs-name">{{ fileCardBasename(f.file_path) }}</span>
-                      <span class="outputs-open" aria-hidden="true">&#8599;</span>
-                    </button>
-                    <span class="outputs-tag" :class="{ 'outputs-tag--new': outputActionTag(f.action) === 'new' }">{{ outputActionTag(f.action) }}</span>
+                  <li v-for="file in item.outputs" :key="file.file_path" class="outputs-row">
+                    <ChatOutputRow :output="file" @open-file="openFileCard" />
                   </li>
                 </ul>
               </div>
@@ -1571,6 +1564,7 @@
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
+          :previous="contextUsage.previous"
           :compacted="contextUsage.compacted"
           :context-used="contextUsage.used"
           :context-size="contextUsage.size"
@@ -1610,20 +1604,13 @@
           <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
         </div>
         <div v-if="railFiles.length" class="cd-rows">
-          <button
+          <ChatOutputRow
             v-for="file in shownFiles"
-            :key="file.key"
-            type="button"
-            class="cd-row cd-row--link chat-rail-file"
-            :title="file.path"
-            @click="openFileCard(file.path)"
-          >
-            <AppIcon class="cd-icon" name="file" />
-            <span class="cd-main">
-              <span class="cd-primary">{{ fileCardBasename(file.path) }}</span>
-              <span class="cd-detail">{{ file.detail }}</span>
-            </span>
-          </button>
+            :key="file.file_path"
+            class="chat-rail-file"
+            :output="file"
+            @open-file="openInspectorFile"
+          />
         </div>
         <button
           v-if="railFiles.length > RAIL_LIST_MAX"
@@ -1699,6 +1686,8 @@ import ComposerSurface from './ComposerSurface.vue'
 // Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import './chatDetails.css'
+import ChatOutputRow from './ChatOutputRow.vue'
+import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
@@ -1748,15 +1737,10 @@ import {
   isInterruptedTail,
   formatTokenUsage,
   isImageFilePath,
-  isScratchPath,
   isSubagentLine,
   liveToolStep,
   permissionActivityLine,
-  mentionedFilePaths,
   mergeTraceOutputs,
-  collapseOutputsByName,
-  shortDirname,
-  outputActionTag,
   type TraceOutput,
 } from '../lib/chatActivity'
 import { buildForkSnapshot } from '../lib/chatFork'
@@ -2404,18 +2388,13 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
 const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
-// One row per file name: the same note shows up under several spellings
-// (relative, workspace-prefixed, before and after a move), and the reader
-// thinks of it as one file.
-// Temp-dir files are the agent's scratch work; the inline cards still show
-// them, but the chat's file list is what it made for the user.
-// Newest first: the merge keeps each file where it is first met, so walking
-// the turns backwards puts a file at its latest touch.
-const inspectorOutputs = computed<TraceOutput[]>(() => collapseOutputsByName(mergeTraceOutputs(
-  renderItems.value.map(item => (item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined))
-    .reverse()
-    .map(outputs => outputs && [...outputs].reverse()),
-).filter(output => !isScratchPath(output.file_path))))
+const outputRepoRoots = computed(() => {
+  const repo = view.project?.repo
+  return [inCodeMode(repo) ? repo.path : '', view.chat?.repo_location?.path ?? ''].filter(Boolean)
+})
+const railFiles = computed(() => mergeTraceOutputs(
+  renderItems.value.map(item => (item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined)).reverse(),
+))
 // Every activity line this chat has produced: its turns and the turn in
 // flight. The rail reads skills and MCP tools from it.
 const chatActivityLines = computed<string[]>(() => {
@@ -2436,48 +2415,11 @@ const chatActivityLines = computed<string[]>(() => {
 })
 const toolUsage = computed(() => collectToolUsage(chatActivityLines.value))
 
-// Paths the replies name that no turn recorded as a file card - typically a
-// file a delegate or a shell command wrote. Listed as "mentioned", never as
-// produced, because the chat has no record of the write itself.
-const mentionedFiles = computed<string[]>(() => {
-  const produced = new Set(inspectorOutputs.value.map(output => fileCardBasename(output.file_path)))
-  const found: string[] = []
-  for (const item of renderItems.value) {
-    if (item.kind !== 'assistant' || !item.msg.content) continue
-    for (const path of mentionedFilePaths(item.msg.content)) {
-      if (isScratchPath(path)) continue
-      const name = fileCardBasename(path)
-      if (produced.has(name) || found.some(p => fileCardBasename(p) === name)) continue
-      found.push(path)
-    }
-  }
-  return found
-})
-
 // The rail's lists show the five most recent entries; the rest are one click
 // away. Turns are kept in order, so newest-first is the order reversed.
 const RAIL_LIST_MAX = 5
 const railShowAll = ref({ files: false, tools: false })
 watch(() => chat.value?.chat_id, () => { railShowAll.value = { files: false, tools: false } })
-const railMentioned = computed(() => [...mentionedFiles.value].reverse())
-/** Chat details' one Files list: what the chat touched, newest first, then
- *  what its replies only mention (no turn recorded the write). */
-const railFiles = computed<{ key: string; path: string; detail: string }[]>(() => [
-  ...inspectorOutputs.value.map(output => {
-    const tag = outputActionTag(output.action)
-    const dir = shortDirname(output.file_path)
-    return {
-      key: `${output.action}:${output.file_path}`,
-      path: output.file_path,
-      detail: `${tag.charAt(0).toUpperCase()}${tag.slice(1)}${dir ? ` · ${dir}` : ''}`,
-    }
-  }),
-  ...railMentioned.value.map(path => ({
-    key: `mentioned-${path}`,
-    path,
-    detail: `Mentioned · ${shortDirname(path) || 'workspace'}`,
-  })),
-])
 const shownFiles = computed(() => railShowAll.value.files ? railFiles.value : railFiles.value.slice(0, RAIL_LIST_MAX))
 const railTools = computed(() => [
   ...toolUsage.value.skills.map(skill => ({ ...skill, kind: 'skill' as const, tools: undefined as string[] | undefined })),
@@ -2494,7 +2436,7 @@ const shownTools = computed(() => railShowAll.value.tools ? railTools.value : ra
 // hides the figure until the provider reports a new one. A compaction turn
 // leaves no reply, so its report comes from the store's live context reports.
 const contextUsage = computed(() => latestContextUsage(
-  renderItems.value,
+  view.activeMessages,
   chat.value ? store.contextReports[chat.value.chat_id] ?? null : null,
 ))
 const contextPct = computed<number | null>(() => contextUsage.value.pct)
@@ -2621,6 +2563,7 @@ function openProjectKnowledge() {
 }
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
+  canEscape: () => !railEl.value?.querySelector('dialog[open]'),
   onEscape: () => { inspectorOpen.value = false },
 })
 // Resizing can swap the info button and ⋯ in either direction. After the
@@ -4827,7 +4770,7 @@ const renderItems = computed<RenderItem[]>(() => {
     // Accumulated before any early return below, so a turn split across two
     // flushes still ends with one complete footer on its last bubble.
     turnMeta = turnMetaFrom(buffer, turnMeta)
-    const turnOutputs = collectTraceOutputs(buffer)
+    const turnOutputs = collectTraceOutputs(buffer, outputRepoRoots.value)
     // Prefer the last non-progress assistant text as the final reply so Claude
     // "Now let me…" narration folds into Activity; fall back to the last text
     // so a short clarifying question still surfaces. Matches buildTurnParts.

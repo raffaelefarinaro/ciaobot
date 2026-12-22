@@ -1347,7 +1347,7 @@ describe('chat mutation ordering', () => {
     }
     vi.stubGlobal('WebSocket', ObservedWebSocket)
     const handover = store.handoverChat('viewed', { provider: 'claude', model: 'sonnet' })
-    await vi.waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/chats/viewed/messages?limit=50'))
+    await vi.waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/chats/viewed/messages?limit=50&activity=summary'))
     const update = store.updateChat('viewed', { mode: 'plan' })
     expect(apiPatch).not.toHaveBeenCalled()
     expect(oldSocket.readyState).toBe(FakeWebSocket.OPEN)

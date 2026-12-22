@@ -23,6 +23,13 @@
     <!-- The turn as a step timeline: one row per thought, note, tool batch or
          file, each with its kind's glyph on a shared left rule. -->
     <div v-if="open" class="trace-body" @click="emit('body-click', $event)">
+      <div v-if="failed" role="alert">
+        {{ t('Error') }}
+        <button class="thinking-load" type="button" @click.stop="retryActivity">{{ t('Retry') }}</button>
+      </div>
+      <div v-else-if="loading" role="status" class="trace-loading">
+        <span class="sr-only">{{ t('Loading…') }}</span>
+      </div>
       <template v-for="(step, j) in bodySteps" :key="j">
         <div v-if="step.tool_name === '_activity'" class="trace-step trace-step--tool">
           <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 4 4-4 4M11 16h8" /></svg></span>
@@ -106,17 +113,8 @@
           <span class="sr-only">, {{ outputsOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
         <ul v-if="outputsOpen" :id="outputsId" class="outputs-list">
-          <li v-for="(f, fi) in outputs" :key="fi" class="outputs-row">
-            <button
-              type="button"
-              class="outputs-link"
-              @click.stop="emit('open-file', f.file_path)"
-              :title="f.file_path"
-            >
-              <span class="outputs-name">{{ fileCardBasename(f.file_path) }}</span>
-              <span class="outputs-open" aria-hidden="true">&#8599;</span>
-            </button>
-            <span class="outputs-tag" :class="{ 'outputs-tag--new': outputActionTag(f.action) === 'new' }">{{ outputActionTag(f.action) }}</span>
+          <li v-for="file in outputs" :key="file.file_path" class="outputs-row">
+            <ChatOutputRow :output="file" @open-file="emit('open-file', $event)" />
           </li>
         </ul>
       </div>
@@ -134,9 +132,8 @@ import { t } from '../i18n'
 /**
  * One completed turn's collapsed `Activity` row.
  *
- * Purely presentational: every piece of state it reads is a prop and every
- * action it can start is an emit. It owns no state of its own, not even the
- * open/closed flag — `ChatPanel` keeps that keyed by disclosure, because
+ * Detail is cached only for this mounted disclosure. `ChatPanel` owns the
+ * open/closed flag keyed by disclosure, because
  * the same map is reset when the chat changes and is read back by the
  * scroll-anchoring code. Markdown rendering stays in `ChatPanel` too: the
  * renderer is memoised against the chat's known file paths, and a per-row
@@ -147,17 +144,18 @@ import { t } from '../i18n'
  * styling, which both pull from `chatTrace.css`.
  */
 import AppIcon from './AppIcon.vue'
+import ChatOutputRow from './ChatOutputRow.vue'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
 import ScheduleCard from './ScheduleCard.vue'
-import { computed } from 'vue'
+import { computed, shallowReactive, watch } from 'vue'
+import { activityStep, readRunActivity, type RunActivity } from '../lib/runActivity'
 import {
   activityLines,
   fileCardBasename,
   fileCardDirname,
   fileCardIcon,
   isSubagentLine,
-  outputActionTag,
   traceSummaryMetaParts,
   type TraceOutput,
 } from '../lib/chatActivity'
@@ -165,6 +163,7 @@ import type { ChatMessage } from '../lib/types'
 import { formatDuration } from '../lib/time'
 
 const props = defineProps<{
+  chatId?: string
   /** The turn's intermediate assistant text and tool calls, in order. */
   steps: ChatMessage[]
   /** Files the turn wrote, listed in the collapsible Outputs disclosure. */
@@ -187,7 +186,59 @@ const props = defineProps<{
 
 // Schedule cards render below the trace, open or not; the timeline holds the rest.
 const scheduleSteps = computed(() => props.steps.filter(step => step.tool_name === '_schedule' && step.schedule))
-const bodySteps = computed(() => props.steps.filter(step => step.tool_name !== '_schedule'))
+// A trace can span several runs (including hidden continuations). Never write
+// detail into the store: a late read must not replace a reconnect or live tail.
+type Detail = RunActivity | 'loading' | 'error' | 'stale'
+const cache = shallowReactive(new Map<string, Detail>())
+const requests = computed(() => {
+  const runs = new Map<string, number>()
+  for (const step of props.steps) {
+    if (step.activity && step.i != null) runs.set(step.activity.revision, step.i)
+  }
+  return runs
+})
+const failed = computed(() => [...requests.value.keys()].some(key =>
+  cache.get(key) === 'error' || cache.get(key) === 'stale'))
+const loading = computed(() => [...requests.value.keys()].some(key => cache.get(key) === 'loading'))
+
+async function fetchActivity(revision: string, slot: number) {
+  cache.set(revision, 'loading')
+  try {
+    if (!props.chatId) throw new Error('Missing chat')
+    const detail = await readRunActivity(props.chatId, slot, revision)
+    if (!requests.value.has(revision)) return
+    for (const step of props.steps) {
+      if (step.activity?.revision === revision && !detail.has(`${step.tool_name}:${step.activity.step}`)) {
+        throw new Error('Activity incomplete')
+      }
+    }
+    cache.set(revision, detail)
+  } catch (error) {
+    const status = (error as { status?: number })?.status
+    if (requests.value.has(revision)) cache.set(revision, status === 404 || status === 409 ? 'stale' : 'error')
+  }
+}
+
+function retryActivity() {
+  if ([...cache.values()].includes('stale')) emit('reload-history')
+  loadActivity()
+}
+
+function loadActivity() {
+  for (const [key, slot] of requests.value) {
+    if (!cache.has(key) || cache.get(key) === 'error') void fetchActivity(key, slot)
+  }
+}
+watch([() => props.open, () => [...requests.value.keys()].join(':')], () => {
+  for (const key of cache.keys()) if (!requests.value.has(key)) cache.delete(key)
+  if (props.open) loadActivity()
+}, { immediate: true })
+const bodySteps = computed(() => props.steps.flatMap(step => {
+  if (step.tool_name === '_schedule') return []
+  if (!step.activity) return [step]
+  const detail = cache.get(step.activity.revision)
+  return detail instanceof Map ? [activityStep(step, detail)] : []
+}))
 
 // The file row's verb, from the tool's recorded action.
 function fileCardVerb(action?: string): string {
@@ -198,6 +249,7 @@ function fileCardVerb(action?: string): string {
 }
 
 const emit = defineEmits<{
+  'reload-history': []
   toggle: []
   'toggle-thinking': []
   'body-click': [event: MouseEvent]
@@ -208,3 +260,10 @@ const emit = defineEmits<{
 </script>
 
 <style scoped src="./chatTrace.css"></style>
+<style scoped>
+.trace-loading {
+  width: 72%;
+  height: 1.75rem;
+  border-block: .5rem solid var(--border);
+}
+</style>

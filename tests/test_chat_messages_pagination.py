@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,8 @@ from starlette.datastructures import QueryParams
 from ciao.config import CiaoConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
+from ciao.web import conversation_log
+from ciao.web.conversation_events import Conversation
 from ciao.web.project_chats import MAX_SEND_IDS_PER_TURN, SEND_ID_HISTORY_TURNS, ProjectChatManager
 from ciao.web.routes_api import _messages_json_response, chat_message_part, chat_messages
 
@@ -97,6 +100,72 @@ _SIX = [
 ]
 
 _SEGMENTS = {"a0764c30-d9b6-57fb-a0ea-c0b1a04c9f50": _SIX}
+
+
+async def test_activity_summary_and_revision_bound_detail(tmp_path):
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("History", workspace="personal").project_id, title="test")
+    cid = chat.chat_id
+    stream = Conversation(cid)
+    path = conversation_log._path(pcm, chat)
+
+    async def append(*payloads):
+        batch = [event for payload in payloads for event in stream.publish(payload)]
+        await asyncio.to_thread(conversation_log._access, pcm, chat, path, batch)
+
+    async def fetch(query):
+        return await chat_messages(_request(pcm, pcm._config, cid, query.encode()))
+
+    await append(
+        {"type": "user_echo", "text": "prompt", "turn_index": 0},
+        {"type": "thinking", "text": "private reasoning"},
+        {"type": "text_delta", "text": "Checking."},
+        {"type": "tool_use", "tool_name": "Read", "tool_input": "large argument", "tool_use_id": "a"},
+        {"type": "tool_result", "tool_use_id": "a", "detail": "large result"},
+        {"type": "tool_use", "tool_name": "Write", "tool_use_id": "b", "file_touch": {"file_path": "report.md"}},
+        {"type": "tool_result", "tool_use_id": "b", "schedule": {"id": "daily", "action": "create"}},
+        {"type": "tool_use", "tool_name": "Shell", "tool_use_id": "c", "shell": True, "tool_input": "command"},
+        {"type": "tool_result", "tool_use_id": "c", "output_tail": "shell output"},
+        {"type": "tool_use", "tool_name": "Agent", "tool_use_id": "agent", "tool_input": "Inspect changes"},
+        {"type": "tool_use", "tool_name": "Read", "tool_use_id": "nested", "parent_tool_use_id": "agent",
+         "tool_input": "nested argument"},
+        {"type": "tool_result", "tool_use_id": "nested", "detail": "nested result"},
+        {"type": "tool_result", "tool_use_id": "agent", "subagent_status": "completed"},
+        {"type": "text_delta", "text": "Done."},
+        {"type": "result", "text": "Checking.Done.", "usage": {"input_tokens": 123}},
+    )
+    old = json.loads((await fetch("limit=1")).body)["events"]
+    compact = await fetch("limit=1&activity=summary")
+    events = json.loads(compact.body)["events"]
+    assert events[-1] == old[-1] and events[-1]["usage"][0]["inputTokens"] == 123
+    assert events[1] == old[1] and events[1]["value"]["text"] == "prompt"
+    for text in (b"private reasoning", b"large argument", b"large result", b"shell output", b"command",
+                 b"nested argument", b"nested result"):
+        assert text in json.dumps(old).encode() and text not in compact.body
+    for text in (b"report.md", b"daily", b"activity_count", b"Inspect changes"):
+        assert text in compact.body
+    revision = events[0]["ciao"]["activity_revision"]
+    query = f"activity_slot=0&revision={revision}"
+    await append({"type": "user_echo", "text": "next"}, {"type": "result", "text": "failure", "is_error": True})
+    assert json.loads((await fetch(query)).body) == {"events": old, "revision": revision}
+    assert json.loads((await fetch("limit=1&offset=1&activity=summary")).body)["events"] == events
+    assert json.loads((await fetch("limit=1&activity=summary")).body)["events"][-1]["type"] == "RUN_ERROR"
+    assert (await fetch(query.replace("slot=0", "slot=1"))).status_code == 409
+    assert (await fetch(query.replace("slot=0", "slot=-1"))).status_code == 404
+    assert (await fetch(query + "bad")).status_code == 400
+    project = pcm.get_project(chat.project_id)
+    project.workspace = "other"
+    assert (await fetch(query)).status_code == 404
+    project.workspace = "personal"
+    chat.conversation_generation = "replacement"
+    assert (await fetch(query)).status_code == 404
+
+
+def test_activity_summary_leaves_live_run_intact():
+    stream = Conversation("chat")
+    run = stream.publish({"type": "thinking", "text": "still streaming"})
+    page = _messages_json_response(QueryParams("limit=1"), [], chat_id="chat", runs=[run], history_key="key")
+    assert json.loads(page.body)["events"] == run
 
 
 def test_only_visible_thinking_rows_are_pruned() -> None:

@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   collectToolUsage,
   describeToolStep,
-  mentionedFilePaths,
   mergeTraceOutputs,
-  collapseOutputsByName,
   shortDirname,
   isScratchPath,
   buildTurnParts,
@@ -47,13 +45,13 @@ it('shows the agent count before tool calls even when Workflow activity is colla
 })
 
 describe('collectTraceOutputs', () => {
-  it('returns each file path once in first-seen order', () => {
+  it('returns each file path once in latest-touch order', () => {
     expect(collectTraceOutputs([
       { tool_name: '_activity', content: 'Edit draft.md' },
       { tool_name: '_filecard', file_path: 'draft.md', content: '' },
       { tool_name: '_filecard', file_path: 'draft.md', content: '' },
       { tool_name: '_filecard', file_path: 'brief.md', content: '' },
-    ])).toEqual([{ file_path: 'draft.md' }, { file_path: 'brief.md' }])
+    ])).toEqual([{ file_path: 'brief.md' }, { file_path: 'draft.md' }])
   })
 
   it('falls back to file-card content when the path field is absent', () => {
@@ -67,8 +65,8 @@ describe('collectTraceOutputs', () => {
       { tool_name: '_filecard', file_path: 'new.csv', content: '', action: 'created' },
       { tool_name: '_filecard', file_path: 'notes.md', content: '', action: 'edited' },
     ])).toEqual([
-      { file_path: 'new.csv', action: 'created' },
       { file_path: 'notes.md', action: 'edited' },
+      { file_path: 'new.csv', action: 'created' },
     ])
   })
 
@@ -97,7 +95,7 @@ describe('collectTraceOutputs', () => {
         action: 'edited',
       },
     ])).toEqual([
-      { file_path: '/Users/me/vault/Workspace/Resume 2026-09.md', action: 'created' },
+      { file_path: 'Workspace/Resume 2026-09.md', action: 'created' },
     ])
   })
 
@@ -107,7 +105,7 @@ describe('collectTraceOutputs', () => {
       { tool_name: '_filecard', file_path: './docs/notes.md', content: '', action: 'edited' },
       { tool_name: '_filecard', file_path: 'docs//notes.md', content: '', action: 'edited' },
       { tool_name: '_filecard', file_path: 'docs/./notes.md', content: '', action: 'edited' },
-    ])).toEqual([{ file_path: 'docs/notes.md', action: 'written' }])
+    ])).toEqual([{ file_path: 'docs/./notes.md', action: 'edited' }])
   })
 
   it('keeps distinct files that only share a basename', () => {
@@ -115,8 +113,8 @@ describe('collectTraceOutputs', () => {
       { tool_name: '_filecard', file_path: 'src/index.ts', content: '', action: 'edited' },
       { tool_name: '_filecard', file_path: 'docs/src/index.ts', content: '', action: 'edited' },
     ])).toEqual([
-      { file_path: 'src/index.ts', action: 'edited' },
       { file_path: 'docs/src/index.ts', action: 'edited' },
+      { file_path: 'src/index.ts', action: 'edited' },
     ])
   })
 
@@ -642,18 +640,6 @@ describe('collectToolUsage', () => {
   })
 })
 
-describe('mentionedFilePaths', () => {
-  it('finds workspace paths in code spans and links, not URLs or prose', () => {
-    expect(mentionedFilePaths(
-      'Full write-up saved to `memory-vault/work/review-pr418.md`. See [notes](docs/notes.md), ' +
-      '`npm run build`, `https://example.com/a.md` and `.github/workflows/build-docs.yml:57`.',
-    )).toEqual([
-      'memory-vault/work/review-pr418.md',
-      'docs/notes.md',
-    ])
-  })
-})
-
 describe('describeToolStep', () => {
   it('turns both providers\' live tool lines into words', () => {
     expect(describeToolStep('$ Bash List vault review candidates to find BPR slide-0 notes'))
@@ -691,30 +677,36 @@ describe('describeToolStep subagents', () => {
 })
 
 describe('mergeTraceOutputs', () => {
-  it('lists a file once across turns, keeping the most telling action', () => {
+  it('lists a file once across turns, keeping the latest action', () => {
     expect(mergeTraceOutputs([
       [{ file_path: 'work/memory-vault/journal/daily/2026-09-25.md', action: 'written' }],
       [{ file_path: 'work/memory-vault/journal/daily/2026-09-25.md', action: 'edited' }],
       [{ file_path: '/Users/me/ws/work/memory-vault/journal/daily/2026-09-25.md', action: 'created' }],
       [{ file_path: 'docs/other.md', action: 'edited' }],
     ])).toEqual([
-      { file_path: 'work/memory-vault/journal/daily/2026-09-25.md', action: 'created' },
+      { file_path: 'work/memory-vault/journal/daily/2026-09-25.md', action: 'written' },
       { file_path: 'docs/other.md', action: 'edited' },
     ])
   })
 })
 
-describe('collapseOutputsByName', () => {
-  it('shows one row per file name, opening the most specific path', () => {
-    expect(collapseOutputsByName([
-      { file_path: 'work/memory-vault/projects/active/lvmh/lvmh-ocr.md', action: 'edited' },
-      { file_path: 'q4-2026-planning/lvmh-ocr.md', action: 'created' },
-      { file_path: 'lvmh-ocr.md', action: 'edited' },
-      { file_path: 'log.md', action: 'edited' },
-    ])).toEqual([
-      { file_path: 'work/memory-vault/projects/active/lvmh/lvmh-ocr.md', action: 'created' },
-      { file_path: 'log.md', action: 'edited' },
-    ])
+describe('Code mode outputs', () => {
+  it('retains deliverables outside the checkout and discards scratch paths', () => {
+    const paths = [
+      '/projects/repo/docs/readme.md', '/tree/public/logo.png', 'src/app.ts', '/tmp/test.pdf',
+      'projects/repo/docs/overview.md',
+      'Workspace/chart.html', '/repo-other/data.csv', 'Sales/report.pdf', 'Budget.xlsx', 'cover.png',
+    ]
+    const cards = paths.map(content => ({ tool_name: '_filecard', content, action: 'written' }))
+    expect(collectTraceOutputs(cards, ['/projects/repo', '/tree']).map(f => f.file_path))
+      .toEqual(paths.slice(5).reverse())
+    expect(collectTraceOutputs(cards).map(f => f.file_path)).toContain('src/app.ts')
+  })
+
+  it('moves a repeat to the front without merging distinct same-name files', () => {
+    const paths = ['London/report.pdf', 'report.pdf', '/Paris/report.pdf', './London//report.pdf']
+    expect(collectTraceOutputs(paths.map(content => ({ tool_name: '_filecard', content })))
+      .map(f => f.file_path)).toEqual(paths.slice(1).reverse())
   })
 })
 

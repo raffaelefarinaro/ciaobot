@@ -127,7 +127,7 @@ def _mutation(path: Path, fn: Callable, *args: Any) -> None:
         logger.error("Could not persist conversation events (%s)", type(exc).__name__)
 
 
-def _path(pcm: Any, chat: Any) -> Path:
+def history_key(pcm: Any, chat: Any) -> str:
     project = pcm.get_project(chat.project_id)
     if project is None:
         raise ValueError("Conversation has no workspace")
@@ -137,7 +137,12 @@ def _path(pcm: Any, chat: Any) -> Path:
     identity = [project.workspace, lifetime, chat.chat_id, chat.created_at]
     if generation := getattr(chat, "conversation_generation", ""):
         identity.append(generation)
-    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _path(pcm: Any, chat: Any) -> Path:
+    config = pcm._config
+    key = history_key(pcm, chat)
     return Path(config.state_path).parent / "conversations" / f"{key}.jsonl"
 
 
@@ -300,7 +305,15 @@ def _display_events(chat_id: str, events: list[dict], path: Path) -> list[dict]:
     contexts = _contexts.setdefault(path, {})
     for event in events:
         kind = event.get("type")
-        if kind not in _TYPES and not (kind == "CUSTOM" and event.get("name") in _DISPLAY):
+        # Keep only the completed boundary. Other status text and control
+        # fields must remain ephemeral, even on a compaction notice.
+        if kind == "CUSTOM" and event.get("name") == "ciao.status":
+            value = event.get("value")
+            if not isinstance(value, dict) or value.get("message") != "Compacted context":
+                continue
+            event = {k: v for k, v in event.items() if k in {"type", "name", "timestamp", "threadId"}}
+            event["value"] = {"message": "Compacted context"}
+        elif kind not in _TYPES and not (kind == "CUSTOM" and event.get("name") in _DISPLAY):
             continue
         if event.get("threadId", chat_id) != chat_id:
             raise ValueError("Conversation thread mismatch")

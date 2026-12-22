@@ -253,6 +253,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.
+- Artifact detail keeps one interactive sandboxed preview mounted across
+  title edits, Home pin changes and Manage toggles. The compact header groups
+  the editable title, project, last update, pin, Open chat and Manage.
+  Dock Manage on the right, or below a still-visible preview in narrow panes.
+  Files and Activity expand in place above automatic updates and project
+  settings. Separate Archive or permanent deletion in the panel footer;
+  restore archived artifacts from the header.
 - Archive and restore preserve files and history.
   Restoring an archive leaves schedules paused unless explicitly selected.
   Permanent deletion requires an archived artifact, no linked schedules and
@@ -281,6 +288,8 @@ Use tonal layers, space and hairlines for hierarchy. Reserve shadows for overlap
 Reuse production spacing and radius roles. Squared tags label attributes; pills carry counts, selection or a compact status control. The prompt surface (chat, Home and /quick composer, and the archived-chat notice in its place) uses `--radius-composer` (15px; 28px on touch phones, where it sits concentric with the screen corners); its bar controls, attachment chips and the notice's buttons are pills so they stay concentric inside it. Single-line fields, search boxes and other text areas keep the input radius (`--radius`, 10px). Keep borders structural: a slim edge can mark active navigation, while warning callouts and quotations use quiet perimeter or divider lines. Avoid decorative stripes, glass and stacks of nested cards.
 
 ## Components
+
+- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Reply references stay in the message; scratch files, preview-only actions and Code mode checkout edits stay accessible in Activity.
 
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
   **Keep chatting** permanently excludes that chat from both suggestions. Home groups
@@ -346,6 +355,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available. Option/Alt+R (Command+R in the Mac app) opens it from anywhere in the chat, including the composer, with the first row focused; Up/Down move with wrap, Home/End jump, Enter opens, Esc returns to the title, and the chord again steps to the next row.
 - Lead the sidebar chat menu and the narrow chat header’s ⋯ menu with **Pin to Home** or **Unpin from Home** for chats available in Home’s picker. Update Pinned immediately, keep the draft and current page, and return focus to the menu trigger.
 - The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
+- Chat details shows context occupancy from the provider’s percentage or used and available token counts. Label earlier readings and clear them after compaction. Explain missing readings. Context opens a dialog with the window size, compaction guidance and Always loaded instructions. Compact is a separate bordered action.
 - In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
 - In chat, keep Model, active Loop, Attach, running work, Dictate and Start voice mode or Send on one row while they fit. Shrink Model and Loop before wrapping, collapse them to icons with full tooltips and accessible names when labels no longer fit, and keep every touch target at least 44px. Only wrap when even the icon row no longer fits (very narrow phones and narrow splits).
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.
@@ -362,6 +372,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Use density to express priority: card for a decision, quiet row for supporting information, disclosure for optional detail. Use real counts for queues and aggregates, not a digit for a binary unread mark. Keep working transient at its source, and a pending decision visible where it can be resolved. Name a memory insight for its source conversation; do not count internal memory work as ordinary unread chat. Metadata marks such as task, code or clock do not stand in for live state.
 - A schedule the agent created or updated in a chat appears as a card under that turn's Activity line, visible while it is collapsed. Title, cadence, next run and the pause switch come from the live schedules list. The card says it is checking until a read settles, and says Removed (no switch, no link) once a settled read lacks the schedule. The switch only pauses or resumes.
 - Keep intermediate updates in collapsed Activity when a provider repeats the entire turn in its result. Show the closing answer once, preserving multiline replies and sentences that span a reasoning pause.
+- Load completed Activity detail on expansion. Keep the answer, Outputs and schedule cards visible while it loads. Retry a failed read inside the disclosure and reuse loaded detail while the turn stays mounted and unchanged.
 - A loop wake uses the collapsed system message card. Its summary shows the run number and end time; opening it reveals the loop prompt and a link to Loops.
 - When a provider reports an error after a completed reply, keep the answer and its actions visible. A compact **Reply kept** disclosure names the provider and opens to the original warning. Reserve retry controls for failed turns.
 - The background status line pairs live subagent and shell counts with their composer activity glyphs. Hide each count when it reaches zero.

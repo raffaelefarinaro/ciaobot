@@ -1,4 +1,9 @@
 export default {
+  "Compacted. Waiting for the next reading.": "Bağlam sıkıştırıldı. Sonraki ölçüm bekleniyor.",
+  "Usage not reported yet.": "Kullanım henüz bildirilmedi.",
+  "Last reported usage": "Son bildirilen kullanım",
+  "The context window is how much the model can read at once, including instructions, messages and tool results.": "Bağlam penceresi, talimatlar, mesajlar ve araç sonuçları dahil modelin tek seferde okuyabileceği miktardır.",
+  "As the window fills, the agent can summarize earlier messages automatically. Compact requests a summary now. Your chat history stays available.": "Pencere doldukça aracı önceki mesajları otomatik olarak özetleyebilir. Sıkıştır düğmesiyle hemen özet isteyebilirsiniz. Sohbet geçmişiniz erişilebilir kalır.",
   "Archive this chat?": "Bu sohbet arşivlensin mi?",
   "Archiving removes this chat from your active list and keeps the text in your vault.": "Arşivlenen sohbet etkin listenden çıkar. Metni kasanda kalır.",
   "Keep chatting": "Sohbete devam et",
@@ -364,6 +369,7 @@ export default {
   "Automatic backups are off. The copy on this computer is unaffected.": "Otomatik yedeklemeler kapalı. Bu bilgisayardaki kopya etkilenmez.",
   "Automatic backups are running again.": "Otomatik yedeklemeler yeniden çalışıyor.",
   "Automatic backups run while Ciaobot is running on this computer.": "Otomatik yedeklemeler Ciaobot bu bilgisayarda çalışırken yapılır.",
+  "Automatic updates": "Otomatik güncellemeler",
   "Automatic updates on link": "Bağlandığında otomatik güncelleme",
   "Automatic —": "Otomatik —",
   "Automatic — same as chat model": "Otomatik: sohbet modeliyle aynı",

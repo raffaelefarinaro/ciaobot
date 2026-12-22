@@ -461,6 +461,8 @@ export type TurnOrigin =
   | 'loop_stop'
 
 export interface ChatMessage {
+  /** Background notes can update occupancy without changing the reply footer. */
+  contextReport?: Record<string, string>
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: string
@@ -520,6 +522,7 @@ export interface ChatMessage {
   i?: number
   // Run pages count the whole run as one index. Distinguish its rendered rows.
   run_row?: number
+  activity?: { revision: string; step: string | number; count?: number }
   lazy?: boolean
   full_length?: number
 }

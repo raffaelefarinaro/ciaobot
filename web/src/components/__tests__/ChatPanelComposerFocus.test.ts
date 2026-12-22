@@ -747,6 +747,7 @@ describe('composer focus on opening a chat', () => {
 
     await wrapper.get('.chat-empty-knowledge').trigger('click')
     await nextTick()
+    await vi.dynamicImportSettled()
     const context = wrapper.get('#chat-work-rail .chat-rail-agent-context')
     expect(context.text()).toContain('Always loaded')
     expect(document.activeElement).toBe(context.element)
@@ -780,7 +781,8 @@ describe('composer focus on opening a chat', () => {
     expect(drawer.attributes('aria-modal')).toBe('true')
     expect(drawer.get('button[aria-label="Hide chat details"]').element).toBe(document.activeElement)
     expect(drawer.find('[role="tab"]').exists()).toBe(false)
-    expect(drawer.text()).toContain('Always loaded')
+    expect(drawer.get('.context-info').text()).toBe('Context')
+    expect(drawer.text()).not.toContain('Always loaded')
     expect(drawer.text()).toContain('Files')
 
     pressKey('Escape')

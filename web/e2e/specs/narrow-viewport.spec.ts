@@ -442,6 +442,8 @@ test.describe('narrow viewport', () => {
     await expect(rail).toBeVisible()
     const sideways = await rail.evaluate((el) => el.scrollWidth - el.clientWidth)
     expect(sideways, 'Chat details scrolls sideways').toBe(0)
+    await rail.getByRole('button', { name: 'Context', exact: true }).click()
+    await rail.locator('.agent-context-summary').click()
     const row = page.locator('.agent-context-repo')
     await expect(row).toContainText('alpha-app/AGENTS.md')
     await expect(row).toContainText('tokens')

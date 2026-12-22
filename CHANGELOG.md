@@ -22,6 +22,12 @@
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
+- **Chat details:** Check context usage and choose **Context ⓘ** to see what loads each turn. **Compact** requests a summary. If a reply omits usage, the meter labels the last reading. Compaction clears it until the next report.
+- **Long chats:** Open a completed turn’s Activity to load its detailed steps. Files and Outputs share a list of recorded deliverables. Repository edits stay in Activity.
+- **Artifacts:** Manage files, updates and project settings while keeping your preview open. Use **Open chat** to return to the original conversation.
+- **Dictation:** A timer and microphone level mark where the words will go, even while you edit elsewhere.
+- **Replies:** Claude progress updates stay in Activity. Queued background notifications resume automatically when the chat is ready.
+- **Dependencies:** Updated the CSV parser and added bundled Rust dependency notices to the Mac and iOS packaging steps.
 - **Command cards:** When a task needs you to run a command, Ciaobot now asks the agent to show the command in the same reply and request only the access needed for that task. For example, checking an inbox only needs read access.
 - **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks without leaving your draft. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
 - **Pinned and At a glance** share a sidebar in wide windows. In a single column, expand **At a glance** below your chats. On phones, pinned chats appear in **Recent chats**. Completed tasks drop out of Pinned and the picker, and reopening a pinned task brings it back.

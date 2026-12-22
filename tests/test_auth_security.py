@@ -920,6 +920,12 @@ def test_cli_restart_gate_request_is_exempt(monkeypatch) -> None:
     assert client.get(parts.path).status_code == 200
 
 
+def test_activity_disclosure_requires_session() -> None:
+    client, _ = _protected_client()
+    assert client.get("/api/chats/c1/messages?activity=summary&limit=1").status_code == 401
+    assert client.get("/api/chats/c1/messages?activity_slot=0&revision=" + "a" * 64).status_code == 401
+
+
 def test_open_chat_route_is_gone_and_api_is_protected() -> None:
     from ciao.web import routes_api
 

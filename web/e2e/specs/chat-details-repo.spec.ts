@@ -34,7 +34,7 @@ test('the Repository section is compact and the rail does not scroll sideways', 
   await expect(linked.first()).toContainText('Linked to a repository')
   await expect(page.locator('.chat-item .code-mark')).toHaveCount(0)
 
-  await expect(page.locator('.chat-rail-agent-context').getByText('Always loaded', { exact: true })).toBeVisible()
+  await expect(page.locator('.chat-rail-agent-context').getByRole('button', { name: 'Context' })).toBeVisible()
 
   await expect(section.locator('button.chat-repo-branch')).toHaveCount(0)
   await expect(section.locator('.chat-repo-branch-body')).toHaveCount(0)
