@@ -463,6 +463,7 @@ export function conversationReducer({
         timestamp: finishedAt,
         phase: 'commentary',
         background_progress: true,
+        contextReport: event.usage,
       })
     } else if (text.trim() || event.is_error) {
       msgs.push({
@@ -476,6 +477,11 @@ export function conversationReducer({
         duration_ms: event.duration_ms,
         phase: 'final_answer',
       })
+    }
+    if (!effects && !text.trim() && !event.is_error && msgs.at(-1)?.origin === 'compaction') {
+      const boundary = msgs[msgs.length - 1]
+      boundary.usage = event.usage
+      boundary.timestamp = finishedAt
     }
     if (event.warning) {
       msgs.push({
@@ -882,6 +888,13 @@ export function conversationReducer({
           messages.value[chatId] = (messages.value[chatId] || []).filter(row =>
             row.role !== 'user' || row.turn_index !== frame.value.turn_index)
           effects?.changed()
+        } else if (!effects && frame.name === 'ciao.status' && frame.value.message === 'Compacted context') {
+          // Live status is handled by the store. Replay needs the boundary
+          // even if the agent finished without producing a text reply.
+          ;(messages.value[chatId] ||= []).push({
+            role: 'system', origin: 'compaction', content: frame.value.message,
+            timestamp: frame.timestamp == null ? '' : new Date(frame.timestamp).toISOString(),
+          })
         } else if (frame.name === 'ciao.handover') {
           (messages.value[chatId] ||= []).push(toChatMessage(frame.value))
           effects?.changed()

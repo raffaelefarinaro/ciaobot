@@ -300,7 +300,15 @@ def _display_events(chat_id: str, events: list[dict], path: Path) -> list[dict]:
     contexts = _contexts.setdefault(path, {})
     for event in events:
         kind = event.get("type")
-        if kind not in _TYPES and not (kind == "CUSTOM" and event.get("name") in _DISPLAY):
+        # Keep only the completed boundary. Other status text and control
+        # fields must remain ephemeral, even on a compaction notice.
+        if kind == "CUSTOM" and event.get("name") == "ciao.status":
+            value = event.get("value")
+            if not isinstance(value, dict) or value.get("message") != "Compacted context":
+                continue
+            event = {k: v for k, v in event.items() if k in {"type", "name", "timestamp", "threadId"}}
+            event["value"] = {"message": "Compacted context"}
+        elif kind not in _TYPES and not (kind == "CUSTOM" and event.get("name") in _DISPLAY):
             continue
         if event.get("threadId", chat_id) != chat_id:
             raise ValueError("Conversation thread mismatch")

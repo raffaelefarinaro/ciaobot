@@ -20,7 +20,7 @@ import { ConversationState, conversationReducer, historyWindow, runInput, type C
 import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
-import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
+import { fromUsage, isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
 import {
   isRestartDrainMessage,
   reloadWhenServerReady,
@@ -6835,7 +6835,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (chat) chat.session_id = event.session_id
         }
         // A compaction turn ends with no reply, so its usage would reach no message.
-        if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
+        if (event.usage && fromUsage(event.usage)) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
         if ((text || event.is_error) && (!event.background_progress || event.is_error)) {
           const isActive = isViewedChat(chatId) &&
             (typeof document === 'undefined' || document.visibilityState === 'visible')

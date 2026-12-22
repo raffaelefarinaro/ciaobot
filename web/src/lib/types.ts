@@ -461,6 +461,8 @@ export type TurnOrigin =
   | 'loop_stop'
 
 export interface ChatMessage {
+  /** Background notes can update occupancy without changing the reply footer. */
+  contextReport?: Record<string, string>
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: string

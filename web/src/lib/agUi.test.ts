@@ -4,6 +4,27 @@ import { historyRows, runInput } from './agUi'
 import { formatTokenUsage } from './chatActivity'
 import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
+import { latestContextUsage } from './contextUsage'
+
+test('reopening a compacted chat uses only post-compaction occupancy, including a silent result', () => {
+  const replay = (usage: Record<string, string>) => latestContextUsage(historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'first' },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'first', result: { text: 'Done', usage: { context_pct: '83%' } } },
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'compact' },
+    { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'compact', result: { text: '', usage } },
+  ] as ChatEvent[]))
+  expect(replay({})).toMatchObject({ compacted: true, pct: null })
+  expect(replay({ context_used: '21000', context_size: '200000' }).pct).toBe(10.5)
+})
+
+test('a background report survives replay without promoting the note to a final answer', () => {
+  const rows = historyRows([{ type: E.RUN_FINISHED, threadId: 'chat', runId: 'r',
+    result: { text: 'Working', effective_model: 'claude-opus-5-6', background_progress: true,
+      usage: { context_used: '129120', context_size: '400000' } } }])
+  expect(rows[0].phase).toBe('commentary')
+  expect(latestContextUsage(rows).pct).toBe(32.3)
+})
 
 test('a whole-turn ACP result keeps intermediate messages in Activity', () => {
   const rows = historyRows([

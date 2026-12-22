@@ -1,4 +1,9 @@
 export default {
+  "Compacted. Waiting for the next reading.": "Contexte compacté. En attente de la prochaine mesure.",
+  "Usage not reported yet.": "Utilisation pas encore communiquée.",
+  "Last reported usage": "Dernière utilisation signalée",
+  "The context window is how much the model can read at once, including instructions, messages and tool results.": "La fenêtre de contexte correspond à ce que le modèle peut lire en une fois, y compris les instructions, messages et résultats des outils.",
+  "As the window fills, the agent can summarize earlier messages automatically. Compact requests a summary now. Your chat history stays available.": "Lorsque la fenêtre se remplit, l’agent peut résumer automatiquement les messages précédents. Le bouton permet de demander un résumé immédiat. L’historique reste disponible.",
   "Archive this chat?": "Archiver cette discussion ?",
   "Archiving removes this chat from your active list and keeps the text in your vault.": "La discussion disparaîtra de la liste active. Son texte restera dans votre coffre.",
   "Keep chatting": "Poursuivre la discussion",

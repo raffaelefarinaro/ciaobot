@@ -1571,6 +1571,7 @@
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
+          :previous="contextUsage.previous"
           :compacted="contextUsage.compacted"
           :context-used="contextUsage.used"
           :context-size="contextUsage.size"
@@ -2494,7 +2495,7 @@ const shownTools = computed(() => railShowAll.value.tools ? railTools.value : ra
 // hides the figure until the provider reports a new one. A compaction turn
 // leaves no reply, so its report comes from the store's live context reports.
 const contextUsage = computed(() => latestContextUsage(
-  renderItems.value,
+  view.activeMessages,
   chat.value ? store.contextReports[chat.value.chat_id] ?? null : null,
 ))
 const contextPct = computed<number | null>(() => contextUsage.value.pct)
@@ -2621,6 +2622,7 @@ function openProjectKnowledge() {
 }
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
+  canEscape: () => !railEl.value?.querySelector('dialog[open]'),
   onEscape: () => { inspectorOpen.value = false },
 })
 // Resizing can swap the info button and ⋯ in either direction. After the
