@@ -90,7 +90,7 @@ describe('HomeMemoryGlance', () => {
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
       '/api/memory/proposals?workspace=personal',
-      '/api/memory/managed-queue?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal&summary=1',
     ])
 
     serve(3, {
@@ -106,7 +106,7 @@ describe('HomeMemoryGlance', () => {
       '/api/memory/unsure?workspace=work',
       '/api/memory/changes?workspace=work',
       '/api/memory/proposals?workspace=work',
-      '/api/memory/managed-queue?workspace=work',
+      '/api/memory/managed-queue?workspace=work&summary=1',
     ])
     expect(wrapper.text()).toContain('3 waiting in Unsure.')
     expect(wrapper.text()).toContain('Nov 28 · 4 lines changed · 1 chat read for memory.')
@@ -167,10 +167,52 @@ describe('HomeMemoryGlance', () => {
     expect(get).toHaveBeenCalledTimes(captures === 25 ? 6 : 4)
     if (captures === 25) {
       expect(get.mock.calls.slice(4).map(([path]) => path)).toEqual([
-        '/api/memory/managed-queue?workspace=personal&after=25',
-        '/api/memory/managed-queue?workspace=personal&after=50',
+        '/api/memory/managed-queue?workspace=personal&summary=1&after=25',
+        '/api/memory/managed-queue?workspace=personal&summary=1&after=50',
       ])
     }
+    wrapper.unmount()
+  })
+
+  it.each([0, 1])('follows empty summary batches to find %i proposals beyond 75 captures', async total => {
+    const url = '/api/memory/managed-queue?workspace=personal&summary=1'
+    get.mockImplementation(async path => {
+      if (!path.startsWith(url)) return new Promise<never>(() => {})
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('after'))
+      return { workspace: 'personal', questions: [], actionable_proposals: offset === 75 ? total : 0,
+        next_after: offset < 75 ? String(offset + 25) : null }
+    })
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith(`${url}&after=75`)
+    expect(wrapper.get('[data-glance-status="queue"]').text()).toBe(total ? '1 proposal.' : '')
+    expect(wrapper.find('.home-memory-list').exists()).toBe(Boolean(total))
+    wrapper.unmount()
+  })
+
+  it('keeps independent questions and lower bounds from a summary', async () => {
+    get.mockImplementation(async path => {
+      if (!path.startsWith('/api/memory/managed-queue')) return new Promise<never>(() => {})
+      if (path.endsWith('&questions_after=q1')) return {
+        workspace: 'personal', actionable_proposals: 0, questions: [{ status: 'open', item_id: 'old', binding_current: false }],
+      }
+      return { workspace: 'personal', actionable_proposals: 2, next_after: 'more',
+        questions: [{ status: 'open', item_id: 'bound', binding_current: true }], next_questions_after: 'q1' }
+    })
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(wrapper.get('[data-glance-status="queue"]').text()).toBe('1 open question · 2+ proposals.')
+    wrapper.unmount()
+  })
+
+  it('reports a stalled summary cursor instead of looping or silently clearing the queue', async () => {
+    get.mockImplementation(async path => {
+      if (!path.startsWith('/api/memory/managed-queue')) return new Promise<never>(() => {})
+      return { workspace: 'personal', actionable_proposals: 0, next_after: 'same', questions: [] }
+    })
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(wrapper.get('[data-glance-status="queue"]').text()).toBe('Could not refresh captured activity or questions.')
     wrapper.unmount()
   })
 
@@ -297,7 +339,7 @@ describe('HomeMemoryGlance', () => {
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
       '/api/memory/proposals?workspace=personal',
-      '/api/memory/managed-queue?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal&summary=1',
     ])
     wrapper.unmount()
   })

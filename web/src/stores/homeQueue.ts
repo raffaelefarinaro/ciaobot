@@ -3,20 +3,24 @@ import { ref } from 'vue'
 import type { QueueQuestion } from '../composables/useMemoryQueueQuestions'
 import { api } from '../lib/api'
 
-interface QueuePage {
+interface QueueBase {
   workspace: string
-  captures: unknown[]
-  proposals: { status: string; kind: string }[]
   questions: QueueQuestion[]
   next_after: string | null
   next_questions_after: string | null
 }
 
-// A page can contain only history or raw captures. Look past it without walking an entire
-// archive on Home; stop each cursor as soon as it yields actionable work.
+// Older engines ignore summary=1 and return the original review page.
+type QueuePage = QueueBase & ({ actionable_proposals: number } | {
+  captures: unknown[]
+  proposals: { status: string; kind: string }[]
+})
+
+// Limit full-detail reads (questions and legacy review pages).
 const MAX_PAGES_PER_SECTION = 3
 
 function proposals(page: QueuePage) {
+  if ('actionable_proposals' in page) return page.actionable_proposals
   return page.proposals.filter(p =>
     p.status === 'pending' || (p.status === 'approved_unapplied' && p.kind !== 'external_care')).length
 }
@@ -41,23 +45,25 @@ export const useHomeQueueStore = defineStore('homeQueue', () => {
       pending = undefined
     }
     if (!ws) return
-    const url = `/api/memory/managed-queue?workspace=${encodeURIComponent(ws)}`
+    const url = `/api/memory/managed-queue?workspace=${encodeURIComponent(ws)}&summary=1`
     const read = pending = api.get<QueuePage>(url)
     try {
       const page = await read
       if (pending !== read || page.workspace !== ws) return
       const countSection = async (key: 'after' | 'questions_after', count: (page: QueuePage) => number) => {
         let current = page
-        // Captures and proposals share an ID-ordered cursor. Only suppress
-        // the budget warning after scanning a run of raw captures alone.
+        let previous = ''
         let capturesOnly = key === 'after'
         for (let i = 1; ; i++) {
           const total = count(current)
           const cursor = key === 'after' ? current.next_after : current.next_questions_after
-          capturesOnly &&= current.captures.length > 0 && current.proposals.length === 0
-          if (total || !cursor || i >= MAX_PAGES_PER_SECTION || pending !== read) {
+          const summary = key === 'after' && 'actionable_proposals' in current
+          capturesOnly &&= 'captures' in current && current.captures.length > 0 && current.proposals.length === 0
+          if (total || !cursor || (!summary && i >= MAX_PAGES_PER_SECTION) || pending !== read) {
             return { total, more: !!cursor && !capturesOnly }
           }
+          if (summary && cursor <= previous) throw new Error('Queue cursor did not advance.')
+          previous = cursor
           current = await api.get<QueuePage>(`${url}&${key}=${encodeURIComponent(cursor)}`)
           if (current.workspace !== ws) throw new Error('Queue workspace changed.')
         }

@@ -38,17 +38,14 @@ export function glanceRoutes(state: GlanceState): FixtureRoute[] {
     },
     {
       method: 'GET' as const,
-      path: `/api/memory/managed-queue?workspace=${workspace}`,
-      respond: () => {
-        const captures = (state === 'captured' || state === 'waiting') && workspace === glanceWorkspaces[0]
-          ? Array.from({ length: 25 }, (_, id) => ({ id: `capture-${id}` })) : []
-        return json({ workspace, captures, next_after: state === 'captured' && captures.length ? 'more' : null, proposals: [], questions: [] })
-      },
+      path: `/api/memory/managed-queue?workspace=${workspace}&summary=1`,
+      respond: () => json({ workspace, actionable_proposals: 0, questions: [],
+        next_after: state === 'captured' && workspace === glanceWorkspaces[0] ? 'more' : null }),
     },
     {
       method: 'GET' as const,
-      path: `/api/memory/managed-queue?workspace=${workspace}&after=more`,
-      respond: () => json({ workspace, captures: [{ id: 'capture-25' }], next_after: null, proposals: [], questions: [] }),
+      path: `/api/memory/managed-queue?workspace=${workspace}&summary=1&after=more`,
+      respond: () => json({ workspace, actionable_proposals: 0, next_after: null, questions: [] }),
     },
     {
       method: 'GET' as const,
