@@ -251,7 +251,7 @@
           :render-activity-line="renderActivityLine"
           :duration-ms="turnDurationAfter(i)"
           @toggle="toggleTrace(traceKeys[i])"
-          @reload-history="store.loadMessages(props.chatId, { background: true })"
+          @reload-history="store.loadMessages(props.chatId, { background: true, refreshFrom: $event })"
           @toggle-thinking="toggleThinking"
           @body-click="onTraceBodyClick(traceKeys[i], $event)"
           @toggle-outputs="toggleOutputs(i)"

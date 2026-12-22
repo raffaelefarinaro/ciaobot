@@ -222,6 +222,28 @@ describe('ChatPanel live trace', () => {
     wrapper.unmount()
   })
 
+  it('refreshes a stale Activity slot beyond the latest page on Retry', async () => {
+    const { wrapper, store } = await mountPanel()
+    const older = { ...activityPage('before'), total: 51, offset: 50, nextOffset: null, hasMore: false }
+    const recent = { ...activityPage('latest'), total: 51, limit: 50, nextOffset: 50 }
+    store.messages['chat-1'] = [...historyWindow(older).rows, ...historyWindow(recent).rows]
+    await flushPromises()
+    const get = vi.mocked(api.get).mockClear()
+    get.mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
+    await wrapper.get('.trace-summary').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    get.mockResolvedValueOnce(recent)
+      .mockResolvedValueOnce({ ...older, events: activityPage('updated').events })
+      .mockResolvedValueOnce(activityPage('updated', true))
+    await wrapper.get('.trace-body [role=alert] button').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/chats/chat-1/messages?limit=1&activity=summary&offset=50')
+    expect(get).toHaveBeenCalledWith('/api/chats/chat-1/messages?activity_slot=0&revision=updated')
+    expect(wrapper.get('.trace-body').text()).toContain('updated.md')
+    wrapper.unmount()
+  })
+
   it('discards slow detail when a reconnect replaces the same slot', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = historyWindow(activityPage('before')).rows

@@ -28,6 +28,12 @@ describe('latestContextUsage', () => {
     expect(latestContextUsage([assistant(acpUsage), billing])).toMatchObject({ pct: 2.5, previous: true })
     expect(latestContextUsage([assistant(acpUsage), compaction, billing])).toMatchObject({ pct: null, compacted: true })
   })
+
+  it('does not infer a completed compaction solely from a partial window size', () => {
+    const partial = assistant({ context_size: '200000' })
+    expect(latestContextUsage([assistant(acpUsage), partial])).toMatchObject({ pct: null, compacted: false })
+    expect(latestContextUsage([assistant(acpUsage), compaction, partial])).toMatchObject({ pct: null, compacted: true })
+  })
   it('returns the last assistant usage when nothing was compacted', () => {
     expect(latestContextUsage([plainSystem, assistant({ context_pct: '13.2%' })])).toEqual({
       pct: 13.2, compacted: false, used: null, size: null,

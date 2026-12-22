@@ -3169,8 +3169,9 @@ def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
 def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """Keep the reducer's text boundaries, visible cards and terminal facts.
 
-    Child updates can settle a card owned by a different run. Only defer
-    nested steps if this run also launched the parent.
+    Detail replays one run in isolation. An earlier run's child tool would
+    become a foreground row there, shifting every subsequent tool ordinal.
+    Keep such runs intact so expansion and forks use the page's grouping.
     """
     if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
             or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
@@ -3179,6 +3180,8 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     preserved: set[str] = set()
     skills: set[str] = set()
     agents: set[str] = set()
+    workflows: set[str] = set()
+    workflow_agents: set[str] = set()
     nested: set[str] = set()
     shells: set[str] = set()
     ordinary: set[str] = set()
@@ -3194,6 +3197,10 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         details = event.get("ciao") or {}
         child = event.get("subagentRunId") or details.get("parent_tool_use_id")
         call = event.get("toolCallId", "")
+        if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
+            parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
+            if parent and parent not in agents and parent not in workflow_agents:
+                return run
         if kind == "REASONING_MESSAGE_CONTENT":
             if not child and not thinking and event["delta"].strip():
                 result.append({**event, "delta": "…"})
@@ -3216,8 +3223,16 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
             continue
         if kind == "TOOL_CALL_START":
             name = event["toolCallName"].strip().lower()
-            if name in {"agent", "subagent", "task"} and not details.get("workflow_tool_use_id"):
-                agents.add(call)
+            if name == "workflow" and not child:
+                workflows.add(call)
+            if name in {"agent", "subagent", "task"}:
+                workflow = details.get("workflow_tool_use_id")
+                if not workflow:
+                    agents.add(call)
+                elif workflow in workflows:
+                    # Workflow cards keep nested steps inline. A late launch
+                    # depends on the earlier wrapper to create its card.
+                    workflow_agents.add(call)
             elif child in agents and not details.get("workflow_tool_use_id"):
                 nested.add(call)
                 deferred = True

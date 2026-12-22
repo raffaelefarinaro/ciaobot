@@ -221,7 +221,8 @@ async function fetchActivity(revision: string, slot: number) {
 }
 
 function retryActivity() {
-  if ([...cache.values()].includes('stale')) emit('reload-history')
+  const stale = [...requests.value].filter(([key]) => cache.get(key) === 'stale')
+  if (stale.length) emit('reload-history', Math.min(...stale.map(([, slot]) => slot)))
   loadActivity()
 }
 
@@ -250,7 +251,7 @@ function fileCardVerb(action?: string): string {
 }
 
 const emit = defineEmits<{
-  'reload-history': []
+  'reload-history': [fromSlot: number]
   toggle: []
   'toggle-thinking': []
   'body-click': [event: MouseEvent]
