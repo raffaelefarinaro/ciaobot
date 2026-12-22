@@ -1331,6 +1331,7 @@ class ChatStreaming:
                     # turn's text here would re-announce it (#2139 review).
                     last_answer_text = turn_answer_text
                 if question_paused:
+                    self._host._defer_live_background_followups(chat_id, stream)
                     parked = stream.drain_pending()
                     if parked:
                         cm_park = self._host._chats.get(chat_id)
@@ -1796,7 +1797,7 @@ class ChatStreaming:
                         ),
                     )
             self._host._background_followup_terminal(
-                chat_id, park=had_error or question_paused or refresh_cancelled
+                chat_id, park=had_error or refresh_cancelled
                 or (not_started is not None and not_started.reason == "scope_changed"),
             )
             if refresh_cancelled:
