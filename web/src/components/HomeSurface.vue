@@ -1,5 +1,5 @@
 <template>
-  <div class="empty-state">
+  <div ref="root" class="empty-state">
     <div class="home-workbench">
       <div class="home-main">
         <HomeIntake />
@@ -13,7 +13,7 @@
       <aside class="home-rail home-sidebar docked-window" :aria-label="t('Home')">
         <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
           :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" @pins="chatPins = $event" />
-        <HomeReviewSummary :phone="phone" />
+        <HomeReviewSummary :collapsible="stacked" />
       </aside>
     </div>
   </div>
@@ -47,12 +47,21 @@ const HomeWelcomeCard = defineAsyncComponent({
 })
 const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
+const root = ref<HTMLElement>()
 const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 767)
+// The sidebar stacks below the chats at the same pane width as the CSS
+// container query; its At a glance section then folds like the phone sidebar.
+const stacked = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 940)
 const chatPins = ref<string[]>([])
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
 let phoneMedia: MediaQueryList | undefined
+let paneObserver: ResizeObserver | undefined
 function onPhoneMedia(event: MediaQueryListEvent) { phone.value = event.matches }
-onBeforeUnmount(() => phoneMedia?.removeEventListener('change', onPhoneMedia))
+function measurePane(width: number) { if (width > 0) stacked.value = width <= 940 }
+onBeforeUnmount(() => {
+  phoneMedia?.removeEventListener('change', onPhoneMedia)
+  paneObserver?.disconnect()
+})
 const route = useRoute()
 const { pendingReveal } = useHomeNoticeWindows()
 // Keep the strip mounted after the last action so it can announce its outcome
@@ -65,6 +74,14 @@ onMounted(() => {
     phoneMedia = window.matchMedia('(max-width: 767px)')
     phone.value = phoneMedia.matches
     phoneMedia.addEventListener('change', onPhoneMedia)
+  }
+  const pane = (root.value?.closest('.chat-body') as HTMLElement | null) ?? root.value
+  if (pane) {
+    measurePane(pane.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'function') {
+      paneObserver = new ResizeObserver(([entry]) => { measurePane(entry.contentRect.width) })
+      paneObserver.observe(pane)
+    }
   }
   housekeeping.init()
   void ensureStatus()
@@ -118,6 +135,10 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  /* Keep the quiet rows' gutter highlight inside this column without moving
+     the content: the padding and matching negative margin cancel out. */
+  margin-inline: calc(2px - var(--space-3));
+  padding-inline: calc(var(--space-3) - 2px);
 }
 
 /* Section roots give up their *block* margins so the gap is the only thing

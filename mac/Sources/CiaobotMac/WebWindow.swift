@@ -738,6 +738,9 @@ struct WebWindow: NSViewRepresentable {
     /// app's own local engine is given one; every other window gets no
     /// `ciaobotNativeDrop` handler, so its page offers only "Attach a copy".
     var nativeDrop: NativeDropBridge? = nil
+    /// Fires when the main frame finishes loading. The connected window uses it
+    /// to lift its loading cover after the server's first page is ready.
+    var onLoadFinished: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -751,7 +754,8 @@ struct WebWindow: NSViewRepresentable {
             navigationProfile: navigationProfile,
             appSettings: appSettings,
             tlsIdentity: tlsIdentity,
-            nativeDrop: nativeDrop
+            nativeDrop: nativeDrop,
+            onLoadFinished: onLoadFinished
         )
     }
 
@@ -890,6 +894,7 @@ struct WebWindow: NSViewRepresentable {
         let tlsIdentity: LocalEngineTLSIdentity?
         var cookieRuleList: WKContentRuleList?
         let onFailure: ((String) -> Void)?
+        let onLoadFinished: (() -> Void)?
         let filePanel: FilePanelHandler
         let downloadDestination: DownloadDestination
         let downloadFailure: DownloadFailureHandler
@@ -978,12 +983,13 @@ struct WebWindow: NSViewRepresentable {
         var testCrossOriginFrameObserver: ((WKFrameInfo) -> Void)?
         #endif
 
-        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil, quickPanel: QuickPanelBridge? = nil) {
+        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil, quickPanel: QuickPanelBridge? = nil, onLoadFinished: (() -> Void)? = nil) {
             self.origin = origin
             self.nativeDrop = nativeDrop
             self.quickPanel = quickPanel
             self.tlsIdentity = tlsIdentity
             self.onFailure = onFailure
+            self.onLoadFinished = onLoadFinished
             self.downloadFailure = downloadFailure
             self.filePanel = filePanel
             self.downloadDestination = downloadDestination
@@ -1791,8 +1797,19 @@ struct WebWindow: NSViewRepresentable {
             handleCommit(from: webView, navigation: navigation)
         }
 
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            handleFinish(from: webView)
+        }
+
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             handleProvisionalFailure(from: webView, navigation: navigation, error: error)
+        }
+
+        /// A finished load belongs to this live view only. A late callback from
+        /// a replaced view must not lift the loaded state of its successor.
+        func handleFinish(from view: WKWebView) {
+            guard !isReleased, self.webView === view else { return }
+            onLoadFinished?()
         }
 
         /// The testable bodies of the navigation callbacks. Each one is tied to

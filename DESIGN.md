@@ -216,12 +216,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   then decisions, failures and unread replies. Keep pinned chats in these
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
-  inside one Home sidebar card. On desktop neither section has a collapse
-  control. Keep **Add** available and separate preview expansion from window
-  folding. On phones hide Pinned, show pinned chats in ordinary recents
-  instead, and keep a collapse chevron on the remaining At a glance sidebar
-  that starts collapsed by default. Only expanded previews load inert
-  artifact frames.
+  inside one Home sidebar card. While the card is docked beside the chats,
+  neither section has a collapse control. Keep **Add** available and separate
+  preview expansion from folding. When the pane is 940px or less and the card
+  stacks below the chats in one column, keep a collapse chevron on **At a
+  glance** that starts collapsed by default, like the phone sidebar. On phones
+  hide Pinned and show pinned chats in ordinary recents instead. Only expanded
+  previews load inert artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
   Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
   possible moves alongside drag. **Remove from Home** keeps the item itself.
@@ -258,7 +259,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats and start it collapsed behind its chevron like the phone sidebar. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 
@@ -308,7 +309,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Grow the mint fill from the right edge toward the left behind a stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
-- Home chat rows use the full column. Pin a chat through **Pinned → Add → Chat**. In Recent chats, keep the rounded hover fill clear of the dividers and the title and time stationary on hover and keyboard focus.
+- Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**.
 - In Home’s **Needs you**, a single suggested command has one target: the chat row. Show **Review command →** on the right or below the project in narrow panes. Opening the row only reveals the suggestion in chat.
 - Home and Quick Entry start uploading copies when attached. Keep the draft editable during upload, insert numbered image references at the caret and renumber them on removal. Send waits for the current uploads and reuses their references.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.

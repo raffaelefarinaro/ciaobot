@@ -690,11 +690,13 @@ struct ConnectionView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                     }
-                    WebWindow(
+                    ServerPageView(
                         origin: origin,
+                        label: serverLabel(for: origin),
                         tlsIdentity: engineMode == .local ? activeLocalTLSIdentity : nil,
                         storage: storage,
                         websiteDataStore: dataStore,
+                        viewTracker: viewTracker,
                         onFailure: { message in
                             guard LocalEngineTLSIdentity.acceptsConnectionCallback(
                                 expectedMode: expectedEngineMode,
@@ -718,7 +720,6 @@ struct ConnectionView: View {
                             self.error = message
                             self.session?.reportDisconnected()
                         },
-                        viewTracker: viewTracker,
                         onWebViewReady: { view in
                             guard LocalEngineTLSIdentity.acceptsConnectionCallback(
                                 expectedMode: expectedEngineMode,
@@ -999,6 +1000,20 @@ struct ConnectionView: View {
                                         localMode: engineMode == .local && origin != nil,
                                         localAvailable: engineMode == .local || offersThisMac,
                                         ownPorts: supervisor?.ownPorts ?? [])
+    }
+
+    /// The name the connected page's loading cover uses, following the same
+    /// rows and disambiguation as the title-bar switcher.
+    private func serverLabel(for origin: Origin) -> String {
+        for row in serverRows(savedHosts) {
+            switch row {
+            case .thisMac(let checked):
+                if checked { return ServerSwitchChoices.thisMacLabel }
+            case .host(let candidate, let label, _):
+                if candidate == origin { return label }
+            }
+        }
+        return HostRecord.defaultLabel(for: origin.canonicalKey)
     }
 
     private func forgetOverviewHost(_ target: Origin) {

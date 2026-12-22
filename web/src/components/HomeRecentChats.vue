@@ -897,15 +897,17 @@ defineExpose({ onArrow })
    ChatSignals dot and the tier label rather than a card treatment. Rules that
    change ListRow's own box name two classes, so they win over its base rule
    whatever order the stylesheets load in. */
-/* Keep the rule straight across the full row. The inset and rounded corners
-   are present at rest too, so hover never shifts the text. */
-.home-tier--quiet .chat-line {
+/* Every chat row gets the same padded, rounded highlight. Keep the rule on
+   the wrapper and let the row fill extend into the page gutter so the text
+   stays on the same left edge as the tier label. */
+.home-tier .chat-line {
   padding-block: var(--space-1);
   border-bottom: 1px solid var(--border);
 }
-.home-chat-item.home-chat-item--quiet {
+.home-chat-item.home-chat-item {
   --row-highlight: color-mix(in srgb, var(--bg3) 60%, transparent);
-  /* Preserve ListRow's vertical padding and rule height, as on Schedules. */
+  width: calc(100% + 2 * (var(--space-3) - 2px));
+  margin-inline: calc(2px - var(--space-3));
   padding-inline: var(--space-3);
   border-bottom-color: transparent;
   border-radius: var(--radius);
@@ -924,7 +926,6 @@ defineExpose({ onArrow })
 /* Needs-you rows keep one quiet accent: a short rail on the left edge, so
    the tier stays findable when it is scrolled past its label. */
 .home-chat-item.home-chat-item--needsYou {
-  padding-left: 12px;
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
@@ -953,6 +954,7 @@ defineExpose({ onArrow })
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  padding-block: var(--space-1);
   border-bottom: 1px solid var(--border);
 }
 
