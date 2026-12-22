@@ -65,8 +65,55 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await expect(page.locator('.home-tier--quiet .home-chat-item').nth(1)).toBeFocused()
 })
 
-test('Home keeps its mobile drawer toggle', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+test('Home folds At a glance when the pane stacks and restores it when docked', async ({ page }, info) => {
+  await isolate(page, 'home-stacked-collapse')
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-setup-card-dismissed', '1')
+    localStorage.setItem('ciao.home.alpha.pins', '["chat:alpha-chat-1","chat:alpha-chat-2"]')
+  })
+  await boot(page, '/', '.home-rail .home-pins')
+  const rail = page.locator('.home-rail')
+  const pins = page.locator('.home-pins')
+  const glance = page.getByRole('region', { name: 'At a glance' })
+  const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+  const usage = glance.getByRole('link', { name: 'Usage' })
+  const draft = page.locator('.home-intake textarea').first()
+
+  await expect(pins).toBeVisible()
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(usage).toBeHidden()
+  await expect(rail.getByRole('button', { name: 'Pinned', exact: true })).toHaveCount(0)
+  // The stacked card sits below the main column.
+  const main = (await page.locator('.home-main').boundingBox())!
+  const railBox = (await rail.boundingBox())!
+  expect(railBox.y).toBeGreaterThanOrEqual(main.y + main.height)
+  await rail.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('home-stacked-collapsed.png') })
+
+  await draft.fill('Keep this draft')
+  await toggle.press('Enter')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await usage.scrollIntoViewIfNeeded()
+  await expect(usage).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('home-stacked-expanded.png') })
+  await draft.focus()
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(pins).toBeVisible()
+  await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
+  await expect(usage).toBeVisible()
+  await expect(draft).toBeFocused()
+  await expect(draft).toHaveValue('Keep this draft')
+
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(usage).toBeHidden()
+  await expect(draft).toHaveValue('Keep this draft')
+})
+
+test('Home keeps its mobile drawer toggle', async ({ page }) => {  await page.setViewportSize({ width: 390, height: 844 })
   await isolate(page, 'home-mobile-sidebar')
   await boot(page)
   const open = page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true })

@@ -2,7 +2,7 @@
   <section class="home-review-summary" :class="{ 'home-review-summary--closed': closed }" aria-labelledby="home-review-title">
     <div class="home-review-head">
       <h2 id="home-review-title" class="rail-title">
-        <button v-if="phone" type="button" class="home-sidebar-toggle"
+        <button v-if="collapsible" type="button" class="home-sidebar-toggle"
           :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
           <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
         </button>
@@ -79,10 +79,10 @@ import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, 
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
 
-const props = defineProps<{ phone?: boolean }>()
-const collapsed = ref(props.phone === true)
-const closed = computed(() => props.phone === true && collapsed.value)
-watch(() => props.phone, isPhone => { if (isPhone) collapsed.value = true })
+const props = defineProps<{ collapsible?: boolean }>()
+const collapsed = ref(props.collapsible === true)
+const closed = computed(() => props.collapsible === true && collapsed.value)
+watch(() => props.collapsible, isCollapsible => { if (isCollapsible) collapsed.value = true })
 
 const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
 const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
