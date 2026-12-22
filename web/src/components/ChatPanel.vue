@@ -1607,7 +1607,7 @@
             :key="file.file_path"
             class="chat-rail-file"
             :output="file"
-            @open-file="openFileCard"
+            @open-file="openInspectorFile"
           />
         </div>
         <button

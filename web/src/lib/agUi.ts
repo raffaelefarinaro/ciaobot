@@ -71,7 +71,7 @@ type Call = Details & { toolCallId: string; toolCallName: string; input: string 
 export type RunResult = Partial<{ text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number }>
 type SnapshotMessage = Extract<Message, { role: 'assistant' | 'user' | 'system' }> & { ciao?: Partial<ServerRow> }
 export type ChatEvent = (Exclude<AGUIEvent, { type: E.CUSTOM | E.MESSAGES_SNAPSHOT }>
-  | ({ type: E.CUSTOM } & ChatControl)
+  | ({ type: E.CUSTOM; timestamp?: number } & ChatControl)
   | { type: E.MESSAGES_SNAPSHOT; messages: SnapshotMessage[] }) & { ciao?: Details }
 export type HistoryPage = {
   events: ChatEvent[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
@@ -148,6 +148,7 @@ export function conversationReducer({
   discard(id: string): void
   finish(id: string, result: RunResult, entries: StreamEntry[], text: string, finishedAt: string): void
 }) {
+  let replayBoundary: ChatMessage | undefined
   function _commitStreamingTextToTimeline(chatId: string) {
     messageStart = 0
     const text = (streamingText.value[chatId] || '').trim()
@@ -464,6 +465,7 @@ export function conversationReducer({
         phase: 'commentary',
         background_progress: true,
         contextReport: event.usage,
+        effective_model: event.effective_model,
       })
     } else if (text.trim() || event.is_error) {
       msgs.push({
@@ -478,11 +480,11 @@ export function conversationReducer({
         phase: 'final_answer',
       })
     }
-    if (!effects && !text.trim() && !event.is_error && msgs.at(-1)?.origin === 'compaction') {
-      const boundary = msgs[msgs.length - 1]
-      boundary.usage = event.usage
-      boundary.timestamp = finishedAt
+    if (replayBoundary && !text.trim() && !event.is_error) {
+      replayBoundary.usage = event.usage
+      replayBoundary.timestamp = finishedAt
     }
+    replayBoundary = undefined
     if (event.warning) {
       msgs.push({
         role: 'system',
@@ -741,6 +743,7 @@ export function conversationReducer({
   let messageStart = 0
   let currentRun: string | undefined
   function reset(chatId: string) {
+    replayBoundary = undefined
     messageId = undefined
     messageStart = 0
     calls.clear()
@@ -891,10 +894,11 @@ export function conversationReducer({
         } else if (!effects && frame.name === 'ciao.status' && frame.value.message === 'Compacted context') {
           // Live status is handled by the store. Replay needs the boundary
           // even if the agent finished without producing a text reply.
-          ;(messages.value[chatId] ||= []).push({
+          replayBoundary = {
             role: 'system', origin: 'compaction', content: frame.value.message,
             timestamp: frame.timestamp == null ? '' : new Date(frame.timestamp).toISOString(),
-          })
+          }
+          ;(messages.value[chatId] ||= []).push(replayBoundary)
         } else if (frame.name === 'ciao.handover') {
           (messages.value[chatId] ||= []).push(toChatMessage(frame.value))
           effects?.changed()

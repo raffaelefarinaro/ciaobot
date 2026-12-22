@@ -105,7 +105,7 @@ export function latestContextUsage(
     const report = usage && fromUsage(usage)
     if (report) return reading(report)
     // A window size without occupancy is all ACP retains after compaction.
-    if (usage?.context_size || usage?.contextSize) return NONE
+    if (usage?.context_size || usage?.contextSize) return { ...NONE, compacted: true }
     previous = true
   }
   if (!live) return NONE

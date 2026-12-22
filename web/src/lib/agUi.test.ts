@@ -12,6 +12,7 @@ test('reopening a compacted chat uses only post-compaction occupancy, including 
     { type: 'RUN_FINISHED', threadId: 'chat', runId: 'first', result: { text: 'Done', usage: { context_pct: '83%' } } },
     { type: 'RUN_STARTED', threadId: 'chat', runId: 'compact' },
     { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } },
+    ...toolCall('Read', 'guide', 'check'),
     { type: 'RUN_FINISHED', threadId: 'chat', runId: 'compact', result: { text: '', usage } },
   ] as ChatEvent[]))
   expect(replay({})).toMatchObject({ compacted: true, pct: null })
@@ -24,6 +25,7 @@ test('a background report survives replay without promoting the note to a final 
       usage: { context_used: '129120', context_size: '400000' } } }])
   expect(rows[0].phase).toBe('commentary')
   expect(latestContextUsage(rows).pct).toBe(32.3)
+  expect(latestContextUsage([...rows, { role: 'assistant', effective_model: 'other', usage: { input_tokens: '5' } }]).pct).toBeNull()
 })
 
 test('a whole-turn ACP result keeps intermediate messages in Activity', () => {
