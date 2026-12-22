@@ -10,6 +10,7 @@
 - **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
 
 ### New features
+- **Archive suggestions:** After a completed answer, you may see **Archive chat**. Choose **Keep chatting** to stop suggestions for that chat. Home also lets you review chats quiet for at least 30 days. You choose which ones to archive. Archiving keeps the transcript and removes chat images.
 - **Switch servers on Mac:** Choose a saved server in the title bar. The buttons turn into a menu when space is tight. The current server stays selected until the new connection is verified. Use the **Manage servers** gear to add or rename a server.
 - **Artifacts:** Turn an HTML page into an artifact and keep working in the same chat. The pinned preview switches to the saved copy. Your original file stays intact. [Watch the preview change](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-chat)
 - **Voice settings:** Choose Apple or Fluid Speech Pro for dictation and pick a voice for spoken replies. On iPhone and iPad, these controls require the upcoming 1.2.0 build 11 or later. [See the voice controls](https://www.raffaelefarinaro.com/ciaobot/releases.html#mobile-voice)
@@ -22,16 +23,18 @@
 
 ### Improvements
 - **Command cards:** When a task needs you to run a command, Ciaobot now asks the agent to show the command in the same reply and request only the access needed for that task. For example, checking an inbox only needs read access.
-- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks from this workspace without leaving your draft. Pins sit on the right in wide windows and in a compact bar on smaller screens. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
+- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks without leaving your draft. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
+- **Pinned and At a glance** share a sidebar in wide windows. In a single column, expand **At a glance** below your chats. On phones, pinned chats appear in **Recent chats**. Completed tasks drop out of Pinned and the picker, and reopening a pinned task brings it back.
 - A thin line separates your comments on a document or reply from the message you send with them.
 - Closing a pinned file preview keeps it closed when the chat reconnects. Open previews skip reloads when the file is unchanged.
-- In narrow split panes, chat titles can use two lines. The model and loop controls switch to icons so the reply controls fit on one row.
+- In narrow chats, titles can use two lines. When the controls no longer fit in one row, the gear opens model, attachment and voice options beside the main action.
+- Queued messages show images, files and comments above your text, just as they appear while you type.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
 - For chats available in Home’s picker, choose **Pin to Home** or **Unpin from Home** in the sidebar chat menu or a narrow chat’s **…** menu. On Home, drag pins to reorder them or use a pin’s **…** menu to move it or **Remove from Home**.
 - Image thumbnails now show **Image 1**, **Image 2** and so on in selection order, even when uploads finish out of order. Watch the upload percentage as files transfer. A checkmark means the attachment is ready.
 - On Home or in the Mac New Chat shortcut, **Remove Finder drop** cancels a pending group of attachments. If an upload was interrupted or the image numbers are unclear, check the draft, reattach missing images and choose **Confirm** before sending.
 - If **Waiting for you** is the only message above the composer during a reply, open its **…** menu and choose **Send next**. With several queued messages, **Send next** appears beside each message you’ve put on hold.
-- Open images from replies in the file viewer and use the link in chat to reopen them.
+- Open images from replies in the file viewer. Pin a workspace image, including a PNG screenshot, beside your chat. On a phone, tap the pin to reopen the image.
 - Preview HTML files up to 10 MB. For larger files, choose **Download Anyway** to save the original.
 - Search Settings to jump to an individual control. On Mac, search for “new chat” to find the global shortcut and the in-app shortcut under Keyboard shortcuts.
 - **This Mac** contains local app preferences. **Server** contains restart and folder controls for the connected server. Set workspace defaults under **Chats & models**.

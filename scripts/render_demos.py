@@ -528,28 +528,14 @@ def home_desktop(t):
         line([(215, y + 39), (635, y + 39)], rule, 1)
 
 
-def home_panel(y, title, height, folded):
-    box(657, y, 273, 42 if folded else height, 13, panel, edge, 1)
-    chevron = (
-        [(675, y + 16), (680, y + 21), (675, y + 26)]
-        if folded
-        else [(673, y + 19), (678, y + 24), (683, y + 19)]
-    )
-    line(chevron, paper, 2)
-    txt(694, y + 21, title, 18)
-
-
 def artifact_home(t):
     home_desktop(t)
-    pins_folded = 4.86 <= t < 5.43
-    glance_folded = 3.86 <= t < 4.41
     pins = [("Chat", "Train times", "09:20"), ("Task", "Book tickets", "To do")]
     if t >= 3.32:
         pins.append(("Artifact", "Lisbon budget", "Updated 09:15"))
-    if pins_folded:
-        pins = []
-    height = 42 + 59 * len(pins)
-    home_panel(65, "Pinned", height, pins_folded)
+    top = 120 + 59 * len(pins)
+    box(657, 65, 273, top + 216 - 65, 13, panel, edge, 1)
+    txt(674, 86, "Pinned", 18, faint)
     for gx in (828, 838):
         for gy in (78, 88):
             box(gx, gy, 7, 7, 1, None, faint, 1)
@@ -572,21 +558,20 @@ def artifact_home(t):
         txt(705, y - 11, title, 18)
         txt(705, y + 12, meta, 15, faint, 0)
 
-    top = 78 + height
-    home_panel(top, "At a glance", 216, glance_folded)
-    if not glance_folded:
-        for i, (label, detail) in enumerate(
-            [
-                ("Workspace care", "2 suggestions to review"),
-                ("Memory insights", "3 new connections"),
-                ("Today", "8 chats · 42 messages"),
-            ]
-        ):
-            y = top + 42 + i * 58
-            line([(672, y), (915, y)], edge, 1)
-            txt(674, y + 18, label, 17, paper, 0)
-            txt(674, y + 40, detail, 15, faint, 0)
-        txt(913, top + 176, "Usage", 15, gold, 0, "rm")
+    line([(672, top - 7), (915, top - 7)], edge, 1)
+    txt(674, top + 21, "At a glance", 18, faint)
+    for i, (label, detail) in enumerate(
+        [
+            ("Workspace care", "Done today at 09:14"),
+            ("Memory Queue", "1 proposal"),
+            ("Today", "8 chats · 42 messages"),
+        ]
+    ):
+        y = top + 42 + i * 58
+        line([(672, y), (915, y)], edge, 1)
+        txt(674, y + 18, label, 17, paper, 0)
+        txt(674, y + 40, detail, 15, faint, 0)
+    txt(913, top + 176, "Usage", 15, gold, 0, "rm")
 
     if t < 1.25:
         u = ease((t - 0.27) / 0.73)
@@ -621,15 +606,9 @@ def artifact_home(t):
         pointer(884 - 382 * u, 88 + 216 * u + 33 * sin(pi * u))
         pulse(502, 304, t - 3.03)
     else:
-        approach = ease((t - 3.36) / 0.46)
-        up = ease((t - 4.45) / 0.38)
-        leave = ease((t - 5.48) / 0.4)
-        pointer(
-            502 + 176 * approach - 105 * leave,
-            304 + 14 * approach - 232 * up + 119 * leave,
-        )
-        for click, y in [(3.86, 318), (4.41, 318), (4.86, 86), (5.43, 86)]:
-            pulse(678, y, (t - click) * 2)
+        approach = ease((t - 3.36) / 0.65)
+        leave = ease((t - 4.84) / 0.8)
+        pointer(502 + 352 * approach - 332 * leave, 304 - 46 * approach - 147 * leave)
 
 
 def artifact_chat(t):
