@@ -20,6 +20,14 @@ struct Origin {
     /// The port this origin answers on, explicit or the scheme's default.
     var portNumber: Int { port }
 
+    /// The address as people read it: host and, when the origin is not on the
+    /// scheme's default port, the port. IPv6 literals keep their brackets.
+    var hostAndPort: String {
+        let defaultPort = scheme == "https" ? 443 : 80
+        let displayHost = Self.bracketedHost(host)
+        return port == defaultPort ? displayHost : "\(displayHost):\(port)"
+    }
+
     /// Cookies ignore ports, so a persistent sign-in store is keyed by the
     /// full canonical origin: scheme, literal host, and effective port.
     var canonicalKey: String { "\(scheme)://\(Self.bracketedHost(host)):\(port)" }

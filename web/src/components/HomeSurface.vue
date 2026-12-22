@@ -135,6 +135,10 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  /* Keep the quiet rows' gutter highlight inside this column without moving
+     the content: the padding and matching negative margin cancel out. */
+  margin-inline: calc(2px - var(--space-3));
+  padding-inline: calc(var(--space-3) - 2px);
 }
 
 /* Section roots give up their *block* margins so the gap is the only thing

@@ -44,7 +44,11 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   expect(box.y + box.height).toBeLessThan(bounds.y + bounds.height - 1)
   expect(before[0]!.x - box.x).toBeGreaterThanOrEqual(8)
   expect(box.x + box.width - before[1]!.x - before[1]!.width).toBeGreaterThanOrEqual(8)
-  expect(box.width).toBe(bounds.width)
+  // The highlight extends into the page gutter, but the title keeps the same
+  // 2px ListRow inset as every other tier rather than the quiet-row gutter.
+  expect(Math.round(before[0]!.x - bounds.x)).toBe(2)
+  expect(box.x).toBeLessThan(bounds.x)
+  expect(box.x + box.width).toBeGreaterThan(bounds.x + bounds.width)
   expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   const fill = () => row.evaluate(el => getComputedStyle(el).backgroundColor)
   const idle = await fill()
@@ -113,7 +117,59 @@ test('Home folds At a glance when the pane stacks and restores it when docked', 
   await expect(draft).toHaveValue('Keep this draft')
 })
 
-test('Home keeps its mobile drawer toggle', async ({ page }) => {  await page.setViewportSize({ width: 390, height: 844 })
+test('Home keeps every chat tier aligned with the same padded rounded row', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await isolate(page, 'home-row-alignment')
+  await page.addInitScript(() => localStorage.setItem('ciao-setup-card-dismissed', '1'))
+  await page.route(/\/api\/chats(?:\?.*)?$/, async route => {
+    const response = await route.fetch()
+    const rows = await response.json()
+    const unread = rows.find((chat: { chat_id: string }) => chat.chat_id === 'alpha-chat-1')
+    unread.last_read_at = '2026-01-01T09:00:00Z'
+    unread.last_activity_at = '2026-01-01T09:05:00Z'
+    const attention = rows.find((chat: { chat_id: string }) => chat.chat_id === 'alpha-chat-2')
+    attention.pending_question = JSON.stringify({ questions: [{ question: 'Can you confirm the release date?' }] })
+    rows.push({
+      ...unread,
+      chat_id: 'alpha-chat-quiet',
+      title: 'Alpha quiet conversation',
+      last_read_at: '2026-01-01T09:05:00Z',
+      last_activity_at: '2026-01-01T09:05:00Z',
+      pending_question: '',
+      last_snippet: 'No new activity.',
+    })
+    await route.fulfill({ response, json: rows })
+  })
+  await boot(page, '/', '.home-tier--needsYou .home-chat-item')
+  const unread = page.locator('.home-tier--unread .home-chat-item').first()
+  const attention = page.locator('.home-tier--needsYou .home-chat-item').first()
+  const recent = page.locator('.home-tier--quiet .home-chat-item').first()
+  await expect(unread).toBeVisible()
+  await expect(attention).toBeVisible()
+  await expect(recent).toBeVisible()
+  const titles = await Promise.all([unread, attention, recent].map(async row => (await row.locator('.home-chat-title').boundingBox())!.x))
+  for (const x of titles) expect(Math.abs(x - titles[0])).toBeLessThanOrEqual(1)
+  const styles = await Promise.all([unread, attention, recent].map(row => row.evaluate(el => {
+    const style = getComputedStyle(el)
+    return {
+      radius: parseFloat(style.borderTopLeftRadius),
+      paddingLeft: parseFloat(style.paddingLeft),
+      paddingRight: parseFloat(style.paddingRight),
+    }
+  })))
+  expect(styles.every(style => style.radius >= 8 && style.paddingLeft === 12 && style.paddingRight === 12)).toBe(true)
+  for (const row of [unread, attention]) {
+    const fill = () => row.evaluate(el => getComputedStyle(el).backgroundColor)
+    const idle = await fill()
+    await row.hover()
+    await expect.poll(fill).not.toBe(idle)
+    await page.mouse.move(0, 0)
+  }
+  await page.screenshot({ path: info.outputPath('home-tier-alignment.png') })
+})
+
+test('Home keeps its mobile drawer toggle', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
   await isolate(page, 'home-mobile-sidebar')
   await boot(page)
   const open = page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true })

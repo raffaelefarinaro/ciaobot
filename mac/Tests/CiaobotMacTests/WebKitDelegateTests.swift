@@ -1387,9 +1387,47 @@ final class WebKitDelegateTests: XCTestCase {
                       "A refused POST form must not be replayed as a request")
     }
 
+    func testLoadFinishedLiftsTheCoverOnlyAfterThePageLoads() throws {
+        let server = try makeServer()
+        let origin = try XCTUnwrap(Origin(server.origin))
+        server.setPage("/", body: fixtureHTML("<p>loaded</p>"))
+        var finishes = 0
+        let (_, webView) = try makeHarness(origin: origin, onLoadFinished: { finishes += 1 })
+
+        webView.load(URLRequest(url: origin.url))
+        try waitForReady(webView)
+        let deadline = Date().addingTimeInterval(3)
+        while finishes == 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(finishes, 1, "The finished main-frame load lifts the cover once")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(finishes, 1)
+    }
+
+    func testLoadFinishedFromAReplacedViewIsIgnored() throws {
+        let server = try makeServer()
+        let origin = try XCTUnwrap(Origin(server.origin))
+        server.setPage("/", body: fixtureHTML("<p>loaded</p>"))
+        var finishes = 0
+        let (coordinator, webView) = try makeHarness(origin: origin, onLoadFinished: { finishes += 1 })
+        let other = WKWebView()
+        coordinator.handleFinish(from: other)
+        XCTAssertEqual(finishes, 0, "A stale view must not lift the cover")
+
+        webView.load(URLRequest(url: origin.url))
+        try waitForReady(webView)
+        let deadline = Date().addingTimeInterval(3)
+        while finishes == 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(finishes, 1)
+    }
+
     private func makeHarness(
         origin: Origin,
         onFailure: ((String) -> Void)? = nil,
+        onLoadFinished: (() -> Void)? = nil,
         filePanel: @escaping FilePanelHandler = { _, completion in completion(nil) },
         downloadDestination: @escaping DownloadDestination = { _, completion in completion(nil) },
         downloadFailure: @escaping DownloadFailureHandler = { _ in },
@@ -1402,7 +1440,8 @@ final class WebKitDelegateTests: XCTestCase {
             downloadFailure: downloadFailure,
             filePanel: filePanel,
             downloadDestination: downloadDestination,
-            openExternal: openExternal
+            openExternal: openExternal,
+            onLoadFinished: onLoadFinished
         )
         let coordinator = representable.makeCoordinator()
         let webView = WebWindow.Coordinator.makeWebView(
