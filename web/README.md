@@ -649,7 +649,8 @@ controls so recording stays reachable.
 The collapse is measured from the live controls on mount, pane resize and
 control-state changes — not a fixed breakpoint — and the normal full bar stays
 unchanged whenever it fits, with the gear hidden and the model chip in place.
-`ComposerOptionsMenu.vue` opens upward and holds Model (with the current model
+The gear accepts clicks immediately. Chat loads `ComposerOptionsMenu.vue` only
+when the bar becomes compact. It opens upward and holds Model (with the current model
 and thinking detail), Attach (the native host's **Attach a copy** and **Use in
 place** choices), the chat's own Loop and **Stop loop** when it has one, a
 **Running work** status row when agents or shells run, and the voice actions

@@ -1265,27 +1265,28 @@
             role="group"
             :aria-label="t('Message composer')"
           >
-            <ComposerOptionsMenu
-              :model-detail="modelMenuDetail"
-              :attach-in-place="dropHostKind === 'native'"
-              :voice-available="showVoiceButtons"
-              :dictating="voice.inline"
-              :preparing="voice.preparing"
-              :can-start-voice="showStartVoiceMenu"
-              :voice-busy="voiceState.loading || voice.micBusy"
-              :running-agents="runningWork.agents.length"
-              :running-shells="runningWork.shells.length"
-              :loop-label="loopMenuLabel"
-              :loop-count="chatLoops.length"
-              @model="openComposerModelPicker"
-              @attach-copy="openAttachPicker"
-              @attach-in-place="pickInPlace"
-              @open-loop="openComposerLoop"
-              @stop-loop="stopComposerLoop"
-              @dictate="handleComposerDictate"
-              @start-voice="voice.start()"
-            >
-              <template #trigger>
+            <DropdownMenuRoot v-if="compactComposerBar" :modal="false">
+              <ComposerOptionsMenu
+                :model-detail="modelMenuDetail"
+                :attach-in-place="dropHostKind === 'native'"
+                :voice-available="showVoiceButtons"
+                :dictating="voice.inline"
+                :preparing="voice.preparing"
+                :can-start-voice="showStartVoiceMenu"
+                :voice-busy="voiceState.loading || voice.micBusy"
+                :running-agents="runningWork.agents.length"
+                :running-shells="runningWork.shells.length"
+                :loop-label="loopMenuLabel"
+                :loop-count="chatLoops.length"
+                @model="openComposerModelPicker"
+                @attach-copy="openAttachPicker"
+                @attach-in-place="pickInPlace"
+                @open-loop="openComposerLoop"
+                @stop-loop="stopComposerLoop"
+                @dictate="handleComposerDictate"
+                @start-voice="voice.start()"
+              />
+              <DropdownMenuTrigger as-child>
                 <button
                   ref="composerOptionsBtn"
                   type="button"
@@ -1299,8 +1300,8 @@
                   </svg>
                   <span v-if="hiddenComposerState" class="composer-more-dot" aria-hidden="true"></span>
                 </button>
-              </template>
-            </ComposerOptionsMenu>
+              </DropdownMenuTrigger>
+            </DropdownMenuRoot>
             <!-- The model picker's trigger lives in the composer, where the next
                  message is written, as on Home. The selector itself (thinking
                  levels, Option+M) is unchanged; it opens upward from here. -->
@@ -1679,7 +1680,7 @@ import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
-import ComposerOptionsMenu from './ComposerOptionsMenu.vue'
+import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import QueuedMessageContent from './QueuedMessageContent.vue'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
@@ -1789,6 +1790,8 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
+// Keep the gear interactive while the compact-only menu downloads.
+const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.

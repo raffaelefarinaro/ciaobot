@@ -30,6 +30,27 @@ test.describe('compact chat composer', () => {
     })
   })
 
+  test('honors a gear click while the compact menu downloads', async ({ page }) => {
+    let release!: () => void
+    const ready = new Promise<void>(resolve => { release = resolve })
+    const chunk = /\/assets\/ComposerOptionsMenu-.*\.js$/
+    await page.route(chunk, async route => {
+      await ready
+      await route.continue()
+    })
+    const requested = page.waitForRequest(chunk)
+    try {
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      await requested
+      const gear = page.getByRole('button', { name: 'Composer options' })
+      await gear.click()
+      await expect(gear).toHaveAttribute('aria-expanded', 'true')
+    } finally {
+      release()
+    }
+    await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+  })
+
   test('keeps the draft, opens options and the model picker, and restores the full bar when it fits', async ({ page }, info) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')

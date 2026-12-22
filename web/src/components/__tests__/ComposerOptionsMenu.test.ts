@@ -2,21 +2,23 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { h } from 'vue'
+import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import ComposerOptionsMenu from '../ComposerOptionsMenu.vue'
 
 let wrapper: VueWrapper | null = null
 
 async function mountMenu(props: Record<string, unknown> = {}) {
+  wrapper?.unmount()
   document.body.innerHTML = ''
-  wrapper = mount(ComposerOptionsMenu, {
+  wrapper = mount(DropdownMenuRoot, {
     attachTo: document.body,
-    props: {
-      modelDetail: 'DeepSeek V3.1',
-      voiceAvailable: true,
-      ...props,
-    },
+    props: { modal: false },
     slots: {
-      trigger: () => h('button', { class: 'composer-more-btn', type: 'button' }, 'Options'),
+      default: () => [
+        h(ComposerOptionsMenu, { modelDetail: 'DeepSeek V3.1', voiceAvailable: true, ...props }),
+        h(DropdownMenuTrigger, { asChild: true }, () =>
+          h('button', { class: 'composer-more-btn', type: 'button' }, 'Options')),
+      ],
     },
   })
   await flushPromises()
@@ -63,7 +65,7 @@ describe('ComposerOptionsMenu', () => {
     expect(items().some(item => /Start voice mode/.test(item.textContent!))).toBe(false)
     items()[0].click()
     await flushPromises()
-    expect(wrapper!.emitted('model')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('model')).toHaveLength(1)
   })
 
   it('offers Attach a copy and Use in place on a native host', async () => {
@@ -77,12 +79,12 @@ describe('ComposerOptionsMenu', () => {
     ])
     items()[1].click()
     await flushPromises()
-    expect(wrapper!.emitted('attach-copy')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('attach-copy')).toHaveLength(1)
     await mountMenu({ attachInPlace: true })
     await openMenu()
     items()[2].click()
     await flushPromises()
-    expect(wrapper!.emitted('attach-in-place')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('attach-in-place')).toHaveLength(1)
   })
 
   it('shows Start voice mode on an empty composer and reports dictation states', async () => {
@@ -91,21 +93,21 @@ describe('ComposerOptionsMenu', () => {
     expect(items().map(nameOf)).toContain('Start voice mode Talk with Ciao')
     items()[2].click()
     await flushPromises()
-    expect(wrapper!.emitted('dictate')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('dictate')).toHaveLength(1)
 
     await mountMenu({ canStartVoice: true, dictating: true })
     await openMenu()
     expect(nameOf(items().find(item => /dictation/.test(item.textContent!))!)).toContain('Stop dictation')
     items()[2].click()
     await flushPromises()
-    expect(wrapper!.emitted('dictate')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('dictate')).toHaveLength(1)
 
     await mountMenu({ canStartVoice: true, preparing: true })
     await openMenu()
     expect(nameOf(items().find(item => /dictation/.test(item.textContent!))!)).toContain('Cancel dictation')
     items()[3].click()
     await flushPromises()
-    expect(wrapper!.emitted('start-voice')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('start-voice')).toHaveLength(1)
   })
 
   it('summarises a single loop with Stop loop, and several loops without deleting just one', async () => {
@@ -116,7 +118,7 @@ describe('ComposerOptionsMenu', () => {
     expect(single).toContain('Stop loop')
     items().find(item => item.textContent!.includes('Stop loop'))!.click()
     await flushPromises()
-    expect(wrapper!.emitted('stop-loop')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('stop-loop')).toHaveLength(1)
 
     await mountMenu({ loopLabel: '2 loops', loopCount: 2 })
     await openMenu()
@@ -125,7 +127,7 @@ describe('ComposerOptionsMenu', () => {
     expect(several.some(name => name.includes('Stop loop'))).toBe(false)
     items().find(item => item.textContent!.includes('2 loops'))!.click()
     await flushPromises()
-    expect(wrapper!.emitted('open-loop')).toHaveLength(1)
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('open-loop')).toHaveLength(1)
   })
 
   it('shows background work as a status row rather than an action', async () => {
@@ -147,7 +149,7 @@ describe('ComposerOptionsMenu', () => {
     dictate.click()
     start.click()
     await flushPromises()
-    expect(wrapper!.emitted('dictate')).toBeUndefined()
-    expect(wrapper!.emitted('start-voice')).toBeUndefined()
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('dictate')).toBeUndefined()
+    expect(wrapper!.getComponent(ComposerOptionsMenu).emitted('start-voice')).toBeUndefined()
   })
 })

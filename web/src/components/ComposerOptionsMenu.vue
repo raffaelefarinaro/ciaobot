@@ -1,8 +1,4 @@
 <template>
-  <DropdownMenuRoot :modal="false">
-    <DropdownMenuTrigger as-child>
-      <slot name="trigger" />
-    </DropdownMenuTrigger>
     <DropdownMenuPortal>
       <DropdownMenuContent
         as-child
@@ -113,7 +109,6 @@
         </div>
       </DropdownMenuContent>
     </DropdownMenuPortal>
-  </DropdownMenuRoot>
 </template>
 
 <script setup lang="ts">
@@ -123,8 +118,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuPortal,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
 } from 'reka-ui'
 
 const props = withDefaults(defineProps<{
