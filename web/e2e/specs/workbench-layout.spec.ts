@@ -600,15 +600,21 @@ test.describe('workbench layout', () => {
     await expect(page.locator('.home-setup')).toBeVisible()
 
     const report = await page.evaluate(() => {
-      const main = document.querySelector('.home-main')!.getBoundingClientRect()
-      const read = (selector: string, column: DOMRect) => {
+      const el = document.querySelector('.home-main')!
+      const rect = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      const column = {
+        left: rect.left + parseFloat(style.paddingLeft),
+        width: rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      }
+      const read = (selector: string, area: { left: number, width: number }) => {
         const r = document.querySelector(selector)!.getBoundingClientRect()
-        return { offset: Math.round(r.left - column.left), width: Math.round(r.width) }
+        return { offset: Math.round(r.left - area.left), width: Math.round(r.width) }
       }
       return {
-        column: Math.round(main.width),
-        chip: read('.home-main .home-notice-reopen', main),
-        setup: read('.home-setup', main),
+        column: Math.round(column.width),
+        chip: read('.home-main .home-notice-reopen', column),
+        setup: read('.home-setup', column),
       }
     })
     expect(report.chip.offset, 'the chip sits on the column edge, not in its middle').toBe(0)
@@ -648,9 +654,13 @@ test.describe('workbench layout', () => {
 
     const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
-    const main = (await page.locator('.home-main').boundingBox())!
+    const columnWidth = await page.locator('.home-main').evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      return rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })
     expect(group.y).toBeGreaterThanOrEqual(form.y + form.height)
-    expect(group.width).toBeGreaterThan(main.width - 2)
+    expect(group.width).toBeGreaterThan(columnWidth - 2)
 
     const overflow = await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
