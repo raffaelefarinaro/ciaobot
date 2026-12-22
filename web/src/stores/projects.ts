@@ -3957,7 +3957,7 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function loadMessages(
     chatId: string,
-    opts?: { background?: boolean; waitForSettledReply?: boolean },
+    opts?: { background?: boolean; waitForSettledReply?: boolean; refreshFrom?: number },
   ) {
     // Only a refresh started during this open can finish it early, and
     // only if it actually applied a completed transcript.
@@ -3969,7 +3969,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
     let reveal = !opts?.background
     try {
-      const applied = await loadMessagesFromServer(chatId)
+      const applied = await loadMessagesFromServer(chatId, opts?.refreshFrom)
       if (opts?.background) {
         reveal = Boolean(applied && messages.value[chatId]?.length && hasSettledHistory(chatId))
         return
@@ -4021,7 +4021,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  async function loadMessagesFromServer(chatId: string) {
+  async function loadMessagesFromServer(chatId: string, refreshFrom?: number) {
     // Restore the AskUserQuestion picker before touching history. Runs on every
     // chat open / reconnect, so a reloaded chat paused on a question shows the
     // interactive picker again instead of the dead trace row. Independent of
@@ -4095,12 +4095,15 @@ export const useProjectStore = defineStore('projects', () => {
         const cached = messages.value[chatId] ?? []
         const cachedEnd = indexedEnd(cached)
         let boundary = serverMsgs.start
-        if (cachedEnd && boundary != null && boundary > cachedEnd) {
+        // A stale Activity revision can belong to any previously loaded
+        // page. Extend the same race-checked refresh through that slot.
+        const target = refreshFrom == null ? cachedEnd : Math.min(cachedEnd, refreshFrom)
+        if (cachedEnd && boundary != null && boundary > target) {
           const pages = [serverMsgs.rows]
           let total = serverMsgs.total
-          while (boundary > cachedEnd) {
+          while (boundary > target) {
             if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
-            const limit = Math.min(200, boundary - cachedEnd)
+            const limit = Math.min(200, boundary - target)
             let page = await fetchPage([], limit, total - boundary)
             if (page.total < serverMsgs.total) return
             // Offsets count back from the live end. Correct once if new
