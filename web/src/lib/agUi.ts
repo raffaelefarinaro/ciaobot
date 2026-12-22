@@ -34,6 +34,8 @@ export function runInput(threadId: string, { text, ...ciao }: {
 }
 
 type Details = RunResult & {
+  activity_revision?: string
+  activity_count?: number
   phase?: ChatMessage['phase']
   send_id?: string
   retryable?: boolean
@@ -82,7 +84,7 @@ export type StreamEntry =
   // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
   // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
   // id sets its slot's `failed` (#1416).
-  | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string; completedIds?: Set<string> }
+  | { kind: 'tool'; content: string; activityCount?: number; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string; completedIds?: Set<string> }
   | { kind: 'thinking'; content: string }
   | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
   | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string; latestCallDone?: boolean }
@@ -375,6 +377,10 @@ export function conversationReducer({
       }
     }
     const now = timestamp != null ? new Date(timestamp).toISOString() : effects ? new Date().toISOString() : ''
+    // Detail is replayed in isolation. Address deferred steps by kind within
+    // this run, independent of the surrounding page or late workflow cards.
+    const revision = !effects && activityRevision
+    const ordinals = { tool: 0, thinking: 0 }
     for (const entry of entries) {
       if (entry.kind === 'tool') {
         msgs.push({
@@ -382,6 +388,9 @@ export function conversationReducer({
           content: entry.content,
           timestamp: now,
           tool_name: '_activity',
+          ...(revision && !entry.workflow_tool_use_id && {
+            activity: { revision, step: ordinals.tool++, count: entry.activityCount },
+          }),
           ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
         })
       } else if (entry.kind === 'filecard') {
@@ -400,6 +409,7 @@ export function conversationReducer({
           content: entry.content,
           timestamp: now,
           tool_name: '_thinking',
+          ...(revision && { activity: { revision, step: ordinals.thinking++ } }),
         })
       } else if (entry.kind === 'subagent') {
         // The card keeps its bounded steps; step_count stays the full count.
@@ -408,6 +418,9 @@ export function conversationReducer({
           content: subagentTitle(entry.card),
           timestamp: now,
           tool_name: '_subagent',
+          ...(revision && !entry.workflow_tool_use_id && {
+            activity: { revision, step: entry.card.tool_use_id },
+          }),
           ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
           subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
         })
@@ -417,6 +430,7 @@ export function conversationReducer({
           content: shellTitle(entry.card),
           timestamp: now,
           tool_name: '_shell',
+          ...(revision && { activity: { revision, step: entry.card.tool_use_id } }),
           shell: { ...entry.card },
         })
       } else if (entry.kind === 'schedule') {
@@ -549,6 +563,13 @@ export function conversationReducer({
     if (!event.parent_tool_use_id) {
       _commitStreamingThinkingToTimeline(chatId)
       _commitStreamingTextToTimeline(chatId)
+    }
+    if (!effects && event.activity_count) {
+      const timeline = streamingTimeline.value[chatId] ||= []
+      const last = timeline.at(-1)
+      if (last?.kind === 'tool' && last.activityCount) last.activityCount += event.activity_count
+      else timeline.push({ kind: 'tool', content: '…', activityCount: event.activity_count })
+      return
     }
 
     // A subagent call is one card keyed by its tool_use_id. The events it
@@ -751,6 +772,7 @@ export function conversationReducer({
     streamingText.value[chatId] = streamingThinking.value[chatId] = ''
     delete streamingTextPhase.value[chatId]
   }
+  let activityRevision: string | undefined
   function reduce(chatId: string, frame: ChatEvent) {
     if (frame.type === 'RUN_STARTED') currentRun = frame.runId
     // RUN_ERROR has no runId on the wire. Pair it with RUN_STARTED, except
@@ -783,6 +805,7 @@ export function conversationReducer({
         }))
         break
       case 'RUN_STARTED':
+        activityRevision = frame.ciao?.activity_revision
         effects?.start(chatId)
         break
       case 'SUBAGENT_STARTED': {

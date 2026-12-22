@@ -1644,6 +1644,16 @@ contains migrated messages for that page, with extra row fields in `ciao`.
 is for display only: never execute tools or answer permission prompts from
 history.
 
+Paginated clients can request `activity=summary`. Completed runs keep the
+prompt, reply text and boundaries, terminal metadata, errors, output paths
+and card references. A `RUN_STARTED.ciao.activity_revision` marks deferred
+detail; grouped foreground tools carry `ciao.activity_count`. Expand via
+`GET /api/chats/{chat_id}/messages?activity_slot=<absolute slot>&revision=<activity_revision>`
+to receive `{events, revision}` for just that run. The revision binds the
+workspace lifetime, chat generation, slot and run contents. A missing slot
+returns 404; changed content returns 409. Reload history before retrying a
+stale revision. Live runs, migrated snapshots and default replay are unchanged.
+
 Replay retains the handover marker (`CUSTOM` with `name: "ciao.handover"`)
 and omits the context sent to the next agent. Tool arguments and display
 text can be redacted. Do not use the replay log as a source of raw provider

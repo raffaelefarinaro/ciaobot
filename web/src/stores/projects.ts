@@ -18,6 +18,7 @@ import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
 import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
 import { permissionActivityLine } from '../lib/chatActivity'
+import { expandForkActivity } from '../lib/runActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { fromUsage, isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -3396,7 +3397,7 @@ export const useProjectStore = defineStore('projects', () => {
     copiedMessages: ChatMessage[],
     turnIndex: number,
   ) {
-    const snapshot = normalizeMessages(copiedMessages)
+    const snapshot = normalizeMessages(await expandForkActivity(chatId, copiedMessages))
     const readStart = chatReadStart()
     const fork = await api.post<ChatInfo>(`/api/chats/${chatId}/fork`, {
       messages: snapshot,
@@ -4037,7 +4038,7 @@ export const useProjectStore = defineStore('projects', () => {
       return 0
     }
     const fetchPage = async (ids: string[], limit: number, offset = 0) => {
-      const query = new URLSearchParams({ limit: String(limit) })
+      const query = new URLSearchParams({ limit: String(limit), activity: 'summary' })
       if (offset) query.set('offset', String(offset))
       for (const id of ids) query.append('send_id', id)
       const page = historyWindow(await api.get<ChatEvent[] | HistoryPage>(`/api/chats/${chatId}/messages?${query}`))
@@ -4389,7 +4390,7 @@ export const useProjectStore = defineStore('projects', () => {
     try {
       const firstIndex = messages.value[chatId]?.[0]?.i
       const fetchPage = async (offset: number) => historyWindow(await api.get<HistoryPage>(
-        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}`
+        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}&activity=summary`
       ))
       // `offset` counts BACKWARD from the server's CURRENT total, so
       // `meta.nextOffset` — computed when the tail window was loaded — aims at

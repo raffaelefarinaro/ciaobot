@@ -240,6 +240,7 @@
              map, the markdown cache and the file-viewer wiring. -->
         <ChatTurnActivity
           v-if="item.kind === 'trace'"
+          :chat-id="props.chatId"
           :steps="item.steps"
           :outputs="item.outputs"
           :outputs-open="Boolean(openOutputs[i])"
@@ -250,6 +251,7 @@
           :render-activity-line="renderActivityLine"
           :duration-ms="turnDurationAfter(i)"
           @toggle="toggleTrace(traceKeys[i])"
+          @reload-history="store.loadMessages(props.chatId, { background: true })"
           @toggle-thinking="toggleThinking"
           @body-click="onTraceBodyClick(traceKeys[i], $event)"
           @toggle-outputs="toggleOutputs(i)"

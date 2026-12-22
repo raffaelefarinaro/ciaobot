@@ -127,7 +127,7 @@ def _mutation(path: Path, fn: Callable, *args: Any) -> None:
         logger.error("Could not persist conversation events (%s)", type(exc).__name__)
 
 
-def _path(pcm: Any, chat: Any) -> Path:
+def history_key(pcm: Any, chat: Any) -> str:
     project = pcm.get_project(chat.project_id)
     if project is None:
         raise ValueError("Conversation has no workspace")
@@ -137,7 +137,12 @@ def _path(pcm: Any, chat: Any) -> Path:
     identity = [project.workspace, lifetime, chat.chat_id, chat.created_at]
     if generation := getattr(chat, "conversation_generation", ""):
         identity.append(generation)
-    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _path(pcm: Any, chat: Any) -> Path:
+    config = pcm._config
+    key = history_key(pcm, chat)
     return Path(config.state_path).parent / "conversations" / f"{key}.jsonl"
 
 

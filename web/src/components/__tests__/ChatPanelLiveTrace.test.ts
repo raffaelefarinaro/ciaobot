@@ -6,6 +6,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { historyWindow, type ChatEvent } from '../../lib/agUi'
+import { expandForkActivity } from '../../lib/runActivity'
 import * as markdown from '../../lib/safeMarkdown'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
@@ -176,6 +178,77 @@ describe('ChatPanel live trace', () => {
     scrollProto.scrollTo = originalScrollTo
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  function activityPage(revision: string, full = false) {
+    const events = [
+      { type: 'RUN_STARTED', runId: 'one', threadId: 'chat-1', ciao: full ? {} : { activity_revision: revision } },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check the records', turn_index: 0 } },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'Checking.' },
+      ...(full ? toolCall('Read', `${revision}.md`) : toolCall('Activity', '', 'tool', { activity_count: 3 })),
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'Done.' },
+      { type: 'RUN_FINISHED', runId: 'one', threadId: 'chat-1', timestamp: 10000,
+        result: { text: 'Checking.Done.', usage: { input_tokens: '300' } } },
+    ] as ChatEvent[]
+    return { events, revision, total: 11, offset: 0, limit: 1, hasMore: true, nextOffset: 1 }
+  }
+
+  it('loads only the opened run, retries failures and caches detail without replacing the answer', async () => {
+    const { wrapper, store } = await mountPanel()
+    const get = vi.mocked(api.get).mockClear()
+    get.mockResolvedValueOnce(activityPage('current'))
+    await store.loadMessages('chat-1')
+    await flushPromises()
+    const summary = wrapper.get('.trace-summary')
+    expect(summary.text()).toContain('3 tool calls')
+    expect(wrapper.text()).toContain('Done.')
+    expect(wrapper.text()).not.toContain('Checking.')
+    const path = '/api/chats/chat-1/messages?activity_slot=10&revision=current'
+    expect(get).not.toHaveBeenCalledWith(path)
+    get.mockRejectedValueOnce(new Error('offline'))
+    await summary.trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith(path)
+    get.mockResolvedValueOnce(activityPage('current', true))
+    await wrapper.get('.trace-body [role=alert] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.trace-body').text()).toContain('current.md')
+    await summary.trigger('click')
+    await summary.trigger('click')
+    await flushPromises()
+    expect(get.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
+    expect(wrapper.text().match(/Done\./g)).toHaveLength(1)
+    expect(store.messages['chat-1'].at(-1)?.usage?.input_tokens).toBe('300')
+    wrapper.unmount()
+  })
+
+  it('discards slow detail when a reconnect replaces the same slot', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = historyWindow(activityPage('before')).rows
+    await flushPromises()
+    let release!: (value: unknown) => void
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockResolvedValueOnce(activityPage('after', true))
+    await wrapper.get('.trace-summary').trigger('click')
+    expect(wrapper.find('.trace-loading').exists()).toBe(true)
+    store.messages['chat-1'] = historyWindow(activityPage('after')).rows
+    await flushPromises()
+    release(activityPage('before', true))
+    await flushPromises()
+    expect(wrapper.get('.trace-body').text()).toContain('after.md')
+    expect(wrapper.text()).not.toContain('before.md')
+    wrapper.unmount()
+  })
+
+  it('copies resolved steps into a fork without copying the source chat revision', async () => {
+    const { wrapper } = await mountPanel()
+    const rows = historyWindow(activityPage('source')).rows
+    vi.mocked(api.get).mockResolvedValueOnce(activityPage('source', true))
+    const fork = await expandForkActivity('chat-1', rows)
+    expect(fork.find(row => row.tool_name === '_activity')?.content).toContain('source.md')
+    expect(fork.some(row => row.activity)).toBe(false)
+    expect(rows.some(row => row.activity)).toBe(true)
+    wrapper.unmount()
   })
 
   it('shows background work without changing foreground send and wake behavior', async () => {

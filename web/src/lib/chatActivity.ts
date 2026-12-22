@@ -316,7 +316,7 @@ export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
   let fileCount = 0
   for (const s of steps) {
     if (s.tool_name === '_activity') {
-      toolCount += s.content.split('\n').filter(Boolean).length
+      toolCount += s.activity?.count ?? s.content.split('\n').filter(Boolean).length
     } else if (s.tool_name === '_subagent' && s.subagent) {
       agentCount += 1
     } else if (s.tool_name === '_thinking') {
