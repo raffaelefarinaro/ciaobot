@@ -193,7 +193,7 @@ function projectName(a: Artifact) {
       :label="items ? t('Loading tasks') : t('Loading artifacts…')" variant="custom">
       <div class="sk-block" />
     </SkeletonLoader>
-    <p v-else-if="!pins.length && !loadError && !taskError && !loading" class="home-pins-empty">{{ t('Nothing pinned yet') }}</p>
+    <p v-else-if="!pins.length && !loadError && !taskError" class="home-pins-empty">{{ t('Nothing pinned yet') }}</p>
     <div ref="strip" :class="{ expanded, list: !expanded }">
       <article v-for="(row, i) in pins" :key="row.key" draggable="true"
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"

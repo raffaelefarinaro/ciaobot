@@ -143,7 +143,9 @@ describe('Artifact library', () => {
   it('waits for both pin sources, then replaces the empty hint when a pin appears', async () => {
     const tasks = useTaskSignalsStore()
     tasks.loadedWorkspace = 'work'
-    vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [] }).mockResolvedValueOnce({ artifacts: [item] })
+    let finish!: (result: unknown) => void
+    vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [] })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const wrapper = mount(HomePins, { props: { workspace }, global })
     expect(wrapper.text()).not.toContain('Nothing pinned yet')
     await flushPromises()
@@ -153,6 +155,9 @@ describe('Artifact library', () => {
     await flushPromises()
     expect(wrapper.get('.home-pins-empty').text()).toBe('Nothing pinned yet')
     window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.get('.home-pins-empty').text()).toBe('Nothing pinned yet')
+    finish({ artifacts: [item] })
     await flushPromises()
     expect(wrapper.text()).toContain(item.title)
     expect(wrapper.find('.home-pins-empty').exists()).toBe(false)
