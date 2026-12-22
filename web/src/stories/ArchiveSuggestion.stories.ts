@@ -4,14 +4,20 @@ import { defineComponent, h } from 'vue'
 import ArchiveSuggestion from '../components/ArchiveSuggestion.vue'
 import HomeRecentChats from '../components/HomeRecentChats.vue'
 import { useProjectStore } from '../stores/projects'
-import { connectedRender } from './settingsGeneralFixture'
+import { connectedRender, json } from './settingsGeneralFixture'
 
 const meta = {
   id: 'archive-suggestion',
   title: 'Chat/ArchiveSuggestion',
   component: ArchiveSuggestion,
   tags: ['!autodocs'],
-  parameters: { docs: { disable: true }, controls: { disable: true } },
+  parameters: {
+    docs: { disable: true },
+    controls: { disable: true },
+    fixture: {
+      routes: [{ method: 'GET', path: '/api/tasks?workspace=story-archive', respond: () => json({ tasks: [] }) }],
+    },
+  },
 } satisfies Meta<typeof ArchiveSuggestion>
 export default meta
 type Story = StoryObj<typeof meta>
