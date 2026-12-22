@@ -34,6 +34,8 @@ export function runInput(threadId: string, { text, ...ciao }: {
 }
 
 type Details = RunResult & {
+  activity_revision?: string
+  activity_count?: number
   phase?: ChatMessage['phase']
   send_id?: string
   retryable?: boolean
@@ -71,7 +73,7 @@ type Call = Details & { toolCallId: string; toolCallName: string; input: string 
 export type RunResult = Partial<{ text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number }>
 type SnapshotMessage = Extract<Message, { role: 'assistant' | 'user' | 'system' }> & { ciao?: Partial<ServerRow> }
 export type ChatEvent = (Exclude<AGUIEvent, { type: E.CUSTOM | E.MESSAGES_SNAPSHOT }>
-  | ({ type: E.CUSTOM } & ChatControl)
+  | ({ type: E.CUSTOM; timestamp?: number } & ChatControl)
   | { type: E.MESSAGES_SNAPSHOT; messages: SnapshotMessage[] }) & { ciao?: Details }
 export type HistoryPage = {
   events: ChatEvent[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
@@ -82,7 +84,7 @@ export type StreamEntry =
   // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
   // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
   // id sets its slot's `failed` (#1416).
-  | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string; completedIds?: Set<string> }
+  | { kind: 'tool'; content: string; activityCount?: number; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string; completedIds?: Set<string> }
   | { kind: 'thinking'; content: string }
   | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
   | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string; latestCallDone?: boolean }
@@ -148,6 +150,7 @@ export function conversationReducer({
   discard(id: string): void
   finish(id: string, result: RunResult, entries: StreamEntry[], text: string, finishedAt: string): void
 }) {
+  let replayBoundary: ChatMessage | undefined
   function _commitStreamingTextToTimeline(chatId: string) {
     messageStart = 0
     const text = (streamingText.value[chatId] || '').trim()
@@ -374,6 +377,10 @@ export function conversationReducer({
       }
     }
     const now = timestamp != null ? new Date(timestamp).toISOString() : effects ? new Date().toISOString() : ''
+    // Detail is replayed in isolation. Address deferred steps by kind within
+    // this run, independent of the surrounding page or late workflow cards.
+    const revision = !effects && activityRevision
+    const ordinals = { tool: 0, thinking: 0 }
     for (const entry of entries) {
       if (entry.kind === 'tool') {
         msgs.push({
@@ -381,6 +388,9 @@ export function conversationReducer({
           content: entry.content,
           timestamp: now,
           tool_name: '_activity',
+          ...(revision && !entry.workflow_tool_use_id && {
+            activity: { revision, step: ordinals.tool++, count: entry.activityCount },
+          }),
           ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
         })
       } else if (entry.kind === 'filecard') {
@@ -399,6 +409,7 @@ export function conversationReducer({
           content: entry.content,
           timestamp: now,
           tool_name: '_thinking',
+          ...(revision && { activity: { revision, step: ordinals.thinking++ } }),
         })
       } else if (entry.kind === 'subagent') {
         // The card keeps its bounded steps; step_count stays the full count.
@@ -407,6 +418,9 @@ export function conversationReducer({
           content: subagentTitle(entry.card),
           timestamp: now,
           tool_name: '_subagent',
+          ...(revision && !entry.workflow_tool_use_id && {
+            activity: { revision, step: entry.card.tool_use_id },
+          }),
           ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
           subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
         })
@@ -416,6 +430,7 @@ export function conversationReducer({
           content: shellTitle(entry.card),
           timestamp: now,
           tool_name: '_shell',
+          ...(revision && { activity: { revision, step: entry.card.tool_use_id } }),
           shell: { ...entry.card },
         })
       } else if (entry.kind === 'schedule') {
@@ -463,6 +478,8 @@ export function conversationReducer({
         timestamp: finishedAt,
         phase: 'commentary',
         background_progress: true,
+        contextReport: event.usage,
+        effective_model: event.effective_model,
       })
     } else if (text.trim() || event.is_error) {
       msgs.push({
@@ -477,6 +494,11 @@ export function conversationReducer({
         phase: 'final_answer',
       })
     }
+    if (replayBoundary && !text.trim() && !event.is_error) {
+      replayBoundary.usage = event.usage
+      replayBoundary.timestamp = finishedAt
+    }
+    replayBoundary = undefined
     if (event.warning) {
       msgs.push({
         role: 'system',
@@ -541,6 +563,14 @@ export function conversationReducer({
     if (!event.parent_tool_use_id) {
       _commitStreamingThinkingToTimeline(chatId)
       _commitStreamingTextToTimeline(chatId)
+    }
+    if (!effects && event.activity_count) {
+      // Keep one contiguous tool block even when skills or MCP calls
+      // separate two collapsed batches. Detail uses the same block ordinal.
+      _pushToolLine(chatId, '…', event.toolCallId)
+      const last = streamingTimeline.value[chatId].at(-1)
+      if (last?.kind === 'tool') last.activityCount = (last.activityCount ?? 0) + event.activity_count - 1
+      return
     }
 
     // A subagent call is one card keyed by its tool_use_id. The events it
@@ -735,6 +765,7 @@ export function conversationReducer({
   let messageStart = 0
   let currentRun: string | undefined
   function reset(chatId: string) {
+    replayBoundary = undefined
     messageId = undefined
     messageStart = 0
     calls.clear()
@@ -742,6 +773,7 @@ export function conversationReducer({
     streamingText.value[chatId] = streamingThinking.value[chatId] = ''
     delete streamingTextPhase.value[chatId]
   }
+  let activityRevision: string | undefined
   function reduce(chatId: string, frame: ChatEvent) {
     if (frame.type === 'RUN_STARTED') currentRun = frame.runId
     // RUN_ERROR has no runId on the wire. Pair it with RUN_STARTED, except
@@ -774,6 +806,7 @@ export function conversationReducer({
         }))
         break
       case 'RUN_STARTED':
+        activityRevision = frame.ciao?.activity_revision
         effects?.start(chatId)
         break
       case 'SUBAGENT_STARTED': {
@@ -882,6 +915,14 @@ export function conversationReducer({
           messages.value[chatId] = (messages.value[chatId] || []).filter(row =>
             row.role !== 'user' || row.turn_index !== frame.value.turn_index)
           effects?.changed()
+        } else if (!effects && frame.name === 'ciao.status' && frame.value.message === 'Compacted context') {
+          // Live status is handled by the store. Replay needs the boundary
+          // even if the agent finished without producing a text reply.
+          replayBoundary = {
+            role: 'system', origin: 'compaction', content: frame.value.message,
+            timestamp: frame.timestamp == null ? '' : new Date(frame.timestamp).toISOString(),
+          }
+          ;(messages.value[chatId] ||= []).push(replayBoundary)
         } else if (frame.name === 'ciao.handover') {
           (messages.value[chatId] ||= []).push(toChatMessage(frame.value))
           effects?.changed()

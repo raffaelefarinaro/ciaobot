@@ -495,7 +495,7 @@ describe('ChatPanel Chat details skills', () => {
   const ENVELOPE = { events: snapshot(HISTORY), total: HISTORY.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
 
   it('shows the opencode skill id from persisted activity in a fresh panel', async () => {
-    const apiGet = (path: string) => path === '/api/chats/chat-1/messages?limit=50' ? ENVELOPE : undefined
+    const apiGet = (path: string) => path === '/api/chats/chat-1/messages?limit=50&activity=summary' ? ENVELOPE : undefined
     const observers = wideRail()
     const { wrapper, store, pinia } = await mountPanel(undefined, [], { apiGet })
     await store.loadMessages('chat-1')

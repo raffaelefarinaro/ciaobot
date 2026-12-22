@@ -20,7 +20,7 @@ import { ConversationState, conversationReducer, historyWindow, runInput, type C
 import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
-import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
+import { fromUsage, isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
 import {
   isRestartDrainMessage,
   reloadWhenServerReady,
@@ -3396,7 +3396,8 @@ export const useProjectStore = defineStore('projects', () => {
     copiedMessages: ChatMessage[],
     turnIndex: number,
   ) {
-    const snapshot = normalizeMessages(copiedMessages)
+    const { expandForkActivity } = await import('../lib/runActivity')
+    const snapshot = normalizeMessages(await expandForkActivity(chatId, copiedMessages))
     const readStart = chatReadStart()
     const fork = await api.post<ChatInfo>(`/api/chats/${chatId}/fork`, {
       messages: snapshot,
@@ -3956,7 +3957,7 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function loadMessages(
     chatId: string,
-    opts?: { background?: boolean; waitForSettledReply?: boolean },
+    opts?: { background?: boolean; waitForSettledReply?: boolean; refreshFrom?: number },
   ) {
     // Only a refresh started during this open can finish it early, and
     // only if it actually applied a completed transcript.
@@ -3968,7 +3969,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
     let reveal = !opts?.background
     try {
-      const applied = await loadMessagesFromServer(chatId)
+      const applied = await loadMessagesFromServer(chatId, opts?.refreshFrom)
       if (opts?.background) {
         reveal = Boolean(applied && messages.value[chatId]?.length && hasSettledHistory(chatId))
         return
@@ -4020,7 +4021,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  async function loadMessagesFromServer(chatId: string) {
+  async function loadMessagesFromServer(chatId: string, refreshFrom?: number) {
     // Restore the AskUserQuestion picker before touching history. Runs on every
     // chat open / reconnect, so a reloaded chat paused on a question shows the
     // interactive picker again instead of the dead trace row. Independent of
@@ -4037,7 +4038,7 @@ export const useProjectStore = defineStore('projects', () => {
       return 0
     }
     const fetchPage = async (ids: string[], limit: number, offset = 0) => {
-      const query = new URLSearchParams({ limit: String(limit) })
+      const query = new URLSearchParams({ limit: String(limit), activity: 'summary' })
       if (offset) query.set('offset', String(offset))
       for (const id of ids) query.append('send_id', id)
       const page = historyWindow(await api.get<ChatEvent[] | HistoryPage>(`/api/chats/${chatId}/messages?${query}`))
@@ -4094,12 +4095,15 @@ export const useProjectStore = defineStore('projects', () => {
         const cached = messages.value[chatId] ?? []
         const cachedEnd = indexedEnd(cached)
         let boundary = serverMsgs.start
-        if (cachedEnd && boundary != null && boundary > cachedEnd) {
+        // A stale Activity revision can belong to any previously loaded
+        // page. Extend the same race-checked refresh through that slot.
+        const target = refreshFrom == null ? cachedEnd : Math.min(cachedEnd, refreshFrom)
+        if (cachedEnd && boundary != null && boundary > target) {
           const pages = [serverMsgs.rows]
           let total = serverMsgs.total
-          while (boundary > cachedEnd) {
+          while (boundary > target) {
             if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
-            const limit = Math.min(200, boundary - cachedEnd)
+            const limit = Math.min(200, boundary - target)
             let page = await fetchPage([], limit, total - boundary)
             if (page.total < serverMsgs.total) return
             // Offsets count back from the live end. Correct once if new
@@ -4389,7 +4393,7 @@ export const useProjectStore = defineStore('projects', () => {
     try {
       const firstIndex = messages.value[chatId]?.[0]?.i
       const fetchPage = async (offset: number) => historyWindow(await api.get<HistoryPage>(
-        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}`
+        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}&activity=summary`
       ))
       // `offset` counts BACKWARD from the server's CURRENT total, so
       // `meta.nextOffset` — computed when the tail window was loaded — aims at
@@ -6835,7 +6839,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (chat) chat.session_id = event.session_id
         }
         // A compaction turn ends with no reply, so its usage would reach no message.
-        if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
+        if (event.usage && fromUsage(event.usage)) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
         if ((text || event.is_error) && (!event.background_progress || event.is_error)) {
           const isActive = isViewedChat(chatId) &&
             (typeof document === 'undefined' || document.visibilityState === 'visible')

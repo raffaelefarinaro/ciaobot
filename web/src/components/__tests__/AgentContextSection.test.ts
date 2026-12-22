@@ -29,6 +29,8 @@ async function mountSection(props: Partial<InstanceType<typeof AgentContextSecti
     props: { project: PROJECT, contextPct: null, compacting: false, compactDisabled: false, ...props },
     global: { stubs: { RouterLink: RouterLinkStub } },
   })
+  await wrapper.get('.context-info').trigger('click')
+  await vi.dynamicImportSettled()
   await flushPromises()
   return wrapper
 }
@@ -50,6 +52,8 @@ describe('AgentContextSection', () => {
       props: { project: PROJECT, contextPct: null, compacting: false, compactDisabled: false },
       global: { stubs: { RouterLink: RouterLinkStub } },
     })
+    await wrapper.get('.context-info').trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     return wrapper
   }
@@ -190,7 +194,8 @@ describe('AgentContextSection', () => {
   })
 
   it('keeps usage unknown rather than inventing a percentage', async () => {
-    const wrapper = await mountSection({ contextPct: null })
+    const wrapper = await mountSection({ contextPct: null, hasSession: true })
+    expect(wrapper.get('.agent-context-compact').text()).toBe('Compact')
     expect(wrapper.get('.cd-heading').text()).toBe('Context')
     expect(wrapper.find('.agent-context-usage-note').exists()).toBe(false)
     expect(wrapper.find('[role="meter"]').exists()).toBe(false)
@@ -270,6 +275,9 @@ describe('AgentContextSection', () => {
       props: { project: PROJECT, contextPct: null, compacting: false, compactDisabled: false },
       global: { stubs: { RouterLink: RouterLinkStub } },
     })
+    await flushPromises()
+    await wrapper.get('.context-info').trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     const error = wrapper.get('.agent-context-error')
     expect(error.text()).toContain('network down')

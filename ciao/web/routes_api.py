@@ -3160,9 +3160,145 @@ def _request_params(request: Request) -> QueryParams:
     return QueryParams(parse_qsl(raw.decode("latin-1")))
 
 
+def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
+    digest = hashlib.sha256(f"{key}:{slot}:".encode())
+    digest.update(json.dumps(run, ensure_ascii=False, separators=(",", ":")).encode())
+    return digest.hexdigest()
+
+
+def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
+    """Keep the reducer's text boundaries, visible cards and terminal facts.
+
+    Detail replays one run in isolation. An earlier run's child tool would
+    become a foreground row there, shifting every subsequent tool ordinal.
+    Keep such runs intact so expansion and forks use the page's grouping.
+    """
+    if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
+            or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
+        return run
+    result = [run[0]]
+    preserved: set[str] = set()
+    skills: set[str] = set()
+    agents: set[str] = set()
+    workflows: set[str] = set()
+    workflow_agents: set[str] = set()
+    nested: set[str] = set()
+    shells: set[str] = set()
+    ordinary: set[str] = set()
+    batch: dict | None = None
+    previous_call = ""
+    thinking = False
+    deferred = False
+    for index, event in enumerate(run[1:], 1):
+        kind = event["type"]
+        if kind in {"RUN_FINISHED", "RUN_ERROR"}:
+            result.extend(run[index:])
+            break
+        details = event.get("ciao") or {}
+        child = event.get("subagentRunId") or details.get("parent_tool_use_id")
+        call = event.get("toolCallId", "")
+        if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
+            parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
+            if parent and parent not in agents and parent not in workflow_agents:
+                return run
+        if kind == "REASONING_MESSAGE_CONTENT":
+            if not child and not thinking and event["delta"].strip():
+                result.append({**event, "delta": "…"})
+                thinking = deferred = True
+                batch = None
+            continue
+        if kind == "TEXT_MESSAGE_CONTENT":
+            if child:
+                continue
+            batch = None
+            thinking = False
+            last = result[-1]
+            if (last["type"] == kind and last["messageId"] == event["messageId"]
+                    and last.get("ciao") == event.get("ciao")):
+                last["delta"].append(event["delta"])
+            else:
+                result.append({**event, "delta": [event["delta"]]})
+            continue
+        if kind.startswith(("REASONING_", "TEXT_MESSAGE_")):
+            continue
+        if kind == "TOOL_CALL_START":
+            name = event["toolCallName"].strip().lower()
+            if name == "workflow" and not child:
+                workflows.add(call)
+            if name in {"agent", "subagent", "task"}:
+                workflow = details.get("workflow_tool_use_id")
+                if not workflow:
+                    agents.add(call)
+                elif workflow in workflows:
+                    # Workflow cards keep nested steps inline. A late launch
+                    # depends on the earlier wrapper to create its card.
+                    workflow_agents.add(call)
+            elif child in agents and not details.get("workflow_tool_use_id"):
+                nested.add(call)
+                deferred = True
+                continue
+            if not child and name in {"workflow", "askuserquestion"}:
+                # History never renders a question form or workflow script.
+                if name == "workflow":
+                    batch = None
+                    thinking = False
+            elif child or details.get("workflow_tool_use_id") or call in agents:
+                preserved.add(call)
+                if not child and not details.get("workflow_tool_use_id"):
+                    batch = None
+                    thinking = False
+            elif details.get("file_touch") or details.get("file_touches") or details.get("shell"):
+                batch = None
+                thinking = False
+                if details.get("shell"):
+                    shells.add(call)
+                    deferred = True
+            elif name == "skill" or "_" in name:
+                # Chat details needs skill identifiers and connector names.
+                # Keep only skill arguments; tool results remain deferred.
+                if name == "skill":
+                    skills.add(call)
+                batch = None
+                thinking = False
+                deferred = True
+            else:
+                thinking = False
+                deferred = True
+                if batch is None:
+                    batch = {"activity_count": 0}
+                    result.extend([
+                        {"type": kind, "toolCallId": call, "toolCallName": "Activity", "ciao": batch},
+                        {"type": "TOOL_CALL_END", "toolCallId": call},
+                    ])
+                # A provider may re-announce the same call with more detail.
+                if not batch["activity_count"] or call != previous_call:
+                    batch["activity_count"] += 1
+                previous_call = call
+                ordinary.add(call)
+                continue
+        elif kind == "TOOL_CALL_ARGS" and call not in preserved and call not in skills:
+            continue
+        elif kind == "TOOL_CALL_END" and (call in ordinary or call in nested):
+            continue
+        elif kind == "TOOL_CALL_RESULT":
+            if details.get("schedule"):
+                batch = None
+            elif call in ordinary or call in nested:
+                continue
+            if call in shells or call in agents or (call not in preserved and not child and not details.get("subagent_status")):
+                event = {**event, "content": "", "ciao": {k: v for k, v in details.items() if k != "output_tail"}}
+        result.append(event)
+    for event in result:
+        if event["type"] == "TEXT_MESSAGE_CONTENT" and isinstance(event["delta"], list):
+            event["delta"] = "".join(event["delta"])
+    if deferred:
+        result[0] = {**run[0], "ciao": {"activity_revision": _activity_revision(key, slot, run)}}
+    return result
+
+
 def _messages_json_response(
     params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
-    *, chat_id: str, runs: list[list[dict]],
+    *, chat_id: str, runs: list[list[dict]], history_key: str = "",
 ) -> JSONResponse:
     """Page migrated messages and whole runs so deltas never lose their start."""
     if "offset" not in params and "limit" not in params:
@@ -3186,8 +3322,9 @@ def _messages_json_response(
     start = max(0, end - limit)
     items = transcript_service._prune_rows_for_wire(rows[start:end], start=start)
     events = [conversation_log.snapshot(chat_id, items, start)] if items else []
-    for run in runs[max(0, start - len(rows)):max(0, end - len(rows))]:
-        events.extend(run)
+    for slot in range(max(start, len(rows)), end):
+        run = runs[slot - len(rows)]
+        events.extend(_collapsed_run(run, history_key, slot) if history_key else run)
     has_more = start > 0
     return JSONResponse({
         "events": events,
@@ -3208,17 +3345,44 @@ async def chat_messages(request: Request) -> JSONResponse:
     if chat is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     params = _request_params(request)
+    slot = None
+    if "activity_slot" in params:
+        try:
+            slot = int(params["activity_slot"])
+        except ValueError:
+            return JSONResponse({"error": "Invalid activity slot"}, status_code=400)
+        if not re.fullmatch(r"[0-9a-f]{64}", params.get("revision", "")):
+            return JSONResponse({"error": "Invalid activity revision"}, status_code=400)
+    compact = params.get("activity") == "summary" and ("limit" in params or "offset" in params)
     requested_ids = params.getlist("send_id")
     if len(requested_ids) > MAX_SEND_IDS_PER_TURN:
         return JSONResponse({"error": f"Request at most {MAX_SEND_IDS_PER_TURN} send IDs."}, status_code=400)
-    if params.get("offset") in (None, "", "0"):
+    if slot is None and params.get("offset") in (None, "", "0"):
         pcm.schedule_repo_location_refresh(chat_id)
     try:
+        key = conversation_log.history_key(pcm, chat) if compact or slot is not None else ""
         rows, runs = await conversation_log.history(pcm, chat)
     except (OSError, ValueError):
         return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
+
+    def current() -> bool:
+        try:
+            return pcm.get_chat(chat_id) is chat and conversation_log.history_key(pcm, chat) == key
+        except ValueError:
+            return False
+
+    if key and not current():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if slot is not None:
+        if not len(rows) <= slot < len(rows) + len(runs):
+            return JSONResponse({"error": "Activity unavailable"}, status_code=404)
+        run = runs[slot - len(rows)]
+        revision = await asyncio.to_thread(_activity_revision, key, slot, run)
+        if revision != params.get("revision"):
+            return JSONResponse({"error": "Activity changed"}, status_code=409)
+        response = await asyncio.to_thread(JSONResponse, {"events": run, "revision": revision})
     receipts = None
-    if requested_ids and ("limit" in params or "offset" in params):
+    if slot is None and requested_ids and ("limit" in params or "offset" in params):
         # Use the same ownership checks as a duplicate WebSocket send, after
         # the asynchronous history read. An absent ID may have aged out.
         receipts = {}
@@ -3228,12 +3392,17 @@ async def chat_messages(request: Request) -> JSONResponse:
                 receipts[send_id] = {"turn_index": turn["turn_index"]}
             elif pcm.has_pending_send(chat_id, send_id):
                 receipts[send_id] = {"pending": True}
-    # A single page can include thousands of tool events. Keep the full AG-UI
-    # stream, but compress large pages off the event loop. Never mix reflected
+    # A single page can include thousands of tool events. Project and
+    # compress large pages off the event loop. Never mix reflected
     # send IDs with private history in a compressed response.
-    if receipts is not None or ("limit" not in params and "offset" not in params):
-        return _messages_json_response(params, rows, receipts, chat_id=chat_id, runs=runs)
-    response = _messages_json_response(params, rows, chat_id=chat_id, runs=runs)
+    if slot is None:
+        response = await asyncio.to_thread(
+            _messages_json_response, params, rows, receipts, chat_id=chat_id, runs=runs, history_key=key,
+        )
+        if receipts is not None or ("limit" not in params and "offset" not in params):
+            if key and not current():
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return response
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Vary"] = "Accept-Encoding"
     if len(response.body) >= _HISTORY_GZIP_MIN_BYTES and accepts_gzip(request.headers.get("accept-encoding", "")):
@@ -3242,6 +3411,8 @@ async def chat_messages(request: Request) -> JSONResponse:
             response.body = packed
             response.headers["Content-Length"] = str(len(packed))
             response.headers["Content-Encoding"] = "gzip"
+    if key and not current():
+        return JSONResponse({"error": "not found"}, status_code=404)
     return response
 
 

@@ -130,6 +130,7 @@ async function mountPanel(messages: ChatMessage[] = [], chatOverrides: Partial<C
     global: {
       plugins: [pinia],
       stubs: {
+        ChatOutputRow: false,
         TaskHandoverCard,
         TaskOriginNote,
         ComposerSurface: false,
@@ -346,10 +347,9 @@ describe('ChatPanel aligned layout', () => {
     observers.forEach(fire => fire())
     await nextTick()
     const files = wrapper.get('#chat-work-rail').findAll('.cd-row.chat-rail-file')
-    expect(files).toHaveLength(2)
+    expect(files).toHaveLength(1)
     expect(files[0].attributes('title')).toContain(long)
-    expect(files[0].get('.cd-detail').text()).toBe('New · Workspace')
-    expect(files[1].get('.cd-detail').text()).toBe('Mentioned · notes')
+    expect(files[0].get('.cd-detail').text()).toBe('new · Workspace')
     wrapper.unmount()
   })
 

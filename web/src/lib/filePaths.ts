@@ -20,17 +20,28 @@ const BINARY_FILE_EXTS = [
   'xls', 'xlsx', 'xlsm', 'xlsb', 'odt', 'ods', 'odp', 'rtf', 'epub',
 ]
 
-const EXTS = [
-  'md', 'markdown', 'txt',
-  'py', 'ts', 'tsx', 'js', 'jsx', 'vue',
-  'css', 'html', 'json',
-  'yaml', 'yml', 'toml',
-  'sh', 'rs', 'go', 'java', 'xml', 'sql',
-  'cfg', 'ini', 'log', 'csv',
-  'env', 'example',
+const DELIVERABLE_EXTS = [
+  'md', 'markdown', 'txt', 'csv', 'html',
   ...BINARY_FILE_EXTS,
   // Images served by /api/workspace-image.
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico',
+]
+
+export function isDeliverablePath(path: string): boolean {
+  const dot = path.lastIndexOf('.')
+  if (dot <= path.lastIndexOf('/')) return false
+  const ext = path.slice(dot + 1).toLowerCase()
+  return DELIVERABLE_EXTS.includes(ext) || ext === 'htm' || ext === 'tsv'
+}
+
+const EXTS = [
+  ...DELIVERABLE_EXTS,
+  'py', 'ts', 'tsx', 'js', 'jsx', 'vue',
+  'css', 'json',
+  'yaml', 'yml', 'toml',
+  'sh', 'rs', 'go', 'java', 'xml', 'sql',
+  'cfg', 'ini', 'log',
+  'env', 'example',
 ]
 
 export function workspaceDownloadHref(path: string): string {

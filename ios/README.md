@@ -13,6 +13,10 @@ app build can copy FluidAudio and its dependencies' notices into `ThirdPartyLice
 For physical devices install stable Rust and run `rustup target add aarch64-apple-ios`.
 The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
 SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
+The device build checks and installs [Rust dependency notices](../mac/Phonon/RustNotices.txt)
+in `Ciaobot.app/ThirdPartyLicenses/RustNotices.txt` using the shared
+[Phonon packaging script](../mac/docs/reference.md#phonon-dependency-notices).
+Simulator builds skip the decoder and its notices.
 The first build needs network access. English replies and Listen work offline,
 starting with the first sentence and streaming 80 ms buffers ahead of playback.
 To add playback voices or dictation, install the model in Settings → Voice on

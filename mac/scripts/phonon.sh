@@ -9,6 +9,14 @@ decoder() {
         --target "$1" --target-dir "$target"
 }
 
+notices() {
+    python3 -I scripts/rust_notices.py
+    destination="$(dirname "$1")/ThirdPartyLicenses"
+    mkdir -p "$destination"
+    /usr/bin/install -m 644 Phonon/RustNotices.txt "$destination/RustNotices.txt"
+    cmp Phonon/RustNotices.txt "$destination/RustNotices.txt"
+}
+
 assets() {
     # Run the same pinned manifest and SHA checks as the app, on the build host.
     unset SDKROOT
@@ -41,13 +49,15 @@ case "${1:-}" in
         ;;
     ios)
         decoder aarch64-apple-ios
-        assets "${2:?expected app Phonon resource path}"
+        notices "${2:?expected app Phonon resource path}"
+        assets "$2"
         ;;
     embed)
         contents=${2:?expected absolute app Contents path}
         executable=${3:?expected executable name}
         nm "$contents/MacOS/$executable" | grep -q ' _toby_start$' \
             || { echo "$executable does not link Toby" >&2; exit 1; }
+        notices "$contents/Resources/Phonon"
         assets "$contents/Resources/Phonon"
         ;;
     *) echo "usage: $0 mac | test | ios APP/Phonon | embed APP/Contents EXECUTABLE" >&2; exit 2 ;;

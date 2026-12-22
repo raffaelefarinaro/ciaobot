@@ -299,6 +299,12 @@ final class VoiceTests: XCTestCase {
         #if targetEnvironment(simulator)
         let decoder = try await FluidSpeech.decoder()
         XCTAssertNil(decoder)
+        #else
+        let notices = try XCTUnwrap(Bundle.main.url(forResource: "RustNotices", withExtension: "txt",
+                                                    subdirectory: "ThirdPartyLicenses"))
+        let text = try String(contentsOf: notices, encoding: .utf8)
+        XCTAssertTrue(text.contains("UNICODE LICENSE V3"))
+        XCTAssertTrue(text.contains("Sun Microsystems"))
         #endif
     }
 

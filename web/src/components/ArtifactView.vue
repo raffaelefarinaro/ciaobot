@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '@/i18n'
 import { api } from '../lib/api'
-import { artifactRefreshFailed, artifactUrl, createArtifact, type Artifact, type ArtifactChanges, type ArtifactRevision } from '../lib/artifacts'
+import { artifactPreview, artifactRefreshFailed, artifactUrl, createArtifact, type Artifact, type ArtifactChanges, type ArtifactRevision } from '../lib/artifacts'
 import { askConfirm } from '../lib/confirm'
 import { askPrompt } from '../lib/prompt'
 import { apiErrorMessage } from '../lib/errorMessage'
@@ -36,6 +36,8 @@ const project = computed({
 })
 const item = ref<Artifact>()
 const panel = ref<'files' | 'activity' | 'manage' | ''>('')
+const trigger = ref<HTMLButtonElement>()
+const closeButton = ref<HTMLButtonElement>()
 const busy = ref(false)
 const loadError = ref('')
 const actionError = ref('')
@@ -111,7 +113,7 @@ async function refresh() {
     const result = await api.get<Artifact>(endpoint())
     if (!current()) return
     if (!props.manage && !result.archived && !item.value) return await openChat(result.chat_id || result.origin_chat_id, current)
-    if (!item.value) panel.value = 'manage'
+    if (result.archived !== item.value?.archived) resume.value = false
     item.value = result
   } catch (e) {
     if (ticket === read) loadError.value = apiErrorMessage(e)
@@ -147,9 +149,15 @@ async function run(action: () => Promise<void>) {
   finally { busy.value = false }
 }
 
+async function openPanel() {
+  panel.value = 'manage'
+  await nextTick()
+  closeButton.value?.focus()
+}
 function dismiss() {
-  if (panel.value && panel.value !== 'manage') panel.value = 'manage'
-  else return false
+  if (!panel.value) return false
+  panel.value = ''
+  trigger.value?.focus()
   return true
 }
 defineExpose({ title: computed(() => item.value?.title), dismiss })
@@ -158,7 +166,7 @@ function change(fields: ArtifactChanges) {
   return run(async () => {
     item.value = await api.patch<Artifact>(endpoint(), fields)
     if ('archived' in fields) {
-      panel.value = 'manage'
+      dismiss()
       resume.value = false
       if (!fields.archived && !props.manage && router.currentRoute.value.path === `/artifacts/${props.artifactId}`
         && projects.activeWorkspace === props.workspace) await router.replace({ query: { manage: '1' } })
@@ -200,7 +208,7 @@ async function restore(row: ArtifactRevision) {
   })) return
   await run(async () => {
     item.value = await api.post<Artifact>(endpoint('/restore'), { revision: row.revision, expected_revision })
-    panel.value = 'manage'
+    dismiss()
   })
 }
 </script>
@@ -228,95 +236,114 @@ async function restore(row: ArtifactRevision) {
       </section>
       <template v-else>
         <div class="controls">
-          <div class="line">
-            <RouterLink to="/artifacts" class="quiet"><AppIcon name="grid" />{{ t('Artifacts') }}</RouterLink>
-            <template v-if="item && !item.archived">
-              <button class="quiet pushed" :aria-pressed="item.saved" :disabled="busy"
-                :title="item.saved ? t('Remove from Home') : t('Save to Home')" @click="change({ saved: !item.saved })">
-                <AppIcon v-if="item.saved" name="check" />{{ item.saved ? t('Saved') : t('Save to Home') }}
-              </button>
-              <RouterLink class="btn-small" :to="`/artifacts/${item.id}`">
-                <AppIcon name="comment" />{{ t('Open chat') }}
-              </RouterLink>
-            </template>
-          </div>
-          <p v-if="loadError" role="alert">{{ loadError }} <button class="btn-small" @click="refresh">{{ t('Retry') }}</button></p>
+          <p v-if="loadError" role="alert">{{ loadError }} <button class="btn-small" @click="refresh">{{ t('Retry') }}</button>
+            <RouterLink v-if="!item" class="quiet" to="/artifacts">{{ t('Artifacts') }}</RouterLink>
+          </p>
           <ArtifactSkeleton v-else-if="!item" detail />
           <p v-if="actionError" role="alert">{{ actionError }}</p>
           <template v-if="item">
-            <h1>{{ item.title }}</h1>
-            <div class="facts">
-              <strong v-if="item.archived">{{ t('Archived') }}</strong>
-              <span>{{ t('Updated') }} {{ formatTime(item.updated_at) }}</span>
-              <RouterLink v-if="linked" :to="`/project/${linked.project_id}`">{{ linked.name }}</RouterLink>
-            </div>
-            <div class="line tools">
-              <button class="quiet" :aria-expanded="panel === 'files'" @click="panel = panel === 'files' ? '' : 'files'">
-                <AppIcon name="folder" />{{ t('Files') }}
-              </button>
-              <RouterLink v-if="!item.archived" class="quiet" :to="{ path: '/schedules', query: { artifact_id: item.id } }">
-                <AppIcon name="clock" />{{ t('Keep updated') }}
-              </RouterLink>
-              <button class="quiet" :aria-expanded="panel === 'activity'" @click="panel = panel === 'activity' ? '' : 'activity'">
-                <AppIcon name="activity" />{{ t('Activity') }}
-              </button>
-              <button class="quiet" :aria-expanded="panel === 'manage'" @click="panel = panel === 'manage' ? '' : 'manage'">
-                {{ t('Manage') }}
-              </button>
-              <button class="btn-icon" :disabled="busy" :aria-label="t('Refresh')" :title="t('Refresh')" @click="refresh">
-                <AppIcon name="refresh" />
-              </button>
-            </div>
-            <div v-for="schedule in item.schedules" :key="schedule.id" class="line schedule">
-              <RouterLink :to="`/schedules/${schedule.id}`">{{ schedule.name }}</RouterLink>
-              <span v-if="!schedule.enabled">{{ t('Paused') }}</span>
-              <span v-if="schedule.last_checked">{{ t('Last checked') }} {{ formatTime(schedule.last_checked) }}</span>
-              <span v-if="schedule.status" :class="{ danger: artifactRefreshFailed(schedule.status) }">{{ schedule.status }}</span>
-              <span v-if="schedule.enabled && schedule.next_run">{{ t('Next run') }} {{ formatTime(schedule.next_run) }}</span>
-              <RouterLink v-if="schedule.last_chat_id" :to="`/chat/${schedule.last_chat_id}`">{{ t('Last run') }}</RouterLink>
-            </div>
-            <section v-if="panel === 'files'" class="drawer">
-              <h2>{{ t('Files') }}</h2>
-              <p>{{ item.folder }}</p>
-              <button v-for="file in item.files" :key="file" class="quiet file" @click="files.open(`${item.folder}/${file}`)">
-                <AppIcon name="file" />{{ file }}
-              </button>
-            </section>
-            <section v-if="panel === 'activity'" class="drawer">
-              <h2>{{ t('Activity') }}</h2>
-              <p v-if="item.summary">{{ item.summary }}</p>
-              <RouterLink v-if="item.origin_chat_id" class="quiet" :to="`/chat/${item.origin_chat_id}`">{{ t('Source chat') }}</RouterLink>
-              <h2>{{ t('Revision history') }}</h2>
-              <p v-if="historyError" role="alert">{{ historyError }} <button class="btn-small" @click="loadHistory">{{ t('Retry') }}</button></p>
-              <ArtifactSkeleton v-else-if="!history" history :archived="item.archived" />
-              <p v-else-if="!history.length">{{ t('No previous revisions.') }}</p>
-              <div v-for="row in history" :key="row.revision" class="line revision">
-                <time :datetime="row.updated_at">{{ formatTime(row.updated_at) }}</time>
-                <span>{{ row.summary }}</span>
-                <button v-if="!item.archived" class="btn-small pushed" :disabled="busy" @click="restore(row)">{{ t('Restore revision') }}</button>
+            <header class="toolbar">
+              <RouterLink to="/artifacts" class="quiet" :aria-label="t('Artifacts')" :title="t('Artifacts')"><AppIcon name="grid" :size="18" /></RouterLink>
+              <div class="identity">
+                <h1>
+                  <template v-if="item.archived">{{ item.title }}</template>
+                  <button v-else class="quiet title" :disabled="busy" :title="t('Rename artifact')" @click="rename">
+                    <span>{{ item.title }}</span><AppIcon name="edit" />
+                  </button>
+                </h1>
+                <div class="facts">
+                  <strong v-if="item.archived">{{ t('Archived') }}</strong>
+                  <RouterLink v-if="linked" :to="`/project/${linked.project_id}`"><AppIcon name="folder" />{{ linked.name }}</RouterLink>
+                  <time :datetime="item.updated_at">{{ t('Last updated {time}').replace('{time}', formatTime(item.updated_at)) }}</time>
+                </div>
               </div>
-            </section>
-            <section v-if="panel === 'manage'" class="drawer">
-              <template v-if="item.archived">
-                <label v-if="item.schedules.length" class="line"><input v-model="resume" type="checkbox" />{{ t('Resume schedules on restore') }}</label>
-                <button class="btn-small" :disabled="busy" @click="change({ archived: false, resume_schedules: resume })">{{ t('Restore artifact') }}</button>
-                <p v-if="item.schedules.length">{{ t('Remove linked schedules before deleting this artifact.') }}
-                  <RouterLink class="quiet" to="/schedules">{{ t('Automations') }}</RouterLink>
-                </p>
-                <button v-else class="quiet danger" :disabled="busy" @click="remove">{{ t('Delete permanently') }}</button>
-              </template>
-              <template v-else>
-                <label class="line">{{ t('Project') }}
-                  <select :value="item.project_id" :disabled="busy || enabled" @change="relink">
-                    <option value="">{{ t('No project') }}</option>
-                    <option v-for="project in projects.workspaceProjects" :key="project.project_id" :value="project.project_id">{{ project.name }}</option>
-                  </select>
-                </label>
-                <p>{{ enabled ? t('Pause linked schedules to change projects.') : t('Changing projects leaves the previous chat in its original project.') }}</p>
-                <button class="quiet" :disabled="busy" @click="rename">{{ t('Rename') }}</button>
-                <button class="quiet" :disabled="busy" @click="archive">{{ t('Archive') }}</button>
-              </template>
-            </section>
+              <div class="line tools">
+                <template v-if="!item.archived">
+                  <button class="quiet" :aria-pressed="item.saved" :disabled="busy"
+                    :aria-label="item.saved ? t('Unpin from Home') : t('Pin to Home')"
+                    :title="item.saved ? t('Unpin from Home') : t('Pin to Home')" @click="change({ saved: !item.saved })">
+                    <AppIcon name="pin" :size="18" />
+                  </button>
+                  <RouterLink class="btn-small" :to="`/artifacts/${item.id}`">
+                    <AppIcon name="comment" />{{ t('Open chat') }}
+                  </RouterLink>
+                </template>
+                <template v-else>
+                  <label v-if="item.schedules.length" class="line"><input v-model="resume" type="checkbox" />{{ t('Resume schedules on restore') }}</label>
+                  <button class="btn-small" :disabled="busy" @click="change({ archived: false, resume_schedules: resume })">{{ t('Restore artifact') }}</button>
+                </template>
+                <button ref="trigger" class="btn-small" :aria-expanded="!!panel" @click="panel ? dismiss() : openPanel()">
+                  {{ t('Manage') }}
+                </button>
+              </div>
+            </header>
+            <div class="workbench">
+              <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" :title="item.title" :src="artifactPreview(workspace, item)" />
+              <aside v-if="panel" :aria-label="t('Manage')">
+                <div class="line panel-heading">
+                  <h2>{{ t('Manage') }}</h2>
+                  <button class="quiet pushed" :disabled="busy" :aria-label="t('Refresh')" :title="t('Refresh')" @click="refresh">
+                    <AppIcon name="refresh" />
+                  </button>
+                  <button ref="closeButton" class="quiet" :aria-label="t('Close')" @click="dismiss"><AppIcon name="close" /></button>
+                </div>
+                <button class="quiet disclosure" :aria-expanded="panel === 'files'" @click="panel = panel === 'files' ? 'manage' : 'files'">
+                  <AppIcon name="folder" />{{ t('Files') }}<AppIcon class="pushed" name="chevron" />
+                </button>
+                <section v-if="panel === 'files'" class="drawer">
+                  <p>{{ item.folder }}</p>
+                  <button v-for="file in item.files" :key="file" class="quiet file" @click="files.open(`${item.folder}/${file}`)">
+                    <AppIcon name="file" />{{ file }}
+                  </button>
+                </section>
+                <button class="quiet disclosure" :aria-expanded="panel === 'activity'" @click="panel = panel === 'activity' ? 'manage' : 'activity'">
+                  <AppIcon name="activity" />{{ t('Activity') }}<AppIcon class="pushed" name="chevron" />
+                </button>
+                <section v-if="panel === 'activity'" class="drawer">
+                  <p v-if="item.summary">{{ item.summary }}</p>
+                  <RouterLink v-if="item.origin_chat_id" class="quiet" :to="`/chat/${item.origin_chat_id}`">{{ t('Source chat') }}</RouterLink>
+                  <h3>{{ t('Revision history') }}</h3>
+                  <p v-if="historyError" role="alert">{{ historyError }} <button class="btn-small" @click="loadHistory">{{ t('Retry') }}</button></p>
+                  <ArtifactSkeleton v-else-if="!history" history :archived="item.archived" />
+                  <p v-else-if="!history.length">{{ t('No previous revisions.') }}</p>
+                  <div v-for="row in history" :key="row.revision" class="line revision">
+                    <time :datetime="row.updated_at">{{ formatTime(row.updated_at) }}</time>
+                    <span>{{ row.summary }}</span>
+                    <button v-if="!item.archived" class="btn-small pushed" :disabled="busy" @click="restore(row)">{{ t('Restore revision') }}</button>
+                  </div>
+                </section>
+                <section v-if="!item.archived || item.schedules.length" class="settings">
+                  <h3>{{ t('Automatic updates') }}</h3>
+                  <RouterLink v-if="!item.archived" class="quiet" :to="{ path: '/schedules', query: { artifact_id: item.id } }">
+                    <AppIcon name="clock" />{{ t('Keep updated') }}
+                  </RouterLink>
+                  <div v-for="schedule in item.schedules" :key="schedule.id" class="line schedule">
+                    <RouterLink :to="`/schedules/${schedule.id}`">{{ schedule.name }}</RouterLink>
+                    <span v-if="!schedule.enabled">{{ t('Paused') }}</span>
+                    <span v-if="schedule.last_checked">{{ t('Last checked') }} {{ formatTime(schedule.last_checked) }}</span>
+                    <span v-if="schedule.status" :class="{ danger: artifactRefreshFailed(schedule.status) }">{{ schedule.status }}</span>
+                    <span v-if="schedule.enabled && schedule.next_run">{{ t('Next run') }} {{ formatTime(schedule.next_run) }}</span>
+                    <RouterLink v-if="schedule.last_chat_id" :to="`/chat/${schedule.last_chat_id}`">{{ t('Last run') }}</RouterLink>
+                  </div>
+                </section>
+                <section v-if="!item.archived" class="settings">
+                  <label class="line">{{ t('Project') }}
+                    <select :value="item.project_id" :disabled="busy || enabled" @change="relink">
+                      <option value="">{{ t('No project') }}</option>
+                      <option v-for="project in projects.workspaceProjects" :key="project.project_id" :value="project.project_id">{{ project.name }}</option>
+                    </select>
+                  </label>
+                  <p>{{ enabled ? t('Pause linked schedules to change projects.') : t('Changing projects leaves the previous chat in its original project.') }}</p>
+                </section>
+                <footer class="settings">
+                  <button v-if="!item.archived" class="quiet" :disabled="busy" @click="archive"><AppIcon name="archive" />{{ t('Archive') }}</button>
+                  <p v-else-if="item.schedules.length">{{ t('Remove linked schedules before deleting this artifact.') }}
+                    <RouterLink class="quiet" to="/schedules">{{ t('Automations') }}</RouterLink>
+                  </p>
+                  <button v-else class="quiet danger" :disabled="busy" @click="remove">{{ t('Delete permanently') }}</button>
+                </footer>
+              </aside>
+            </div>
           </template>
         </div>
       </template>
@@ -329,25 +356,47 @@ async function restore(row: ArtifactRevision) {
 .filters > * { flex: 1 1 180px; min-width: 0; max-width: 100%; min-height: var(--touch); padding-inline: var(--space-3); font-size: var(--text-lg); background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
 .filters input { flex-grow: 2; }
 .library { width: 100%; max-width: var(--page-max); margin: 0 auto; padding: var(--space-5) var(--page-gutter); overflow: auto; }
-.controls { width: 100%; max-width: 820px; margin: 0 auto; padding: var(--space-4) var(--page-gutter); overflow: auto; overflow-wrap: anywhere; }
-h1 { font-size: calc(var(--text-lg) * 1.45); line-height: 1.25; letter-spacing: -0.02em; margin: var(--space-2) 0; }
-h2 { font-size: var(--text-lg); margin: var(--space-3) 0; }
+.controls { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; overflow-wrap: anywhere; container: artifact / inline-size; }
+.toolbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
+.identity { flex: 1; min-width: 0; }
+h1, h2 { font-size: var(--text-lg); line-height: 1.25; margin: 0; }
+h3, label { font-size: var(--text-sm); font-weight: 600; margin: 0; }
+.identity .title { max-width: 100%; padding: 0; font: inherit; color: var(--fg); }
+.title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title :deep(svg) { color: var(--fg2); flex: none; }
+.tools { justify-content: flex-end; }
+.tools [aria-pressed=true] :deep(svg) { fill: currentColor; }
+.workbench { flex: 1; display: flex; min-height: min(18rem, 65%); }
+iframe { flex: 1; min-width: 0; min-height: 0; border: none; background: white; }
+aside { width: min(24rem, 44%); overflow: auto; padding-inline: var(--space-4); border-left: 1px solid var(--border); }
+.panel-heading { position: sticky; top: 0; background: var(--bg); padding-block: var(--space-1); z-index: 1; }
+.settings, .revision { padding-block: var(--space-3); border-top: 1px solid var(--border); }
+.settings select { width: 100%; margin-top: var(--space-2); padding-inline: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius); }
+.settings p, .drawer p { margin: var(--space-2) 0; }
+.quiet.disclosure { width: 100%; justify-content: flex-start; gap: var(--space-2); border-top: 1px solid var(--border); color: var(--fg); }
+.disclosure[aria-expanded=true] :deep(.pushed) { transform: rotate(90deg); }
 .line, .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 0 var(--space-2); }
 .facts, .schedule, p, time { color: var(--fg2); font-size: var(--text-sm); line-height: 1.55; }
-.schedule, .revision, .drawer { border-top: 1px solid var(--border); }
-.schedule a, .facts a { display: inline-flex; align-items: center; min-height: var(--touch); }
+.schedule a, .facts a { display: inline-flex; gap: var(--space-1); align-items: center; min-height: var(--touch); }
+.facts a { max-width: 100%; }
 .pushed { margin-left: auto; }
 .quiet, .btn-small { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); min-height: var(--touch); min-width: var(--touch); }
 .quiet { cursor: pointer; background: transparent; border: none; padding: 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--fg2); text-decoration: none; }
 .quiet:hover, .quiet[aria-expanded=true], .quiet[aria-pressed=true] { color: var(--accent); }
-.file { display: flex; text-align: left; }
+.file { display: flex; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
 .danger, [role=alert] { color: var(--error-text); }
 button:disabled { color: var(--fg3); cursor: not-allowed; }
 select { max-width: 100%; min-height: var(--touch); background: var(--bg2); color: var(--fg); font-size: var(--text-lg); }
 label { min-height: var(--touch); }
 .drawer { padding-block: var(--space-3); }
-@container chat-pane (max-width: 480px) {
-  .tools { gap: 0; justify-content: space-between; }
-  .tools .quiet :deep(.app-icon) { display: none; }
+@media (pointer: fine) {
+  .identity .title, .facts a { min-height: 1.5rem; }
+}
+@container artifact (max-width: 740px) {
+  .toolbar { flex-wrap: wrap; gap: 0; padding: var(--space-1) var(--space-2); }
+  .tools { width: 100%; }
+  .workbench { flex-direction: column; }
+  iframe { width: 100%; }
+  aside { width: 100%; height: 73%; border-left: none; border-top: 1px solid var(--border); }
 }
 </style>

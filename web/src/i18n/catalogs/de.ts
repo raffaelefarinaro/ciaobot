@@ -1,4 +1,9 @@
 export default {
+  "Compacted. Waiting for the next reading.": "Kontext gekürzt. Warte auf den nächsten Messwert.",
+  "Usage not reported yet.": "Noch keine Nutzungsdaten.",
+  "Last reported usage": "Zuletzt gemeldete Nutzung",
+  "The context window is how much the model can read at once, including instructions, messages and tool results.": "Das Kontextfenster bestimmt, wie viel das Modell auf einmal lesen kann. Dazu gehören Anweisungen, Nachrichten und Werkzeugergebnisse.",
+  "As the window fills, the agent can summarize earlier messages automatically. Compact requests a summary now. Your chat history stays available.": "Wenn sich das Fenster füllt, kann der Agent ältere Nachrichten automatisch zusammenfassen. Über die Schaltfläche kannst du sofort eine Zusammenfassung anfordern. Der Chatverlauf bleibt verfügbar.",
   "Archive this chat?": "Diesen Chat archivieren?",
   "Archiving removes this chat from your active list and keeps the text in your vault.": "Der Chat verschwindet aus der Liste aktiver Chats. Der Text bleibt in deinem Vault.",
   "Keep chatting": "Weiterchatten",
@@ -364,6 +369,7 @@ export default {
   "Automatic backups are off. The copy on this computer is unaffected.": "Automatische Sicherungen sind aus. Die Kopie auf diesem Computer bleibt unverändert.",
   "Automatic backups are running again.": "Automatische Sicherungen laufen wieder.",
   "Automatic backups run while Ciaobot is running on this computer.": "Automatische Sicherungen laufen, solange Ciaobot auf diesem Computer läuft.",
+  "Automatic updates": "Automatische Updates",
   "Automatic updates on link": "Automatische Updates ab Verknüpfung",
   "Automatic —": "Automatisch —",
   "Automatic — same as chat model": "Automatisch – wie das Chat-Modell",

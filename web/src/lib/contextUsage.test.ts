@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { isCompactedStatus, latestContextUsage, stampAfter, type ContextUsageItem } from './contextUsage'
 
 const assistant = (usage: Record<string, string>, timestamp = ''): ContextUsageItem => ({
-  kind: 'assistant',
-  msg: { timestamp },
-  meta: { usage },
+  role: 'assistant', timestamp, usage,
 })
-const compaction: ContextUsageItem = { kind: 'system', msg: { origin: 'compaction' } }
-const plainSystem: ContextUsageItem = { kind: 'system', msg: { origin: null } }
+const compaction: ContextUsageItem = { role: 'system', origin: 'compaction' }
+const plainSystem: ContextUsageItem = { role: 'system', origin: null }
 // The usage an ACP turn carries (claude-agent-acp, captured): tokens and the engine's percentage.
 const acpUsage = { input_tokens: '2', output_tokens: '4', context_used: '24992', context_size: '1000000', context_pct: '2.5%' }
 
@@ -19,6 +17,23 @@ describe('isCompactedStatus', () => {
 })
 
 describe('latestContextUsage', () => {
+  it('derives occupancy from provider counts, including zero, never from billing totals', () => {
+    expect(latestContextUsage([assistant({ context_used: '24992', context_size: '1000000' })]).pct).toBe(2.5)
+    expect(latestContextUsage([assistant({ contextUsed: '0', contextSize: '200000' })]).pct).toBe(0)
+    expect(latestContextUsage([assistant({ input_tokens: '321', context_size: '200000' })]).pct).toBeNull()
+  })
+
+  it('labels the last reading when a newer reply has only billing totals, stopping at compaction', () => {
+    const billing = assistant({ input_tokens: '3', output_tokens: '100' })
+    expect(latestContextUsage([assistant(acpUsage), billing])).toMatchObject({ pct: 2.5, previous: true })
+    expect(latestContextUsage([assistant(acpUsage), compaction, billing])).toMatchObject({ pct: null, compacted: true })
+  })
+
+  it('does not infer a completed compaction solely from a partial window size', () => {
+    const partial = assistant({ context_size: '200000' })
+    expect(latestContextUsage([assistant(acpUsage), partial])).toMatchObject({ pct: null, compacted: false })
+    expect(latestContextUsage([assistant(acpUsage), compaction, partial])).toMatchObject({ pct: null, compacted: true })
+  })
   it('returns the last assistant usage when nothing was compacted', () => {
     expect(latestContextUsage([plainSystem, assistant({ context_pct: '13.2%' })])).toEqual({
       pct: 13.2, compacted: false, used: null, size: null,

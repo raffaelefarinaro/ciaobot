@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { t } from '@/i18n'
+import ArtifactDetailShape from './ArtifactDetailShape.vue'
 
 const props = defineProps<{ page: 'project' | 'memory' | 'schedules' | 'settings' | 'tasks' | 'stats' | 'artifacts' }>()
 const route = useRoute()
@@ -26,14 +27,15 @@ function label() {
 
 <template>
   <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
-    <div class="page-grid page-grid--single" aria-hidden="true">
+    <ArtifactDetailShape v-if="page === 'artifacts' && detail" />
+    <div v-else class="page-grid page-grid--single" aria-hidden="true">
       <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
       <div v-if="page === 'artifacts' && !detail" class="filters"><span class="sk-input" /><span class="sk-input" /></div>
       <template v-if="detail">
         <span class="sk-line sk-line--sub" />
         <div class="bar"><span v-for="n in 3" :key="n" class="sk-btn" /></div>
         <span class="sk-input" />
-        <div v-if="page !== 'artifacts'" class="sk-block" />
+        <div class="sk-block" />
       </template>
       <template v-else-if="page === 'artifacts' && !list">
         <div class="tiles">

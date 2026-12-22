@@ -255,7 +255,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Saved artifacts render directly on Home (square previews, list switch,
   // project badges and refresh status). CI measured 308,278 bytes with them
   // on 00f7def78. Management and the HTML viewer remain lazy.
-  expect(compressedHomeBytes).toBeLessThan(309_000)
+  // Node 22.23.4: 309,269 bytes with context boundaries and summary
+  // replay in the shared socket store. Detailed Activity stays lazy.
+  expect(compressedHomeBytes).toBeLessThan(310_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

@@ -42,6 +42,7 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 
 - [Sparkle](https://sparkle-project.org) (MIT): Mac app updates
 - [FluidAudio](https://github.com/altic-dev/FluidAudio) (Apache-2.0): on-device speech recognition
+- [Gradium xn-ptts](https://github.com/gradium-ai/xn-ptts) and [xn](https://github.com/LaurentMazare/xn) (MIT or Apache-2.0): on-device speech playback on Apple Silicon and iOS. See the [Rust dependency notices](../mac/Phonon/RustNotices.txt).
 - [python-build-standalone](https://github.com/astral-sh/python-build-standalone): the Mac app's bundled Python
 - [uv](https://github.com/astral-sh/uv) (MIT or Apache-2.0): the Linux installer
 
