@@ -19,10 +19,15 @@ for (const width of [1440]) {
     await page.setViewportSize({ width, height: 900 })
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
-    await page.route('**/api/memory/managed-queue?workspace=alpha', route => route.fulfill({ json: {
-      workspace: 'alpha', captures: Array.from({ length: 25 }, (_, i) => ({ id: `capture-${i}` })),
-      next_after: 'more', proposals: [], questions: [], next_questions_after: null,
-    } }))
+    let reachedLastBatch = false
+    await page.route('**/api/memory/managed-queue?workspace=alpha&summary=1*', async route => {
+      const after = new URL(route.request().url()).searchParams.get('after')
+      await route.fulfill({ json: {
+        workspace: 'alpha', actionable_proposals: 0, next_after: after ? null : 'more',
+        questions: [], next_questions_after: null,
+      } })
+      if (after === 'more') reachedLastBatch = true
+    })
     await page.route('**/api/artifacts?workspace=alpha', async route => {
       await held
       await route.fulfill({ json: { artifacts: [] } })
@@ -41,6 +46,7 @@ for (const width of [1440]) {
     await expect(rail.getByText('Nothing pinned yet')).toBeVisible()
     await expect(glance).toHaveCSS('border-top-width', '1px')
     await expect(rail.locator('.home-pins')).toHaveCSS('border-bottom-width', '0px')
+    await expect.poll(() => reachedLastBatch).toBe(true)
     await expect(rail.locator('[data-glance="queue"]')).toHaveCount(0)
     await settled(rail)
     await rail.screenshot({ path: info.outputPath('empty-pinned.png') })
