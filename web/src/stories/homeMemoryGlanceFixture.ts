@@ -3,8 +3,7 @@ import { changesFeed, emptyChangesFeed } from '../lib/changesFeedFixture'
 import type { FixtureRoute } from './fixtureBoundary'
 import { held, json } from './homeWindowsFixture'
 
-/** The rendered Home memory-glance fixture states: waiting, clear, held loading, HTTP failure and partial reads. */
-export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed' | 'partial'
+export type GlanceState = 'waiting' | 'captured' | 'clear' | 'loading' | 'failed' | 'partial'
 
 /** Synthetic workspaces only: no real workspace names, paths or tokens. */
 export const glanceWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
@@ -21,7 +20,7 @@ function respondChanges(state: GlanceState, workspace: string): Response | Promi
   if (state === 'loading') return held()
   if (state === 'failed') return json({ error: 'Synthetic changes unavailable' }, 503)
   if (state === 'partial') return json({ ...emptyChangesFeed, workspace, undo_log: 'unreadable' })
-  const clear = state === 'clear' || workspace === glanceWorkspaces[1]
+  const clear = state === 'clear' || state === 'captured' || workspace === glanceWorkspaces[1]
   return json(clear ? { ...emptyChangesFeed, workspace } : { ...changesFeed, workspace })
 }
 
@@ -40,7 +39,16 @@ export function glanceRoutes(state: GlanceState): FixtureRoute[] {
     {
       method: 'GET' as const,
       path: `/api/memory/managed-queue?workspace=${workspace}`,
-      respond: () => json({ workspace, captures: [], proposals: [], questions: [] }),
+      respond: () => {
+        const captures = (state === 'captured' || state === 'waiting') && workspace === glanceWorkspaces[0]
+          ? Array.from({ length: 25 }, (_, id) => ({ id: `capture-${id}` })) : []
+        return json({ workspace, captures, next_after: state === 'captured' && captures.length ? 'more' : null, proposals: [], questions: [] })
+      },
+    },
+    {
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${workspace}&after=more`,
+      respond: () => json({ workspace, captures: [{ id: 'capture-25' }], next_after: null, proposals: [], questions: [] }),
     },
     {
       method: 'GET' as const,

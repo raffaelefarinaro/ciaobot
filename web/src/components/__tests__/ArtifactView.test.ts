@@ -140,6 +140,35 @@ describe('Artifact library', () => {
     expect(loaded.findAll('.drawer .rows .entry')).toHaveLength(3)
   })
 
+  it('waits for both pin sources, then replaces the empty hint when a pin appears', async () => {
+    const tasks = useTaskSignalsStore()
+    tasks.loadedWorkspace = 'work'
+    vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [] }).mockResolvedValueOnce({ artifacts: [item] })
+    const wrapper = mount(HomePins, { props: { workspace }, global })
+    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    await flushPromises()
+    expect(wrapper.get('[role=status]').attributes('aria-label')).toBe('Loading tasks')
+    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    tasks.loadedWorkspace = workspace
+    await flushPromises()
+    expect(wrapper.get('.home-pins-empty').text()).toBe('Nothing pinned yet')
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.text()).toContain(item.title)
+    expect(wrapper.find('.home-pins-empty').exists()).toBe(false)
+  })
+
+  it('shows the empty hint only after a failed artifact read recovers', async () => {
+    useTaskSignalsStore().loadedWorkspace = workspace
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ artifacts: [] })
+    const wrapper = mount(HomePins, { props: { workspace }, global })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Nothing pinned yet')
+  })
+
   it('refreshes Home on return and keeps the last summary visible alongside failures', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] })
       .mockResolvedValue({ artifacts: [{ ...item, summary: 'Previous figures', schedules: [schedule] }] })

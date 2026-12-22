@@ -20,6 +20,7 @@ export default {
   "Could not archive chat": "No se pudo archivar el chat",
   "Answer not confirmed. Check the chat before trying again.": "Respuesta sin confirmar. Revisa el chat antes de volver a intentarlo.",
   "Pinned": "Fijados",
+  "Nothing pinned yet": "Aún no hay elementos fijados",
   "Search items": "Buscar elementos",
   "No matching items.": "No hay elementos coincidentes.",
   "Appearance & language": "Apariencia e idioma",

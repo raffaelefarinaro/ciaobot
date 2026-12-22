@@ -19,6 +19,10 @@ for (const width of [1440]) {
     await page.setViewportSize({ width, height: 900 })
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/memory/managed-queue?workspace=alpha', route => route.fulfill({ json: {
+      workspace: 'alpha', captures: Array.from({ length: 25 }, (_, i) => ({ id: `capture-${i}` })),
+      next_after: 'more', proposals: [], questions: [], next_questions_after: null,
+    } }))
     await page.route('**/api/artifacts?workspace=alpha', async route => {
       await held
       await route.fulfill({ json: { artifacts: [] } })
@@ -28,9 +32,21 @@ for (const width of [1440]) {
       const gallery = page.locator('.home-pins')
       await fits(page, gallery)
       await expect(gallery.getByRole('status')).toBeVisible()
+      await expect(gallery.getByText('Nothing pinned yet')).toHaveCount(0)
       await expect(gallery.locator('iframe')).toHaveCount(0)
     } finally { release() }
     await expect(page.locator('.home-pins .sk-block')).toHaveCount(0)
+    const rail = page.locator('.home-rail')
+    const glance = rail.locator('.home-review-summary')
+    await expect(rail.getByText('Nothing pinned yet')).toBeVisible()
+    await expect(glance).toHaveCSS('border-top-width', '1px')
+    await expect(rail.locator('.home-pins')).toHaveCSS('border-bottom-width', '0px')
+    await expect(rail.locator('[data-glance="queue"]')).toHaveCount(0)
+    await settled(rail)
+    await rail.screenshot({ path: info.outputPath('empty-pinned.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(rail.getByText('Nothing pinned yet')).toBeHidden()
+    await expect(glance).toHaveCSS('border-top-width', '0px')
   })
 
   for (const list of [false, true]) {

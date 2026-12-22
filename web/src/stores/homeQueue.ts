@@ -12,12 +12,12 @@ interface QueuePage {
   next_questions_after: string | null
 }
 
-// A page can contain only history. Look past it without walking an entire
+// A page can contain only history or raw captures. Look past it without walking an entire
 // archive on Home; stop each cursor as soon as it yields actionable work.
 const MAX_PAGES_PER_SECTION = 3
 
-function captured(page: QueuePage) {
-  return page.captures.length + page.proposals.filter(p =>
+function proposals(page: QueuePage) {
+  return page.proposals.filter(p =>
     p.status === 'pending' || (p.status === 'approved_unapplied' && p.kind !== 'external_care')).length
 }
 
@@ -27,7 +27,7 @@ function questions(page: QueuePage) {
 }
 
 export const useHomeQueueStore = defineStore('homeQueue', () => {
-  const counts = ref<{ captured: number; questions: number; more: boolean; moreQuestions: boolean }>()
+  const counts = ref<{ proposals: number; questions: number; moreProposals: boolean; moreQuestions: boolean }>()
   const failed = ref(false)
   let workspace = ''
   let pending: Promise<QueuePage> | undefined
@@ -48,18 +48,24 @@ export const useHomeQueueStore = defineStore('homeQueue', () => {
       if (pending !== read || page.workspace !== ws) return
       const countSection = async (key: 'after' | 'questions_after', count: (page: QueuePage) => number) => {
         let current = page
+        // Captures and proposals share an ID-ordered cursor. Only suppress
+        // the budget warning after scanning a run of raw captures alone.
+        let capturesOnly = key === 'after'
         for (let i = 1; ; i++) {
           const total = count(current)
           const cursor = key === 'after' ? current.next_after : current.next_questions_after
-          if (total || !cursor || i >= MAX_PAGES_PER_SECTION || pending !== read) return { total, more: !!cursor }
+          capturesOnly &&= current.captures.length > 0 && current.proposals.length === 0
+          if (total || !cursor || i >= MAX_PAGES_PER_SECTION || pending !== read) {
+            return { total, more: !!cursor && !capturesOnly }
+          }
           current = await api.get<QueuePage>(`${url}&${key}=${encodeURIComponent(cursor)}`)
           if (current.workspace !== ws) throw new Error('Queue workspace changed.')
         }
       }
-      const [activity, open] = await Promise.all([countSection('after', captured), countSection('questions_after', questions)])
+      const [activity, open] = await Promise.all([countSection('after', proposals), countSection('questions_after', questions)])
       if (pending !== read) return
       counts.value = {
-        captured: activity.total, more: activity.more,
+        proposals: activity.total, moreProposals: activity.more,
         questions: open.total, moreQuestions: open.more,
       }
       failed.value = false

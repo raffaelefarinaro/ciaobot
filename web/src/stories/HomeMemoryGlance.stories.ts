@@ -79,6 +79,16 @@ export const Waiting: Story = {
   },
 }
 
+export const CapturedOnly: Story = {
+  parameters: { fixture: { routes: glanceRoutes('captured') } },
+  render: () => renderState('captured'),
+  play: async ({ canvas, canvasElement }) => {
+    await assertFenceQuiet(canvas, 5)
+    expect(canvas.queryAllByRole('link')).toHaveLength(0)
+    expect(canvasElement.querySelector('.home-memory-list')).toBeNull()
+  },
+}
+
 export const Clear: Story = {
   parameters: { fixture: { routes: glanceRoutes('clear') } },
   render: () => renderState('clear'),

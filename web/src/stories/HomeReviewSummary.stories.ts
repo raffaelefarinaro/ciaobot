@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import type { Pinia } from 'pinia'
+import { defineComponent, h } from 'vue'
 import HomeReviewSummary from '../components/HomeReviewSummary.vue'
+import '../components/dockedWindowRows.css'
 import type { Schedule } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import { statsRoutes } from './homeTodayStatsFixture'
@@ -163,9 +165,27 @@ export const CareRunning: Story = careStory(careReports.running, /Running now ·
 export const CareRunningStale: Story = careStory(careReports.runningStale, /Running now/, 'running', 'Care is running')
 export const CareNeverRun: Story = careStory(careReports.never, /Not run yet\. It runs every day\./, 'open')
 
+// Match HomeSurface's row and divider styling in the two queue previews.
+const ReviewRail = defineComponent({
+  render: () => h('aside', { class: 'home-rail home-sidebar docked-window', style: 'max-width: 320px' }, [h(HomeReviewSummary)]),
+})
+
+export const CareWithCapturesOnly: Story = {
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('captured'), careRoute(careReports.complete)] } },
+  render: () => renderSeeded(ReviewRail, {
+    label: 'Synthetic review summary with 25+ captures and no decisions',
+    seed: seedReview({ automations: { loaded: true } }),
+  }),
+  play: async ({ canvas, canvasElement }) => {
+    await assertFenceQuiet(canvas)
+    expect(await canvas.findByRole('button', { name: /^Workspace care/ })).toBeTruthy()
+    expect(canvasElement.querySelector('.home-memory-list')).toBeNull()
+  },
+}
+
 export const CareWithQueue: Story = {
   parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.blocked)] } },
-  render: () => renderSeeded(HomeReviewSummary, {
+  render: () => renderSeeded(ReviewRail, {
     label: 'Synthetic review summary with Workspace Care and Memory Queue',
     seed: seedReview({ automations: { loaded: true } }),
   }),
