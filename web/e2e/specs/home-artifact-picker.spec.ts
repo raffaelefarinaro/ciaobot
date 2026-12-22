@@ -30,7 +30,7 @@ test('keyboard entry focuses the first enabled pin action even in the mount mill
   }
 })
 
-test('Home uses one sidebar card without collapse arrows and hides Pinned on phones', async ({ page }, info) => {
+test('Home uses one sidebar card, folds At a glance when the pane stacks, and hides Pinned on phones', async ({ page }, info) => {
   await isolate(page, `home-sidebar-${info.workerIndex}`)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addInitScript(() => {
@@ -60,7 +60,10 @@ test('Home uses one sidebar card without collapse arrows and hides Pinned on pho
   await page.setViewportSize({ width: 1100, height: 900 })
   await expect(rail).toBeVisible()
   await expect(pins).toBeVisible()
-  await expect(usage).toBeVisible()
+  const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+  await expect(glanceToggle).toBeVisible()
+  await expect(glanceToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(usage).toBeHidden()
   await expect(draft).toBeFocused()
   await expect(draft).toHaveValue('Keep this draft')
   await expect(add).toBeVisible()
@@ -70,7 +73,7 @@ test('Home uses one sidebar card without collapse arrows and hides Pinned on pho
   await expect(add).toBeFocused()
 
   // On a phone the separate Pinned section disappears and its chats return to recents.
-  // Only the remaining At a glance sidebar has a collapse control and starts folded.
+  // The remaining At a glance sidebar keeps its collapse control and starts folded.
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(pins).toBeHidden()
   await expect(page.locator('.home-pins:visible')).toHaveCount(0)

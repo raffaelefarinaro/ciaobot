@@ -216,12 +216,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   then decisions, failures and unread replies. Keep pinned chats in these
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
-  inside one Home sidebar card. On desktop neither section has a collapse
-  control. Keep **Add** available and separate preview expansion from window
-  folding. On phones hide Pinned, show pinned chats in ordinary recents
-  instead, and keep a collapse chevron on the remaining At a glance sidebar
-  that starts collapsed by default. Only expanded previews load inert
-  artifact frames.
+  inside one Home sidebar card. While the card is docked beside the chats,
+  neither section has a collapse control. Keep **Add** available and separate
+  preview expansion from folding. When the pane is 940px or less and the card
+  stacks below the chats in one column, keep a collapse chevron on **At a
+  glance** that starts collapsed by default, like the phone sidebar. On phones
+  hide Pinned and show pinned chats in ordinary recents instead. Only expanded
+  previews load inert artifact frames.
   **Add** searches unpinned items in this workspace with type filters.
   Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
   possible moves alongside drag. **Remove from Home** keeps the item itself.
@@ -258,7 +259,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. At 940px or less, stack **At a glance** below Home’s chats and start it collapsed behind its chevron like the phone sidebar. Keep Workspace care, review links, Memory and Today’s usage together at every width. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 

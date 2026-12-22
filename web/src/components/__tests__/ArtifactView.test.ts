@@ -248,6 +248,47 @@ describe('Artifact library', () => {
     expect(api.patch).not.toHaveBeenCalled()
   })
 
+  it('omits completed tasks from Home pins and the Add picker without forgetting their keys', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = workspace
+    const tasks = useTaskSignalsStore()
+    tasks.loadedWorkspace = workspace
+    tasks.tasks = [
+      { id: 'active-pinned', title: 'Active pinned task', status: 'in_progress', due: '', attempt_summary: '', attempt_detail: '' },
+      { id: 'active-open', title: 'Active open task', status: 'backlog', due: '', attempt_summary: '', attempt_detail: '' },
+      { id: 'done-pinned', title: 'Finished pinned task', status: 'done', due: '', attempt_summary: '', attempt_detail: '' },
+      { id: 'done-open', title: 'Finished open task', status: 'done', due: '', attempt_summary: '', attempt_detail: '' },
+    ] as typeof tasks.tasks
+    const key = 'ciao.home.personal.pins'
+    localStorage.setItem(key, JSON.stringify(['task:active-pinned', 'task:done-pinned']))
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [] })
+    const dialog = HTMLDialogElement.prototype as unknown as { showModal?: () => void; close?: () => void }
+    const originalShow = dialog.showModal
+    const originalClose = dialog.close
+    dialog.showModal = () => {}
+    dialog.close = () => {}
+    try {
+      const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
+      await flushPromises()
+      expect(wrapper.findAll('article strong').map(el => el.text())).toEqual(['Active pinned task'])
+      await wrapper.get('[aria-haspopup=dialog]').trigger('click')
+      await flushPromises()
+      const picker = wrapper.get('dialog')
+      const taskFilter = picker.findAll('button').find(b => b.text() === 'Task')
+      expect(taskFilter).toBeDefined()
+      await taskFilter!.trigger('click')
+      expect(picker.text()).toContain('Active open task')
+      expect(picker.text()).not.toContain('Finished pinned task')
+      expect(picker.text()).not.toContain('Finished open task')
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(['task:active-pinned', 'task:done-pinned'])
+    } finally {
+      if (originalShow) dialog.showModal = originalShow
+      else Reflect.deleteProperty(dialog, 'showModal')
+      if (originalClose) dialog.close = originalClose
+      else Reflect.deleteProperty(dialog, 'close')
+    }
+  })
+
   it('keeps Open chat and unsaves a sole artifact without deleting it', async () => {
     vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
     vi.mocked(api.patch).mockResolvedValue({ ...item, saved: false })

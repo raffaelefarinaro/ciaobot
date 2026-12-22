@@ -124,9 +124,9 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('collapses the phone summary by default and expands from its chevron', async () => {
+  it('collapses a stacked summary by default and expands from its chevron', async () => {
     useTaskStore().schedules = []
-    const wrapper = mountSummary({ props: { phone: true } })
+    const wrapper = mountSummary({ props: { collapsible: true } })
     const root = wrapper.get('.home-review-summary')
     const toggle = root.get('.home-sidebar-toggle')
     const body = root.get('.home-review-body')
@@ -138,10 +138,10 @@ describe('HomeReviewSummary', () => {
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(body.attributes('hidden')).toBeUndefined()
     expect(root.classes()).not.toContain('home-review-summary--closed')
-    await wrapper.setProps({ phone: false })
+    await wrapper.setProps({ collapsible: false })
     expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
     expect(body.attributes('hidden')).toBeUndefined()
-    await wrapper.setProps({ phone: true })
+    await wrapper.setProps({ collapsible: true })
     expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
     expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()

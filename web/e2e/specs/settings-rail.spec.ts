@@ -200,6 +200,8 @@ test('Home opens an unsent troubleshooting draft only after Check errors', async
   })
   await boot(page, '/', '.home-review-summary')
   const rail = page.locator('.home-review-summary')
+  const glanceToggle = page.getByRole('button', { name: 'At a glance', exact: true })
+  if (await glanceToggle.isVisible()) await glanceToggle.press('Enter')
   await expect(rail.getByText('1 engine error')).toBeVisible()
   expect(reportReads).toBe(0)
   expect(chatCreates).toBe(0)
