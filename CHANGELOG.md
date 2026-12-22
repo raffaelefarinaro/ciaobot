@@ -32,7 +32,9 @@
 - Queued messages show images, files and comments above your text, just as they appear while you type.
 - Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
 - For chats available in Home’s picker, choose **Pin to Home** or **Unpin from Home** in the sidebar chat menu or a narrow chat’s **…** menu. On Home, drag pins to reorder them or use a pin’s **…** menu to move it or **Remove from Home**.
-- Image thumbnails now show **Image 1**, **Image 2** and so on in selection order, even when uploads finish out of order. Watch the upload percentage as files transfer. A checkmark means the attachment is ready.
+- On Home, **Today** keeps its labels in place while the numbers load. **Nothing pinned yet** confirms that your list is empty. Memory Queue shows reviews and questions that need attention, while captured activity stays available in Memory.
+- Large chat history pages can transfer fewer bytes over slower connections using gzip. The full activity history remains available.
+- Image thumbnails now show **Image 1**, **Image 2** and so on in selection order, even when uploads finish out of order. Upload progress fills from left to right. A checkmark means the attachment is ready.
 - On Home or in the Mac New Chat shortcut, **Remove Finder drop** cancels a pending group of attachments. If an upload was interrupted or the image numbers are unclear, check the draft, reattach missing images and choose **Confirm** before sending.
 - If **Waiting for you** is the only message above the composer during a reply, open its **…** menu and choose **Send next**. With several queued messages, **Send next** appears beside each message you’ve put on hold.
 - Open images from replies in the file viewer. Pin a workspace image, including a PNG screenshot, beside your chat. On a phone, tap the pin to reopen the image.
