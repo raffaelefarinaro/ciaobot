@@ -125,6 +125,7 @@ async function mountPanel(extraStubs: Record<string, unknown> = {}): Promise<{
     global: {
       plugins: [pinia],
       stubs: {
+        ChatOutputRow: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -207,6 +208,32 @@ describe('ChatPanel Outputs section', () => {
     expect(wrapper.find('.outputs-list').exists()).toBe(false)
   })
 
+  it('shares only recorded deliverables with Files and leaves checkout edits in Activity', async () => {
+    const { wrapper, store } = await mountPanel({ ChatTurnActivity: false })
+    store.projects[0].repo = { path: '/src/app', branch: 'main', dirty: true, missing: false }
+    store.chats[0].repo_location = { path: '/branches/app', is_worktree: true, exists: true }
+    const card = (file_path: string, action = 'edited') => ({
+      role: 'system' as const, tool_name: '_filecard', file_path, content: file_path, action,
+      timestamp: '2026-09-20T09:00:01Z',
+    })
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Update both budgets', timestamp: '2026-09-20T09:00:00Z', turn_index: 0 },
+      card('/src/app/docs/help.md'), card('/branches/app/cover.png'), card('src/index.ts'),
+      card('before.pdf', 'surfaced'), card('/tmp/preview.png'), card('London/Budget.xlsx'),
+      card('Zurich/Budget.xlsx'), card('./London/Budget.xlsx'),
+      { role: 'assistant', content: 'See `notes/info.md` and [details](docs/report.md).', timestamp: '2026-09-20T09:00:02Z' },
+    ]
+    await flushPromises()
+    await wrapper.get('.outputs-summary').trigger('click')
+    await wrapper.get('.trace-summary').trigger('click')
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    await flushPromises()
+    const paths = (selector: string) => wrapper.findAll(selector).map(row => row.attributes('title'))
+    expect(paths('.outputs-list .outputs-link')).toEqual(['./London/Budget.xlsx', 'Zurich/Budget.xlsx'])
+    expect(paths('.chat-rail-file')).toEqual(paths('.outputs-list .outputs-link'))
+    expect(paths('.file-card')).toEqual(expect.arrayContaining(['/src/app/docs/help.md', '/branches/app/cover.png', 'src/index.ts']))
+  })
+
   it('leads the reply footer, on the Copy and Fork row', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnWithOutputs()
@@ -223,7 +250,7 @@ describe('ChatPanel Outputs section', () => {
     expect(row.find('.outputs-list').exists()).toBe(true)
   })
 
-  it('expands into one bullet row per file with an action tag', async () => {
+  it('expands into one row per file with an action and folder', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnWithOutputs()
     await flushPromises()
@@ -240,15 +267,15 @@ describe('ChatPanel Outputs section', () => {
     const rows = list.findAll('.outputs-row')
     expect(rows.length).toBe(2)
 
-    // Filename links, kept as the first spelling seen for that file.
+    // Both lists use the most recent spelling and order.
     const links = rows.map(r => r.find('.outputs-link'))
-    expect(links[0].text()).toContain('Resume 2026-09.md')
-    expect(links[0].attributes('title')).toBe('/Users/me/vault/Workspace/Resume 2026-09.md')
-    expect(links[1].text()).toContain('cover-letter.md')
+    expect(links[0].text()).toContain('cover-letter.md')
+    expect(links[1].attributes('title')).toBe('Workspace/Resume 2026-09.md')
+    expect(links[1].text()).toContain('Resume 2026-09.md')
 
     // Action tags map from the backend's values: created -> new, edited.
-    expect(rows[0].find('.outputs-tag').text()).toBe('new')
-    expect(rows[1].find('.outputs-tag').text()).toBe('edited')
+    expect(rows[0].find('.outputs-tag').text()).toBe('edited')
+    expect(rows[1].find('.outputs-tag').text()).toBe('new')
   })
 
   it('collapses again on a second activation', async () => {
@@ -533,6 +560,6 @@ describe('ChatPanel Outputs section', () => {
     expect(link.element.tagName).toBe('BUTTON')
     await link.trigger('click')
     await flushPromises()
-    expect(open).toHaveBeenCalledWith('/Users/me/vault/Workspace/Resume 2026-09.md', null, 'chat-1')
+    expect(open).toHaveBeenCalledWith('Workspace/cover-letter.md', null, 'chat-1')
   })
 })

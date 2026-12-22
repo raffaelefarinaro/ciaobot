@@ -106,17 +106,8 @@
           <span class="sr-only">, {{ outputsOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
         <ul v-if="outputsOpen" :id="outputsId" class="outputs-list">
-          <li v-for="(f, fi) in outputs" :key="fi" class="outputs-row">
-            <button
-              type="button"
-              class="outputs-link"
-              @click.stop="emit('open-file', f.file_path)"
-              :title="f.file_path"
-            >
-              <span class="outputs-name">{{ fileCardBasename(f.file_path) }}</span>
-              <span class="outputs-open" aria-hidden="true">&#8599;</span>
-            </button>
-            <span class="outputs-tag" :class="{ 'outputs-tag--new': outputActionTag(f.action) === 'new' }">{{ outputActionTag(f.action) }}</span>
+          <li v-for="file in outputs" :key="file.file_path" class="outputs-row">
+            <ChatOutputRow :output="file" @open-file="emit('open-file', $event)" />
           </li>
         </ul>
       </div>
@@ -147,6 +138,7 @@ import { t } from '../i18n'
  * styling, which both pull from `chatTrace.css`.
  */
 import AppIcon from './AppIcon.vue'
+import ChatOutputRow from './ChatOutputRow.vue'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
 import ScheduleCard from './ScheduleCard.vue'
@@ -157,7 +149,6 @@ import {
   fileCardDirname,
   fileCardIcon,
   isSubagentLine,
-  outputActionTag,
   traceSummaryMetaParts,
   type TraceOutput,
 } from '../lib/chatActivity'

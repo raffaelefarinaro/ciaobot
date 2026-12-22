@@ -118,6 +118,7 @@ async function mountPanel(): Promise<{
     global: {
       plugins: [pinia],
       stubs: {
+        ChatOutputRow: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,

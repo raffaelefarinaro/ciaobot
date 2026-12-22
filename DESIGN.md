@@ -289,6 +289,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Reply references stay in the message; scratch files, preview-only actions and Code mode checkout edits stay accessible in Activity.
+
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
   **Keep chatting** permanently excludes that chat from both suggestions. Home groups
   eligible chats quiet for at least 30 days in one review above Recent chats.
