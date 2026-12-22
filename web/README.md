@@ -587,7 +587,7 @@ their separate 2 MiB limit.
 
 ### HTML artifact highlights
 
-Home’s **Pinned** uses the library’s workspace index and saved flag. Opening an artifact follows the revision-checked chat and pin flow. **Add** loads a searchable picker on demand. Chat and task membership, mixed order and preview expansion are browser preferences keyed by workspace. Only typed IDs are stored in the order. Missing IDs survive a partial read, and each item must resolve against its current workspace before display. The library keeps its independent grid/list preference.
+Home’s **Pinned** uses the library’s workspace index and saved flag. Opening an artifact follows the revision-checked chat and pin flow. **Add** loads a searchable picker on demand. Completed tasks and archived artifacts stay out of Pinned and the Add picker; their stored keys remain so a reopened task or unarchived artifact returns. Chat and task membership, mixed order and preview expansion are browser preferences keyed by workspace. Only typed IDs are stored in the order. Missing IDs survive a partial read, and each item must resolve against its current workspace before display. The library keeps its independent grid/list preference.
 
 The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets the row or pane’s chat in the selected workspace. `useHomePinOrderStore` synchronizes those actions with Home’s mixed pin order. Pinning appends the chat after saved artifacts that have no local position yet. The store uses Home’s mounted artifact index when available; a direct chat reads the index on pin and rechecks the workspace and chat before writing. Unpinning removes only the chat’s typed ID. Neither action navigates or changes the draft.
 
