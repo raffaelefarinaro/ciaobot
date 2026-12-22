@@ -193,6 +193,8 @@ async function mountPanel(options: MountOptions = {}): Promise<{
         InjectedPromptCard: false,
         ChatTurnActivity: false,
         ChatRetryState: false,
+        QueuedMessageContent: false,
+        ComposerImageChip: false,
       },
     },
   })
@@ -2575,9 +2577,11 @@ describe('ChatPanel retry turn rendering', () => {
     expect(draft.text()).toContain('Not sent')
     expect(draft.text()).toContain('Turn closing.')
     expect(draft.text()).toContain(ORIGINAL)
-    expect(draft.get('img').attributes('alt')).toBe(IMAGE)
+    expect(draft.get('.image-preview .comment-chip-note').text()).toBe('Image 1')
+    expect(draft.get('.image-preview img').attributes('src')).toBe(`/api/images/${IMAGE}`)
+    expect(draft.find('.comment-chip-remove').exists()).toBe(false)
     expect(wrapper.find('.queued-messages').exists()).toBe(false)
-    await draft.get('button').trigger('click')
+    await draft.findAll('button').find(button => button.text() === 'Retry send')!.trigger('click')
     expect(retry).toHaveBeenCalledWith('chat-1', 'held')
     wrapper.unmount()
   })
