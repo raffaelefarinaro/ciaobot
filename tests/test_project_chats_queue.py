@@ -1170,8 +1170,9 @@ async def test_followups_flush_while_a_child_runs_then_its_wake(tmp_path, monkey
     await pcm._await_between_turns_drain(chat.chat_id)
 
 
+@pytest.mark.parametrize("with_person", [False, True])
 async def test_managed_completion_wake_survives_native_work_resuming_before_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_person: bool,
 ) -> None:
     pcm = _make_manager(tmp_path)
     pcm._mcp_service = CiaoMcpService(pcm._config)
@@ -1200,40 +1201,108 @@ async def test_managed_completion_wake_survives_native_work_resuming_before_entr
                 yield event
         else:
             grant = request.managed_mcp
+            if "verify build" in request.visible_prompt:
+                assert pcm.queue_message(chat.chat_id, "third notice", origin="background_run")
             grant.registry.revoke(grant.bearer)
             yield ResultEvent(type="result", result="sent", session_id=chat.session_id)
 
     monkeypatch.setattr(provider, "run_streaming", gated_run)
+    monkeypatch.setattr(pcm, "_continuation_hops", lambda _: 2)
     pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
         type="shell_finished", tool_use_id="child", command="verify build",
         subagent=True,
     ))
     first = await asyncio.wait_for(attempts.get(), 2)
     task = pcm._streaming.drive_task(chat.chat_id)
+    # Another shell finishes while the first notice is entering the provider.
+    pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
+        type="shell_finished", tool_use_id="second", command="check types",
+    ))
+    await asyncio.wait_for(pcm._shell_finished_flushes[chat.chat_id], 2)
     session._late_followups_pending = True
-    assert pcm.queue_background_followup(chat.chat_id, "human follow-up")
+    if with_person:
+        assert pcm.queue_background_followup(chat.chat_id, "human follow-up")
     enter.set()
     await asyncio.wait_for(task, 2)
 
     assert chat.user_turn_count == 0
-    notice, queued_followup = [entry["text"] for entry in chat.pending_queue]
+    assert all(entry.get("background_batch") for entry in chat.pending_queue)
+    notice, second_notice, *rest = [entry["text"] for entry in chat.pending_queue]
     assert notice.startswith("[Ciaobot] 1 background run finished.")
     assert "verify build" in notice
-    assert queued_followup == "human follow-up"
+    assert "check types" in second_notice
+    assert rest == (["human follow-up"] if with_person else [])
+    assert [item["text"] for item in chat.to_dict()["pending_queue"]] == rest
+    assert [item["text"] for item in project_chats.public_queue([], chat.pending_queue)] == rest
     assert first.managed_mcp.registry.principal_for_token(first.managed_mcp.bearer) is None
     assert attempts.empty()
 
     session._late_followups_pending = False
     pcm._native_followups_settled(chat.chat_id)
     wake = await asyncio.wait_for(attempts.get(), 2)
-    followup = await asyncio.wait_for(attempts.get(), 2)
+    second_wake = await asyncio.wait_for(attempts.get(), 2)
+    if with_person:
+        followup = await asyncio.wait_for(attempts.get(), 2)
+        assert followup.visible_prompt.endswith("human follow-up")
+    third = await asyncio.wait_for(attempts.get(), 2)
+    assert third.visible_prompt.endswith("third notice")
     if (task := pcm._streaming.drive_task(chat.chat_id)) is not None:
         await asyncio.wait_for(task, 2)
     assert wake.visible_prompt.endswith(notice)
-    assert wake.managed_mcp.generation != first.managed_mcp.generation
-    assert followup.visible_prompt.endswith("human follow-up")
-    assert chat.user_turn_origin == {"0": "background_run"}
+    assert second_wake.visible_prompt.endswith(second_notice)
+    assert attempts.empty()
+    assert len({req.managed_mcp.generation for req in (first, wake, second_wake)}) == 3
+    assert chat.user_turn_hops == {"0": 2, "1": 2}
+    assert chat.user_turn_origin == {"0": "background_run", "1": "background_run",
+                                     "3" if with_person else "2": "background_run"}
     assert chat.pending_queue == []
+
+
+@pytest.mark.parametrize("card", ["question", "native_question", "permission"])
+async def test_notice_queued_before_card_resumes_only_after_resolution(tmp_path: Path, card: str) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("wake-card", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="card race", provider="opencode")
+    chat.session_id = "native-session"
+    calls = []
+
+    async def run(chat_id, prompt, **kwargs):
+        calls.append(prompt)
+        if prompt == "initial":
+            assert pcm.queue_message(chat_id, "finished", origin="background_run")
+            if card == "question":
+                assert pcm.queue_message(chat_id, "hold for later")
+                yield ToolUseEvent(type="assistant", tool_name="AskUserQuestion",
+                                   tool_input='{"questions":[{"question":"Which?"}]}')
+                return
+            if card == "native_question":
+                chat.pending_question = '{"request_id":"q"}'
+            else:
+                chat.pending_permission = '{"request_id":"p"}'
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = run
+    pcm.start_stream(chat.chat_id, "initial")
+    await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 2)
+    assert calls == ["initial"]
+    waiting = ["hold for later"] if card == "question" else []
+    assert [item["text"] for item in chat.to_dict()["pending_queue"]] == waiting
+    if card == "question":
+        assert chat.pending_question
+        assert _admit_message(pcm, chat.chat_id, {"text": "answer"}, "answer-id") == {
+            "type": "status", "message": "thinking",
+        }
+        assert not chat.pending_question
+    elif card == "native_question":
+        assert pcm._should_defer_background_followups(chat)
+        assert pcm._clear_question_state(chat.chat_id, "q")
+    else:
+        assert pcm._should_defer_background_followups(chat)
+        assert pcm._clear_permission_state(chat.chat_id, "p")
+    await _wait_for(lambda: calls[-1] == "finished" and not pcm._streaming.drive_task(chat.chat_id))
+    assert calls == (["initial", "answer", "finished"] if card == "question" else ["initial", "finished"])
+    assert [item["text"] for item in chat.pending_queue] == waiting
+    assert all("background_batch" not in item for item in chat.pending_queue)
 
 
 async def test_queued_flush_records_the_send_id(tmp_path: Path) -> None:
@@ -3695,6 +3764,33 @@ async def test_a_stopped_held_followup_loses_its_background_mark(tmp_path: Path)
     assert "background_batch" not in chat.pending_queue[0]
     assert "settling" not in chat.to_dict()["pending_queue"][0]
     assert pcm.release_held_followups() == 0
+
+
+async def test_stop_withdraws_unstarted_background_notice(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("wake-stop", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="wake stop")
+    pcm._streaming.start_drive = lambda **_kwargs: None
+    stream = pcm.start_stream(chat.chat_id, "notice", origin="background_run")
+    stream.user_stopped = True
+    pcm.on_prompt_cancelled(chat.chat_id, stream, "notice", None, 0)
+    assert chat.user_turn_count == 0
+    assert not chat.pending_queue
+
+
+async def test_orphaned_notice_is_recoverable_after_restart(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("wake-restart", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="wake restart")
+    chat.pending_queue = [{"id": "n", "text": "finished", "origin": "background_run", "background_batch": "old"}]
+    pcm._save()
+    reloaded = ProjectChatManager(
+        pcm._config, state_store=pcm._state, transcript_store=pcm._transcripts, path=pcm._path,
+    )
+    assert reloaded.release_held_followups() == 0
+    assert reloaded.get_chat(chat.chat_id).to_dict()["pending_queue"] == [
+        {"id": "n", "text": "finished", "images": []},
+    ]
 
 
 async def test_boot_release_skips_entries_parked_for_another_reason(

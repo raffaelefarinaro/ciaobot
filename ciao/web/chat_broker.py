@@ -233,9 +233,9 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
         }
         for is_waiting, group in ((True, waiting or []), (False, entries))
         for entry in group
-        # Live completion notices appear as transcript cards when drained.
-        # Parked entries still need controls to resume or remove them.
-        if is_waiting or entry.get("origin") != "background_run"
+        # An automatic notice never becomes an editable chip, even during
+        # a long native reply. Manual holds still need recovery controls.
+        if entry.get("origin") != "background_run" or (is_waiting and not entry.get("background_batch"))
     ]
 
 

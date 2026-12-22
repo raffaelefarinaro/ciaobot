@@ -1465,6 +1465,7 @@ class ChatInfo:
                     **({"settling": True} if entry.get("background_batch") else {}),
                 }
                 for entry in self.pending_queue
+                if not (entry.get("origin") == "background_run" and entry.get("background_batch"))
             ],
             "pending_takes": [
                 {"entry_id": e["entry_id"], "text": e["text"], "images": list(e["images"])}
@@ -1933,6 +1934,12 @@ class ProjectChatManager:
                 stale_shell_permissions[cid] = pending_permission
                 pending_permission = ""
             chat_model = cd.get("model", self._config.claude_default_model)
+            # Automatic notice ownership belongs to a single native session.
+            # After a restart leave orphaned notices available for manual recovery.
+            pending_queue = [dict(entry) for entry in cd.get("pending_queue", [])]
+            for entry in pending_queue:
+                if entry.get("origin") == "background_run":
+                    entry.pop("background_batch", None)
             self._chats[cid] = ChatInfo(
                 chat_id=cid,
                 project_id=cd["project_id"],
@@ -2017,7 +2024,7 @@ class ProjectChatManager:
                 instructions_repo=str(cd.get("instructions_repo", "") or ""),
                 pending_question=cd.get("pending_question", ""),
                 pending_permission=pending_permission,
-                pending_queue=list(cd.get("pending_queue", [])),
+                pending_queue=pending_queue,
                 forked_from_chat_id=cd.get("forked_from_chat_id", ""),
                 forked_from_turn_index=cd.get("forked_from_turn_index"),
                 fork_root_chat_id=cd.get("fork_root_chat_id", ""),
@@ -8194,7 +8201,9 @@ class ProjectChatManager:
             return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
         # Hand the grant to an open native reply first. The FIFO re-resolves
         # every attachment before admitting its head again after settlement.
-        if self._native_followups_unsettled(chat.chat_id):
+        if self._native_followups_unsettled(chat.chat_id) or (
+            stream.foreground_origin == "background_run" and (chat.pending_question or chat.pending_permission)
+        ):
             return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         entry = stream.followup_entry
         if entry is not None and any(self.resolve_image_ref(ref) is None for ref in entry.get("images", [])):
@@ -8235,13 +8244,16 @@ class ProjectChatManager:
         return entry.get("origin", "") in {"", "retry"} and entry.get("evidence_excluded") is False
 
     def _should_defer_background_followups(self, chat: ChatInfo) -> bool:
-        return (
-            self._background_followup_scope(chat) is not None
-            and (
-                self._background_followup_owner(chat) is not None
-                or self._person_followups_held(chat.chat_id)
-            )
+        if self._background_followup_scope(chat) is None:
+            return False
+        batch = self._background_followup_owner(chat)
+        # A legacy question takes its answer as the next user turn. A batch
+        # waiting for that question to clear cannot also own the answer.
+        answering = (
+            chat.pending_question and not chat.pending_permission
+            and not self._native_question_request_id(chat.pending_question)
         )
+        return (batch is not None and not answering) or self._person_followups_held(chat.chat_id)
 
     def _defer_background_followups(self, chat: ChatInfo, entries: list[dict]) -> None:
         scope = self._background_followup_scope(chat)
@@ -8315,19 +8327,37 @@ class ProjectChatManager:
 
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
         chat = self._chats.get(chat_id)
-        if chat is None or not stream.has_pending or not self._should_defer_background_followups(chat):
+        if chat is None or not stream.has_pending or stream.user_stopped:
+            return
+        if self._background_followup_scope(chat) is None:
+            return
+        batch = self._background_followup_owner(chat)
+        card_open = bool(chat.pending_question or chat.pending_permission)
+        # The interrupted drive cannot drain another notice. Keep it with
+        # the original batch; later arrivals must not overtake older holds.
+        hold_notices = card_open or (batch is not None and any(
+            item.get("background_batch") == batch for item in chat.pending_queue
+        ))
+        hold_person = not chat.pending_question and (batch is not None or self._person_followups_held(chat_id))
+        if not (hold_person or hold_notices):
             return
         entries = stream.drain_pending()
-        ordinary = [entry for entry in entries if self._ordinary_queue_entry(entry)]
-        if not ordinary:
+        held, remaining = [], []
+        for entry in entries:
+            if ((hold_person and self._ordinary_queue_entry(entry))
+                    or (hold_notices and entry.get("origin") == "background_run")):
+                held.append(entry)
+            else:
+                remaining.append(entry)
+        if not held:
             stream.adopt_waiting(entries)
             return
         try:
-            self._defer_background_followups(chat, ordinary)
+            self._defer_background_followups(chat, held)
         except Exception:
             stream.adopt_waiting(entries)
             raise
-        stream.adopt_waiting([entry for entry in entries if not self._ordinary_queue_entry(entry)])
+        stream.adopt_waiting(remaining)
         stream.publish_pending()
 
     def _ensure_followup_reader(self, chat: ChatInfo) -> None:
@@ -8380,6 +8410,7 @@ class ProjectChatManager:
         try:
             self.start_stream(
                 chat_id, text, images=images or None, origin=entry.get("origin", ""),
+                hops=entry_hops(entry), unattended=entry.get("unattended") is True,
                 _evidence_excluded=excluded,
                 _archive_prompt_parts=verified_prompt_parts(entry.get("prompt_parts"), text),
                 _queued_followup=entry,
@@ -8459,6 +8490,15 @@ class ProjectChatManager:
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
         if park:
             self._drop_followup_owner(chat_id)
+        elif (chat := self._chats.get(chat_id)) and chat.pending_question:
+            # A question still parks typed follow-ups for manual recovery.
+            # Only internal notices resume when the answer is acknowledged.
+            changed = False
+            for entry in chat.pending_queue:
+                if entry.get("origin") != "background_run" and entry.pop("background_batch", None):
+                    changed = True
+            if changed:
+                self._save()
         self._native_followups_settled(chat_id)
 
     def _recheck_edited_followup_queue(self, chat_id: str) -> None:
@@ -8688,9 +8728,8 @@ class ProjectChatManager:
             # show it as a waiting message.
             self._save()
             return
-        if (
-            cancelled_origin == "background_run" and not_started is not None
-            and (not_started.reason != "native_work_resumed" or stream.user_stopped)
+        if cancelled_origin == "background_run" and (
+            stream.user_stopped or (not_started is not None and not_started.reason != "native_work_resumed")
         ):
             # An automatic notice belongs to the original native session and
             # must not become a manually sendable message after Stop or a move.
