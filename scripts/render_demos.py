@@ -152,8 +152,11 @@ def composer(t, voice):
     if voice or not active:
         txt(143, 253, "Describe a task or ask a question", 36, faint, 0)
     elif rec:
-        wave(165, 253, "#61ce85")
-        txt(206, 253, "Dictating…", 36, faint, 0)
+        box(143, 226, 164, 54, 27, edge)
+        for i in range(6):
+            h = 6 + 22 * sin(i * 0.7 + t * 8) ** 2
+            box(161 + 8 * i, 253 - h / 2, 4, h, 2, gold)
+        txt(221, 253, f"0:0{int(t - 1.45)}", 29, paper, 1)
     else:
         # Mac dictation inserts one final transcript after Stop.
         x = txt(143, 253, "Find a lunch spot near the lake.", 41, paper, 0)
@@ -164,9 +167,6 @@ def composer(t, voice):
         line([(626, 362), (652, 388)], faint, 4)
         line([(626, 388), (652, 362)], faint, 4)
         box(694, 358, 34, 34, 6, "#ff8989")
-        for i in range(20):
-            h = 9 + 31 * sin(i * 0.7 + t * 8) ** 2
-            box(370 + 11 * i, 218 - h / 2, 6, h, 3, gold)
     else:
         mic(711, 375)
     if active:
