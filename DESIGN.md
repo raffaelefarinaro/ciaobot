@@ -239,6 +239,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Lead managed previews with the artifact title, hide the storage directory,
   and group **Preview** and **Code** beside **Manage**. Ordinary files retain
   their names and paths. Use the full-screen viewer on narrow screens.
+- Workspace images can be pinned beside a chat. Opening one from a pinned
+  folder keeps Back available. Images with only a temporary preview URL
+  have no file path to pin.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.

@@ -64,6 +64,7 @@ def _make_client(manager: ProjectChatManager) -> TestClient:
         routes=[
             Route("/api/chats/{chat_id}", chat_detail, methods=["PATCH"]),
             Route("/api/chats/{chat_id}/file-path", chat_file_path, methods=["GET"]),
+            Route("/api/workspace-file-path", workspace_file_path, methods=["GET"]),
         ]
     )
     app.state.project_chat_manager = manager
@@ -93,7 +94,7 @@ def test_chat_file_identity_uses_agent_root(tmp_path, monkeypatch, suffix):
     assert response.json() == {"path": (root / relative).as_posix()}
 
 
-@pytest.mark.parametrize("filename", ["draft.md", "intro preview.MP4"])
+@pytest.mark.parametrize("filename", ["draft.md", "intro preview.MP4", "Screenshot 1.PNG", "photo.jpg", "logo.avif"])
 def test_pin_relative_path_uses_chat_agent_root(tmp_path, monkeypatch, filename):
     manager = _make_manager(tmp_path)
     chat = _one_chat(manager)
@@ -108,6 +109,28 @@ def test_pin_relative_path_uses_chat_agent_root(tmp_path, monkeypatch, filename)
     )
     assert response.status_code == 200
     assert response.json()["pinned_file_path"] == (root / filename).as_posix()
+
+
+def test_viewer_png_pin_survives_reopen_and_can_be_cleared(tmp_path):
+    manager = _make_manager(tmp_path)
+    chat = _one_chat(manager)
+    image = tmp_path / "preview.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    client = _make_client(manager)
+    resolved = client.get("/api/workspace-file-path", params={"path": image.name})
+    assert resolved.status_code == 200
+    path = resolved.json()["path"]
+    assert path == image.resolve().as_posix()
+    endpoint = f"/api/chats/{chat.chat_id}"
+    pinned = client.patch(endpoint, json={"pin": {"path": path, "expected_revision": 0}})
+    assert pinned.status_code == 200
+    restored = _restart(manager)
+    assert restored.get_chat(chat.chat_id).pinned_file_path == path
+    cleared = _make_client(restored).patch(
+        endpoint, json={"pin": {"path": "", "expected_revision": pinned.json()["pin_revision"]}}
+    )
+    assert cleared.status_code == 200
+    assert not cleared.json()["pinned_file_path"]
 
 
 def test_pin_of_a_viewer_path_for_a_subfolder_vault_resolves_first(tmp_path):

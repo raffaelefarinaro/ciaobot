@@ -393,6 +393,7 @@ import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import PaneHeader from './PaneHeader.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
 import FileVideoPreview from './FileVideoPreview.vue'
+import { isPinnableImagePath } from '../lib/pinnableFile'
 import { fileViewerKindForPath, isFolderPin, isPinnableFilePath, useFileViewerStore } from '../stores/fileViewer'
 import type { FileViewerKind, HtmlArtifactView } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
@@ -610,7 +611,7 @@ const renderedMarkdown = computed(() => renderVaultMarkdown(metadata.value.body,
 
 // ── Metadata card view model is shared with FileViewerModal. ──────────
 function openRelated(path: string): void {
-  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(path)) {
+  if (isPinnableImagePath(path)) {
     void fileViewer.openImage(path)
   } else {
     void fileViewer.open(path, null)
@@ -689,7 +690,7 @@ async function load(version?: string | null): Promise<void> {
     content.value = ''
     return
   }
-  const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(props.filePath)
+  const isImg = isPinnableImagePath(cleanPath.value)
   kind.value = isImg ? 'image' : fileViewerKindForPath(cleanPath.value)
   // Memory owns its note refreshes through refreshAfterWrite, independent of chat turns.
   if (!props.inMemoryMap && kind.value !== 'video') {
