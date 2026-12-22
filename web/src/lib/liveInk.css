@@ -11,12 +11,16 @@
   :is(input, textarea).live-ink-active:has(+ .field-ink) {
     /* Scoped field styles still paint the caret, never a second transcript. */
     color: transparent !important;
-    caret-color: var(--fg);
+    caret-color: transparent;
   }
   .composer-surface > textarea.live-ink-active {
     color: transparent;
-    caret-color: var(--fg);
+    caret-color: transparent;
+    min-height: max(56px, var(--recording-height, 0px));
   }
+  .live-ink-active::selection { background: transparent; color: transparent; }
+  .live-ink mark { color: inherit; background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  .live-ink .typing-caret { position: absolute; height: 1lh; border-left: 1px solid var(--fg); }
   .live-ink-active + .field-ink.live-ink,
   .composer-surface > .live-ink-active + .chat-input.live-ink {
     display: block;
@@ -31,23 +35,43 @@
     color: color-mix(in srgb, var(--accent) 28%, var(--fg));
   }
   .live-ink > span { color: var(--fg); }
-  /* Static inline position, out of flow so the waveform can't change wrapping. */
+  .live-ink-active::placeholder { color: transparent !important; }
   .live-ink .speech-caret {
-    position: absolute;
-    margin: calc(1lh - 7px) 0 0 -1px;
-    width: 2px;
-    height: 7px;
-    background: var(--speech-marker, var(--accent));
-    border-radius: 1px;
+    display: inline-flex;
+    position: relative;
+    vertical-align: middle;
+    align-items: center;
+    height: min(1lh, 20px);
+    gap: 2px;
+    margin-inline: 5px 4px;
+    padding-inline: 8px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    direction: ltr;
   }
   .live-ink .speech-caret::before {
     content: '';
     position: absolute;
-    inset: 2px 0;
-    border-radius: inherit;
-    box-shadow: -3px 0 var(--speech-marker, var(--accent)), 3px 0 var(--speech-marker, var(--accent));
+    inset: 1px auto 1px -5px;
+    background: var(--accent);
+    width: 2px;
   }
-  .live-ink-active:placeholder-shown + .live-ink .speech-caret {
-    margin: calc(.5lh - 4px) 0 0 -7px;
+  .live-ink .speech-caret i {
+    width: 2px;
+    background: currentColor;
+    border-radius: 2px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .live-ink .speech-caret i { transition: height 90ms ease-out; }
+  }
+  .live-ink .speech-caret::after {
+    content: attr(data-elapsed);
+    margin-left: 3px;
+    font-size: 12px;
+    line-height: 1;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
   }
 }

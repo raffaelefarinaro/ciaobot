@@ -184,7 +184,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   expect([...assets].some(path => path.includes('SettingsView-'))).toBe(false)
   expect([...assets].some(path => path.includes('SettingsSidebarNav-'))).toBe(false)
   expect([...assets].some(path => path.includes('/webhooks-'))).toBe(false)
-  expect(chatBytes).toBeLessThan(451_000)
+  // Node 22.23.4: 450,439 on 43d3c3526, 451,428 with the inline dictation
+  // timer and selection mapping. The marker must paint on the first capture
+  // frame, including when the native app is offline.
+  expect(chatBytes).toBeLessThan(452_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

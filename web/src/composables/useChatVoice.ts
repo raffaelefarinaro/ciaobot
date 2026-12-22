@@ -107,7 +107,7 @@ export function useChatVoice(
     },
     available: !!bridge, canRead: !!bridge,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
-    inline: false, inlineFinal: false, preparing: false, setComposing,
+    inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
     selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
@@ -260,6 +260,7 @@ export function useChatVoice(
     pendingFinal = undefined
     original = ''
     voice.inline = false
+    voice.recordingSince = undefined
     voice.preparing = false
     voice.typedRanges = []
     automaticReply = false
@@ -372,6 +373,7 @@ export function useChatVoice(
       voice.inlineFinal = false
       showDraft(original)
       voice.inline = true
+      voice.recordingSince = performance.now()
     } else voice.caption = prefix
     edited = false
     capture = true
@@ -573,6 +575,7 @@ export function useChatVoice(
     // Older bridges begin capture immediately and never send these events.
     if (inline && (type === 'preparing' || type === 'recording')) {
       voice.preparing = type === 'preparing'
+      voice.recordingSince = voice.preparing || finishAction ? undefined : voice.recordingSince ?? performance.now()
       iosFluid = type === 'recording' && text === 'fluid' && isIosClient()
       return
     }
@@ -767,6 +770,7 @@ export function useChatVoice(
     }
     if (!current || !capture || finishAction) return
     finishAction = action
+    voice.recordingSince = undefined
     silence()
     if (inline && composing) finishAction = 'draft'
     if (pendingFinal) return flushFinal()
