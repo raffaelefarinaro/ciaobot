@@ -26,7 +26,7 @@ function renderState(state: StatsState) {
       })
       onBeforeUnmount(() => fixture.value?.dispose())
       return () => h('div', { style: 'max-width: 390px' }, [
-        h('p', `Synthetic ${state} fixture. Loading and failure both show dashes in the real owner.`),
+        h('p', `Synthetic ${state} fixture.`),
         h('label', [
           'Fixture workspace ',
           h('select', {
@@ -77,7 +77,11 @@ export const Default: Story = {
 export const Loading: Story = {
   parameters: { fixture: { routes: statsRoutes('loading') } },
   render: () => renderState('loading'),
-  play: playSettled,
+  play: async context => {
+    await playSettled(context)
+    expect(context.canvas.getByText('Loading usage')).toBeTruthy()
+    expect(context.canvasElement.querySelectorAll('.home-today dd .sk-line')).toHaveLength(5)
+  },
 }
 export const Failed: Story = {
   parameters: { fixture: { routes: statsRoutes('failed') } },

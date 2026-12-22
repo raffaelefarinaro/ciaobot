@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
@@ -18,10 +18,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   await isolate(page, `composer-upload-${testInfo.workerIndex}`)
 })
 
-test('phone image fill advances from the right without moving either selection', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-  const icon = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
+async function holdUploads(page: Page) {
   // Hold the transfer at deterministic byte counts, then let the real XHR finish.
   await page.addInitScript(() => {
     const send = XMLHttpRequest.prototype.send
@@ -35,6 +32,29 @@ test('phone image fill advances from the right without moving either selection',
       window.addEventListener('finish-upload', () => send.call(this, body), { once: true })
     }
   })
+}
+
+for (const path of ['/', '/quick']) {
+  test(`file fill advances from the left on ${path}`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+    await holdUploads(page)
+    await boot(page, path, '#home-intake-prompt')
+    await attachComposerFile(page, { name: 'project-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Notes') })
+    const water = page.locator('.file-chip .upload-water')
+    await expect(water).toHaveCSS('clip-path', /^inset\(0px 75% 0px 0px/)
+    await page.evaluate(() => window.dispatchEvent(new Event('advance-upload')))
+    await expect(water).toHaveCSS('clip-path', /^inset\(0px 40% 0px 0px/)
+    await page.screenshot({ path: testInfo.outputPath('file-mid.png') })
+    await page.getByRole('button', { name: 'Remove project-notes.txt' }).press('Enter')
+    await expect(water).toHaveCount(0)
+  })
+}
+
+test('phone image fill advances from the left without moving either selection', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  const icon = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
+  await holdUploads(page)
   let index = 0
   await page.route(`**/api/chats/${CHAT_ID}/images`, route => route.fulfill({ json: [{ ref: `phone-${++index}` }] }))
   await page.route('**/api/images/phone-*', route => route.fulfill({ contentType: 'image/png', body: icon }))
@@ -46,7 +66,7 @@ test('phone image fill advances from the right without moving either selection',
   const chips = page.locator('.pending-attachments .image-preview')
   await expect(chips.locator('.composer-upload-pct')).toHaveText(['25%', '25%'])
   const water = chips.first().locator('.upload-water')
-  await expect(water).toHaveCSS('clip-path', /^inset\(0px 0px 0px 75%/)
+  await expect(water).toHaveCSS('clip-path', /^inset\(0px 75% 0px 0px/)
   const before = await chips.elementHandles()
   const removed = await page.locator('.pending-attachments').evaluateHandle(tray => {
     const nodes: Node[] = []
@@ -59,7 +79,7 @@ test('phone image fill advances from the right without moving either selection',
   const boxes = await Promise.all(before.map(el => el.boundingBox()))
   await page.evaluate(() => window.dispatchEvent(new Event('advance-upload')))
   await expect(chips.locator('.composer-upload-pct')).toHaveText(['60%', '60%'])
-  await expect(water).toHaveCSS('clip-path', /^inset\(0px 0px 0px 40%/)
+  await expect(water).toHaveCSS('clip-path', /^inset\(0px 40% 0px 0px/)
   await page.screenshot({ path: testInfo.outputPath('phone-mid.png') })
   await page.evaluate(() => window.dispatchEvent(new Event('finish-upload')))
   await expect(chips.locator('.composer-upload-ready')).toHaveCount(2)

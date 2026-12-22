@@ -70,6 +70,7 @@ _EVIDENCE_CHARS = 24_000
 _REPLY_CHARS = 32_000
 _MAX_PROPOSALS = 8
 _REVIEW_PAGE_SIZE = 25
+_SUMMARY_SCAN_LIMIT = 256
 _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
 _EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
@@ -485,6 +486,36 @@ class CaptureStore:
             # A previous scrub might have reached rename without completing its sync.
             fsync_directory(directory)
 
+    def actionable_count(self, after: str = "") -> tuple[int, str | None]:
+        """Count Home proposals without retaining or returning capture evidence."""
+        if after and _CAPTURE_ID.fullmatch(after) is None:
+            raise ValueError("Invalid Memory Queue cursor.")
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return 0, None
+            count = 0
+            for index, capture_id in enumerate(self._capture_ids(directory, after)):
+                # Release both locks between batches, even on capture-only runs.
+                if index == _SUMMARY_SCAN_LIMIT:
+                    return count, after
+                row = self._read(directory, capture_id)
+                count += sum(
+                    item.status == "pending"
+                    or (item.status == "approved_unapplied" and row.source.kind != "external_care")
+                    for item in row.proposals
+                )
+                after = capture_id
+            return count, None
+
+    @staticmethod
+    def _capture_ids(directory: int, after: str) -> Iterator[str]:
+        for name in sorted(os.listdir(directory)):
+            capture_id = name.removesuffix(".json")
+            if name != capture_id and capture_id > after and _CAPTURE_ID.fullmatch(capture_id):
+                yield capture_id
+
     def review_page(self, after: str = "") -> tuple[list[Capture], str | None]:
         """Return a bounded page of evidence, proposals and retained outcomes."""
         if after and _CAPTURE_ID.fullmatch(after) is None:
@@ -495,10 +526,7 @@ class CaptureStore:
                 directory = opened.enter_context(self._locked(create=False))
             except FileNotFoundError:
                 return rows, None
-            for name in sorted(os.listdir(directory)):
-                capture_id = name.removesuffix(".json")
-                if name == capture_id or capture_id <= after or _CAPTURE_ID.fullmatch(capture_id) is None:
-                    continue
+            for capture_id in self._capture_ids(directory, after):
                 row = self._read(directory, capture_id)
                 if (row.status == "ready" and row.source.kind == "external_care"
                     and not row.linked_evidence_available(utc_time(self._clock()))):

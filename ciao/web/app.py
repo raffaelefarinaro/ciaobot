@@ -56,6 +56,7 @@ from ciao.web.routes_auth import (
     auth_settings_update,
 )
 from ciao.web.routes_api import (
+    accepts_gzip,
     addresses_endpoint,
     admin_deploy,
     admin_drain,
@@ -273,27 +274,6 @@ class HashedAssetCompression:
 
         path = scope.get("path", "")
         headers = list(scope.get("headers", []))
-        accepts_gzip = False
-        for name, value in headers:
-            if name.lower() != b"accept-encoding":
-                continue
-            for item in value.decode("latin-1").split(","):
-                token, _, parameters = item.strip().partition(";")
-                if token.strip().lower() != "gzip":
-                    continue
-                quality = 1.0
-                for parameter in parameters.split(";"):
-                    key, equals, raw_value = parameter.strip().partition("=")
-                    if equals and key.strip().lower() == "q":
-                        try:
-                            parsed_quality = float(raw_value.strip())
-                            quality = parsed_quality if 0 <= parsed_quality <= 1 else 0.0
-                        except ValueError:
-                            quality = 0.0
-                accepts_gzip = quality > 0
-                break
-            break
-
         eligible = bool(_HASHED_TEXT_ASSET.search(path))
         if not eligible:
             await self.static_app(scope, receive, send)
@@ -303,7 +283,7 @@ class HashedAssetCompression:
             name.lower() in (b"if-none-match", b"if-modified-since")
             for name, _ in headers
         )
-        should_compress = eligible and accepts_gzip and not has_range and not has_condition
+        should_compress = accepts_gzip(Headers(scope=scope).get("accept-encoding", "")) and not has_range and not has_condition
         # Starlette's GZipMiddleware checks for a lowercase substring. Normalize only a
         # valid gzip negotiation so q=0, xgzip and uppercase tokens behave
         # according to HTTP token and quality-value rules.

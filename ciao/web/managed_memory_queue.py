@@ -93,7 +93,7 @@ def _question(row: QueueQuestion, current_bindings: set[str]) -> dict:
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str, questions_after: str | None,
     question_id: str | None, question_item_id: str | None, change: _Change | None,
-    allowed: Callable[[], bool], on_host: bool,
+    allowed: Callable[[], bool], on_host: bool, summary: bool,
 ) -> dict | JSONResponse:
     if question_item_id is not None:
         if question_id is not None or not is_line_id(question_item_id):
@@ -150,8 +150,16 @@ def _queue_request(
             if question_id is None:
                 if after and questions_after is not None:
                     raise ValueError("Review and question cursors must be requested separately.")
-                rows, next_after = store.review_page(after) if questions_after is None else ([], None)
                 questions, next_questions_after = store.question_page(questions_after or "") if not after else ([], None)
+                if summary:
+                    count, next_after = store.actionable_count(after) if questions_after is None else (0, None)
+                    bindings = store.current_question_bindings(questions)
+                    return {
+                        "workspace": workspace.name, "actionable_proposals": count, "next_after": next_after,
+                        "next_questions_after": next_questions_after,
+                        "questions": [_question(row, bindings) for row in questions],
+                    }
+                rows, next_after = store.review_page(after) if questions_after is None else ([], None)
             else:
                 rows, next_after = [], None
                 questions, next_questions_after = [store.read_question(question_id)], None
@@ -233,6 +241,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 payload = await asyncio.to_thread(
                     _queue_request, config, workspace, request.query_params.get("after", ""),
                     request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
+                    request.query_params.get("summary") == "1",
                 )
                 break
             except WorkspaceRegistryBusy:

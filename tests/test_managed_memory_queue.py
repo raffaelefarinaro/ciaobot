@@ -274,6 +274,58 @@ def test_queue_only_retries_busy_reads(tmp_path: Path, monkeypatch: pytest.Monke
     assert attempts == 1
 
 
+def test_home_summary_scans_past_capture_pages_without_returning_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    with registered_queue(config, workspace) as store:
+        ids = []
+        for index in range(80):
+            source = memory_queue_capture.SourceRef(
+                workspace_lifetime_id=workspace.lifetime_id, kind="task_completion",
+                source_id=f"task-{index}", event_id="closed",
+            )
+            store.capture(source, memory_queue_capture.ModelRoute(provider="claude", model="test"), "Evidence.", private=False)
+            ids.append(source.capture_id)
+        ids.sort()
+        question = store.ask_question("Anything else?")
+
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app)
+    path = "/api/memory/managed-queue?workspace=work"
+    summary = f"{path}&summary=1"
+    assert client.get(summary).status_code == 401
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    assert client.get(summary).json()["actionable_proposals"] == 0
+    with registered_queue(config, workspace) as store:
+        store.stage_from_capture(ids[-1], "Pending.")
+        approved = store.stage_from_capture(ids[-2], "Approved.")
+        store.review(approved.id, expected_revision=approved.revision, action="approve")
+        dismissed = store.stage_from_capture(ids[-3], "Dismissed.")
+        store.review(dismissed.id, expected_revision=dismissed.revision, action="dismiss")
+    page = client.get(path).json()
+    assert len(page["captures"]) == 25 and page["next_after"] == ids[24]
+    assert not page["proposals"] and "actionable_proposals" not in page
+    result = client.get(summary).json()
+    assert result == {
+        "workspace": "work", "questions": page["questions"], "next_questions_after": None,
+        "actionable_proposals": 2, "next_after": None,
+    }
+    assert result["questions"][0]["id"] == question.id
+    other = "/api/memory/managed-queue?workspace=personal&summary=1"
+    assert client.get(other).json()["actionable_proposals"] == 0
+    monkeypatch.setattr(memory_queue_capture, "_SUMMARY_SCAN_LIMIT", 75)
+    first = client.get(summary).json()
+    assert first["actionable_proposals"] == 0 and first["next_after"] == ids[74]
+    tail = client.get(f"{summary}&after={ids[74]}").json()
+    assert tail["actionable_proposals"] == 2 and tail["questions"] == [] and tail["next_after"] is None
+    assert client.get(f"{summary}&after=invalid").status_code == 400
+
+
 def test_question_validation_and_pagination_keep_workspace_capture_review_intact(tmp_path: Path) -> None:
     _, config, manager, _ = _app(tmp_path.resolve())
     config.persist_workspace_registry()
@@ -458,6 +510,7 @@ async def test_linked_care_revision_is_delivered_only_to_explicit_queue_review(
         "action": "approve", "proposal_id": proposal["id"], "revision": proposal["revision"],
     })
     assert approved.json()["status"] == "approved_unapplied"
+    assert client.get(f"{queue_path}&summary=1").json()["actionable_proposals"] == 0
     refused = client.post(queue_path, headers={"Origin": "http://localhost"}, json={
         "action": "create_note", "proposal_id": proposal["id"], "revision": approved.json()["revision"],
         "title": "Attempted copy", "body": "Review complete.",

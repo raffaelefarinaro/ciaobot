@@ -176,7 +176,7 @@ describe('HomeReviewSummary', () => {
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
       '/api/memory/proposals?workspace=personal',
-      '/api/memory/managed-queue?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal&summary=1',
       '/api/runtime-issues',
     ])
     wrapper.unmount()

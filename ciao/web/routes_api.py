@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import errno
 import functools
+import gzip
 import hashlib
 import hmac
 import html
@@ -3128,7 +3129,25 @@ async def chat_archive(request: Request) -> JSONResponse:
 
 
 _MSG_PAGE_DEFAULT_LIMIT = 50
+_HISTORY_GZIP_MIN_BYTES = 16 * 1024
 _MSG_PAGE_MAX_LIMIT = 200
+
+
+def accepts_gzip(value: str) -> bool:
+    """Require an explicit gzip token with positive quality."""
+    for item in value.split(","):
+        token, _, parameters = item.strip().partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        for parameter in parameters.split(";"):
+            key, equals, raw = parameter.strip().partition("=")
+            if equals and key.strip().lower() == "q":
+                try:
+                    return 0 < float(raw.strip()) <= 1
+                except ValueError:
+                    return False
+        return True
+    return False
 
 
 def _request_params(request: Request) -> QueryParams:
@@ -3209,7 +3228,21 @@ async def chat_messages(request: Request) -> JSONResponse:
                 receipts[send_id] = {"turn_index": turn["turn_index"]}
             elif pcm.has_pending_send(chat_id, send_id):
                 receipts[send_id] = {"pending": True}
-    return _messages_json_response(params, rows, receipts, chat_id=chat_id, runs=runs)
+    # A single page can include thousands of tool events. Keep the full AG-UI
+    # stream, but compress large pages off the event loop. Never mix reflected
+    # send IDs with private history in a compressed response.
+    if receipts is not None or ("limit" not in params and "offset" not in params):
+        return _messages_json_response(params, rows, receipts, chat_id=chat_id, runs=runs)
+    response = _messages_json_response(params, rows, chat_id=chat_id, runs=runs)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Accept-Encoding"
+    if len(response.body) >= _HISTORY_GZIP_MIN_BYTES and accepts_gzip(request.headers.get("accept-encoding", "")):
+        packed = await asyncio.to_thread(gzip.compress, bytes(response.body), compresslevel=1)
+        if len(packed) < len(response.body):
+            response.body = packed
+            response.headers["Content-Length"] = str(len(packed))
+            response.headers["Content-Encoding"] = "gzip"
+    return response
 
 
 async def chat_message_part(request: Request) -> JSONResponse:

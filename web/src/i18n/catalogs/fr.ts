@@ -20,6 +20,7 @@ export default {
   "Could not archive chat": "Impossible d’archiver la discussion",
   "Answer not confirmed. Check the chat before trying again.": "Réponse non confirmée. Vérifiez la conversation avant de réessayer.",
   "Pinned": "Épinglés",
+  "Nothing pinned yet": "Rien d’épinglé pour le moment",
   "Search items": "Rechercher des éléments",
   "No matching items.": "Aucun élément correspondant.",
   "Appearance & language": "Apparence et langue",
