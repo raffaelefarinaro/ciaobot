@@ -5693,7 +5693,7 @@ def _entity_types_body(
 # packaged HTML cannot execute under the PWA origin. Other documents outside
 # the inline allowlist are served as downloads as well.
 _WORKSPACE_VIDEO_EXTS = frozenset({".mp4"})
-_WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_VIDEO_EXTS
+_WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS | _WORKSPACE_VIDEO_EXTS
 _WORKSPACE_INLINE_BINARY_EXTS = (
     frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"}) | _WORKSPACE_VIDEO_EXTS
 )

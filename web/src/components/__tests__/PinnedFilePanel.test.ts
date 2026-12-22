@@ -805,16 +805,27 @@ describe('PinnedFilePanel', () => {
     wrapper.unmount()
   })
 
-  it('opens files the server cannot pin in the viewer', async () => {
+  it.each(['png', 'AVIF'])('docks a %s from a folder and loads it through the image viewer', async ext => {
     const wrapper = await mountPanel({ attach: true, filePath: '/ws/exports/' })
     await flushPromises()
     const openFromFolder = vi.spyOn(useFileViewerStore(), 'openFromFolder').mockResolvedValue(true)
     const fb = wrapper.findComponent({ name: 'FolderBrowserStub' })
 
-    fb.vm.$emit('open-file', '/ws/exports/p.png')
+    const path = `/ws/exports/p.${ext}`
+    fb.vm.$emit('open-file', path)
     await flushPromises()
-    expect(openFromFolder).toHaveBeenLastCalledWith('/ws/exports/p.png', '', '/ws/exports')
+    expect(openFromFolder).toHaveBeenLastCalledWith(path, 'chat-1', '/ws/exports')
+    await wrapper.setProps({ filePath: path })
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toContain(`/api/workspace-image?path=${encodeURIComponent(path)}&`)
+    expect(wrapper.get('.pfp-back-btn').attributes('aria-label')).toBe('Back to exports')
+    wrapper.unmount()
+  })
 
+  it('opens files the server cannot pin in the viewer', async () => {
+    const wrapper = await mountPanel({ attach: true, filePath: '/ws/exports/' })
+    const openFromFolder = vi.spyOn(useFileViewerStore(), 'openFromFolder').mockResolvedValue(true)
+    const fb = wrapper.findComponent({ name: 'FolderBrowserStub' })
     fb.vm.$emit('open-file', '/ws/exports/r.docx')
     await flushPromises()
     expect(openFromFolder).toHaveBeenLastCalledWith('/ws/exports/r.docx', '', '/ws/exports')
