@@ -278,6 +278,8 @@ export interface ChatInfo {
   archived: boolean
   /** This chat started as an Unsure discussion, even if its finding is gone. */
   unsure_discussion?: true
+  archive_eligible?: boolean
+  archive_suggested?: boolean
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.

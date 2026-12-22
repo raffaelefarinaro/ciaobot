@@ -1924,6 +1924,29 @@ class ScheduleStore:
             self._save(data)
             return entry, True
 
+    @property
+    def path(self) -> Path:
+        """The runtime document containing user schedules and chat-owned loops."""
+        return self._path
+
+    def bound_chat_ids(self) -> set[str]:
+        """Read ownership strictly: a broken schedule file must never authorize teardown."""
+        with self._lock:
+            data = self._load_for_write()
+            if "schedules" not in data:
+                raise ScheduleStoreCorrupt("Missing schedules list")
+            bound: set[str] = set()
+            for row in data["schedules"]:
+                if not isinstance(row, dict):
+                    raise ScheduleStoreCorrupt("Invalid schedule row")
+                for field in ("web_chat_id", "owner_chat_id"):
+                    value = row.get(field)
+                    if value is not None and not isinstance(value, str):
+                        raise ScheduleStoreCorrupt("Invalid schedule chat binding")
+                    if value:
+                        bound.add(value.strip())
+            return bound
+
     def list_entries(self, *, chat_id: int | None = None) -> list[ScheduleEntry]:
         with self._lock:
             raw_items = self._runtime_items()

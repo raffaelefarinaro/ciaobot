@@ -81,7 +81,7 @@ def test_lifecycle_route_reports_persisted_claim_conflict(tmp_path: Path, operat
             before = owner._path.read_bytes()
             url = f"/chats/{chat.chat_id}"
             response = client.delete(url) if operation == "delete" else client.post(
-                f"{url}/{operation}", json={"provider": "claude", "model": "test"}
+                f"{url}/{operation}", json={"provider": "claude", "model": "test"} if operation == "handover" else None
             )
             assert response.status_code == 409
             assert response.json() == {"error": "recovery is in flight"}
@@ -120,7 +120,7 @@ def test_lifecycle_routes_do_not_mask_other_errors(tmp_path: Path, monkeypatch, 
     client = TestClient(app, raise_server_exceptions=False)
     url = f"/chats/{chat.chat_id}"
     response = client.delete(url) if operation == "delete" else client.post(
-        f"{url}/{operation}", json={"provider": "claude", "model": "test"}
+        f"{url}/{operation}", json={"provider": "claude", "model": "test"} if operation == "handover" else None
     )
     assert response.status_code == (400 if isinstance(error, ValueError) and operation in ("reset", "handover") else 500)
 

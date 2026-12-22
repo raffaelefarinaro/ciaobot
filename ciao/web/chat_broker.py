@@ -894,6 +894,8 @@ class ChatStream:
         "activity_only",
         "execution",
         "completed_execution",
+        "archive_suggestion",
+        "previous_archive_suggestion",
         "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
@@ -979,6 +981,8 @@ class ChatStream:
         self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
+        self.archive_suggestion: tuple[ExecutionIdentity, int] | None = None
+        self.previous_archive_suggestion = False
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
         # Cleared by the drive loop the moment it decides this stream is over.

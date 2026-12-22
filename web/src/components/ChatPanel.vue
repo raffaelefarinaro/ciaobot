@@ -765,6 +765,11 @@
         </span>
       </div>
 
+      <ArchiveSuggestion
+        v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
+          && !hasMessageOrRecording && !uploadsInFlight && !reviewImages && !view.currentQueued.length
+          && renderItems.at(-1)?.kind === 'assistant'"
+        :key="chat.chat_id" :chat="chat" />
       <div ref="scrollAnchor"></div>
 
       <!-- Floating "Comment" pill is teleported to body so it isn't clipped by
@@ -1629,6 +1634,7 @@ import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
+import ArchiveSuggestion from './ArchiveSuggestion.vue'
 import { splitAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'

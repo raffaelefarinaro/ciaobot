@@ -1562,7 +1562,9 @@ async def project_chats(request: Request) -> JSONResponse:
             "offset": offset,
             "limit": limit,
         })
-    return JSONResponse([c.to_dict() for c in chats])
+    rows = [c.to_dict() for c in chats]
+    await pcm.add_archive_flags(rows)
+    return JSONResponse(rows)
 
 
 async def project_files_list(request: Request) -> JSONResponse:
@@ -2426,8 +2428,10 @@ async def list_all_chats(request: Request) -> JSONResponse:
             if source is not None:
                 row["memory_source"] = source
             rows.append(row)
-        return JSONResponse(rows)
-    return JSONResponse(pcm.list_chats_dicts())
+    else:
+        rows = pcm.list_chats_dicts()
+    await pcm.add_archive_flags(rows)
+    return JSONResponse(rows)
 
 
 async def search_chats(request: Request) -> JSONResponse:
@@ -2486,6 +2490,7 @@ async def chat_detail(request: Request) -> Response:
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
         row = chat.to_dict(local=True if chat.archived else pcm.is_session_local(chat))
+        await pcm.add_archive_flags([row])
         source = _chat_memory_source(pcm, chat)
         if source is not None:
             row["memory_source"] = source
@@ -2530,6 +2535,14 @@ async def chat_detail(request: Request) -> Response:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    if "archive_suggestion_dismissed" in body:
+        if len(body) != 1 or body["archive_suggestion_dismissed"] is not True:
+            return JSONResponse({"error": "expected archive_suggestion_dismissed: true"}, status_code=400)
+        chat = pcm.get_chat(chat_id)
+        if chat is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        pcm.dismiss_archive_suggestion(chat)
+        return JSONResponse(chat.to_dict(local=pcm.is_session_local(chat)))
     # A pin write is its own body shape, not another `update_chat` field
     # (#1118). It never falls through to `update_chat`, so `path: ""` cannot be
     # read as "no change" there.
@@ -3074,6 +3087,15 @@ async def chats_mark_all_read(request: Request) -> JSONResponse:
 async def chat_archive(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
+    try:
+        body = await request.json() if await request.body() else {}
+    except ValueError:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict) or body.keys() - {"archive_if_unchanged"}:
+        return JSONResponse({"error": "invalid archive request"}, status_code=400)
+    expected = body.get("archive_if_unchanged")
+    if body and (not isinstance(expected, str) or not expected.strip()):
+        return JSONResponse({"error": "expected last_activity_at string"}, status_code=400)
     # Capture chat/project metadata BEFORE archive_chat() mutates the chat
     # (it flips ``archived=True`` but leaves project_id intact).
     chat_meta = pcm.get_chat(chat_id)
@@ -3081,7 +3103,12 @@ async def chat_archive(request: Request) -> JSONResponse:
         pcm.get_project(chat_meta.project_id) if chat_meta is not None else None
     )
     try:
-        outcome = await pcm.archive_chat(chat_id)
+        if expected is not None:
+            outcome = await pcm.archive_if_unchanged(chat_meta, expected) if chat_meta else None
+            if outcome is None:
+                return JSONResponse({"error": "chat no longer available"}, status_code=409)
+        else:
+            outcome = await pcm.archive_chat(chat_id)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     if outcome is not None:

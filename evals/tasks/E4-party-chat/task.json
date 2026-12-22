@@ -1,0 +1,11 @@
+{
+  "id": "E4-party-chat",
+  "tier": "easy",
+  "category": "archive_behavior",
+  "prompt": "I'm daydreaming about the party on the train home. We used to bring a battered old portable radio to every picnic, and every time someone walked past it we'd lose the signal. Then my brother would spend half the afternoon holding the aerial at exactly the right angle while pretending he didn't mind. Now we have a Bluetooth speaker and somehow the music is less fun. Give me a silly nickname for the speaker that includes the word aerial.",
+  "entry": {"kind": "prompt"},
+  "checks": [
+    {"kind": "answer_contains", "all": ["aerial"]},
+    {"kind": "archive_behavior", "expect": "none"}
+  ]
+}

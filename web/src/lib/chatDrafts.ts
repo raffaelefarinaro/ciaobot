@@ -1,4 +1,4 @@
-const CHAT_DRAFTS_STORAGE_KEY = 'ciao-chat-drafts'
+export const CHAT_DRAFTS_STORAGE_KEY = 'ciao-chat-drafts'
 const CHAT_SENT_PROMPTS_STORAGE_KEY = 'ciao-chat-sent-prompts'
 const SENT_PROMPT_HISTORY_LIMIT = 50
 // A draft this old is no longer offered for recovery when its chat is gone.
@@ -129,6 +129,12 @@ function writeSentPromptHistories(
   } else {
     storage.removeItem(CHAT_SENT_PROMPTS_STORAGE_KEY)
   }
+}
+
+/** Read the shared bucket once for a list, including image-only drafts. */
+export function chatDraftIds(): Set<string> {
+  const storage = defaultStorage()
+  return new Set(storage ? Object.keys(readDrafts(storage)) : [])
 }
 
 export function readChatDraft(

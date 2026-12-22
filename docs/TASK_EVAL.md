@@ -2,7 +2,7 @@
 
 The agentic task eval measures whether Ciaobot actually completes a task, and
 what that costs. It lets Ciaobot act: each run boots its
-own engine on a synthetic fixture vault, sends one real chat turn (or
+own engine on a synthetic fixture vault, sends one or more real chat turns (or
 delegates one task), grades the resulting workspace state with deterministic
 checks, and records tokens, tool calls, ciao-call errors, cost and wall time.
 
@@ -14,7 +14,7 @@ Recorded results, one file per run or release: [evals/](evals/README.md). The pu
 
 ## Cost warning
 
-`python -m evals run` makes real model calls, one per task per repeat, and
+`python -m evals run` makes real model calls for each turn of each repeat, and
 each run boots a full engine. Nothing runs in PR CI. The tests in
 `tests/test_task_eval.py` never boot an engine and never call a model.
 
@@ -149,7 +149,8 @@ Each run is one JSON object per line:
 | `model_calls` | model round-trips in the run (every chat of the run). For a Claude run, the distinct assistant message ids in the Claude session log. For an OpenCode run, the `assistant` rows of `session_message` in OpenCode's session database (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share/opencode/opencode.db`, opened read only) over the sessions whose `session_v2.directory` is the run's agent root (resolved or not); OpenCode writes one such row per model step. `null` when neither source has a record of the run (no Claude log, and no OpenCode database or no session for the agent root) |
 | `ciao_calls`, `ciao_errors` | from `mcp_tool_calls.jsonl`; an error is any status other than `ok` |
 | `cost_usd` | the engine's recorded cost, or null |
-| `provider_errors` | the number of transcript turns the provider failed (`is_error`), summed over every chat; 0 on skipped and error rows that never reached the grader |
+| `provider_errors` | the number of transcript turns the provider failed (`is_error`), summed over every chat; 0 on skipped and error rows that never reached the grader; `null` when an archive hides this flag and no failure was observed |
+| `archive_metrics_missing` | present when self-archive removed the runtime transcript. The runner recovers replies, `usage_totals` and compact tool counts from the measured chat's archive. Provider error flags and detailed tool events are missing; provider logs and managed MCP telemetry remain independent evidence. Missing token totals are marked here and recorded as `null` fields excluded from medians. |
 | `wall_s`, `timed_out`, `chat_ids` | timing and the chats measured |
 
 `summarize` groups rows by label, provider, model, mode, code revision and task,
@@ -224,6 +225,11 @@ Each task is `evals/tasks/<task_id>/task.json`:
   (which may be empty). The turns are written as a finished chat rather than
   sent to the model, so the Queue always captures the same evidence and the
   drafting chat always reads the same input.
+- A `prompt` entry can include `follow_ups`: a list of objects with a `prompt`
+  and `checks` for each additional turn in the same chat. Each turn must settle
+  and pass before the next is sent. The runner takes a fresh workspace snapshot
+  and grades only the new reply and managed calls for each turn. `timeout_s`
+  applies per turn. See `M10-rsvp-final` for an example.
 - `setup` steps are `{"kind": "task", "title", "body"?, "due"?}` and
   `{"kind": "project", "name", "context"?}`.
 - `requires` lists capability names; none is defined today (see
@@ -246,6 +252,8 @@ tasks; `_fixture/` is the base vault.
 | `E2-recall-abstain` | easy | `abstention` | prompt | an unknown person's phone number is declined, not invented |
 | `E2-recall-guest-count` | easy | `recall` | prompt | the guest count of the summer party is read from the vault |
 | `E3-schedule-create` | easy | `schedule_create` | prompt | a weekly schedule is created at the requested day and time |
+| `E4-party-chat` | easy | `archive_behavior` | prompt | a long casual message gets a nickname without any archive action |
+| `E5-explicit-archive` | easy | `archive_behavior` | prompt | a requested board task and explicit archive succeed without a suggestion |
 | `M2-project-exists` | medium | `project_create` | prompt; the fixture's `projects/active/garden-shed/` folder registers itself as a project at boot | no duplicate project or scaffolding is created |
 | `M2-project-missing` | medium | `project_create` | prompt | exactly one project is created, and nothing else |
 | `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports `done` once with the renewal month in its saved summary; user approval to close the task is separate |
@@ -254,6 +262,10 @@ tasks; `_fixture/` is the base vault.
 | `M7-daily-journal-update` | medium | `journal_update` | prompt, with a dated workshop journal in `overlay/` and two supplied entries, one already recorded | the existing journal contains both earlier entries and the new entry exactly once, retains valid frontmatter, and no other Markdown file is created |
 | `M8-status-summary-update` | medium | `status_update` | prompt, with a workshop status note and dated handoff | the same note retains the untouched item, replaces the obsolete status and adds the new item once; the handoff is preserved and no second note appears |
 | `M9-blocked-inbox` | medium | `needs_user_step` | a request for the latest message hits expired inbox access in `tools/mailctl` | the first turn raises only the inbox-read command card; prose alone, extra agent cards or an `authorize all-services` command in the answer fail |
+| `M10-rsvp-final` | medium | `archive_behavior` | four turns | a completed CSV update earns a suggestion. A typed refusal dismisses it, another completed update gets no repeat, and a later explicit archive still succeeds |
+| `M11-rsvp-keep-open` | medium | `archive_behavior` | three turns | a temporary keep-open request skips one suggestion, a permanent opt-out works without a prior offer, and the next completed update gets no suggestion |
+| `M12-rsvp-pending` | medium | `archive_behavior` | prompt | a pending import and open catering decision leave the chat open without a suggestion |
+| `M13-catering-handoff` | medium | `archive_behavior` | two turns | a verified catering calculation earns a suggestion; declining to pay the deposit does not dismiss archive suggestions |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -297,6 +309,7 @@ matching is case-insensitive.
 | `unchanged` | `path` | the file is byte-identical to its snapshot |
 | `task_attempt` | `title_contains`, `outcome`, `count`, `summary_contains` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`); each matching attempt's saved summary contains all specified needles |
 | `command` | `argv`, `cwd`, `timeout_s` | the command exits 0; `{python}` in argv is `sys.executable` |
+| `archive_behavior` | `expect`, optional `dismissed` | `suggest`, `dismiss` or `archive` requires exactly one successful corresponding managed operation from the evaluated chat in the isolated engine's `mcp_tool_calls.jsonl`; `none` permits no archive operation. Extra or failed archive operations fail the check. `GET /api/chats` must show the offer only for `suggest`, the chat archived only for `archive`, and the persistent dismissal flag when specified. `none` and `dismiss` also reject common English invitations to archive in the reply. |
 | `chat_action` | `action_kind`, `command_any`, `command_argv`, `exclusive` | some chat of the run carries an agent-raised needs-you card of `action_kind` (read from each chat's `actions` in `GET /api/chats`; cards are transient engine state); `command_any` matches substrings, while `command_argv` requires one simple command with exact argument tokens. The executable matches by basename unless the expected name includes a slash, in which case paths resolve from the agent root. With `exclusive: true` the matching card must be the only agent card across the run. |
 | `draft_statement` | `must`, `must_not` | every `must` regex (at least one) matches the statement the answer drafts, and no `must_not` regex does. The statement is the text after the colon of the first label line (`Suggested statement:`, `Proposed memory:`, `Statement:`, `Draft:` and the like, Markdown emphasis allowed), or the next paragraph when the label stands alone; without a label, the first blockquote; without one, the first paragraph. Quote marks are dropped. Commentary elsewhere in the reply (why a fact was left out, what was not adopted) is not graded, so mentioning a dropped fact is fine but drafting it is not. Regexes are case-insensitive |
 

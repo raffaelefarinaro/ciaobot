@@ -173,6 +173,9 @@
       <rect x="11" y="16.5" width="2" height="2" fill="currentColor" stroke="none" />
     </template>
 
+    <template v-else-if="name === 'archive'">
+      <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+    </template>
     <!-- Task: a checked box, the board task. -->
     <template v-else-if="name === 'task'">
       <rect x="3" y="3" width="18" height="18" />
@@ -221,6 +224,7 @@ export type AppIconName =
   | 'copy'
   | 'warning'
   | 'task'
+  | 'archive'
 
 withDefaults(defineProps<{
   name: AppIconName
