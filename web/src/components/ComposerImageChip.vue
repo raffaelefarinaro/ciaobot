@@ -9,8 +9,8 @@
       <span class="comment-chip-note">{{ label }}</span>
     </template>
     <ComposerUploadProgress v-if="upload || uploaded" :upload="upload" :label="label" />
-    <span v-else class="image-status-space" aria-hidden="true"></span>
-    <button v-if="source && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
+    <span v-else-if="!readonly" class="image-status-space" aria-hidden="true"></span>
+    <button v-if="!readonly && source && (!upload || upload.itemId != null)" type="button" class="comment-chip-remove image-preview-remove" :disabled="removingDisabled" :aria-label="t('Remove {name}').replace('{name}', () => label.toLowerCase())" :title="t('Remove')" @click="emit('remove')">&times;</button>
   </span>
 </template>
 
@@ -23,7 +23,7 @@ import AppIcon from './AppIcon.vue'
 import type { ComposerUpload } from '../composables/useComposerInputs'
 import './composerAttachments.css'
 
-const props = defineProps<{ source: string | File | null; label: string; downloadName?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean }>()
+const props = defineProps<{ source: string | File | null; label: string; downloadName?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const viewer = useFileViewerStore()
 const url = ref('')

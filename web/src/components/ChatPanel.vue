@@ -1017,10 +1017,7 @@
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
         <span class="queued-label">{{ draft.rejection ? t('Not sent') : t('Send unconfirmed') }}</span>
-        <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
-        <div v-if="draft.images?.length" class="queued-images">
-          <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
-        </div>
+        <QueuedMessageContent :text="draft.text" :images="draft.images" :chat-id="chat.chat_id" />
       </div>
       <span class="unsent-reason">{{ draft.rejection || t('Check the conversation before sending this again.') }}</span>
       <div class="queued-controls">
@@ -1048,10 +1045,7 @@
         :data-queue-id="q.id"
       >
         <div class="queued-body">
-          <div v-if="q.images?.length" class="queued-images">
-            <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
-          </div>
-          <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
+          <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped />
           <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
           <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
           <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
@@ -1645,6 +1639,7 @@ import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import QueuedMessageContent from './QueuedMessageContent.vue'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import RecentChatList from './RecentChatList.vue'
@@ -2139,13 +2134,6 @@ watch(
   },
   { flush: 'pre' },
 )
-
-function queuedDisplayText(text: string): string {
-  const { text: body, attachments } = splitAttachmentBlock(text)
-  if (!attachments.length) return text
-  const files = attachments.length === 1 ? attachments[0].name : `${attachments.length} files`
-  return body ? `${body} · ${files}` : files
-}
 
 function queuedExcerpt(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim()
@@ -7490,25 +7478,6 @@ onMounted(() => {
   border-color: var(--accent2);
   background: color-mix(in srgb, var(--accent2) 20%, transparent);
 }
-.comment-chip-file {
-  /* Yields width before the note: the note is what the user wrote. */
-  flex: 0 4 auto;
-  max-width: 60%;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.comment-chip-line { color: var(--fg2); font-weight: 400; }
-.comment-chip-quote {
-  /* Yields width before the note: the note is what the user wrote. */
-  flex: 0 4 auto;
-  max-width: 60%;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* Dock strip: the single counted line for everything the dock defers. */
 .dock-strip-wrap {
@@ -7800,25 +7769,6 @@ onMounted(() => {
   gap: 4px;
   padding: 4px 0;
 }
-.queued-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.queued-image-thumb {
-  height: 40px;
-  width: 40px;
-  object-fit: cover;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
-.queued-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg);
-}
 .queued-controls {
   display: flex;
   align-items: center;
@@ -7843,14 +7793,6 @@ onMounted(() => {
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
-.queued-messages .queued-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
