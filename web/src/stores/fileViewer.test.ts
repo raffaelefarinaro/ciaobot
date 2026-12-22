@@ -705,7 +705,10 @@ describe('docking beside the chat', () => {
     expect(isPinnableFilePath('a.md')).toBe(true)
     expect(isPinnableFilePath('x/y.HTML')).toBe(true)
     expect(isPinnableFilePath('b.csv:3')).toBe(true)
-    expect(isPinnableFilePath('p.png')).toBe(false)
+    for (const ext of ['PNG', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico']) {
+      expect(isPinnableFilePath(`p.${ext}`)).toBe(true)
+    }
+    expect(isPinnableFilePath('p.tiff')).toBe(false)
     expect(isPinnableFilePath('d.pdf')).toBe(false)
     expect(isPinnableFilePath('w.docx')).toBe(false)
     expect(isPinnableFilePath('Makefile')).toBe(false)
