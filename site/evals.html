@@ -62,18 +62,18 @@
 
     <section>
       <h2>2.3 candidate results</h2>
-      <p>We ran 29 tasks three times each on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/3b48f1e361b5d8fe3afc3df3c8c68bce6bb3021b">3b48f1e361b5</a>. Terra passed all 87 trials. Haiku passed 83, including 66 of the 69 trials shared with the previous candidate, up from 63.</p>
-      <p>Six new tasks test when to suggest archiving a chat and how to respond when someone declines. Haiku once mistook a request to delay payment for a request to stop suggesting archiving. Its other misses were two memory drafts that left out a standing preference and one login that needed an action card. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
+      <p>We ran 29 tasks three times each on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/17c66f58a312e3321f1b11ce96d4854fd4203e7f">17c66f58a312</a>. Terra passed all 87 trials. Haiku passed 80, down from 83 on the same tasks in the preceding run.</p>
+      <p>Both models passed all 18 archive trials. Haiku missed a memory preference three times, created an extra file once and missed three command-card checks. With three attempts per task, these results can vary between runs. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · GPT-6.1 Terra</th></tr></thead>
           <tbody>
-            <tr><td>Trials passed</td><td><strong>83 / 87</strong></td><td><strong>87 / 87</strong></td></tr>
-            <tr><td>Shared with previous candidate</td><td>66 / 69</td><td>69 / 69</td></tr>
-            <tr><td>New archive tasks</td><td>17 / 18</td><td>18 / 18</td></tr>
-            <tr><td>Blocked inbox (M9)</td><td>3 / 3</td><td>3 / 3</td></tr>
-            <tr><td>Median context per trial</td><td>223k tokens</td><td>111k tokens</td></tr>
-            <tr><td>Median time per trial</td><td>25.4 s</td><td>25.1 s</td></tr>
+            <tr><td>Trials passed</td><td><strong>80 / 87</strong></td><td><strong>87 / 87</strong></td></tr>
+            <tr><td>Previous candidate</td><td>83 / 87</td><td>87 / 87</td></tr>
+            <tr><td>Archive tasks</td><td>18 / 18</td><td>18 / 18</td></tr>
+            <tr><td>Blocked inbox (M9)</td><td>1 / 3</td><td>3 / 3</td></tr>
+            <tr><td>Median context per trial</td><td>202k tokens</td><td>102k tokens</td></tr>
+            <tr><td>Median time per trial</td><td>27.4 s</td><td>27.0 s</td></tr>
           </tbody>
         </table>
       </div>
