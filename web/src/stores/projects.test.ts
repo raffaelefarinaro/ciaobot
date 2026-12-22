@@ -1836,6 +1836,26 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Read'))).toBe(false)
   })
 
+  test('a live whole-turn result keeps Claude updates out of the answer and preserves recovery metadata', () => {
+    const store = useProjectStore()
+    const id = 'claude-reply'
+    store.connectWs(id)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'RUN_STARTED', threadId: id, runId: 'run' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'Checking.' })
+    toolCall('Read', 'notes.md', 'read').forEach(send)
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'They use iPhones.' })
+    send({ type: 'RUN_FINISHED', threadId: id, runId: 'run', result: {
+      text: 'Checking.\n\nThey use iPhones.', warning: 'Connection closed.', duration_ms: 4200,
+    } })
+    expect(store.messages[id]).toMatchObject([
+      { role: 'assistant', content: 'Checking.' },
+      { tool_name: '_activity' },
+      { phase: 'final_answer', content: 'They use iPhones.', duration_ms: 4200 },
+      { role: 'system', content: 'Connection closed.' },
+    ])
+  })
+
   test('live narration follows main text, excluding commentary, thought and child deltas', () => {
     const store = useProjectStore()
     const id = 'live-voice'

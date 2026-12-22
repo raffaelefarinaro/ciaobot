@@ -2,7 +2,7 @@ import { PROTOCOL_VERSION, contentToText, type EventType as E, type AGUIEvent, t
 import type { ChatMessage, ChatControl } from './types'
 import { isSettledHistoryRow, normalizeMessages, squashWhitespace, toChatMessage, toolIcon, type ServerRow } from './chatHistory'
 import { isPlausibleFilePath } from './filePaths'
-import { activityLines } from './chatActivity'
+import { activityLines, findFinalAnswerIndex } from './chatActivity'
 import {
   SUBAGENT_STEP_LIMIT,
   addSubagentStep,
@@ -149,6 +149,7 @@ export function conversationReducer({
   finish(id: string, result: RunResult, entries: StreamEntry[], text: string, finishedAt: string): void
 }) {
   function _commitStreamingTextToTimeline(chatId: string) {
+    messageStart = 0
     const text = (streamingText.value[chatId] || '').trim()
     const phase = streamingTextPhase.value[chatId]
     if (!text) {
@@ -332,7 +333,34 @@ export function conversationReducer({
     // deltas were already streamed into streamingText. Don't let a
     // partial event.text discard the rest.
     let text = (event.text || '').trim()
-    const st = (streamingText.value[chatId] || '').trim()
+    const raw = streamingText.value[chatId] || ''
+    let st = raw.trim()
+    // Reasoning and late tool results also change the message ID, even
+    // mid-sentence. Split only if the result confirms the closing block.
+    if (messageStart && text && !event.is_error && !event.stopped && !event.fallback_final
+      && raw.slice(messageStart).trim() === text) {
+      const prefix = raw.slice(0, messageStart).trim()
+      if (prefix) entries.push({ kind: 'text', content: prefix, phase: 'commentary' })
+      st = text
+    }
+    messageStart = 0
+    // ACP may return the entire turn, including every pre-tool update.
+    // Recognize that exact replay before merging. Never split prose on
+    // paragraph breaks or guess from the wording of an update.
+    const parts = entries.filter(entry => entry.kind === 'text')
+    if (parts.length && text && !event.is_error && !event.stopped && !event.fallback_final) {
+      const replay = parts.map(entry => entry.content).join('') + st
+      if (squashWhitespace(text) === squashWhitespace(replay)) {
+        if (st) text = st
+        else {
+          // A trailing bookkeeping tool has already committed the answer.
+          const index = findFinalAnswerIndex(parts.map(part => ({
+            role: 'assistant', content: part.content, phase: part.phase, timestamp: '',
+          })))
+          text = parts[index]?.content.trim() ?? ''
+        }
+      }
+    }
     // Containment is checked whitespace-insensitively: the provider may
     // re-join the same streamed parts with different separators (opencode
     // joins text parts with a blank line, while the deltas were
@@ -703,8 +731,12 @@ export function conversationReducer({
 
   // A connection owns its partial arguments. Reconnect starts a fresh reducer.
   const calls = new Map<string, Call>()
+  let messageId: string | undefined
+  let messageStart = 0
   let currentRun: string | undefined
   function reset(chatId: string) {
+    messageId = undefined
+    messageStart = 0
     calls.clear()
     _flushTimeline(chatId)
     streamingText.value[chatId] = streamingThinking.value[chatId] = ''
@@ -768,6 +800,8 @@ export function conversationReducer({
         // A subagent's words stay out of the parent's reply, as the history
         // renderer keeps them out: a reload must not show what the live view did not.
         if (details.parent_tool_use_id) break
+        if (messageId !== frame.messageId) messageStart = streamingText.value[chatId]?.length ?? 0
+        messageId = frame.messageId
         // Visible text starts: any pending thinking block has ended, lock it
         // into the timeline so the Reasoning bubble renders it after the turn.
         _commitStreamingThinkingToTimeline(chatId)
