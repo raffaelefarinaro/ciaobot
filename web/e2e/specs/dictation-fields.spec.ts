@@ -135,13 +135,15 @@ test('Mac Dictate marks the original insertion while typing elsewhere without pa
   expect((await box(marker)).x).toBeCloseTo(left, 0)
   expect(await marker.evaluate(el => {
     const ref = document.createElement('span')
-    ref.style.color = 'var(--success)'
+    ref.style.color = 'var(--accent)'
     el.append(ref)
-    const green = getComputedStyle(ref).color
+    const accent = getComputedStyle(ref).color
     ref.remove()
-    return green === getComputedStyle(el).backgroundColor
+    return accent === getComputedStyle(el).backgroundColor
   })).toBe(true)
   expect((await box(surface.locator('.waves .mic'))).height).toBeGreaterThan(0)
+  await expect(marker).toHaveAttribute('data-elapsed', /^0:0[1-9]$/)
+  expect((await box(marker.locator('i').nth(1))).height).toBeGreaterThan(10)
   const frame = await box(surface)
   await page.screenshot({
     path: info.outputPath('mac-dictation.png'),
@@ -152,6 +154,32 @@ test('Mac Dictate marks the original insertion while typing elsewhere without pa
   await expect(marker).toHaveCount(0)
   await page.keyboard.type('!')
   await expect(input).toHaveValue('Review the new launch notes tomorrow!')
+})
+
+test('Phone dictation wraps the timer and leaves the draft untouched', async ({ page }, info) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await isolate(page, `phone-dictate-${info.testId}`)
+  await installVoice(page, 'light', 'at noon')
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const input = page.locator(COMPOSER)
+  const prefix = 'Let’s schedule the project meeting '
+  await input.fill(prefix + 'tomorrow.')
+  await input.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), prefix.length)
+  await page.getByRole('button', { name: 'Dictate', exact: true }).click()
+  const marker = page.locator('.speech-caret')
+  await expect(marker).toBeInViewport({ ratio: 1 })
+  await expect(input).toHaveValue(prefix + 'tomorrow.')
+  const area = await box(input)
+  const pill = await box(marker)
+  expect(pill.y).toBeGreaterThan(area.y + 20)
+  expect(pill.y + pill.height).toBeLessThanOrEqual(area.y + area.height)
+  await page.locator('.chat-panel .composer-surface').screenshot({ path: info.outputPath('phone-dictation.png') })
+  // Tap just before the suffix on the new line. The native textarea
+  // alone would place this tap at the end of the draft.
+  await page.mouse.click(pill.x + pill.width + 5, pill.y + pill.height / 2)
+  expect(await input.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(prefix.length)
+  await page.getByRole('button', { name: 'Stop dictation' }).click()
+  await expect(input).toHaveValue(prefix + 'at noon tomorrow.')
 })
 
 async function box(locator: Locator) {
