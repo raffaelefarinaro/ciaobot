@@ -1259,17 +1259,57 @@
           ></textarea>
           <div
             class="input-actions composer-bar"
-            :class="{ 'composer-bar--voice': voiceDockOpen }"
+            :class="{ 'composer-bar--voice': voiceDockOpen, 'composer-bar--compact': compactComposerBar }"
             ref="composerBarEl"
             tabindex="-1"
             role="group"
             :aria-label="t('Message composer')"
           >
+            <DropdownMenuRoot v-if="compactComposerBar" :modal="false">
+              <ComposerOptionsMenu
+                :model-detail="modelMenuDetail"
+                :attach-in-place="dropHostKind === 'native'"
+                :voice-available="showVoiceButtons"
+                :dictating="voice.inline"
+                :preparing="voice.preparing"
+                :can-start-voice="showStartVoiceMenu"
+                :voice-busy="voiceState.loading || voice.micBusy"
+                :running-agents="runningWork.agents.length"
+                :running-shells="runningWork.shells.length"
+                :loop-label="loopMenuLabel"
+                :loop-count="chatLoops.length"
+                @model="openComposerModelPicker"
+                @attach-copy="openAttachPicker"
+                @attach-in-place="pickInPlace"
+                @open-loop="openComposerLoop"
+                @stop-loop="stopComposerLoop"
+                @dictate="handleComposerDictate"
+                @start-voice="voice.start()"
+              />
+              <DropdownMenuTrigger as-child>
+                <button
+                  ref="composerOptionsBtn"
+                  type="button"
+                  class="composer-more-btn"
+                  :aria-label="t('Composer options')"
+                  :title="t('Composer options')"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                  <span v-if="hiddenComposerState" class="composer-more-dot" aria-hidden="true"></span>
+                </button>
+              </DropdownMenuTrigger>
+            </DropdownMenuRoot>
             <!-- The model picker's trigger lives in the composer, where the next
                  message is written, as on Home. The selector itself (thinking
                  levels, Option+M) is unchanged; it opens upward from here. -->
             <ComposerModelPicker
               v-model:open="showModelPicker"
+              :class="{ 'composer-model--picking': compactComposerBar && showModelPicker }"
+              :inert="compactComposerBar && !showModelPicker"
+              :aria-hidden="compactComposerBar && !showModelPicker ? 'true' : undefined"
               :provider="activeBucket"
               :provider-label="chipProviderLabel"
               :model-label="chipModelLabel"
@@ -1281,7 +1321,7 @@
               :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
               :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
               :refreshing="modelsRefreshing"
-              :return-focus="!isRecoveryPicker"
+              :return-focus="!isRecoveryPicker && !compactComposerBar"
               eager
               @select="selectModel"
               @refresh="refreshModels"
@@ -1599,6 +1639,7 @@
 import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
@@ -1617,7 +1658,7 @@ import ChatTurnActivity from './ChatTurnActivity.vue'
 import ChatTranscriptTurns from './ChatTranscriptTurns.vue'
 import ChatLiveTurn from './ChatLiveTurn.vue'
 import ChatLoopChip from './ChatLoopChip.vue'
-import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
+import { isOwnedLoop, loopEndsLabel, loopSummary, loopsForChat } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
 import ScheduleCard from './ScheduleCard.vue'
@@ -1639,6 +1680,7 @@ import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import QueuedMessageContent from './QueuedMessageContent.vue'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
@@ -1748,6 +1790,8 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
+// Keep the gear interactive while the compact-only menu downloads.
+const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
@@ -4973,6 +5017,148 @@ const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
 const voiceDockOpen = computed(() => voice.open && !voice.inline)
 watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flush: 'sync' })
 
+// Below the width where the full composer bar still fits on one row, the bar
+// becomes the primary action plus one options button. Measured from the real
+// controls, so it only collapses when there is no space.
+const router = useRouter()
+const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
+const compactComposerBar = ref(false)
+const chatLoops = computed(() => (chat.value?.archived
+  ? []
+  : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
+const loopMenuLabel = computed(() => {
+  const loops = chatLoops.value
+  if (!loops.length) return ''
+  if (loops.length > 1) return t('{n} loops').replace('{n}', String(loops.length))
+  return loopSummary(loops[0], nowTs.value)
+})
+const modelMenuDetail = computed(() => [chipModelLabel.value, chipThinkingLabel.value]
+  .filter(Boolean).join(' · ') || chipProviderLabel.value || t('Loading model…'))
+const showStartVoiceMenu = computed(() => showVoiceButtons.value && !hasMessageText.value
+  && !view.isStreaming && !voice.inline && !voice.preparing)
+const hiddenComposerState = computed(() => chatLoops.value.length > 0
+  || runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0
+  || voice.inline || voice.preparing)
+
+function openComposerModelPicker() {
+  pickerMode.value = 'normal'
+  recoveryContext.value = null
+  stagedThinkingLevel.value = null
+  showModelPicker.value = true
+}
+
+function handleComposerDictate() {
+  if (voice.preparing) {
+    voice.requestEnd()
+    return
+  }
+  if (voice.inline) voice.submit()
+  else startDictation()
+}
+
+function openComposerLoop() {
+  if (chatLoops.value.length > 1) {
+    void router.push('/automations/loops')
+    return
+  }
+  const [loop] = chatLoops.value
+  if (loop) void router.push(`/schedules/${loop.schedule_id}`)
+}
+
+async function stopComposerLoop() {
+  const [loop] = chatLoops.value
+  if (!loop || chatLoops.value.length !== 1) return
+  try {
+    await taskStore.deleteSchedule(loop.schedule_id)
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 404) await taskStore.fetchSchedules().catch(() => undefined)
+    else store.pushErrorToast('Could not stop the loop', 'Try again.')
+  }
+}
+
+function fullComposerBarFits(bar: HTMLElement): boolean {
+  if (!bar.clientWidth) return true
+  const hadCompact = bar.classList.contains('composer-bar--compact')
+  if (hadCompact) bar.classList.remove('composer-bar--compact')
+  try {
+    const style = getComputedStyle(bar)
+    const rect = bar.getBoundingClientRect()
+    const left = rect.left + parseFloat(style.paddingLeft || '0')
+    const right = rect.right - parseFloat(style.paddingRight || '0')
+    const controls = Array.from(bar.children).filter((el): el is HTMLElement => {
+      if (!(el instanceof HTMLElement)) return false
+      const s = getComputedStyle(el)
+      if (s.display === 'none' || s.visibility === 'hidden') return false
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    })
+    if (!controls.length) return true
+    const centers = controls.map(el => {
+      const r = el.getBoundingClientRect()
+      return r.top + r.height / 2
+    })
+    const oneRow = Math.max(...centers) - Math.min(...centers) <= 4
+    const inside = controls.every(el => {
+      const r = el.getBoundingClientRect()
+      return r.left >= left - 1 && r.right <= right + 1
+    })
+    return oneRow && inside && bar.scrollWidth <= bar.clientWidth + 1
+  } finally {
+    if (hadCompact) bar.classList.add('composer-bar--compact')
+  }
+}
+
+function syncComposerBarFit() {
+  const bar = composerBarEl.value
+  if (!bar || showModelPicker.value) return
+  // Active dictation and conversational voice keep the full bar: their
+  // controls are already laid out to wrap on narrow phones, and hiding them
+  // behind the options menu would take away the recording controls.
+  if (voiceDockOpen.value || voice.inline || voice.preparing) {
+    if (compactComposerBar.value) compactComposerBar.value = false
+    return
+  }
+  const next = !fullComposerBarFits(bar)
+  if (compactComposerBar.value !== next) compactComposerBar.value = next
+}
+
+let composerBarObserver: ResizeObserver | null = null
+let composerBarWidth = -1
+onMounted(() => {
+  void nextTick(() => {
+    const bar = composerBarEl.value
+    if (!bar) return
+    composerBarWidth = bar.clientWidth
+    if (typeof ResizeObserver !== 'undefined') {
+      composerBarObserver = new ResizeObserver(entries => {
+        const width = entries[0]?.contentRect.width ?? bar.clientWidth
+        if (Math.abs(width - composerBarWidth) < 0.5) return
+        composerBarWidth = width
+        syncComposerBarFit()
+      })
+      composerBarObserver.observe(bar)
+    }
+    syncComposerBarFit()
+  })
+})
+onBeforeUnmount(() => { composerBarObserver?.disconnect() })
+watch([
+  inputText, hasComposerContent, showStopAction, showVoiceButtons,
+  () => voice.inline, () => voice.preparing, voiceDockOpen,
+  () => activeModelId.value, chipModelLabel, chipProviderLabel, chipThinkingLabel, loopMenuLabel,
+  () => runningWork.value.agents.length, () => runningWork.value.shells.length,
+  () => chatLoops.value.length, questionCardVisible,
+], () => { void nextTick(syncComposerBarFit) }, { flush: 'post' })
+watch(showModelPicker, (open, wasOpen) => {
+  if (open) return
+  void nextTick(syncComposerBarFit)
+  if (!wasOpen || !compactComposerBar.value) return
+  void nextTick(() => {
+    const active = document.activeElement
+    if (!active || active === document.body) composerOptionsBtn.value?.focus({ preventScroll: true })
+  })
+}, { flush: 'post' })
+
 useQuickActions({
   chatId: props.chatId,
   ready: () => voiceState.active && store.activeChatId === props.chatId && showVoiceButtons.value
@@ -7679,6 +7865,80 @@ onMounted(() => {
   .input-actions { flex-wrap: wrap; }
 }
 .composer-bar--voice .composer-kbd { display: none; }
+
+/* Compact composer: only when the full control row does not fit on one line,
+   keep the primary action and move the other controls into one options menu. */
+.composer-surface .composer-bar { position: relative; }
+.composer-surface .composer-more-btn {
+  display: none;
+  position: relative;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--bar-button);
+  height: var(--bar-button);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.composer-surface .composer-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-more-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg2);
+}
+.composer-surface .input-actions.composer-bar--compact {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 0;
+}
+.composer-surface .composer-bar--compact .composer-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg2);
+}
+.composer-surface .composer-bar--compact .composer-more-btn:hover { color: var(--fg); background: var(--bg3); }
+.composer-bar--compact :deep(.composer-model) {
+  position: absolute;
+  left: 2px;
+  top: calc(50% - var(--bar-button) / 2);
+  width: var(--bar-button);
+  height: var(--bar-button);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.composer-bar--compact :deep(.composer-model--picking) {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  overflow: visible;
+}
+.composer-bar--compact :deep(.composer-model--picking .model-picker-summary) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.composer-surface .composer-more-btn[data-state="open"] { background: var(--bg3); color: var(--fg); }
+.composer-bar--compact :deep(.chat-loop-chip),
+.composer-bar--compact :deep(.composer-attach),
+.composer-bar--compact :deep(.composer-activity),
+.composer-bar--compact :deep(.dictate),
+.composer-bar--compact :deep(.voice-start.image-btn) { display: none; }
+.composer-bar--compact .composer-kbd { display: none; }
 
 .archived-notice {
   flex: 1;
