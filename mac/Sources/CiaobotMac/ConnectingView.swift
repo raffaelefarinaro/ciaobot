@@ -109,8 +109,8 @@ struct RingMark: View {
         var path = Path()
         let steps = max(2, Int(abs(to - from) / 3))
         for i in 0...steps {
-            let angle = from + (to - from) * Double(i) / Double(steps)
-            let radians = angle * .pi / 180
+            let angle = CGFloat(from + (to - from) * Double(i) / Double(steps))
+            let radians = CiaoRing.radians(angle)
             let point = CGPoint(
                 x: CiaoRing.centre.x + CiaoRing.radius * cos(radians),
                 y: CiaoRing.centre.y + CiaoRing.radius * sin(radians)
