@@ -87,6 +87,9 @@ const choices = computed(() => {
   }
   if (tasks.loadedWorkspace === props.workspace) {
     for (const task of tasks.tasks) {
+      // Pinned lists active tasks: completed tasks drop out of the picker and
+      // Home, while their stored keys stay so reopening a task restores it.
+      if (task.status === 'done') continue
       if (!picking.value && !keys.value.has(`task:${task.id}`)) continue
       rows.push({ key: `task:${task.id}`, kind: 'Task', title: task.title, path: `/tasks/${task.id}`,
         detail: task.attempt_summary || task.attempt_detail,
