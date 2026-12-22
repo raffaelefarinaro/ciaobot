@@ -1634,7 +1634,6 @@ import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
-import ArchiveSuggestion from './ArchiveSuggestion.vue'
 import { splitAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
@@ -1754,6 +1753,7 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
+const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
