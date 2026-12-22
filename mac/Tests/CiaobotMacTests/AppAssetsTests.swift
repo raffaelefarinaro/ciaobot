@@ -106,6 +106,10 @@ final class AppAssetsTests: XCTestCase {
 
         let resources = contents.appendingPathComponent("Resources")
         let notices = resources.appendingPathComponent("ThirdPartyLicenses")
+        #if arch(arm64)
+        XCTAssertEqual(try sha256(of: notices.appendingPathComponent("RustNotices.txt")),
+                       try sha256(of: packageRoot.appendingPathComponent("Phonon/RustNotices.txt")))
+        #endif
         let checkouts = packageRoot.appendingPathComponent(".build/checkouts")
         for name in [
             "FluidAudio/LICENSE", "FluidAudio/Sources/CohereV2Metal/LICENSE",
