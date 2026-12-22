@@ -5,6 +5,62 @@ import { formatTokenUsage } from './chatActivity'
 import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
 
+test('a whole-turn ACP result keeps intermediate messages in Activity', () => {
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'run' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'Checking the records.' },
+    ...toolCall('Read', 'records', 'check'),
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'q', delta: 'I found the model.' },
+    ...toolCall('Read', 'models', 'models'),
+    { type: 'REASONING_MESSAGE_CONTENT', messageId: 't', delta: 'Verify.' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'They use ' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'iPhones.' },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run',
+      result: { text: 'Checking the records.\n\nI found the model.\n\nThey use iPhones.' } },
+  ] as ChatEvent[])
+  expect(rows.at(-1)).toMatchObject({ content: 'They use iPhones.', phase: 'final_answer' })
+  expect(rows.map(row => row.content)).toEqual([
+    'Checking the records.', expect.stringContaining('records'), 'I found the model.',
+    expect.stringContaining('models'), 'Verify.', 'They use iPhones.',
+  ])
+})
+
+test('a reasoning pause with a new message ID can continue the same sentence', () => {
+  const rows = historyRows([
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'The total is ' },
+    { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r', delta: 'Calculate.' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '42.' },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'The total is 42.' } },
+  ] as ChatEvent[])
+  expect(rows.map(row => row.content)).toEqual(['Calculate.', 'The total is 42.'])
+})
+
+test('trailing bookkeeping does not turn narration into the closing answer', () => {
+  const rows = historyRows([
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'Fixed the import.' },
+    ...toolCall('Read', 'docs', 'docs'),
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'Now the docs:' },
+    ...toolCall('TodoWrite', '', 'todo'),
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Fixed the import.\n\nNow the docs:' } },
+  ] as ChatEvent[])
+  expect(rows.at(-1)).toMatchObject({ content: 'Fixed the import.', phase: 'final_answer' })
+  expect(rows.map(row => row.content)).toContain('Now the docs:')
+})
+
+test('Claude progress stays separate from the closing answer across message boundaries', () => {
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'run' },
+    { type: 'TEXT_MESSAGE_START', messageId: 'p', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'I’ll check the records.' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'p' },
+    { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'They use iPhones.' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'a' },
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'They use iPhones.' } },
+  ] as ChatEvent[])
+  expect(rows.map(row => row.content)).toEqual(['I’ll check the records.', 'They use iPhones.'])
+})
+
 test('a nested agent owns its failure and tools, while its parent succeeds', () => {
   const rows = historyRows([
     { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },

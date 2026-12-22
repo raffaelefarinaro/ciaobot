@@ -2,6 +2,30 @@ import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+test('Claude updates stay in collapsed Activity after replay', async ({ page }, info) => {
+  await isolate(page, `claude-replay-${info.testId}`)
+  const chat = 'alpha-chat-1'
+  const progress = 'I’ll check the device inventory.'
+  const answer = 'They use iPhones.'
+  const events = [
+    ...snapshot([{ role: 'user', content: 'Which phones does the team use?', turn_index: 0 }]),
+    { type: 'RUN_STARTED', threadId: chat, runId: 'run' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: progress },
+    ...toolCall('Read', 'inventory.md', 'read'),
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: answer },
+    { type: 'RUN_FINISHED', threadId: chat, runId: 'run', result: { text: `${progress}\n\n${answer}` } },
+  ]
+  await page.route(`**/api/chats/${chat}/messages*`, route => route.fulfill({ json: events }))
+  await boot(page, `/chat/${chat}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.locator('.message.assistant')).toHaveText(answer)
+  await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
+  await expect(transcript.getByText(progress)).toBeHidden()
+  await transcript.screenshot({ path: info.outputPath('claude-answer.png') })
+  await transcript.locator('.trace-summary').click()
+  await expect(transcript.getByText(progress)).toBeVisible()
+})
+
 test('switching between background work and a wake keeps the settled reply in place', async ({ page }, info) => {
   await isolate(page, `wake-${info.testId}`)
   const chat_id = 'alpha-chat-1'
