@@ -3177,6 +3177,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         return run
     result = [run[0]]
     preserved: set[str] = set()
+    skills: set[str] = set()
     agents: set[str] = set()
     nested: set[str] = set()
     shells: set[str] = set()
@@ -3237,6 +3238,14 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
                 if details.get("shell"):
                     shells.add(call)
                     deferred = True
+            elif name == "skill" or "_" in name:
+                # Chat details needs skill identifiers and connector names.
+                # Keep only skill arguments; tool results remain deferred.
+                if name == "skill":
+                    skills.add(call)
+                batch = None
+                thinking = False
+                deferred = True
             else:
                 thinking = False
                 deferred = True
@@ -3252,7 +3261,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
                 previous_call = call
                 ordinary.add(call)
                 continue
-        elif kind == "TOOL_CALL_ARGS" and call not in preserved:
+        elif kind == "TOOL_CALL_ARGS" and call not in preserved and call not in skills:
             continue
         elif kind == "TOOL_CALL_END" and (call in ordinary or call in nested):
             continue

@@ -12,7 +12,7 @@
         </button>
       </h3>
       <button
-        v-if="contextPct != null || compacted"
+        v-if="hasSession || contextPct != null || compacted"
         type="button"
         class="cd-action cd-head-action agent-context-compact"
         :disabled="compactDisabled"
@@ -68,6 +68,7 @@ const props = defineProps<{
   project: ProjectInfo | null | undefined
   /** Percent of the context window used as of the last reply, when the provider reported it. */
   contextPct: number | null
+  hasSession?: boolean
   previous?: boolean
   /** A compaction is newer than the last reported usage, so the old figure no longer holds. */
   compacted?: boolean

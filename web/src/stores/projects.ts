@@ -18,7 +18,6 @@ import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
 import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
 import { permissionActivityLine } from '../lib/chatActivity'
-import { expandForkActivity } from '../lib/runActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { fromUsage, isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -3397,6 +3396,7 @@ export const useProjectStore = defineStore('projects', () => {
     copiedMessages: ChatMessage[],
     turnIndex: number,
   ) {
+    const { expandForkActivity } = await import('../lib/runActivity')
     const snapshot = normalizeMessages(await expandForkActivity(chatId, copiedMessages))
     const readStart = chatReadStart()
     const fork = await api.post<ChatInfo>(`/api/chats/${chatId}/fork`, {

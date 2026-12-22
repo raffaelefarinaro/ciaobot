@@ -1564,6 +1564,7 @@
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
+          :has-session="Boolean(chat.session_id)"
           :previous="contextUsage.previous"
           :compacted="contextUsage.compacted"
           :context-used="contextUsage.used"

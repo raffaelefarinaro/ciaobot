@@ -122,6 +122,10 @@ async def test_activity_summary_and_revision_bound_detail(tmp_path):
         {"type": "text_delta", "text": "Checking."},
         {"type": "tool_use", "tool_name": "Read", "tool_input": "large argument", "tool_use_id": "a"},
         {"type": "tool_result", "tool_use_id": "a", "detail": "large result"},
+        {"type": "tool_use", "tool_name": "skill", "tool_input": "pr-review", "tool_use_id": "s"},
+        {"type": "tool_result", "tool_use_id": "s", "detail": "large result"},
+        {"type": "tool_use", "tool_name": "mcp__calendar__read", "tool_use_id": "m", "tool_input": "large argument"},
+        {"type": "tool_result", "tool_use_id": "m", "detail": "large result"},
         {"type": "tool_use", "tool_name": "Write", "tool_use_id": "b", "file_touch": {"file_path": "report.md"}},
         {"type": "tool_result", "tool_use_id": "b", "schedule": {"id": "daily", "action": "create"}},
         {"type": "tool_use", "tool_name": "Shell", "tool_use_id": "c", "shell": True, "tool_input": "command"},
@@ -142,7 +146,7 @@ async def test_activity_summary_and_revision_bound_detail(tmp_path):
     for text in (b"private reasoning", b"large argument", b"large result", b"shell output", b"command",
                  b"nested argument", b"nested result"):
         assert text in json.dumps(old).encode() and text not in compact.body
-    for text in (b"report.md", b"daily", b"activity_count", b"Inspect changes"):
+    for text in (b"report.md", b"daily", b"activity_count", b"Inspect changes", b"pr-review", b"mcp__calendar__read"):
         assert text in compact.body
     revision = events[0]["ciao"]["activity_revision"]
     query = f"activity_slot=0&revision={revision}"
