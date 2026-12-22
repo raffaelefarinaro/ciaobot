@@ -402,16 +402,28 @@ for (const layout of ['desktop with pinned file', 'phone with dictation', 'touch
           }
         }
         if (layout === 'touch split with dictation') {
+          // At 320 the six controls can no longer share a row, so the bar
+          // switches to the compact primary action plus options gear.
           await resizeChat(page, page.locator('.chat-panel'), phone, 320)
           await settled(page.locator('.chat-panel'))
+          await expect(bar).toHaveClass(/composer-bar--compact/)
           for (const draft of ['', 'Review the release notes']) {
             await page.locator(COMPOSER).fill(draft)
             const boxes = await bar.locator('button:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
-            expect(boxes).toHaveLength(6)
+            expect(boxes).toHaveLength(2)
             for (const box of boxes) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
             expect(await spillingComposerChips(page)).toEqual([])
             expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
           }
+          await bar.locator('.composer-more-btn').click()
+          const menu = page.getByRole('menu')
+          await expect(menu.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+          await expect(menu.getByRole('menuitem', { name: /Loop/ })).toBeVisible()
+          await expect(menu.locator('.composer-option-status')).toContainText('Running work')
+          await expect(menu.locator('.composer-option-status')).toContainText('2 agents')
+          await page.keyboard.press('Escape')
+          await resizeChat(page, page.locator('.chat-panel'), phone, 360)
+          await settled(page.locator('.chat-panel'))
         }
         await activity.press('Enter')
         await expect(activity).toHaveAttribute('aria-expanded', 'true')

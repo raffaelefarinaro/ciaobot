@@ -633,11 +633,35 @@ the send hint, then shrinks and reduces Model and an active Loop to icons as
 space runs out; both keep their full accessible names and tooltips. When a
 Loop, running-work count and Dictate are all present with the model, Attach and
 voice/Send, the six controls stay on one row down to a 320px phone viewport
-with 44px touch targets. Wrap only when the pane itself is too narrow for the
-six icon buttons (phones below 300px and splits below 350px). Chat imports
-`ChatVoiceButtons` eagerly so native quick actions have recording controls
-mounted as soon as the empty composer advertises readiness.
+with 44px touch targets. When the pane is narrower than the six icon buttons
+(phones below 300px and splits below 350px), active dictation and voice modes
+wrap their controls, while the normal toolbar switches to the compact bar
+described next. Chat imports `ChatVoiceButtons` eagerly so native quick actions
+have recording controls mounted as soon as the empty composer advertises
+readiness.
 `composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
+
+When the full chat composer row still cannot fit on one line after those
+shrink rules, and no dictation or voice mode is active, the chat bar collapses
+to its primary action (Send, Stop generation or Start voice mode) and a gear
+button. Active dictation and conversational voice keep their full wrapping
+controls so recording stays reachable.
+The collapse is measured from the live controls on mount, pane resize and
+control-state changes — not a fixed breakpoint — and the normal full bar stays
+unchanged whenever it fits, with the gear hidden and the model chip in place.
+The gear accepts clicks immediately. Chat loads `ComposerOptionsMenu.vue` only
+when the bar becomes compact. It opens upward and holds Model (with the current model
+and thinking detail), Attach (the native host's **Attach a copy** and **Use in
+place** choices), the chat's own Loop and **Stop loop** when it has one, a
+**Running work** status row when agents or shells run, and the voice actions
+below a divider. Opening the model picker from the gear suppresses the menu's
+focus return so the picker's search field keeps focus; closing the picker by
+Escape returns focus to the gear and never closes the chat. The hidden model
+chip stays `inert` until it is chosen, so keyboard focus cannot land on an
+invisible control. `composer-overflow.spec.ts` covers the compact bar, its
+menu, model picker focus and restoring the full bar at a wider width;
+`ComposerOptionsMenu.test.ts` covers its rows, conditional loop/work/voice
+states and emitted actions.
 
 ### Native chat voice
 
@@ -1308,6 +1332,7 @@ establish:
 | `archived-chat.spec.ts` | That an archived chat opens read-only from a deep link: no composer, and no chat socket opened for a session the provider has already reclaimed. And that a project's archived list opens the transcript in the file viewer, with its "Continue this chat", instead of the chat's pinned side tile: the split view exists only in a real layout, so jsdom cannot see the tile the project route must not have. |
 | `workbench-layout.spec.ts` | That Home’s Pinned list sits beside the command surface, that the expanded sidebar stacks workspace scope, New chat and the destinations without overlap, and that every boundary between Home's sections is the same gap token at desktop and at 390px (a per-section `margin-top` under a shared `gap` reads as a doubled gap, which no unit test can see). |
 | `chat-composer-chips.spec.ts` | The chat composer bar at 320px and 360px under touch emulation with the native voice bridge stubbed, so Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, the model chip keeps its content inside its border, every bar button is a 44px target fully in view, and nothing scrolls sideways. |
+| `composer-overflow.spec.ts` | At 240px the chat composer bar measures that its full row does not fit and keeps only the primary action and the options gear, with the hidden model chip inert; the upward menu lists Model, Attach and Dictate (or Start voice mode on an empty composer), attaches from the menu, opens the model picker with its search focused, closes it on Escape without leaving the chat, returns focus to the gear, and restores the untouched full bar at 430px. |
 | `home-composer-chips.spec.ts` | Home's composer bar at 320px, 360px and 390px under touch emulation: the project and model chips shrink by ellipsising their labels, so each keeps its icon, label and dropdown arrow inside its border and stays 44px tall, while Attach and Send stay in view and nothing scrolls sideways. A label's minimum width that the bar cannot afford pushes the chip's content past its border, which only a real layout shows. At 320px and 360px with the native voice bridge stubbed, Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, both chips stay contained with some label showing, every bar button is a 44px target in view, and nothing scrolls sideways. |
 | `home-collapsed-sidebar.spec.ts` | On Home, the collapsed desktop rail measures 48px and the accessible heading has no visible header; the phone drawer opens and closes. iOS centers the saved server name in Home and opens the picker in one tap, with no visible sidebar shortcut. |
 | `archive-suggestion.spec.ts` | A suggestion arriving over the events socket leaves the phone composer focused. A refreshed dismissal hides it, and renewed activity removes a selected chat from the weekly review. |

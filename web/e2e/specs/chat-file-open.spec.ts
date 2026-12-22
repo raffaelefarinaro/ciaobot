@@ -170,6 +170,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // 442,372 on 88c6fe332 and 445,336 with localization (+2,964). Non-English
   // catalogs are lazy and must stay out of the English route.
   const chatBytes = compressedBytes(assets)
+  expect([...assets].some(path => path.includes('ComposerOptionsMenu-'))).toBe(false)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveSuggestion'))).toBe(false)

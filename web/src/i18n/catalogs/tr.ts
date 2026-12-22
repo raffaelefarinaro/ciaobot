@@ -3427,5 +3427,13 @@ export default {
   "← swipe left to reject": "← reddetmek için sola kaydır",
   "↑ ↓ move · acting moves to the next": "↑ ↓ gezin · işlemden sonra sıradakine geçilir",
   "★ Star on GitHub": "★ GitHub’da yıldız ver",
-  "★ Starred — thank you!": "★ Yıldız verildi, teşekkürler!"
+  "★ Starred — thank you!": "★ Yıldız verildi, teşekkürler!",
+  "Composer options": "Giriş seçenekleri",
+  "Copies the file into the chat": "Dosyayı sohbete kopyalar",
+  "Images and documents": "Görseller ve belgeler",
+  "Inserts the path; nothing is copied": "Yolu ekler; hiçbir şey kopyalanmaz",
+  "Speak your message": "Mesajınızı söyleyin",
+  "Talk with Ciao": "Ciao ile konuşun",
+  "Loop": "Döngü",
+  "{n} loops": "{n} döngü",
 }

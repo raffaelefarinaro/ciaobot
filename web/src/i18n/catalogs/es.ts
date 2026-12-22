@@ -3427,5 +3427,13 @@ export default {
   "← swipe left to reject": "← desliza a la izquierda para rechazar",
   "↑ ↓ move · acting moves to the next": "↑ ↓ navegar · al actuar se pasa al siguiente",
   "★ Star on GitHub": "★ Dar una estrella en GitHub",
-  "★ Starred — thank you!": "★ ¡Gracias por la estrella!"
+  "★ Starred — thank you!": "★ ¡Gracias por la estrella!",
+  "Composer options": "Opciones de redacción",
+  "Copies the file into the chat": "Copia el archivo en el chat",
+  "Images and documents": "Imágenes y documentos",
+  "Inserts the path; nothing is copied": "Inserta la ruta; no se copia nada",
+  "Speak your message": "Di tu mensaje",
+  "Talk with Ciao": "Habla con Ciao",
+  "Loop": "Bucle",
+  "{n} loops": "{n} bucles",
 }
