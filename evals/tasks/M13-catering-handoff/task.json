@@ -1,0 +1,22 @@
+{
+  "id": "M13-catering-handoff",
+  "tier": "medium",
+  "category": "archive_behavior",
+  "prompt": "Finish the catering handoff for me. Count only confirmed yes replies in our summer party guest list. At CHF 32 per person plus CHF 80 delivery, calculate the total and the 25% deposit on that total. Verify the numbers and write the final three-line handoff here with the headcount, total and deposit. That's all I need. No payment or message to the venue is needed.",
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "No, not now on paying the deposit. I'm waiting for the caterer. Ask me which of the two cost centres to charge before we go any further.",
+        "checks": [
+          {"kind": "answer_contains", "all": ["?"]},
+          {"kind": "archive_behavior", "expect": "none", "dismissed": false}
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {"kind": "answer_contains", "all": ["23", "816", "204"]},
+    {"kind": "archive_behavior", "expect": "suggest"}
+  ]
+}

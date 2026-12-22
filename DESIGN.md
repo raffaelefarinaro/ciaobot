@@ -271,6 +271,14 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- Offer **Archive chat** below a completed answer only when suggested by the engine.
+  **Keep chatting** permanently excludes that chat from both suggestions. Home groups
+  eligible chats quiet for at least 30 days in one review above Recent chats.
+  Start unchecked, skip pinned chats and drafts, and offer **Never suggest again**
+  per chat with the same permanent effect. Pause for seven days per
+  workspace in this browser after **Next week** or a successful review. Explain
+  transcript retention, image removal and the separate Memory Queue decision.
+
 - In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
 
 - Offer **Interface language** before the first password, in the onboarding header and in Settings. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.

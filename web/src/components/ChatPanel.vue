@@ -765,6 +765,11 @@
         </span>
       </div>
 
+      <ArchiveSuggestion
+        v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
+          && !hasMessageOrRecording && !uploadsInFlight && !reviewImages && !view.currentQueued.length
+          && renderItems.at(-1)?.kind === 'assistant'"
+        :key="chat.chat_id" :chat="chat" />
       <div ref="scrollAnchor"></div>
 
       <!-- Floating "Comment" pill is teleported to body so it isn't clipped by
@@ -1790,6 +1795,7 @@ const TaskHandoverCard = defineAsyncComponent({
   },
 })
 
+const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 // Keep the gear interactive while the compact-only menu downloads.
 const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))

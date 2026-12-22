@@ -148,6 +148,22 @@ describe('ChatPanel sent-prompt history', () => {
     localStorage.clear()
   })
 
+  it('offers archiving only after the answer and hides it while composing a follow-up', async () => {
+    const { wrapper } = await mountPanel()
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    Object.assign(store.chats[0], { archive_suggested: true, archive_eligible: true, last_activity_at: new Date().toISOString() })
+    store.messages['chat-1'] = [{ role: 'user', content: 'Finish this.' }] as never
+    await flushPromises()
+    expect(wrapper.find('archive-suggestion-stub').exists()).toBe(false)
+    store.messages['chat-1'].push({ role: 'assistant', content: 'Finished.' } as never)
+    await flushPromises()
+    expect(wrapper.find('archive-suggestion-stub').exists()).toBe(true)
+    await wrapper.get('textarea.chat-input').setValue('One more thing')
+    expect(wrapper.find('archive-suggestion-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('walks older and newer prompts, then restores the pre-recall draft', async () => {
     recordSentPrompt('chat-1', 'first prompt')
     recordSentPrompt('chat-1', 'latest prompt')

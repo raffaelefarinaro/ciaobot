@@ -614,6 +614,22 @@ credentials remain provider-owned; Ciaobot neither reads nor edits them and keep
 OpenCode's managed session open/load has a 90-second ceiling to allow its native project and MCP setup to finish. Other agents retain the 30-second ceiling. Managed discovery has its own deadline after session setup, and a prompt still requires successful discovery on the live grant.
 `chat {action:'follow_up'}` and conditional self-archive share one pending review per chat. The caller registers it while tracked work is outstanding. The engine delivers a fixed prompt with the final host notice or after the native reply drains, under a fresh grant. A provider-native late turn gets its own fresh grant while open, linked to the live process and revoked on close; between turns the credential still resolves to nothing usable. Archiving an idle sibling instead uses the caller's live grant through the target's metadata commit.
 
+`chat {action:'suggest_archive'}` attaches advice to the caller's verified
+interactive execution. Only its successful, unchanged completion records the
+activity timestamp on the chat. The next send clears that marker and carries
+the previous offer on the stream so `chat {action:'dismiss_archive_suggestion'}`
+can record a direct refusal. An explicit “never ask again” uses `permanent:true`
+even with no previous offer or after intervening turns. A temporary keep-open
+request alone sets no preference. Neither action invokes archive. A refusal or
+the browser's Keep chatting action sets the same permanent chat flag. It
+suppresses both suggestions and the 30-day inactive review. Chat reads check
+task and schedule links once per candidate workspace. The schedule store's
+strict ownership read refuses unreadable data. Task, attempt and schedule
+scans run on a worker before publishing an offer and on both sides of archive
+staging. The engine checks for intervening writes by comparing the task
+directory and the two registry files' identities and timestamps. It rechecks
+live eligibility and activity on the event loop immediately before commit.
+
 `chat {action:'reload'}` (`ProjectChatManager.reload_provider`) drops a chat's provider the same way the idle sweep does, so the next turn respawns it and resumes the same session with changed MCP servers, plugins and skills; on the calling chat the drive loop does it when the turn ends and runs one hidden `RELOAD_CONTINUE_PROMPT` turn. When background work blocks that reload, or the reloaded session refuses the hidden turn because native output is still unread, the continuation is recorded per chat (`ProjectChatManager.defer_reload_continuation`) and a hidden stream runs it once background work settles. A turn admitted first supersedes it and carries a reload still owed; if that turn never reaches the reload (refused at entry, failed, paused on a question, parked for a memory draft), the debt is deferred again. An unattended continuation stays unattended, even when an attended turn carries its reload. Stop, a scope change or provider loss drops it with a WARNING; an engine restart loses it. The `chat_reload` call itself is refused (`chat_busy`) while background agents or a question form hold the provider. Managed MCP exposes the same operation during an active grant regardless of turn origin, with the same plan-mode and workspace guards. While the chat needs the person (an open question, permission or action card) the reload is held, so it never removes a card the person is answering; closing the card releases it.
 Claude workspace allowlists continue to constrain reachability. Self-disconnecting operations
 defer until their caller chat drains.

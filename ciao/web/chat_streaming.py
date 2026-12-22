@@ -173,6 +173,10 @@ class ChatStreamingHost(Protocol):
 
     def _save(self, *, reason: str = ...) -> None: ...
 
+    def archive_candidate(self, chat: ChatInfo, *, during_turn: bool = False) -> bool: ...
+
+    async def archive_exclusions(self, workspace: str) -> set[str] | None: ...
+
     async def refresh_repo_location(
         self, chat_id: str, hints: Sequence[str]
     ) -> dict[str, Any] | None: ...
@@ -750,6 +754,7 @@ class ChatStreaming:
         failed_request: dict[str, Any] | None = None
         not_started: PromptNotStartedEvent | None = None
         completed_execution: ExecutionIdentity | None = None
+        suggestion_project: ProjectInfo | None = None
 
         def _arm_retry(*args: Any, **kwargs: Any) -> bool:
             # A compaction is a command, and a hidden continuation is not a
@@ -1549,6 +1554,15 @@ class ChatStreaming:
                 hidden_turn = False
             if terminal_succeeded and not (had_error or question_paused or compact or not_started):
                 completed_execution = execution
+                # Keep the broker stream live through the ownership read. A newer
+                # send or Stop invalidates the execution before publication below.
+                if (chat_meta is not None and stream.archive_suggestion == (
+                        execution, chat_meta.archive_activity_generation,
+                ) and self._host.archive_candidate(chat_meta, during_turn=True)):
+                    project = self._host._projects[chat_meta.project_id]
+                    blocked = await self._host.archive_exclusions(project.workspace)
+                    if blocked is not None and chat_id not in blocked:
+                        suggestion_project = project
         finally:
             stream.accepting_queue = False
             snippet_saved_on: ChatInfo | None = None
@@ -1646,6 +1660,15 @@ class ChatStreaming:
                 stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
+            if (suggestion_project is not None and chat_meta is not None
+                    and self._host._projects.get(chat_meta.project_id) is suggestion_project
+                    and snippet_saved_on is chat_meta and not stream.user_stopped
+                    and stream.completed_execution is not None
+                    and stream.archive_suggestion == (stream.completed_execution, chat_meta.archive_activity_generation)
+                    and chat_meta.last_response_status == "success"
+                    and self._host.archive_candidate(chat_meta, during_turn=True)):
+                chat_meta.archive_suggested_at = chat_meta.last_activity_at
+                self._save_at_turn_end(chat_id)
             self._host._publish_result_pending(chat_id)
             done: dict[str, Any] = {
                 "type": "chat_streaming_done",
@@ -2794,6 +2817,7 @@ class ChatStreaming:
                     stream.start_execution(drain_turn)
                     if drain_chat is not None:
                         drain_chat.archive_drain_generation += 1
+                        drain_chat.archive_suggested_at = ""
                     self._host._broker.register(chat_id, stream)
                     self._host._publish_result_pending(chat_id)
                     self._host._events.publish(

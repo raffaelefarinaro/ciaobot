@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, nextTick } from 'vue'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { api } from '../../lib/api'
+import { writeChatDraft } from '../../lib/chatDrafts'
+import type { ChatInfo } from '../../lib/types'
+import { useHomePinOrderStore } from '../../stores/homePinOrder'
+import { useProjectStore } from '../../stores/projects'
+import ArchiveSuggestion from '../ArchiveSuggestion.vue'
+import HomeRecentChats from '../HomeRecentChats.vue'
+
+enableAutoUnmount(afterEach)
+beforeEach(() => {
+  localStorage.clear()
+  setActivePinia(createPinia())
+  vi.useFakeTimers({ toFake: ['Date'] })
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+const day = 86_400_000
+function seed(...ages: number[]) {
+  const store = useProjectStore()
+  store.activeWorkspace = 'personal'
+  store.bootstrapped = true
+  store.projects = [{ project_id: 'p', workspace: 'personal', name: 'General' }] as never
+  store.workspaces = [{ name: 'personal', color: 'orange' }] as never
+  store.chats = ages.map((age, i) => ({
+    chat_id: `c${i}`, title: `Chat ${i}`, project_id: 'p', archived: false,
+    archive_eligible: true, archive_suggested: true, last_read_at: new Date().toISOString(),
+    last_activity_at: new Date(Date.now() - age * day).toISOString(),
+  })) as ChatInfo[]
+  return store
+}
+function inline() {
+  return mount(defineComponent({
+    setup() {
+      const store = useProjectStore()
+      return () => h(ArchiveSuggestion, { chat: store.chats[0] })
+    },
+  }))
+}
+
+it('shows one weekly review only for quiet eligible chats, with no default consent', async () => {
+  const store = seed(30, 29, 42, 50, 60, 70, 90)
+  store.chats[0].archive_suggested = false
+  store.chats[2].archive_eligible = false
+  writeChatDraft('c3', 'unfinished')
+  writeChatDraft('c4', '', localStorage, { reviewImages: true })
+  useHomePinOrderStore().setPinned('chat:c5', true)
+  store.projectStreaming.c6 = true
+  const home = mount(HomeRecentChats)
+  expect(home.findAll('.archive-suggestion')).toHaveLength(1)
+  const card = home.get('.archive-suggestion')
+  expect(card.text()).toContain('Review 1 chat')
+  await card.get('.btn-primary').trigger('click')
+  expect(card.get('label').text()).toContain('Chat 0')
+  expect(card.findAll('input:checked')).toHaveLength(0)
+  expect(card.get('.btn-primary').attributes('disabled')).toBeDefined()
+  await card.get('input').setValue(true)
+  await card.get('.btn-small').trigger('click')
+  await card.get('.btn-primary').trigger('click')
+  expect(card.findAll('input:checked')).toHaveLength(0)
+})
+
+it('Keep chatting permanently dismisses both surfaces through the chat PATCH', async () => {
+  const store = seed(1)
+  const stale = { ...store.chats[0] }
+  const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...store.chats[0], archive_suggested: false, archive_eligible: false })
+  const panel = inline()
+  expect(panel.text()).toContain('never suggest')
+  await panel.get('.btn-small').trigger('click')
+  await flushPromises()
+  expect(patch).toHaveBeenCalledWith('/api/chats/c0', { archive_suggestion_dismissed: true })
+  store.reconcileChatList([stale])
+  await nextTick()
+  expect(panel.find('section').exists()).toBe(false)
+  vi.setSystemTime(Date.now() + 31 * day)
+  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(false)
+})
+
+it('dismisses just one inactive chat without archiving or snoozing the rest', async () => {
+  const store = seed(31, 45)
+  const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...store.chats[0], archive_suggested: false, archive_eligible: false })
+  const post = vi.spyOn(api, 'post')
+  const home = mount(HomeRecentChats)
+  await home.get('.archive-suggestion .btn-primary').trigger('click')
+  await home.get('.choice input').setValue(true)
+  await home.get('.dismiss').trigger('click')
+  await flushPromises()
+  expect(patch).toHaveBeenCalledWith('/api/chats/c0', { archive_suggestion_dismissed: true })
+  expect(home.findAll('.choice')).toHaveLength(1)
+  expect(home.get('.choice').text()).toContain('Chat 1')
+  expect(home.find('input:checked').exists()).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+  expect(store.chats[0].archived).toBe(false)
+})
+
+it('Next week lasts seven days across remounts and does not silence the inline prompt', async () => {
+  seed(2, 30)
+  const home = mount(HomeRecentChats)
+  await home.get('.archive-suggestion .btn-small').trigger('click')
+  expect(inline().text()).toContain('Archive this chat?')
+  vi.setSystemTime(Date.now() + 6 * day)
+  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(false)
+  vi.setSystemTime(Date.now() + day)
+  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(true)
+})
+
+it('sends only selected, unchanged versions and checks drafts again before committing', async () => {
+  const store = seed(30, 40, 50, 60)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({})
+  const home = mount(HomeRecentChats)
+  await home.get('.archive-suggestion .btn-primary').trigger('click')
+  for (const input of home.findAll('.choice input').slice(0, 3)) await input.setValue(true)
+  store.chats[1].last_activity_at = new Date(Date.now() - 39 * day).toISOString()
+  await nextTick()
+  writeChatDraft('c2', 'draft started elsewhere')
+  await home.get('.archive-suggestion .btn-primary').trigger('click')
+  await flushPromises()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post).toHaveBeenCalledWith('/api/chats/c0/archive', { archive_if_unchanged: store.chats[0].last_activity_at })
+  expect(store.chats.filter(c => c.archived).map(c => c.chat_id)).toEqual(['c0'])
+})
+
+it('excludes old chats inline and waits for the engine signal on recent chats', async () => {
+  const store = seed(30)
+  const panel = inline()
+  expect(panel.find('section').exists()).toBe(false)
+  store.chats[0].archive_suggested = false
+  store.chats[0].last_activity_at = new Date().toISOString()
+  await nextTick()
+  expect(panel.find('section').exists()).toBe(false)
+  store.chats[0].archive_suggested = true
+  await nextTick()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({})
+  await panel.get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(post).toHaveBeenCalledWith('/api/chats/c0/archive', { archive_if_unchanged: store.chats[0].last_activity_at })
+})
+
+it('leaves a failed dismissal available to retry', async () => {
+  const store = seed(1)
+  vi.spyOn(api, 'patch').mockRejectedValue(new Error('offline'))
+  const error = vi.spyOn(store, 'pushErrorToast')
+  const panel = inline()
+  await panel.get('.btn-small').trigger('click')
+  await flushPromises()
+  expect(error).toHaveBeenCalledOnce()
+  expect(panel.get('.btn-small').attributes('disabled')).toBeUndefined()
+})
+
+it('refetches a 409 conflict, drops stale consent and ignores a late stale list', async () => {
+  const store = seed(32, 45)
+  const stale = { ...store.chats[0] }
+  const fresh = { ...stale, last_activity_at: new Date().toISOString(), archive_suggested: false, archive_eligible: false }
+  const get = vi.spyOn(api, 'get').mockResolvedValue(fresh)
+  const post = vi.spyOn(api, 'post').mockRejectedValue(Object.assign(new Error('Changed'), { status: 409 }))
+  const home = mount(HomeRecentChats)
+  await home.get('.archive-suggestion .btn-primary').trigger('click')
+  await home.get('.choice input').setValue(true)
+  await home.get('.archive-suggestion .btn-primary').trigger('click')
+  await flushPromises()
+  expect(get).toHaveBeenCalledWith('/api/chats/c0')
+  expect(store.chatById('c0')).toMatchObject(fresh)
+  expect(home.findAll('.choice')).toHaveLength(1)
+  expect(home.get('.choice').text()).toContain('Chat 1')
+  expect(home.get('.archive-suggestion .btn-primary').attributes('disabled')).toBeDefined()
+  store.reconcileChatList([stale, store.chats[1]])
+  await nextTick()
+  expect(home.findAll('.choice')).toHaveLength(1)
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a rejected inline version hidden on refresh failure but accepts a new answer', async () => {
+  const store = seed(2)
+  vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
+  vi.spyOn(api, 'post').mockRejectedValue(Object.assign(new Error('Changed'), { status: 409 }))
+  const panel = inline()
+  await panel.get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(store.chats[0].archived).toBe(false)
+  expect(panel.find('section').exists()).toBe(false)
+  store.chats[0].last_activity_at = new Date().toISOString()
+  await nextTick()
+  expect(panel.find('section').exists()).toBe(true)
+})

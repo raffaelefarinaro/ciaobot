@@ -16,7 +16,7 @@ def _verbs(domain: str, verbs: str) -> dict[str, str]:
 _DOMAINS = {
     "chat": {
         "list": "chats_list",
-        **_verbs("chat", "get create update send follow_up archive continue stop handover reload retry delete"),
+        **_verbs("chat", "get create update send follow_up suggest_archive dismiss_archive_suggestion archive continue stop handover reload retry delete"),
     },
     "task": {
         **_verbs("task", "list get create update delete delegate report add_update"),

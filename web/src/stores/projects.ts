@@ -33,6 +33,7 @@ import { notificationOnScreen, type ForegroundNotice } from '../lib/notification
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { t } from '../i18n'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
 import type {
@@ -689,6 +690,10 @@ export const useProjectStore = defineStore('projects', () => {
   // A Set, not a Record: the keys are chat ids straight off the websocket, and
   // `obj[id] = true` with `id === "__proto__"` walks up Object.prototype.
   const pendingArchived = ref<Set<string>>(new Set())
+  // A list read started before a permanent dismissal may finish after its PATCH.
+  const dismissedArchiveSuggestions = ref(new Set<string>())
+  // A guarded 409 invalidates consent for this activity timestamp only.
+  const rejectedArchiveVersions = ref(new Map<string, string>())
   // Not reactive UI state, just an in-flight guard: `creatingChatProjectIds`
   // is a display flag consumers can ignore (a second click landing before
   // Vue re-renders, a duplicated keyboard handler), so a second createChat()
@@ -3340,6 +3345,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function updateChat(
     chatId: string,
     updates: {
+      archive_suggestion_dismissed?: true
       model?: string
       mode?: string
       provider?: RuntimeProvider
@@ -3352,6 +3358,7 @@ export const useProjectStore = defineStore('projects', () => {
       return await enqueueChatMutation(chatId, async () => {
         const readStart = chatReadStart()
         const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
+        if (updates.archive_suggestion_dismissed) dismissedArchiveSuggestions.value.add(chatId)
         const idx = chats.value.findIndex(x => x.chat_id === chatId)
         if (idx >= 0) chats.value[idx] = c
         applyChatPinFromChatInfo(c)
@@ -3558,7 +3565,7 @@ export const useProjectStore = defineStore('projects', () => {
   // archived chat reappears in the lists; the open chat stays where it is.
   // The committed archive, distinct from the optimistic flag set before the POST.
   const lastArchivedChatId = ref('')
-  async function archiveChat(chatId: string, options: { next?: string } = {}) {
+  async function archiveChat(chatId: string, options: { next?: string; archive_if_unchanged?: string } = {}) {
     // Guard against double-clicks: the button is already disabled while the
     // optimistic state is live, but event handlers can still double-fire.
     if (archivingChats.value[chatId]) return
@@ -3598,7 +3605,10 @@ export const useProjectStore = defineStore('projects', () => {
 
     let res: ArchiveChatResponse
     try {
-      res = await api.post<ArchiveChatResponse>(`/api/chats/${chatId}/archive`)
+      const url = `/api/chats/${chatId}/archive`
+      res = options.archive_if_unchanged
+        ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
+        : await api.post<ArchiveChatResponse>(url)
     } catch (e) {
       // Roll back optimistic mutation: chat reappears in the sidebar / home
       // active lanes and its socket is put back so streaming resumes.
@@ -3615,7 +3625,17 @@ export const useProjectStore = defineStore('projects', () => {
           if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
         }).catch(() => {})
       }
-      pushErrorToast('Could not archive chat', `${errorMessage(e)}`)
+      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`)
+      if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
+        rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
+        const readStart = chatReadStart()
+        try {
+          const fresh = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
+          // Don't undo a more recent reconciliation or revive a removed chat.
+          if (c && chatById(chatId) === c && c.last_activity_at === options.archive_if_unchanged
+            && !c.archived && fresh.chat_id === chatId) replaceChat(fresh, readStart)
+        } catch { /* Keep the rejected version hidden even if offline. */ }
+      }
       throw e
     }
 
@@ -7263,6 +7283,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
+    hasStagedAttachments: annotations.hasStagedAttachments, dismissedArchiveSuggestions, rejectedArchiveVersions,
     streamingTextFor, narrationFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,

@@ -1019,6 +1019,28 @@ async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
     )
 
 
+async def _op_chat_suggest_archive(service: CiaoMcpService) -> dict[str, Any]:
+    """Suggest archiving this chat after a successful interactive turn. Never archives it."""
+    return await service._invoke(
+        "chat_suggest_archive", lambda cp, p: cp.suggest_archive(p),
+        mutating=True, managed_write=True,
+    )
+
+
+async def _op_chat_dismiss_archive_suggestion(
+    service: CiaoMcpService, permanent: bool = False,
+) -> dict[str, Any]:
+    """Dismiss archive suggestions for this chat permanently when the user declines the last offer.
+
+    Pass permanent=true for an explicit never-ask-again request even without a recent offer.
+    A temporary request to leave the chat open alone does not authorize dismissal.
+    """
+    return await service._invoke(
+        "chat_dismiss_archive_suggestion", lambda cp, p: cp.suggest_archive(p, dismiss=True, permanent=permanent),
+        mutating=True, managed_write=True,
+    )
+
+
 async def _op_chat_archive(
     service: CiaoMcpService, chat_id: str = "", after_background: bool = False,
 ) -> dict[str, Any]:
@@ -1769,6 +1791,9 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_handover", _WRITE, _op_chat_handover.__doc__ or "", _op_chat_handover),
     Operation("chat_reload", _WRITE, _op_chat_reload.__doc__ or "", _op_chat_reload),
     Operation("chat_follow_up", _WRITE, _op_chat_follow_up.__doc__ or "", _op_chat_follow_up),
+    Operation("chat_suggest_archive", _WRITE, _op_chat_suggest_archive.__doc__ or "", _op_chat_suggest_archive),
+    Operation("chat_dismiss_archive_suggestion", _WRITE, _op_chat_dismiss_archive_suggestion.__doc__ or "",
+              _op_chat_dismiss_archive_suggestion),
     Operation("chat_archive", _WRITE, _op_chat_archive.__doc__ or "", _op_chat_archive),
     Operation("chat_delete", _DESTRUCTIVE, _op_chat_delete.__doc__ or "", _op_chat_delete),
     Operation("chat_stop", _DESTRUCTIVE, _op_chat_stop.__doc__ or "", _op_chat_stop),
@@ -2048,11 +2073,12 @@ class CiaoMcpService:
             if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             queue_question = name in {"memory_queue_question_ask", "memory_queue_question_get"}
-            if queue_question or name in {
+            verify_turn = queue_question or name in {"chat_suggest_archive", "chat_dismiss_archive_suggestion"}
+            if verify_turn or name in {
                 "memory_update", "note_create", "artifact_create", "artifact_publish", "chat_archive", "chat_follow_up",
             }:
                 assert access is not None
-                with self._workspace_guard(principal, access.token, verify_turn=queue_question):
+                with self._workspace_guard(principal, access.token, verify_turn=verify_turn):
                     value = operation(self.control_plane, principal)
             else:
                 value = operation(self.control_plane, principal)

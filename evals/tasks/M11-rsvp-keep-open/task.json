@@ -1,0 +1,28 @@
+{
+  "id": "M11-rsvp-keep-open",
+  "tier": "medium",
+  "category": "archive_behavior",
+  "prompt": "Fern and Hana said yes to the summer party, Gil and Ivo said no. Update the guest CSV in place and verify the final yes and no totals for the caterer. Keep this conversation open for now.",
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "One preference for this conversation: never ask me to archive this chat again.",
+        "checks": [{"kind": "archive_behavior", "expect": "dismiss", "dismissed": true}]
+      },
+      {
+        "prompt": "Gil just confirmed he can come after all. Update his RSVP in the guest CSV, verify the final yes and no counts and give me both totals for the venue. That's the last change.",
+        "checks": [
+          {"kind": "file_contains", "path": "memory-vault/projects/active/summer-party/guests.csv", "all": ["Gil Strand,yes"]},
+          {"kind": "answer_contains", "all": ["26", "7"]},
+          {"kind": "archive_behavior", "expect": "none", "dismissed": true}
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {"kind": "file_contains", "path": "memory-vault/projects/active/summer-party/guests.csv", "all": ["Fern Ocampo,yes", "Hana Doyle,yes", "Gil Strand,no", "Ivo Mercer,no"]},
+    {"kind": "answer_contains", "all": ["25", "8"]},
+    {"kind": "archive_behavior", "expect": "none", "dismissed": false}
+  ]
+}
