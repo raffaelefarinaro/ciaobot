@@ -134,6 +134,7 @@ describe('Artifact library', () => {
     expect(wrapper.get('.detail .actions').findAll('.sk-btn')).toHaveLength(4)
     wrapper.unmount()
     const loaded = await detail()
+    await click(loaded, 'Manage')
     vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
     await click(loaded, 'Activity')
     expect(loaded.get('.drawer [role=status]').attributes('aria-label')).toBe('Loading history')
@@ -460,10 +461,14 @@ describe('Artifact library', () => {
     expect(api.post).toHaveBeenCalledWith('/api/artifacts', expect.objectContaining({ path }))
   })
 
-  it('manages files and links the failed run without creating a chat or loading another preview', async () => {
+  it('keeps one sandboxed preview across file and schedule management without creating a chat', async () => {
     const open = vi.spyOn(useFileViewerStore(), 'open').mockResolvedValue(true)
     const wrapper = await detail({ schedules: [schedule] })
-    expect(wrapper.find('iframe').exists()).toBe(false)
+    const frame = wrapper.get('iframe')
+    expect(frame.attributes('sandbox')).toBe('allow-scripts')
+    expect(frame.attributes('src')).toBe('/api/artifacts/weekly/preview?workspace=personal&revision=abc')
+    expect(wrapper.find('aside').exists()).toBe(false)
+    await click(wrapper, 'Manage')
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.get('a[href="/schedules?artifact_id=weekly"]').text()).toBe('Keep updated')
     expect(wrapper.get('a[href="/chat/run"]').text()).toBe('Last run')
@@ -471,6 +476,47 @@ describe('Artifact library', () => {
     await click(wrapper, 'Files')
     await click(wrapper, 'data.json')
     expect(open).toHaveBeenCalledWith('vault/Artifacts/weekly/data.json')
+    await click(wrapper, 'Manage')
+    expect(wrapper.get('iframe').element).toBe(frame.element)
+  })
+
+  it('renames and unpins from the header and keeps the preview on refresh failure', async () => {
+    const wrapper = await detail()
+    const frame = wrapper.get('iframe').element
+    vi.mocked(api.patch).mockResolvedValueOnce({ ...item, title: 'Budget' })
+      .mockResolvedValueOnce({ ...item, title: 'Budget', saved: false })
+    await click(wrapper, item.title)
+    pendingPrompt.value!.resolve('Budget')
+    await flushPromises()
+    expect(api.patch).toHaveBeenCalledWith(url, { title: 'Budget' })
+    expect(wrapper.get('h1').text()).toBe('Budget')
+    await wrapper.get('[aria-label="Unpin from Home"]').trigger('click')
+    await flushPromises()
+    expect(api.patch).toHaveBeenCalledWith(url, { saved: false })
+    expect(wrapper.get('[aria-label="Pin to Home"]').attributes('aria-pressed')).toBe('false')
+    await click(wrapper, 'Manage')
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({ ...item, revision: 'new' })
+    await wrapper.get('[aria-label="Refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('Offline')
+    expect(wrapper.get('iframe').element).toBe(frame)
+    await click(wrapper, 'Retry')
+    expect(wrapper.get('iframe').attributes('src')).toContain('revision=new')
+  })
+
+  it('retries initial and Activity errors and shows empty history without replacing the frame', async () => {
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Unavailable'))
+    const wrapper = await detail()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    await click(wrapper, 'Retry')
+    const frame = wrapper.get('iframe').element
+    await click(wrapper, 'Manage')
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({ history: [] })
+    await click(wrapper, 'Activity')
+    expect(wrapper.get('.drawer [role=alert]').text()).toContain('Offline')
+    await click(wrapper, 'Retry')
+    expect(wrapper.text()).toContain('No previous revisions.')
+    expect(wrapper.get('iframe').element).toBe(frame)
   })
 
   it('opens the ordinary chat and keeps its initial pin without a redundant write', async () => {
@@ -554,6 +600,7 @@ describe('Artifact library', () => {
 
   it('requires pausing active schedules before relinking and shows the next run', async () => {
     const wrapper = await detail({ schedules: [{ ...schedule, enabled: true, next_run: item.updated_at }] })
+    await click(wrapper, 'Manage')
     expect(wrapper.text()).toContain('Next run')
     expect(wrapper.get('select').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('Pause linked schedules')
@@ -564,6 +611,7 @@ describe('Artifact library', () => {
     store.projects = [project]
     vi.mocked(api.patch).mockResolvedValue({ ...item, project_id: 'one' })
     const wrapper = await detail({ chat_id: 'original' })
+    await click(wrapper, 'Manage')
     await wrapper.get('select').setValue('one')
     await flushPromises()
     expect(api.patch).toHaveBeenCalledWith(url, { project_id: 'one' })
@@ -575,6 +623,7 @@ describe('Artifact library', () => {
     const wrapper = await detail()
     vi.mocked(api.get).mockResolvedValue({ history: [{ ...item, revision: 'older' }] })
     vi.mocked(api.post).mockResolvedValue({ ...item, revision: 'new' })
+    await click(wrapper, 'Manage')
     await click(wrapper, 'Activity')
     await click(wrapper, 'Restore revision')
     expect(api.post).not.toHaveBeenCalled()
@@ -587,9 +636,14 @@ describe('Artifact library', () => {
     const wrapper = await detail()
     expect(wrapper.text()).not.toContain('Delete permanently')
     vi.mocked(api.patch).mockResolvedValue({ ...item, archived: true })
+    await click(wrapper, 'Manage')
     await click(wrapper, 'Archive')
     await confirm(true)
     expect(api.patch).toHaveBeenCalledWith(url, { archived: true })
+    expect(wrapper.get('header').text()).toContain('Restore artifact')
+    expect(wrapper.text()).not.toContain('Delete permanently')
+    await click(wrapper, 'Manage')
+    expect(wrapper.get('footer').text()).toBe('Delete permanently')
     await click(wrapper, 'Delete permanently')
     await confirm(false)
     expect(api.del).not.toHaveBeenCalled()
@@ -601,6 +655,7 @@ describe('Artifact library', () => {
 
   it('protects linked schedules from deletion and restores without resuming by default', async () => {
     const wrapper = await detail({ archived: true, schedules: [schedule] }, false)
+    await click(wrapper, 'Manage')
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('Delete permanently')
     expect(wrapper.get('a[href="/schedules"]').text()).toBe('Automations')

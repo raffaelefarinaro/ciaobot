@@ -117,7 +117,7 @@ function chart({ title, color, values }: typeof orders, thumbnail: boolean) {
     ${thumbnail ? '' : `<button onclick="this.textContent='Peak: ${max}'">Show peak</button>`}`
 }
 
-async function home(page: Page, session: string) {
+async function seedArtifacts(page: Page, session: string) {
   await isolate(page, session)
   const projects: { project_id: string }[] = await (await page.request.get('/api/projects')).json()
   const seeded = await page.request.post('/__fixture__/projects', { data: {
@@ -175,6 +175,10 @@ async function home(page: Page, session: string) {
     { role: 'user', content: 'Which day had the most orders?', turn_index: 0 },
     { role: 'assistant', content: reply, turn_index: 0 },
   ]) }))
+}
+
+async function home(page: Page, session: string) {
+  await seedArtifacts(page, session)
   await boot(page, '/', '.home-pins article')
   await page.locator('.home-pins [aria-label="Expand pinned previews"]').click()
   const gallery = page.getByRole('region', { name: 'Pinned' })
@@ -219,6 +223,48 @@ async function touchTargets(controls: Locator) {
   }))
   expect(sizes.length).toBeGreaterThan(0)
   expect(sizes.filter(s => !s.inside || Math.min(s.width, s.height) < TOUCH_FLOOR)).toEqual([])
+}
+
+for (const width of [1440, 360]) {
+  test.describe(`Manage at ${width}px`, () => {
+    test.use({ viewport: { width, height: width === 360 ? 800 : 960 }, isMobile: width === 360, hasTouch: width === 360 })
+    test('keeps the interactive preview through panel changes', async ({ page }, info) => {
+      await page.addInitScript(theme => localStorage.setItem('ciao-theme', theme), width === 360 ? 'light' : 'dark')
+      await seedArtifacts(page, `manage-${width}-${info.workerIndex}`)
+      let releaseCode!: () => void
+      let releaseData!: () => void
+      const code = new Promise<void>(resolve => { releaseCode = resolve })
+      const data = new Promise<void>(resolve => { releaseData = resolve })
+      await page.route('**/assets/ArtifactView-*.js', async route => { await code; await route.continue() })
+      await page.route('**/api/artifacts/orders?workspace=alpha', async route => { await data; await route.fallback() })
+      await boot(page, '/artifacts/orders?manage=1', '[data-page="artifacts"] .detail .sk-block')
+      await fits(page, page.locator('.detail .actions'))
+      releaseCode()
+      await fits(page, page.locator('.artifact-main .detail .sk-block'))
+      releaseData()
+      const main = page.locator('.artifact-main')
+      const frame = main.locator('iframe')
+      const button = frame.contentFrame().getByRole('button')
+      await button.click()
+      await expect(button).toHaveText('Peak: 96')
+      await page.screenshot({ path: info.outputPath(`preview-${width}.png`) })
+      const manage = main.getByRole('button', { name: 'Manage' })
+      await manage.press('Enter')
+      const panel = main.locator('aside')
+      await expect(panel.getByRole('button', { name: 'Close' })).toBeFocused()
+      await fits(page, panel)
+      await expect(frame).toBeInViewport()
+      await expect(button).toHaveText('Peak: 96')
+      if (width === 360) await touchTargets(main.locator('.toolbar button, .toolbar a, aside button, aside a, aside select'))
+      await page.screenshot({ path: info.outputPath(`manage-${width}.png`) })
+      await panel.getByRole('button', { name: 'Files' }).click()
+      await expect(panel.getByText('index.html')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(manage).toBeFocused()
+      await expect(panel).toBeHidden()
+      await expect(button).toHaveText('Peak: 96')
+    })
+  })
 }
 
 for (const mobile of [false]) {
@@ -328,6 +374,7 @@ test.describe('desktop', () => {
     await boot(page, '/artifacts/orders?manage=1', '.artifact-main .controls')
     const main = page.locator('.artifact-main')
     await fits(page, main.locator('.controls'))
+    await main.getByRole('button', { name: 'Manage' }).press('Enter')
     await main.getByRole('link', { name: 'Keep updated' }).press('Enter')
     await page.getByRole('button', { name: 'New routine' }).click()
     const target = page.getByLabel('Deliver to', { exact: true })

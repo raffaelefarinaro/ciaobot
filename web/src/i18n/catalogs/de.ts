@@ -369,6 +369,7 @@ export default {
   "Automatic backups are off. The copy on this computer is unaffected.": "Automatische Sicherungen sind aus. Die Kopie auf diesem Computer bleibt unverändert.",
   "Automatic backups are running again.": "Automatische Sicherungen laufen wieder.",
   "Automatic backups run while Ciaobot is running on this computer.": "Automatische Sicherungen laufen, solange Ciaobot auf diesem Computer läuft.",
+  "Automatic updates": "Automatische Updates",
   "Automatic updates on link": "Automatische Updates ab Verknüpfung",
   "Automatic —": "Automatisch —",
   "Automatic — same as chat model": "Automatisch – wie das Chat-Modell",

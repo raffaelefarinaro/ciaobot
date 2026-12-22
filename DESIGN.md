@@ -253,6 +253,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.
+- Artifact detail keeps one interactive sandboxed preview mounted across
+  title edits, Home pin changes and Manage toggles. The compact header groups
+  the editable title, project, last update, pin, Open chat and Manage.
+  Dock Manage on the right, or below a still-visible preview in narrow panes.
+  Files and Activity expand in place above automatic updates and project
+  settings. Separate Archive or permanent deletion in the panel footer;
+  restore archived artifacts from the header.
 - Archive and restore preserve files and history.
   Restoring an archive leaves schedules paused unless explicitly selected.
   Permanent deletion requires an archived artifact, no linked schedules and

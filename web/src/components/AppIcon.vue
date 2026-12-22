@@ -177,6 +177,12 @@
       <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
     </template>
     <!-- Task: a checked box, the board task. -->
+    <template v-else-if="name === 'pin'">
+      <path d="M6 3h12M8 3v7l-4 5h16l-4-5V3M12 15v6" />
+    </template>
+    <template v-else-if="name === 'edit'">
+      <path d="M3 16 16 3l5 5L8 21H3zM13 6l5 5" />
+    </template>
     <template v-else-if="name === 'task'">
       <rect x="3" y="3" width="18" height="18" />
       <polyline points="8 12 11 15 16 9" />
@@ -224,6 +230,8 @@ export type AppIconName =
   | 'copy'
   | 'warning'
   | 'task'
+  | 'edit'
+  | 'pin'
   | 'archive'
 
 withDefaults(defineProps<{

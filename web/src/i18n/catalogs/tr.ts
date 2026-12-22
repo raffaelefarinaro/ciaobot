@@ -369,6 +369,7 @@ export default {
   "Automatic backups are off. The copy on this computer is unaffected.": "Otomatik yedeklemeler kapalı. Bu bilgisayardaki kopya etkilenmez.",
   "Automatic backups are running again.": "Otomatik yedeklemeler yeniden çalışıyor.",
   "Automatic backups run while Ciaobot is running on this computer.": "Otomatik yedeklemeler Ciaobot bu bilgisayarda çalışırken yapılır.",
+  "Automatic updates": "Otomatik güncellemeler",
   "Automatic updates on link": "Bağlandığında otomatik güncelleme",
   "Automatic —": "Otomatik —",
   "Automatic — same as chat model": "Otomatik: sohbet modeliyle aynı",
