@@ -353,6 +353,28 @@ describe('ChatPanel queued messages', () => {
     wrapper.unmount()
   })
 
+  it('folds a long queue behind the next message and says what still needs a decision', async () => {
+    const { wrapper, store } = await mountPanel(s => {
+      s.streaming['chat-1'] = true
+      queue(s, ['one', 'two', 'three', 'four'].map((text, i) => ({ id: text, text, waiting: i < 2 })))
+    })
+    const texts = () => wrapper.findAll('.queued-chip .queued-text').map(row => row.text())
+    expect(texts()).toEqual(['one'])
+    expect(wrapper.findAll('.dock-pill').map(pill => pill.text())).toEqual(['3 more queued', '1 waiting for you'])
+    await wrapper.get('.dock-strip').trigger('click')
+    expect(texts()).toEqual(['one', 'two', 'three', 'four'])
+
+    // Two rows fit without folding, and the next pile-up starts folded.
+    queue(store, [{ id: 'three', text: 'three' }, { id: 'four', text: 'four' }])
+    await nextTick()
+    expect(texts()).toEqual(['three', 'four'])
+    expect(wrapper.find('.dock-strip').exists()).toBe(false)
+    queue(store, ['three', 'four', 'five'].map(text => ({ id: text, text })))
+    await nextTick()
+    expect(texts()).toEqual(['three'])
+    wrapper.unmount()
+  })
+
   it('can stop and send a single selected chip without editing the draft or queue locally', async () => {
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true
@@ -384,6 +406,7 @@ describe('ChatPanel queued messages', () => {
       ])
     })
     openSocket(store)
+    await wrapper.get('.dock-strip').trigger('click')
     const menus = wrapper.findAllComponents(QueuedMessageMenu)
     expect(menus.map(menu => [menu.props('canMoveUp'), menu.props('canMoveDown')])).toEqual([
       [false, true], [true, false], [false, true], [true, false],

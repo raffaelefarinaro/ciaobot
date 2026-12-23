@@ -1037,39 +1037,42 @@
           @click="sendNow($event, waitingIds)"
         >{{ t('Send all now') }}</button>
       </div>
-      <div
-        v-for="(q, i) in view.currentQueued"
-        :key="q.id || i"
-        class="queued-chip"
-        tabindex="-1"
-        :data-queue-id="q.id"
-      >
-        <div class="queued-body">
-          <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped />
-          <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
-          <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
-          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
-        </div>
-        <div class="queued-actions">
-          <button
-            v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
-            type="button"
-            class="queued-send-now"
-            :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
-            @click="sendNow($event, [q.id])"
-          >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
-          <QueuedMessageMenu
-            :streaming="view.isStreaming && !q.settling"
-            :can-send-next="sendNextInMenu"
-            :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
-            :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
-            @next="store.sendQueuedNow(chat.chat_id, [q.id])"
-            @edit="startEditQueue(q)"
-            @up="store.reorderQueued(chat.chat_id, i, i - 1)"
-            @down="store.reorderQueued(chat.chat_id, i, i + 1)"
-            @remove="store.removeQueued(chat.chat_id, i)"
-            @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
-          />
+      <div class="queued-list">
+        <div
+          v-for="(q, i) in visibleQueued"
+          :key="q.id || i"
+          class="queued-chip"
+          tabindex="-1"
+          :data-queue-id="q.id"
+        >
+          <div class="queued-body">
+            <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped>
+              <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+              <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
+              <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
+            </QueuedMessageContent>
+          </div>
+          <div class="queued-actions">
+            <button
+              v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
+              type="button"
+              class="queued-send-now"
+              :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
+              @click="sendNow($event, [q.id])"
+            >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
+            <QueuedMessageMenu
+              :streaming="view.isStreaming && !q.settling"
+              :can-send-next="sendNextInMenu"
+              :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
+              :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+              @next="store.sendQueuedNow(chat.chat_id, [q.id])"
+              @edit="startEditQueue(q)"
+              @up="store.reorderQueued(chat.chat_id, i, i - 1)"
+              @down="store.reorderQueued(chat.chat_id, i, i + 1)"
+              @remove="store.removeQueued(chat.chat_id, i)"
+              @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -2152,6 +2155,15 @@ function openWorkspaceFolder(): void {
 
 const queueEditNotice = ref('')
 
+// A short queue shows every row. From this length on, only the next message
+// stays out and the dock strip counts the rest, so the transcript stays visible.
+const QUEUE_FOLD_AT = 3
+const dockExpanded = ref(false)
+const queueFolds = computed(() => view.currentQueued.length >= QUEUE_FOLD_AT)
+const visibleQueued = computed(() =>
+  queueFolds.value && !dockExpanded.value ? view.currentQueued.slice(0, 1) : view.currentQueued,
+)
+
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
 const sendNextInMenu = computed(() => {
@@ -2159,10 +2171,10 @@ const sendNextInMenu = computed(() => {
   return view.isStreaming && view.currentQueued.length === 1 && !!entry.waiting && !entry.settling
 })
 
-// When the chip that holds focus leaves the queue (it was sent or
-// removed), focus would fall to <body>. Hand it to the composer instead.
+// When the chip that holds focus leaves the visible rows (it was sent, removed
+// or moved behind the dock strip), focus would fall to <body>. Hand it to the composer instead.
 watch(
-  () => view.currentQueued.map(q => q.id),
+  () => visibleQueued.value.map(q => q.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.queued-chip')
     const id = held?.dataset.queueId
@@ -2277,8 +2289,6 @@ const injectedSchedule = computed<{ id: string; title: string } | null>(() => {
 // Staged attachments and the slash-command picker deliberately stay outside the
 // dock: both are immediate feedback for something the user just did, and hiding
 // them behind a disclosure would make the composer feel unresponsive.
-const dockExpanded = ref(false)
-
 const dockPrimary = computed<'permission' | 'question' | null>(() => {
   if (pendingApprovals.value.length) return 'permission'
   if (activeQuestions.value.length) return 'question'
@@ -2300,7 +2310,7 @@ const dockStripVisible = computed(() =>
   dockDeferred.value.length > 0
   || (dockExpanded.value && (pendingApprovals.value.length > 1
     || activeQuestions.value.length > 0
-    || view.currentQueued.length > 0)),
+    || view.currentQueued.length >= (dockPrimary.value ? 1 : QUEUE_FOLD_AT))),
 )
 
 const dockDeferred = computed<DockItem[]>(() => {
@@ -2315,6 +2325,12 @@ const dockDeferred = computed<DockItem[]>(() => {
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
     const n = view.currentQueued.length
     items.push({ key: 'queued', label: `${n} queued` })
+  } else if (!dockExpanded.value && queueFolds.value) {
+    const more = view.currentQueued.length - 1
+    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
+    // During a reply, parked messages never send by themselves: say so while folded.
+    const parked = view.currentQueued.filter((q, i) => i && q.waiting).length
+    if (view.isStreaming && parked) items.push({ key: 'parked', label: t('{n} waiting for you').replace('{n}', `${parked}`) })
   }
   return items
 })
@@ -3124,6 +3140,8 @@ function isQuestionActive(index: number, question: ActiveQuestion): boolean {
 const questionCardVisible = computed(() =>
   activeQuestions.value.length > 0 && (dockPrimary.value === 'question' || dockExpanded.value),
 )
+// Once nothing is left to fold, the next pile-up starts folded again.
+watch(dockStripVisible, (visible) => { if (!visible) dockExpanded.value = false })
 
 type QuestionAnswer = { selected: Set<string>; other: string }
 const questionAnswers = ref<Record<number, QuestionAnswer>>({})
@@ -7631,8 +7649,9 @@ onMounted(() => {
   gap: var(--space-2);
   width: 100%;
   min-height: var(--touch);
-  padding: var(--space-2) 0;
+  padding: var(--space-2) 12px;
   border: 0;
+  border-radius: var(--radius);
   background: none;
   color: var(--fg2);
   font-family: var(--font);
@@ -7939,13 +7958,26 @@ onMounted(() => {
   display: inline-block;
 }
 
-.queued-messages {
+.queued-messages,
+.queued-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.queued-messages {
   padding: 6px 0;
   flex-shrink: 0;
 }
+/* Capped so an expanded queue scrolls by itself instead of pushing the
+   transcript off screen. The inset keeps row focus rings inside the clip. */
+.queued-list {
+  max-height: min(var(--app-h, 100dvh) * 0.4, 26rem);
+  margin: -3px;
+  padding: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.queued-list > .queued-chip { flex-shrink: 0; }
 .queued-head {
   display: flex;
   align-items: center;
@@ -8008,6 +8040,8 @@ onMounted(() => {
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
+/* Opened in full, the text takes the row's width and the actions follow it. */
+.queued-list .queued-body:has(.queued-text--full) { flex-basis: 100%; }
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
@@ -8781,13 +8815,6 @@ onMounted(() => {
 .chat-comment-trigger-icon { font-size: var(--text-sm); line-height: 1; }
 @media (pointer: coarse) {
   .chat-comment-trigger { min-height: var(--touch); }
-}
-
-.chat-comment-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.32);
 }
 
 /* Messages container takes the full pane; comment surfaces are popovers. */
