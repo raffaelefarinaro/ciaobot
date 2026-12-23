@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import SkeletonLoader from './SkeletonLoader.vue'
+import ArtifactLink from './ArtifactLink.vue'
 // Renders a self-contained .html artifact: the sandboxed frame plus a
 // Preview/Code toggle. Shared by PinnedFilePanel and FileViewerModal so the
 // frame attributes and the toggle live in one place instead of being pasted
@@ -27,9 +28,9 @@ import SkeletonLoader from './SkeletonLoader.vue'
 // the page, so the bridge forwards them as `type` messages. Committed comments
 // become the same pending file comments the markdown viewer produces, and this
 // component re-sends durable highlights into the frame so they show.
-// Frame messages are untrusted (artifact script could forge them); the worst
-// case must stay a note in the user's own composer, which they review before
-// send. Nothing relayed from here may trigger a request by itself, so a
+// Frame messages are untrusted (artifact script could forge them). The host
+// requires review before sending comments or following links (ArtifactLink).
+// Nothing relayed from here may trigger a request by itself, so a
 // forwarded keystroke carries capped text and never files (the composer would
 // upload those as comment images with no user action).
 //
@@ -54,6 +55,7 @@ const props = defineProps<{
   source: string
   sourceLoading?: boolean
   sourceError?: string
+  beforeNavigate?: () => Promise<boolean>
 }>()
 
 const emit = defineEmits<{
@@ -246,6 +248,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
       <slot name="actions" />
     </div>
 
+    <ArtifactLink v-if="view === 'preview'" :key="frameSrc" :frame="frameEl" :before-navigate="beforeNavigate" />
     <div v-if="oversized" class="hav-limit" role="status">
       <span>{{ t('This page is {size} MB. The preview limit is 10 MB.').replace('{size}', oversized.size) }}</span>
       <a class="btn-primary" :href="oversized.href" download>{{ t('Download Anyway') }}</a>

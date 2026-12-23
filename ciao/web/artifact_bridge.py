@@ -66,8 +66,8 @@ selection once the page has opened its composer.
 
 Trust model: the script is our code, but it shares a document with
 model-authored script, which could forge the same messages. That is
-acceptable only because a forged message can do no more than open the
-composer with a note the user reviews before sending: it must never cause a
+acceptable only because a forged message can at most offer a destination
+or open a composer for review: it must never cause a
 request on the user's behalf. That is why pasted files are not forwarded (the
 page would upload them as comment images with no user action) and why ``type``
 text is capped. The bridge makes no network requests
@@ -441,6 +441,21 @@ BRIDGE_SCRIPT = r"""(function () {
   }, true)
 
   // ── Clicks ──────────────────────────────────────────────────────────
+  // Never let a link replace the preview, including synthetic and modified
+  // clicks. Local fragments stay in the document. Comment handling below
+  // gets first refusal before we offer a destination to the parent.
+  function linkHref(e) {
+    var el = elementOf(e.target)
+    var link = el && el.closest('a[href], area[href]')
+    return link ? link.getAttribute('href').trim() : null
+  }
+  function blockNavigation(e) {
+    var href = linkHref(e)
+    if (href !== null && href.charAt(0) !== '#') e.preventDefault()
+  }
+  window.addEventListener('click', blockNavigation, true)
+  window.addEventListener('auxclick', blockNavigation, true)
+
   // Alt+Click comments the element itself (for non-text things: a chart node,
   // an SVG shape, a table cell the user cannot easily select). A plain click
   // on a highlight opens its comment.
@@ -504,6 +519,16 @@ BRIDGE_SCRIPT = r"""(function () {
       x: Math.round(box.left),
       y: Math.round(box.bottom)
     })
+  }, true)
+
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted || e.cancelBubble || e.button !== 0 || e.altKey ||
+        e.ctrlKey || e.metaKey || e.shiftKey || inControl(e.target)) return
+    var href = linkHref(e)
+    if (!href || href.charAt(0) === '#' || href.length > 8192) return
+    var sel = window.getSelection()
+    if (sel && !sel.isCollapsed) return
+    post({ type: 'ciao:artifact-link', href: href })
   }, true)
 
   // ::highlight cannot set a cursor, so show the pointer by hit-testing the

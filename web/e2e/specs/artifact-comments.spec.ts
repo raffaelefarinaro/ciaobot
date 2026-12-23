@@ -67,6 +67,49 @@ async function openArtifact(page: Page, session: string, doc = TABLE_DOC) {
 
 test.use({ viewport: { width: 1280, height: 900 } })
 
+test('artifact links need a separate host click and preserve the sandbox', async ({ page, context }, info) => {
+  const destination = 'https://example.invalid/report'
+  await context.route('https://example.invalid/**', route => route.fulfill({ body: 'Report', contentType: 'text/html' }))
+  const frame = await openArtifact(page, info.testId, TABLE_DOC.replace('</body>', `
+    <a href="${destination}"><span>Report</span></a>
+    <a href="/tasks">Tasks</a>
+    <a href="/api/status">Unsafe</a>
+    <button onclick="parent.postMessage({frame:'ciao-artifact',type:'ciao:artifact-link',href:'/tasks'},'*')">Forge</button>
+    </body>`))
+  const offer = page.locator('.artifact-link a')
+  await frame.getByText('Report').click({ modifiers: ['Alt'] })
+  const dialog = page.getByRole('dialog', { name: 'Add comment', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(offer).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await frame.getByText('Report').evaluate(el => (el as HTMLElement).click())
+  await frame.getByText('Unsafe').click()
+  await expect(offer).toHaveCount(0)
+  await frame.getByText('Forge').click()
+  await expect(offer).toHaveText('/tasks')
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-1/)
+  await offer.evaluate(el => (el as HTMLElement).click())
+  await expect(offer).toBeVisible()
+  await frame.getByText('Report').click()
+  await expect(offer).toHaveText('/tasks')
+  await page.locator('.artifact-link button').click()
+  await frame.getByText('Report').click()
+  await expect(offer).toHaveText(destination)
+  expect(context.pages()).toHaveLength(1)
+  const popup = context.waitForEvent('page')
+  await offer.click()
+  const report = await popup
+  await expect(report).toHaveURL(destination)
+  expect(await report.evaluate(() => window.opener === null)).toBe(true)
+  await report.close()
+  await expect(page.locator('.hav-frame')).toHaveAttribute('sandbox', 'allow-scripts')
+  await frame.getByText('Tasks').press('Enter')
+  await expect(offer).toHaveText('/tasks')
+  await offer.click()
+  await expect(page).toHaveURL(/\/tasks$/)
+  await expect(page.locator('.fv-modal')).toHaveCount(0)
+})
+
 async function openTableComment(page: Page, session: string) {
   const frame = await openArtifact(page, session)
   const row = frame.locator('thead tr')

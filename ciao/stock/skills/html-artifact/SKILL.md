@@ -47,7 +47,7 @@ If the answer is mostly words with one small illustration, write markdown. An ar
 
 The page is served under a strict Content Security Policy in a sandboxed frame. These are not style preferences; break one and the artifact renders blank or half-dead with no visible error.
 
-- **One file.** No sibling CSS, JS, or image files. No relative links: nothing is deployed next to the page, so `href="./other.html"` goes nowhere. Use in-page anchors for navigation.
+- **One file.** No sibling CSS, JS, or image files. Use `href="#section"` within the page. For sources use ordinary anchors such as `<a href="https://example.org/report">Report</a>`. Supported Ciaobot paths like `/tasks` also work. The reader confirms the destination above the preview. Avoid sibling paths (`./other.html`), `/api` URLs, scripted navigation, popups and synthetic clicks.
 - **Everything inline.** `<style>` and `<script>` in the document. No CDN, no `<script src="https://…">`, no Google Fonts link, no Tailwind CDN. External requests are blocked.
 - **No network at runtime.** `fetch`, `XMLHttpRequest`, WebSocket, and EventSource are all blocked. Use the injected data for saved artifacts or embed a snapshot in a one-off file.
 - **No forms.** `form-action` is blocked and there is no backend. Inputs that drive in-page JS are fine; submitting is not.

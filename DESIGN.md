@@ -256,6 +256,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Artifact detail keeps one interactive sandboxed preview mounted across
   title edits, Home pin changes and Manage toggles. The compact header groups
   the editable title, project, last update, pin, Open chat and Manage.
+  In interactive previews, show a requested web or app link above the frame
+  with its destination and Cancel. Only a separate click on that destination
+  opens it. Keep fragment navigation inside the artifact and thumbnails inert.
   Dock Manage on the right, or below a still-visible preview in narrow panes.
   Files and Activity expand in place above automatic updates and project
   settings. Separate Archive or permanent deletion in the panel footer;
