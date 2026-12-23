@@ -452,6 +452,9 @@ export interface ChatRetryInfo {
   mode?: 'continue_recovery' | 'literal'
   schedule_id?: string
   manual_only?: boolean
+  /** When the run that left this retry failed, and its number when a loop ran it. */
+  failed_at?: string
+  loop_run?: number
 }
 
 /** Who the engine wrote an injected user turn for (ChatInfo.user_turn_origin). */
@@ -608,7 +611,7 @@ export type ChatControl =
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
   | { name: 'ciao.server_restarting'; value: { message: string; send_id?: string } }
-  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
+  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
   | { name: 'ciao.keepalive'; value: Record<string, never> }
@@ -648,7 +651,7 @@ export type EventsWsMessage =
   | { type: 'chat_archived'; chat_id: string; project_id: string; archive_path?: string }
   | { type: 'chat_postprocess'; chat_id: string; project_id: string; postprocess: ChatPostprocess | null }
   | { type: 'chat_deleted'; chat_id: string; project_id: string; reason?: string }
-  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
+  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   | { type: 'project_created'; project: ProjectInfo }
   | { type: 'project_updated'; project: ProjectInfo }
   | { type: 'project_deleted'; project_id: string }

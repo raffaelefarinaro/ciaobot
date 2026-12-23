@@ -32,10 +32,18 @@ const title = computed(() => {
   return t('Retrying this turn every hour')
 })
 
-const nextTry = computed(() => {
-  if (!props.retry.next_at) return ''
-  const d = new Date(props.retry.next_at)
+function clock(iso?: string): string {
+  const d = new Date(iso || '')
   return Number.isNaN(d.getTime()) ? '' : formatTime(d.toISOString())
+}
+const nextTry = computed(() => clock(props.retry.next_at))
+// Names the run, so a new failure is not taken for the one a retry just cleared.
+const failure = computed(() => {
+  const time = clock(props.retry.failed_at)
+  if (!time) return ''
+  return props.retry.loop_run
+    ? t('Loop run {n} failed at {time}').replace('{n}', String(props.retry.loop_run)).replace('{time}', time)
+    : t('Failed at {time}').replace('{time}', time)
 })
 </script>
 
@@ -43,6 +51,7 @@ const nextTry = computed(() => {
   <div class="retry-state">
     <div class="retry-state-text">
       <div class="retry-state-title">{{ title }}</div>
+      <div v-if="failure" class="retry-state-meta">{{ failure }}</div>
       <div class="retry-state-meta">
         <span v-if="nextTry">{{ t('Next try {time}').replace('{time}', nextTry) }}</span>
         <span v-if="retry.attempts"> · {{ retry.attempts === 1 ? t('1 attempt') : t('{n} attempts').replace('{n}', String(retry.attempts)) }}</span>
