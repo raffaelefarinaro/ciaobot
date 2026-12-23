@@ -6,6 +6,19 @@ import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
 import { latestContextUsage } from './contextUsage'
 
+test('only successful artifact saves become file cards on replay', () => {
+  const artifact = { id: 'sales', title: 'Regional sales', action: 'edited' }
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'run' },
+    ...[ { artifact }, { artifact, is_error: true }, { artifact: { ...artifact, id: '../bad' } } ]
+      .map((ciao, i) => ({ type: 'TOOL_CALL_RESULT', messageId: `m${i}`, toolCallId: `c${i}`, content: '', ciao })),
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Updated' } },
+  ] as ChatEvent[])
+  expect(rows.filter(row => row.tool_name === '_filecard')).toMatchObject([{
+    file_path: 'Artifacts/active/sales/index.html', tool: 'artifact', content: 'Regional sales', action: 'edited',
+  }])
+})
+
 test('reopening a compacted chat uses only post-compaction occupancy, including a silent result', () => {
   const replay = (usage: Record<string, string>) => latestContextUsage(historyRows([
     { type: 'RUN_STARTED', threadId: 'chat', runId: 'first' },
