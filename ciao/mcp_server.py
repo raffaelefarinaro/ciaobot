@@ -102,7 +102,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "artifact_archived": "Restore this artifact in the app before updating it or scheduling a refresh.",
         "invalid_artifact_data": "Provide valid non-null JSON in data_json.",
         "brain_unavailable": "Check the brain is enabled for this project and the linked folder is available.",
-        "brain_setup_failed": "Setup stopped. Inspect the folder for partial files before continuing.",
+        "brain_setup_failed": "Setup stopped. Inspect the folder, then retry with the same purpose and categories. Preserve changed files.",
         "brain_metadata_invalid": "Check the category and public metadata. Use short single lines without credentials.",
         "brain_sync_refused": "Check Git publishing approval, origin, working tree and exact note revision.",
         "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
@@ -719,7 +719,7 @@ async def _brain_review(
 async def _op_brain_create(
     service: CiaoMcpService, brain: str, path: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Propose a new or empty folder at an absolute path with starter folders, README, index and templates. Show href for user confirmation. Defaults to this project."""
+    """Propose starter folders, README, index and templates at an absolute path. Use a new or empty folder, or resume unchanged starters after interruption. Show the new href for user confirmation. Defaults to this project."""
     return await _brain_review(service, "brain_create", brain, scope, project_ids, path)
 
 

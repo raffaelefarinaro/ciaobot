@@ -1108,9 +1108,11 @@ for the attended workflow. Check project selection and changes to private
 routing in `tests/test_chat_shared_brain.py`. Exercise `vault` actions through
 `tests/test_mcp_agent_transport.py`: `brain_find` ranks titles, paths and
 aliases and returns neighbours; `brain_template` renders without saving;
-`brain_setup` initializes only an empty registered folder; `brain_sync`
+`brain_setup` initializes an empty registered folder or resumes an exact unfinished setup; `brain_sync`
 requires explicit Git publishing opt-in. Check `aliases` and `related` paths
 in both `tests/test_note_create.py` and `tests/test_brain_templates.py`.
+
+For interrupted starter writes, run the `brain_create` cases in `tests/test_workspace_settings_routes.py` and `brain_setup` cases in `tests/test_mcp_agent_transport.py`. Check staging failures, template and index publication, registry failure after publication, fresh confirmation, cross-day recovery and preservation of existing inodes. Edited or unrelated content must prevent a retry from writing anything.
 
 Use `tests/test_brain_git.py` for publication with disposable repositories.
 Supply the lowercase SHA-256 of one authorized new or unstaged Markdown file

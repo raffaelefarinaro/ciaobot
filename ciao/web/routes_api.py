@@ -52,6 +52,7 @@ from ciao.git_proc import EXACT_BYTES
 from ciao.os_support.media_types import guess_type as guess_media_type
 from ciao import host_terminal
 from ciao import shared_brain
+from ciao.brain_management import StarterConflict
 from ciao.brain_review import Proposal, Reviews, revision as _shared_brains_revision
 from ciao import service_backend
 from ciao import backup_service
@@ -348,6 +349,9 @@ def _review_projects(request: Request, proposal: Proposal) -> None:
 
 
 _SHARED_BRAINS_CHANGED = "Shared brains changed. Review the refreshed list and try again."
+_STARTER_CONFLICT = "This folder contains other files or changed starters. Keep them and choose a new empty folder."
+_STARTER_RETRY = ("Setup stopped. Check whether the brain is linked. If it is missing, request a new create "
+                  "review for the same path. Only unchanged starter files can be resumed.")
 
 
 async def workspace_shared_brains(request: Request) -> JSONResponse:
@@ -375,6 +379,8 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
                 "path": proposal.path, "enabled": proposal.enabled, "project_ids": proposal.project_ids,
                 "confirmation": confirmation,
             }, headers={"Cache-Control": "no-store"})
+        except StarterConflict:
+            return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
         except (KeyError, ValueError, OSError, ConnectedWorkspaceChanged):
             return JSONResponse({"error": "Review expired or folder unavailable. Check the path and request a new review."},
                                 status_code=409)
@@ -535,6 +541,8 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                             if p.workspace == workspace.name
                         ):
                             raise ValueError("Select projects from this workspace")
+                except StarterConflict:
+                    return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
                 except (OSError, ConnectedWorkspaceChanged):
                     if proposal is None:
                         raise
@@ -564,7 +572,16 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                             await run_while_claimed(proposal.inspect, config, existing, expected=pin, initialize=True)
                         proposal.rows(existing)
                         _review_projects(request, proposal)
-                    except (ValueError, OSError, ConnectedWorkspaceChanged):
+                    except (StarterConflict, FileExistsError):
+                        return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+                    except (ValueError, OSError, ConnectedWorkspaceChanged) as exc:
+                        if proposal.action == "brain_create":
+                            import errno
+
+                            if isinstance(exc, OSError) and exc.errno in {errno.EXDEV, errno.ENOTSUP, errno.ENOSYS}:
+                                return JSONResponse({"error": "This volume cannot safely publish starter files. "
+                                                      "Choose a local folder on the system volume."}, status_code=409)
+                            return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
                         return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
                 with workspace_registry_lock(config):
                     onboarding_target = None
@@ -591,7 +608,12 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         except ValueError as exc:
                             return JSONResponse({"error": str(exc)}, status_code=400)
                     else:
-                        _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        try:
+                            _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        except (OSError, WorkspaceRegistryConflict):
+                            if proposal is not None and proposal.action == "brain_create":
+                                return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
+                            raise
                         config.workspaces[workspace.name] = workspace
                 if not renaming and existing is not None and "shared_brains" in body:
                     from ciao.memory_queue_external_care import revoke_removed_links

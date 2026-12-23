@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from ciao import shared_brain
+from ciao.brain_management import _write_starters, starter_subset
+from ciao.brain_templates import SUPPORTED_CATEGORIES
 from ciao.config import CiaoConfig, WorkspaceConfig, shared_brain_row
 from ciao.fts_search import ConnectedRegistration
 from ciao.os_support import folder_io
@@ -20,6 +22,7 @@ from ciao.shared_brain_graph import _open_scan_root, _protected_roots
 
 TTL_SECONDS = 900
 MAX_PENDING = 128
+STARTER_PURPOSE = "Shared notes and templates."
 
 
 def revision(workspace: WorkspaceConfig) -> str:
@@ -121,9 +124,8 @@ class Proposal:
             if expected and pin != expected:
                 raise ValueError("Folder changed")
             if not missing and self.action == "brain_create":
-                with os.scandir(directory.fd) as entries:
-                    if next(entries, None) is not None:
-                        raise ValueError("Folder is not empty")
+                kinds = list(SUPPORTED_CATEGORIES)
+                files, present = starter_subset(directory, STARTER_PURPOSE, kinds)
             registration.verify()
             if missing and create:
                 if not expected:
@@ -142,14 +144,9 @@ class Proposal:
                 finally:
                     os.close(child.fd)
             if initialize and self.action == "brain_create":
-                from ciao.brain_management import _write_starters
-                from ciao.brain_templates import SUPPORTED_CATEGORIES, starter_files
-
                 if missing or not expected:
                     raise ValueError("No reviewed folder")
-                kinds = list(SUPPORTED_CATEGORIES)
-                _write_starters(directory, kinds, starter_files("Shared notes and templates.", kinds),
-                                registration.verify)
+                _write_starters(directory, STARTER_PURPOSE, kinds, files, present, registration.verify)
                 registration.verify()
             return pin
 

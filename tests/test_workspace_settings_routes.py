@@ -1781,6 +1781,155 @@ def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp
     assert config.workspace("team") is None
 
 
+@pytest.fixture
+def starter_review(tmp_path):
+    from types import SimpleNamespace
+    from ciao.brain_review import Reviews
+
+    client, config, _ = _client(tmp_path)
+    config.persist_workspace_registry()
+    reviews = Reviews()
+    client.app.state.mcp_service = SimpleNamespace(control_plane=SimpleNamespace(config=config, brain_reviews=reviews))
+    folder = _away(tmp_path) / "team"
+    folder.parent.mkdir()
+    endpoint = "/api/workspaces/personal"
+
+    def review():
+        href = reviews.add(config.workspace("personal"), "brain_create", "team", str(folder), True, ("p1",))
+        key = href.split("brainReview=")[1].split("#")[0]
+        response = client.get(endpoint + "/shared-brains", params={"review": key})
+        assert response.status_code == 200, response.text
+        return {"brain_review": key, "confirmation": response.json()["confirmation"]}
+
+    return client, config, folder, endpoint, review
+
+
+@pytest.mark.parametrize("failure", ["short_write", "template", "index", "registry"])
+def test_brain_create_resumes_after_failure_without_replacing_files(starter_review, monkeypatch, failure):
+    from datetime import date
+    from types import SimpleNamespace
+    from ciao import brain_management, brain_templates
+    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.web import routes_api
+
+    client, config, folder, endpoint, review = starter_review
+
+    def snapshot():
+        return {str(p.relative_to(folder)): (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+                for p in folder.rglob("*") if p.is_file()}
+
+    original_publish = brain_management.publish_new_from_fd
+
+    def interrupt(fd, parent, name):
+        if name == {"template": "decision.md", "index": "INDEX.md"}[failure]:
+            raise OSError("simulated interruption")
+        original_publish(fd, parent, name)
+
+    def short_write(fd, data):
+        import os
+        os.write(fd, data[:7])
+        raise OSError("simulated short write")
+
+    def refuse_registry(*args, **kwargs):
+        raise OSError("simulated persistence failure")
+
+    body = review()
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_templates, "date", SimpleNamespace(today=lambda: date(2024, 1, 2)))
+        if failure == "registry":
+            patch.setattr(routes_api, "_persist_workspaces", refuse_registry)
+        elif failure == "short_write":
+            patch.setattr(brain_management, "write_all", short_write)
+        else:
+            patch.setattr(brain_management, "publish_new_from_fd", interrupt)
+        response = client.patch(endpoint, json=body)
+    assert response.status_code == 409 and "new create review" in response.json()["error"]
+    assert not config.workspace("personal").shared_brains
+    assert client.patch(endpoint, json=body).status_code == 409
+    before = snapshot()
+    if failure == "short_write":
+        assert not list(folder.iterdir())
+    else:
+        assert "README.md" in before
+        assert ("INDEX.md" in before) == (failure == "registry")
+    retry = client.patch(endpoint, json=review())
+    assert retry.status_code == 200, retry.text
+    after = snapshot()
+    assert before.items() <= after.items()
+    expected = brain_templates.starter_files(STARTER_PURPOSE, [], today="2024-01-02" if before else None)
+    assert {name: data for name, (_, _, data) in after.items()} == {name: text.encode() for name, text in expected.items()}
+    assert len(config.workspace("personal").shared_brains) == 1
+
+
+@pytest.mark.parametrize("change", ["edited", "extra", "nested", "symlink", "hardlink", "directory_link", "mixed_date"])
+def test_brain_create_retry_rejects_nonstarter_content(starter_review, change):
+    import os
+    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.brain_templates import starter_files
+
+    client, config, folder, endpoint, review = starter_review
+    folder.mkdir()
+    files = starter_files(STARTER_PURPOSE, [], today="2024-01-02")
+    (folder / "README.md").write_text(files["README.md"])
+    body = review()
+    outside = folder.parent / "outside"
+    outside.write_text(files["Templates/decision.md"])
+    if change == "edited":
+        (folder / "README.md").write_text(files["README.md"].replace("Shared notes", "Edited notes"))
+    elif change == "extra":
+        (folder / ".hidden").write_text("keep")
+    elif change == "mixed_date":
+        (folder / "INDEX.md").write_text(starter_files(STARTER_PURPOSE, [], today="2024-01-03")["INDEX.md"])
+    elif change == "nested":
+        (folder / "Ideas").mkdir()
+        (folder / "Ideas" / "keep.md").write_text("keep")
+    elif change == "directory_link":
+        (folder / "Templates").symlink_to(folder.parent, target_is_directory=True)
+    else:
+        (folder / "Templates").mkdir()
+        path = folder / "Templates" / "decision.md"
+        if change == "symlink":
+            path.symlink_to(outside)
+        else:
+            os.link(outside, path)
+    def snapshot():
+        result = {}
+        for path in folder.rglob("*"):
+            info = path.lstat()
+            result[path] = info.st_ino, info.st_mtime_ns, info.st_size
+        return result
+
+    before = snapshot()
+    result = client.patch(endpoint, json=body)
+    assert result.status_code == 409 and "other files" in result.json()["error"]
+    assert snapshot() == before
+    assert outside.read_text() == files["Templates/decision.md"]
+    assert not config.workspace("personal").shared_brains
+
+
+@pytest.mark.parametrize("race", ["collision", "extra"])
+def test_brain_create_concurrent_editor_keeps_file_and_stops_registration(starter_review, monkeypatch, race):
+    from ciao import brain_management
+
+    client, config, folder, endpoint, review = starter_review
+    folder.mkdir()
+    body = review()
+    publish = brain_management.publish_new_from_fd
+    destination = folder / ("README.md" if race == "collision" else "other.md")
+
+    def write_during_setup(fd, parent, name):
+        if name == "README.md":
+            destination.write_text("Owner's edit")
+        publish(fd, parent, name)
+
+    monkeypatch.setattr(brain_management, "publish_new_from_fd", write_during_setup)
+    result = client.patch(endpoint, json=body)
+    assert result.status_code == 409
+    assert destination.read_text() == "Owner's edit"
+    assert not (folder / "INDEX.md").exists()
+    assert not config.workspace("personal").shared_brains
+
+
 def test_brain_review_signed_in_apply(tmp_path):
     from dataclasses import replace
     from types import SimpleNamespace

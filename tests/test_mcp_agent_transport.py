@@ -1194,6 +1194,51 @@ async def test_brain_registration_reviews_never_grant_access(managed_question_tu
 
 
 @pytest.mark.asyncio
+async def test_brain_setup_resumes_only_matching_unfinished_starters(managed_question_turn, monkeypatch):
+    from ciao import brain_management
+    from ciao.config import SharedBrainLink
+    from tests.test_shared_brain_graph import approved_identity
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "resume-setup"
+    root.mkdir()
+    config.workspace("personal").shared_brains = [
+        SharedBrainLink(name="team", path=str(root), identity=f"folder:{root}", kind="folder",
+                        directory_identity=approved_identity(root), project_ids=(chat.project_id,)),
+    ]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def setup(purpose="Delivery decisions"):
+        return (await dispatcher.dispatch(token, "brain_setup", {
+            "brain": "team", "public_purpose": purpose, "categories": ["decision"],
+        }))[1]
+
+    original = brain_management.publish_new_from_fd
+
+    def stop_at_template(fd, parent, name):
+        if name == "decision.md":
+            raise OSError("interrupted")
+        original(fd, parent, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_management, "publish_new_from_fd", stop_at_template)
+        assert (await setup())["error"]["code"] == "brain_setup_failed"
+    readme = root / "README.md"
+    before = (readme.stat().st_ino, readme.read_bytes())
+    assert (await setup("Different purpose"))["data"]["status"] == "existing"
+    assert not (root / "INDEX.md").exists()
+    assert (await setup())["data"]["created"] == ["Templates/decision.md", "INDEX.md"]
+    assert (readme.stat().st_ino, readme.read_bytes()) == before
+    assert (await setup())["data"]["status"] == "existing"
+
+
+@pytest.mark.asyncio
 async def test_brain_setup_and_find_are_scoped_to_the_project(managed_question_turn) -> None:
     from ciao.config import SharedBrainLink
     from tests.test_shared_brain_graph import approved_identity
