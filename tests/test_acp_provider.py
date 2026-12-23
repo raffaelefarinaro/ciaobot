@@ -600,6 +600,10 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     assert "phase=discovery" in caplog.text
     assert "outcome=timeout" in caplog.text
     assert "connection_alive=true" in caplog.text
+    assert events[-1].result == (
+        "fake could not complete the turn. Managed MCP discovery timed out while the adapter was connected. "
+        "The prompt was not sent."
+    )
     assert token not in caplog.text
     assert events[-1].prompt_not_sent
     assert not service.can_drain
@@ -630,6 +634,10 @@ async def test_managed_discovery_disconnected_is_distinct(
     assert _count(calls, "session/prompt") == 0
     assert await registry.verify_token(token) is None
     assert "phase=discovery outcome=disconnected" in caplog.text
+    assert events[-1].result == (
+        "fake could not complete the turn. The adapter disconnected during managed MCP discovery. "
+        "The prompt was not sent."
+    )
     assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
     assert events[-1].prompt_not_sent
@@ -963,7 +971,8 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
                     expire.set()
                     failure = await asyncio.wait_for(first_event, timeout=5)
                     assert isinstance(failure, ResultEvent) and failure.is_error and failure.prompt_not_sent
-                    assert failure.result == "fake could not complete the turn. Managed MCP discovery failed."
+                    assert "Managed MCP discovery timed out after a refused request" in failure.result
+                    assert "The prompt was not sent." in failure.result
                     assert not failure.network_unavailable
                     assert await registry.verify_token(bearer) is None
                     assert provider.can_drain and provider.native_followups_unsettled
@@ -2408,7 +2417,10 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
                 patch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
                 result, rejected_grant = await next_turn()
                 assert result.is_error and result.prompt_not_sent
-                assert result.result == "fake could not complete the turn. Managed MCP discovery failed."
+                assert result.result == (
+                    "fake could not complete the turn. Managed MCP discovery timed out after a refused request. "
+                    "The session was kept open for background work. The prompt was not sent."
+                )
                 assert not result.network_unavailable
                 assert await registry.verify_token(rejected_grant) is None
                 assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 1

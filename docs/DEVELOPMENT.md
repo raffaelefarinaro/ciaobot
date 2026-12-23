@@ -1467,6 +1467,10 @@ outstanding or still needs to drain. Its follow-up results still appear in
 the chat and can announce; they preserve the unsent foreground failure and
 the stored request for Retry. Replaying it after the work settles and drains
 can respawn the process and rediscover the tools.
+The saved chat error distinguishes an adapter disconnect, a timeout with a
+live adapter, and a timeout after a refused request with work still pending.
+All three occur before dispatch. Keep these messages free of adapter output,
+session identifiers and credential details so a report can include them safely.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
 

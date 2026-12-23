@@ -1015,10 +1015,20 @@ class AcpProvider(BaseProvider):
             # gets a safe diagnosis, never raw adapter text on managed turns.
             connection = self._connection
             connection_alive = connection is not None and connection.alive
-            reason = (
-                _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None
-                else _failure_reason(exc, provider=self.spec.id)
-            )
+            # The chat error may be the only evidence left after log rotation.
+            # Report only facts observed before dispatch, never adapter output.
+            reason: str | None
+            if discovery_outcome == "disconnected":
+                reason = "The adapter disconnected during managed MCP discovery. The prompt was not sent."
+            elif preserve_on_discovery_timeout:
+                reason = (
+                    "Managed MCP discovery timed out after a refused request. "
+                    "The session was kept open for background work. The prompt was not sent."
+                )
+            elif discovery_outcome == "timeout":
+                reason = "Managed MCP discovery timed out while the adapter was connected. The prompt was not sent."
+            else:
+                reason = _failure_reason(exc, provider=self.spec.id)
             if attachment is not None:
                 if not reason and phase == "prompt" and isinstance(exc, RequestError):
                     reason = _prompt_error_reason(exc)
