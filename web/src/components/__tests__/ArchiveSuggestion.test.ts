@@ -63,11 +63,17 @@ function emptyChats(...ages: number[]) {
   return store
 }
 
+async function mountCleanup() {
+  const home = mount(HomeRecentChats)
+  await vi.dynamicImportSettled()
+  return home
+}
+
 it('requires current task data from the selected workspace before suggesting deletion', async () => {
   emptyChats(2)
   const tasks = useTaskSignalsStore()
   tasks.loadedWorkspace = 'other'
-  const home = mount(HomeRecentChats)
+  const home = await mountCleanup()
   expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
   tasks.loadedWorkspace = 'personal'
   tasks.health.status = 'stale'
@@ -89,7 +95,7 @@ it('offers one cleanup across all recents, excluding drafts, pins, activity and 
   useHomePinOrderStore().setPinned('chat:c8', true)
   store.projectStreaming.c9 = true
   const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: true })
-  const home = mount(HomeRecentChats)
+  const home = await mountCleanup()
   const button = home.get('.empty-chat-suggestion .btn-danger')
   expect(button.text()).toBe('Delete 2 empty chats')
   await button.trigger('click')
@@ -110,7 +116,7 @@ it('offers one cleanup across all recents, excluding drafts, pins, activity and 
 it('keeps newly drafted chats, later additions and server refusals out of the deletion result', async () => {
   const store = emptyChats(2, 3, 4)
   const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: false })
-  const home = mount(HomeRecentChats)
+  const home = await mountCleanup()
   await home.get('.empty-chat-suggestion .btn-danger').trigger('click')
   writeChatDraft('c0', 'keep')
   store.chats[1].user_turn_count = 1
@@ -125,12 +131,12 @@ it('keeps newly drafted chats, later additions and server refusals out of the de
 it('snoozes empty chat cleanup for a week without hiding archive review', async () => {
   const store = emptyChats(2, 40)
   Object.assign(store.chats[1], { archive_eligible: true, last_activity_at: store.chats[1].created_at })
-  const home = mount(HomeRecentChats)
+  const home = await mountCleanup()
   await home.get('.empty-chat-suggestion button:last-child').trigger('click')
   expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
   expect(home.find('.archive-suggestion').exists()).toBe(true)
   vi.setSystemTime(Date.now() + 7 * day)
-  expect(mount(HomeRecentChats).text()).toContain('Delete 1 empty chat')
+  expect((await mountCleanup()).text()).toContain('Delete 1 empty chat')
 })
 
 it('skips unavailable and nonempty transcripts and rechecks drafts after the history read', async () => {
@@ -143,7 +149,7 @@ it('skips unavailable and nonempty transcripts and rechecks drafts after the his
       return { events: [], total: 0, limit: 1, offset: 0 }
     })
   const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: true })
-  const home = mount(HomeRecentChats)
+  const home = await mountCleanup()
   await home.get('.empty-chat-suggestion .btn-danger').trigger('click')
   pendingConfirm.value!.resolve(true)
   await flushPromises()
