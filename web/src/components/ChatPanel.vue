@@ -2951,14 +2951,23 @@ function checkScroll() {
 
 // Prepend an older history page while keeping the viewport anchored to the
 // rows the user is looking at: compensate for the height the prepend adds.
+const anchoringOlder = new Set<string>()
 async function loadOlderAnchored() {
   const el = messagesEl.value
   const chatId = props.chatId
-  if (!el || !chatId) return
+  // The store finishes before Vue's scroll watchers. Until the new height
+  // has been compensated they still see scrollTop 0 and request another
+  // page, counting the second prepend twice.
+  if (!el || !chatId || anchoringOlder.has(chatId)) return
+  anchoringOlder.add(chatId)
   const prevHeight = el.scrollHeight
-  await store.loadOlderMessages(chatId)
-  await nextTick()
-  if (messagesEl.value === el) el.scrollTop += el.scrollHeight - prevHeight
+  try {
+    await store.loadOlderMessages(chatId)
+    await nextTick()
+    if (messagesEl.value === el && props.chatId === chatId) el.scrollTop += el.scrollHeight - prevHeight
+  } finally {
+    anchoringOlder.delete(chatId)
+  }
 }
 
 function expandLazyStep(step: { i?: number }): void {

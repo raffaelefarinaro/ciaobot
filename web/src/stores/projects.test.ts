@@ -10206,6 +10206,93 @@ describe('older history pages', () => {
     }
   }
 
+  test.each([true, false])('direct open reveals fresh history before metadata (live=%s)', async live => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const id = 'cold-link'
+      store.activeChatId = id
+      store.streaming[id] = live
+      const total = live ? 121 : 120
+      apiGet.mockImplementation(pagedHistory(() => total))
+      const opening = store.loadMessages(id, { waitForSettledReply: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.messages[id].at(-1)?.i).toBe(total - 1)
+      expect(store.messageHistoryLoading).toBe(false)
+      await opening
+      expect(store.messages[id].length).toBeLessThanOrEqual(12)
+      expect(apiGet).toHaveBeenCalledTimes(1)
+      const initial = store.messages[id].length
+      await store.loadOlderMessages(id)
+      expect(store.messages[id]).toHaveLength(initial + 50)
+      await store.loadOlderMessages(id)
+      await store.loadOlderMessages(id)
+      expect(store.canLoadOlderByChat[id]).toBe(false)
+      expect(store.messages[id].map(row => row.i)).toEqual(Array.from({ length: total }, (_, i) => i))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a wider refresh leaves the short open window anchored and its older runs reachable', async () => {
+    const store = useProjectStore()
+    const runs = Array.from({ length: 24 }, (_, i) => [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: String(i) },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: `ask ${i}`, turn_index: i } },
+      { type: 'RUN_FINISHED', threadId: 'chat', runId: String(i), result: { text: `reply ${i}` } },
+    ])
+    apiGet.mockImplementation(async (path: string) => {
+      const params = new URLSearchParams(path.split('?')[1])
+      const offset = Number(params.get('offset'))
+      const limit = Number(params.get('limit'))
+      const end = runs.length - offset
+      const start = Math.max(0, end - limit)
+      return { events: runs.slice(start, end).flat(), total: runs.length, offset, limit,
+        hasMore: start > 0, nextOffset: start ? offset + limit : null }
+    })
+    await store.loadMessages('chat', { waitForSettledReply: true })
+    const recent = store.messages.chat.map(row => row.content)
+    await store.loadMessages('chat', { background: true })
+    expect(store.messages.chat.map(row => row.content)).toEqual(recent)
+    expect(store.canLoadOlderByChat.chat).toBe(true)
+    await store.loadOlderMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(runs.flatMap((_, i) => [`ask ${i}`, `reply ${i}`]))
+  })
+
+  test('a stream starting during the reply wait prevents a redundant history read', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      store.bootstrapped = true
+      apiGet.mockImplementation(pagedHistory(() => 21))
+      const opening = store.loadMessages('live', { waitForSettledReply: true })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(store.isMessageHistoryLoading('live')).toBe(true)
+      store.streaming.live = true
+      await vi.advanceTimersByTimeAsync(200)
+      await opening
+      expect(apiGet).toHaveBeenCalledTimes(1)
+      expect(store.messagesFor('live').at(-1)?.content).toBe('m20')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a cold page of cancelled runs still opens on the latest visible reply', async () => {
+    const store = useProjectStore()
+    apiGet.mockResolvedValueOnce({
+      events: Array.from({ length: 12 }, (_, i) => [
+        { type: 'RUN_STARTED', threadId: 'chat', runId: `cancelled-${i}` },
+        { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'stop', turn_index: i } },
+        { type: 'CUSTOM', name: 'ciao.prompt_cancelled', value: { turn_index: i } },
+      ]).flat(),
+      total: 14, offset: 0, limit: 12, hasMore: true, nextOffset: 12,
+    }).mockImplementation(pagedHistory(() => 14))
+    await store.loadMessages('chat', { waitForSettledReply: true })
+    expect(store.messages.chat.map(row => row.content)).toEqual(['m0', 'm1'])
+    expect(store.canLoadOlderByChat.chat).toBe(false)
+  })
+
   test('a growing history keeps the gap aligned and older pages reachable on resume', async () => {
     const store = useProjectStore()
     const chatId = 'chat-resumed-growing'
