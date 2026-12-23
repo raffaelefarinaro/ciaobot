@@ -229,7 +229,7 @@ npm test             # vitest
 npm run test:e2e     # Playwright browser suite (see Testing below)
 ```
 
-Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. PR-blocking minimum: `npm run build` passes.
+Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. It needs about 2 GB of heap, more than Node allows by default on a machine with 8 GB of memory or less (the GitHub macOS runner has 7 GB), so the script raises the limit. PR-blocking minimum: `npm run build` passes.
 
 The component workshop runs without an engine: `npm run storybook` serves it at
 `http://127.0.0.1:6006`, and `npm run build-storybook` writes the ignored

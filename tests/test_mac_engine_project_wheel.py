@@ -784,6 +784,29 @@ def test_frontend_failure_only_reports_fixed_labels(tmp_path, monkeypatch, capsy
     assert captured.err == f"project wheel failed: {expected}\n"
 
 
+@pytest.mark.parametrize(("status", "stdout", "stderr", "reason"), [
+    (134, b"", b"FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", "V8 heap exhausted"),
+    (1, b"src/private.vue(1,2): error TS2322: private", b"", "TypeScript error"),
+    (2, b"", b"error TS18003: private", "TypeScript error"),
+    (1, b"", b"error during build:\n[vite:vue] private", "Vite build error"),
+    (134, b"", b"Abort trap: 6", "exit 134"),
+    (137, b"", b"Killed: 9", "exit 137"),
+    (1, b"private error TSxxxx:", b"private heap limit", "nonzero exit"),
+    (-9, b"", b"", "signal"),
+])
+def test_build_diagnostics_redact_both_streams(tmp_path, monkeypatch, capsys, status, stdout, stderr, reason):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, status, b"private\n" + stdout, b"private\n" + stderr)
+
+    monkeypatch.setattr(mod.derived, "_platform_check", lambda: None)
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    monkeypatch.setattr(mod, "export_source", lambda *_: mod._run_tool(["/private/npm", "run", "build"], tmp_path, {}))
+    assert mod.main(["export", "--commit", "a" * 40, "--destination", "out"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"project wheel failed: npm build ({reason})\n"
+
+
 def test_cli_usage_errors_exit_2_with_one_fixed_line(capsys) -> None:
     for argv in ([], ["export"], ["build", "--source", "x"], ["export", "--comm", "x", "--destination", "y"],
                  ["bogus"], ["export", "--commit", "x", "--destination", "y", "--extra", "z"]):
