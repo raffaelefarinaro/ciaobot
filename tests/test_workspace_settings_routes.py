@@ -27,13 +27,6 @@ def _stub_auth_list(monkeypatch):
     monkeypatch.setattr("ciao.opencode_cli.bounded_output", lambda *a, **k: (0, b"[]"))
 
 
-@pytest.fixture(autouse=True)
-def _patient_brain_git(monkeypatch):
-    # A timed-out Git read refuses the save, as it should. On a loaded runner a
-    # healthy read can outlast 5 s, which must not read as a refusal here.
-    monkeypatch.setattr("ciao.shared_brain.GIT_TIMEOUT_S", 60.0)
-
-
 def test_settings_and_verify_expose_safe_opencode_inventory(tmp_path, monkeypatch):
     from itsdangerous import URLSafeTimedSerializer
     from starlette.middleware import Middleware
