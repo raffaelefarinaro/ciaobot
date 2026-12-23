@@ -2,6 +2,48 @@ import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+test('a short cold open lands on the latest reply and pages back without gaps', async ({ page }, info) => {
+  await isolate(page, `short-open-${info.testId}`)
+  const chat = 'alpha-chat-1'
+  const runs = Array.from({ length: 68 }, (_, i) => [
+    { type: 'RUN_STARTED', threadId: chat, runId: String(i) },
+    { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: `Request ${i}`, turn_index: i } },
+    { type: 'RUN_FINISHED', threadId: chat, runId: String(i), result: { text: `Answer ${i}` } },
+  ])
+  const requests: number[][] = []
+  await page.route(`**/api/chats/${chat}/messages*`, route => {
+    const params = new URL(route.request().url()).searchParams
+    const limit = Number(params.get('limit'))
+    const offset = Number(params.get('offset'))
+    requests.push([offset, limit])
+    const end = runs.length - offset
+    const start = Math.max(0, end - limit)
+    return route.fulfill({ json: {
+      events: runs.slice(start, end).flat(), total: runs.length, offset, limit,
+      hasMore: start > 0, nextOffset: start ? offset + limit : null,
+    } })
+  })
+  await boot(page, `/chat/${chat}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  const latest = transcript.getByText('Answer 67', { exact: true })
+  await expect(latest).toBeInViewport()
+  expect(requests).toEqual([[0, 12]])
+  for (const [anchor, first] of [[56, 6], [6, 0]]) {
+    await transcript.evaluate(el => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -10000 }))
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await expect(transcript.getByText(`Request ${first}`, { exact: true })).toBeAttached()
+    await expect(transcript.getByText(`Request ${anchor}`, { exact: true })).toBeInViewport()
+  }
+  expect(requests).toEqual([[0, 12], [12, 50], [62, 50]])
+  await expect(transcript.locator('.message.user .message-content')).toHaveText(runs.map((_, i) => `Request ${i}`))
+  await expect(transcript.locator('.message.assistant')).toHaveText(runs.map((_, i) => `Answer ${i}`))
+  await page.getByRole('button', { name: 'Scroll to bottom', exact: true }).click()
+  await expect(latest).toBeInViewport()
+})
+
 test('Claude updates stay in collapsed Activity after replay', async ({ page }, info) => {
   await isolate(page, `claude-replay-${info.testId}`)
   const chat = 'alpha-chat-1'

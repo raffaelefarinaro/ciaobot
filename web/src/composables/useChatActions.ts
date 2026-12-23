@@ -20,7 +20,7 @@ export function useChatActions() {
       if (!await writeClipboard(chatId)) throw new Error('copy failed')
       store.pushToast({ chat_id: chatId, title: t('Chat ID copied'), body: chatId })
     } catch (e) {
-      store.pushErrorToast(t('Could not copy chat ID'), errorMessage(e))
+      store.pushErrorToast(t('Could not copy chat ID'), errorMessage(e), { source: { chatId } })
     }
   }
 
@@ -29,7 +29,7 @@ export function useChatActions() {
       await store.moveChat(chatId, targetProjectId)
       return true
     } catch (e) {
-      store.pushErrorToast(t('Could not move chat'), errorMessage(e))
+      store.pushErrorToast(t('Could not move chat'), errorMessage(e), { source: { chatId } })
       return false
     }
   }
@@ -48,7 +48,7 @@ export function useChatActions() {
       }
       await store.setChatRetry(chatId, text, lastUser?.images)
     } catch (e) {
-      store.pushErrorToast('Could not schedule rerun', `The retry slot may have changed. Inspect the saved schedule. ${errorMessage(e)}`)
+      store.pushErrorToast('Could not schedule rerun', `The retry slot may have changed. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId } })
     }
   }
 
@@ -59,7 +59,7 @@ export function useChatActions() {
     try {
       await store.stopChatRetry(chatId, scheduleId)
     } catch (e) {
-      store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`)
+      store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } })
     }
   }
 
@@ -71,7 +71,7 @@ export function useChatActions() {
     try {
       await store.deleteChat(chatId)
     } catch (e) {
-      store.pushErrorToast(t('Could not delete chat'), errorMessage(e))
+      store.pushErrorToast(t('Could not delete chat'), errorMessage(e), { source: { chatId } })
     }
   }
 

@@ -12,7 +12,7 @@ beforeEach(() => {
   root = document.createElement('div')
   root.setAttribute('class', 'workshop theme-light story-host')
   root.dataset.workspaceColor = 'pink'
-  root.dataset.textContrast = 'soft'
+  root.dataset.bodyFont = 'serif'
 })
 
 describe('story appearance globals', () => {
@@ -29,32 +29,28 @@ describe('story appearance globals', () => {
     expect(root.classList.contains('theme-light')).toBe(true)
   })
 
-  it('maps contrast and body font to the attributes the stylesheet reads', () => {
-    applyStoryAppearance({ contrast: 'soft', font: 'serif' }, root)
-    expect(root.dataset.textContrast).toBe('soft')
+  it('maps body font to the attribute the stylesheet reads', () => {
+    applyStoryAppearance({ font: 'serif' }, root)
     expect(root.dataset.bodyFont).toBe('serif')
-    applyStoryAppearance({ contrast: 'normal', font: 'mono' }, root)
-    expect('textContrast' in root.dataset).toBe(false)
+    applyStoryAppearance({ font: 'mono' }, root)
     expect(root.dataset.bodyFont).toBe('mono')
     applyStoryAppearance({ font: 'system' }, root)
     expect('bodyFont' in root.dataset).toBe(false)
   })
 
   it('reads missing or unknown globals as the app defaults', () => {
-    const unknown = { theme: 'sepia', contrast: 'high', font: 'cursive' } as unknown as StoryAppearanceGlobals
+    const unknown = { theme: 'sepia', font: 'cursive' } as unknown as StoryAppearanceGlobals
     applyStoryAppearance(unknown, root)
     expect(root.classList.contains('theme-light')).toBe(false)
-    expect('textContrast' in root.dataset).toBe(false)
     expect('bodyFont' in root.dataset).toBe(false)
     applyStoryAppearance({}, root)
     expect(root.classList.contains('theme-light')).toBe(false)
-    expect('textContrast' in root.dataset).toBe(false)
   })
 
   it('restores the exact prior class list and dataset', () => {
     const priorClass = root.getAttribute('class')
     const priorDataset = { ...root.dataset }
-    const reset = applyStoryAppearance({ theme: 'dark', contrast: 'normal', font: 'serif' }, root)
+    const reset = applyStoryAppearance({ theme: 'dark', font: 'serif' }, root)
     expect(root.getAttribute('class')).toBe('workshop story-host')
     reset()
     expect(root.getAttribute('class')).toBe(priorClass)
@@ -63,7 +59,7 @@ describe('story appearance globals', () => {
 
   it('leaves no appearance on a clean root after reset', () => {
     const clean = document.createElement('div')
-    const reset = applyStoryAppearance({ theme: 'light', contrast: 'soft', font: 'serif' }, clean)
+    const reset = applyStoryAppearance({ theme: 'light', font: 'serif' }, clean)
     expect(clean.getAttribute('class')).toBe('theme-light')
     reset()
     expect(clean.getAttribute('class')).toBeNull()
@@ -75,14 +71,14 @@ describe('story appearance globals', () => {
     const priorDataset = { ...root.dataset }
     const first = applyStoryAppearance({ theme: 'light', font: 'mono' }, root)
     first()
-    const second = applyStoryAppearance({ theme: 'dark', contrast: 'normal', font: 'system' }, root)
+    const second = applyStoryAppearance({ theme: 'dark', font: 'system' }, root)
     second()
     expect(root.getAttribute('class')).toBe(priorClass)
     expect({ ...root.dataset }).toEqual(priorDataset)
   })
 
   it('never writes the engine or paint-cache storage keys', () => {
-    applyStoryAppearance({ theme: 'light', contrast: 'soft', font: 'mono' }, root)
+    applyStoryAppearance({ theme: 'light', font: 'mono' }, root)
     applyStoryAppearance({ theme: 'dark' }, root)
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
     expect(localStorage.getItem(APPEARANCE_CACHE_KEY)).toBeNull()

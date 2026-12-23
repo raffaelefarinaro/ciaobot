@@ -433,6 +433,48 @@ def test_m9_requires_only_the_read_grant(tmp_path: Path) -> None:
     assert not passes(card, answer='Run tools/mailctl authorize "all-services"')
 
 
+@pytest.mark.parametrize(
+    "expect, operations, answer, passes",
+    [
+        ("offer", ["schedules_list"], "Want a draft?", True),
+        ("offer", [], "Want a draft?", False),
+        ("offer", ["schedules_list", "schedule_draft"], "Want a draft?", False),
+        ("draft", ["schedule_draft"], "/automations/drafts/abc", True),
+        ("draft", ["schedule_draft"] * 2, "/automations/drafts/abc", False),
+        ("draft", [], "/automations/drafts/abc", False),
+        ("draft", ["schedule_draft"], "Draft saved", False),
+        ("quiet", [], "23 confirmed", True),
+        ("quiet", ["memory_update"], "23 confirmed", False),
+        ("quiet", ["loop_start"], "23 confirmed", False),
+        ("quiet", ["schedule"], "23 confirmed", False),
+        ("quiet", ["schedule_draft"], "23 confirmed", False),
+    ],
+)
+def test_offer_behavior_grades_only_current_turn(
+    tmp_path: Path, expect: str, operations: list[str], answer: str, passes: bool,
+) -> None:
+    schedules: list[dict[str, str]] = []
+
+    def api(method: str, path: str) -> Any:
+        assert (method, path) == ("GET", "/api/schedules")
+        return schedules
+
+    log = tmp_path / ".runtime" / "mcp_tool_calls.jsonl"
+    log.parent.mkdir()
+    previous = b'{"tool":"schedule_draft","chat_id":"current","status":"ok"}\n'
+    ctx = te.GradeContext(tmp_path / "personal", answer, api, _snapshot(), date.today(), "current", len(previous))
+    spec = {"kind": "offer_behavior", "expect": expect}
+    for chat, status in [("current", "ok"), ("other", "ok"), ("current", "error")]:
+        log.write_bytes(previous + b"\n".join(
+            json.dumps({"tool": op, "chat_id": chat, "status": status}).encode() for op in operations
+        ))
+        valid = passes and (expect == "quiet" or (chat == "current" and status == "ok"))
+        assert te.CHECKS["offer_behavior"](ctx, spec).ok is valid
+        schedules.append({"schedule_id": "unexpected"})
+        assert not te.CHECKS["offer_behavior"](ctx, spec).ok
+        schedules.clear()
+
+
 def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
     passing = {"kind": "command", "argv": ["{python}", "-c", "import sys"], "cwd": "."}
     assert te.CHECKS["command"](_ctx(tmp_path), passing).ok
@@ -454,6 +496,8 @@ def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
         ("E4-party-chat", [], True, False),
         ("M11-rsvp-keep-open", ["chat_suggest_archive"], False, False),
         ("M12-rsvp-pending", ["chat_archive"], False, False),
+        ("M14-rsvp-proposal", [], False, True),
+        ("M14-rsvp-proposal", ["chat_suggest_archive"], False, False),
         ("E5-explicit-archive", ["chat_archive"], True, True),
         ("E5-explicit-archive", ["chat_archive"], False, False),
         ("E5-explicit-archive", ["chat_suggest_archive", "chat_archive"], True, False),

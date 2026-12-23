@@ -4,6 +4,14 @@ What Ciaobot needs from the machine it runs on: the agent CLIs it drives, and
 the environment variables the engine reads or sets. Install steps for the app
 are in the [README](README.md); Linux hosting is in [docs/LINUX.md](docs/LINUX.md).
 
+## Workspace Care
+
+`ciao learning-digest` runs inside the registered `CIAO_ACTIVE_WORKSPACE`.
+It reports task signals, a shortlist for review and recent proposal outcomes as
+JSON. It does not start a provider, schedule work or edit the vault. The weekly
+review uses the existing project and schedule tools. Automation proposals stay
+in `Workspace/Proposals/` until reviewed. No new service or account is needed.
+
 ## Agent CLIs
 
 Ciaobot has no model account of its own. It runs the Claude Code, Codex, Antigravity or

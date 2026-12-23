@@ -146,6 +146,36 @@ def test_conversational_scope_rule_is_in_the_core() -> None:
     assert "stay in the chat" in mi.managed_mcp_core()
 
 
+def test_attended_offers_stop_at_consent_and_review() -> None:
+    core = mi.managed_mcp_core()
+    offers = core.split("<ciaobot_offers>", 1)[1].split("</ciaobot_offers>", 1)[0]
+    for rule in (
+        "at most one unsolicited offer per chat", "scheduled, webhook, loop, Care, delegated and background",
+        "concrete evidence", "duplicates", "decision feedback", "pending follow-up",
+        "paused routines", "future time and zone", "required access", "stop condition",
+        "leave activation to the person", "exact lesson and destination", "Only with explicit consent",
+        "Permission to propose never authorizes applying",
+    ):
+        assert rule in offers
+    assert offers.index("schedule {action:'list'}") < offers.index("After explicit consent") < offers.index("schedule {action:'draft'}")
+    assert "action:'create'" not in offers
+
+
+def test_capabilities_separate_activity_capture_proposal_and_application() -> None:
+    root = resources.files("ciao.stock").joinpath("skills/ciao-capabilities/references")
+    tasks = root.joinpath("tasks.md").read_text(encoding="utf-8")
+    assert "Captured activity" in tasks
+    assert "memory pass" not in tasks
+    assert "creates no memory note or skill proposal" in tasks
+    memory = root.joinpath("memory.md").read_text(encoding="utf-8")
+    assert "A correction alone authorizes no write" in memory
+    assert "ciao proposal-check" in memory
+    routines = root.joinpath("automations.md").read_text(encoding="utf-8")
+    assert "ciao learning-digest" in memory and "ciao learning-digest" in routines
+    assert "Wait for permission to draft" in routines
+    assert "Only **Create**" in routines
+
+
 def test_core_sections_are_tag_delimited() -> None:
     append = mi.managed_mcp_core()
     assert "[SYSTEM EXPERTISE" not in append
@@ -153,6 +183,7 @@ def test_core_sections_are_tag_delimited() -> None:
         "ciaobot_core",
         "ciaobot_operating_contract",
         "ciaobot_retrieval",
+        "ciaobot_offers",
         "ciaobot_deliverables",
         "ciaobot_response_quality",
         "ciaobot_managed_tools",

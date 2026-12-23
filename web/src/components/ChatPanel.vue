@@ -1035,39 +1035,40 @@
           @click="sendNow($event, waitingIds)"
         >{{ t('Send all now') }}</button>
       </div>
-      <div
-        v-for="(q, i) in view.currentQueued"
-        :key="q.id || i"
-        class="queued-chip"
-        tabindex="-1"
-        :data-queue-id="q.id"
-      >
-        <div class="queued-body">
-          <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped />
-          <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
-          <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
-          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
-        </div>
-        <div class="queued-actions">
-          <button
-            v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
-            type="button"
-            class="queued-send-now"
-            :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
-            @click="sendNow($event, [q.id])"
-          >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
-          <QueuedMessageMenu
-            :streaming="view.isStreaming && !q.settling"
-            :can-send-next="sendNextInMenu"
-            :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
-            :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
-            @next="store.sendQueuedNow(chat.chat_id, [q.id])"
-            @edit="startEditQueue(q)"
-            @up="store.reorderQueued(chat.chat_id, i, i - 1)"
-            @down="store.reorderQueued(chat.chat_id, i, i + 1)"
-            @remove="store.removeQueued(chat.chat_id, i)"
-            @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
-          />
+      <div class="queued-list">
+        <div
+          v-for="(q, i) in visibleQueued"
+          :key="q.id || i"
+          class="queued-chip"
+          tabindex="-1"
+          :data-queue-id="q.id"
+        >
+          <div class="queued-body">
+            <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped>
+              <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+              <span v-else-if="view.isStreaming" class="queued-state">{{ q.held ? t('Waiting for you') : t('Sends after this reply') }}</span>
+              <span v-else class="queued-state">{{ t('Waiting') }}</span>
+            </QueuedMessageContent>
+          </div>
+          <div class="queued-actions">
+            <button
+              v-if="!q.settling && !view.isStreaming"
+              type="button"
+              class="queued-send-now"
+              :title="t('Request to send this message now')"
+              @click="sendNow($event, [q.id])"
+            >{{ t('Send now') }}</button>
+            <QueuedMessageMenu
+              :streaming="view.isStreaming && !q.settling"
+              :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
+              :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+              @edit="startEditQueue(q)"
+              @up="store.reorderQueued(chat.chat_id, i, i - 1)"
+              @down="store.reorderQueued(chat.chat_id, i, i + 1)"
+              @remove="store.removeQueued(chat.chat_id, i)"
+              @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -2151,17 +2152,22 @@ function openWorkspaceFolder(): void {
 
 const queueEditNotice = ref('')
 
+// A short queue shows every row. From this length on, only the next message
+// stays out and the dock strip counts the rest, so the transcript stays visible.
+const QUEUE_FOLD_AT = 3
+const dockExpanded = ref(false)
+const queueFolds = computed(() => view.currentQueued.length >= QUEUE_FOLD_AT)
+const visibleQueued = computed(() =>
+  queueFolds.value && !dockExpanded.value ? view.currentQueued.slice(0, 1) : view.currentQueued,
+)
+
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
-const sendNextInMenu = computed(() => {
-  const [entry] = view.currentQueued
-  return view.isStreaming && view.currentQueued.length === 1 && !!entry.waiting && !entry.settling
-})
 
-// When the chip that holds focus leaves the queue (it was sent or
-// removed), focus would fall to <body>. Hand it to the composer instead.
+// When the chip that holds focus leaves the visible rows (it was sent, removed
+// or moved behind the dock strip), focus would fall to <body>. Hand it to the composer instead.
 watch(
-  () => view.currentQueued.map(q => q.id),
+  () => visibleQueued.value.map(q => q.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.queued-chip')
     const id = held?.dataset.queueId
@@ -2276,8 +2282,6 @@ const injectedSchedule = computed<{ id: string; title: string } | null>(() => {
 // Staged attachments and the slash-command picker deliberately stay outside the
 // dock: both are immediate feedback for something the user just did, and hiding
 // them behind a disclosure would make the composer feel unresponsive.
-const dockExpanded = ref(false)
-
 const dockPrimary = computed<'permission' | 'question' | null>(() => {
   if (pendingApprovals.value.length) return 'permission'
   if (activeQuestions.value.length) return 'question'
@@ -2299,7 +2303,7 @@ const dockStripVisible = computed(() =>
   dockDeferred.value.length > 0
   || (dockExpanded.value && (pendingApprovals.value.length > 1
     || activeQuestions.value.length > 0
-    || view.currentQueued.length > 0)),
+    || view.currentQueued.length >= (dockPrimary.value ? 1 : QUEUE_FOLD_AT))),
 )
 
 const dockDeferred = computed<DockItem[]>(() => {
@@ -2314,6 +2318,12 @@ const dockDeferred = computed<DockItem[]>(() => {
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
     const n = view.currentQueued.length
     items.push({ key: 'queued', label: `${n} queued` })
+  } else if (!dockExpanded.value && queueFolds.value) {
+    const more = view.currentQueued.length - 1
+    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
+    // Held messages wait for the person's next message: say so while folded.
+    const held = view.currentQueued.filter((q, i) => i && q.held).length
+    if (view.isStreaming && held) items.push({ key: 'held', label: t('{n} waiting for you').replace('{n}', `${held}`) })
   }
   return items
 })
@@ -2974,14 +2984,23 @@ function checkScroll() {
 
 // Prepend an older history page while keeping the viewport anchored to the
 // rows the user is looking at: compensate for the height the prepend adds.
+const anchoringOlder = new Set<string>()
 async function loadOlderAnchored() {
   const el = messagesEl.value
   const chatId = props.chatId
-  if (!el || !chatId) return
+  // The store finishes before Vue's scroll watchers. Until the new height
+  // has been compensated they still see scrollTop 0 and request another
+  // page, counting the second prepend twice.
+  if (!el || !chatId || anchoringOlder.has(chatId)) return
+  anchoringOlder.add(chatId)
   const prevHeight = el.scrollHeight
-  await store.loadOlderMessages(chatId)
-  await nextTick()
-  if (messagesEl.value === el) el.scrollTop += el.scrollHeight - prevHeight
+  try {
+    await store.loadOlderMessages(chatId)
+    await nextTick()
+    if (messagesEl.value === el && props.chatId === chatId) el.scrollTop += el.scrollHeight - prevHeight
+  } finally {
+    anchoringOlder.delete(chatId)
+  }
 }
 
 function expandLazyStep(step: { i?: number }): void {
@@ -3142,6 +3161,8 @@ function isQuestionActive(index: number, question: ActiveQuestion): boolean {
 const questionCardVisible = computed(() =>
   activeQuestions.value.length > 0 && (dockPrimary.value === 'question' || dockExpanded.value),
 )
+// Once nothing is left to fold, the next pile-up starts folded again.
+watch(dockStripVisible, (visible) => { if (!visible) dockExpanded.value = false })
 
 type QuestionAnswer = { selected: Set<string>; other: string }
 const questionAnswers = ref<Record<number, QuestionAnswer>>({})
@@ -4420,6 +4441,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     store.pushErrorToast(
       t('Could not fork conversation'),
       'This answer is no longer available as a fork point.',
+      { source: { chatId: sourceChatId } },
     )
     return
   }
@@ -4432,6 +4454,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     store.pushErrorToast(
       t('Could not fork conversation'),
       error instanceof Error ? error.message : String(error),
+      { source: { chatId: sourceChatId } },
     )
   } finally {
     forkLoadingKey.value = null
@@ -5059,11 +5082,12 @@ function openComposerLoop() {
 async function stopComposerLoop() {
   const [loop] = chatLoops.value
   if (!loop || chatLoops.value.length !== 1) return
+  const source = { chatId: props.chatId, scheduleId: loop.schedule_id, workspace: loop.workspace || store.activeWorkspace }
   try {
     await taskStore.deleteSchedule(loop.schedule_id)
   } catch (error) {
     if ((error as { status?: number } | null)?.status === 404) await taskStore.fetchSchedules().catch(() => undefined)
-    else store.pushErrorToast('Could not stop the loop', 'Try again.')
+    else store.pushErrorToast('Could not stop the loop', 'Try again.', { source })
   }
 }
 
@@ -5645,7 +5669,7 @@ async function checkUnknownRecovery() {
     const status = await store.checkRecoveryStatus(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery status', body: `Status: ${status.status}; mode: ${status.mode}; state: ${status.recovery_state || 'not reported'}. Refresh and reconcile the chat before taking further action.` })
   } catch (e) {
-    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`)
+    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`, { source: { chatId } })
   }
 }
 async function acknowledgeUnknownRecovery() {
@@ -5658,7 +5682,7 @@ async function acknowledgeUnknownRecovery() {
     await store.acknowledgeRecoveryReconciled(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery warning cleared', body: 'Refresh the chat to verify the current failure before continuing.' })
   } catch (e) {
-    store.pushErrorToast('Recovery is not reconciled', errorMessage(e))
+    store.pushErrorToast('Recovery is not reconciled', errorMessage(e), { source: { chatId } })
   }
 }
 // The next row that is not a trace, or -1.
@@ -5736,7 +5760,7 @@ async function retryFromError(errorIdx: number) {
   } catch (e) {
     store.pushErrorToast(ready.mode === 'continue' ? 'Could not continue' : 'Could not retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5772,7 +5796,7 @@ async function retryHourlyFromError(errorIdx: number) {
   } catch (e) {
     store.pushErrorToast('Could not schedule the retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5785,7 +5809,7 @@ async function openFixChat(errorIdx: number) {
   const prior = lastUserBefore(errorIdx)
   const context = prior ? prior.text : undefined
   try {
-    await store.fixError({ errorText, context })
+    await store.fixError({ errorText, context, chatId: props.chatId })
   } catch (e) {
     store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
   }
@@ -5795,22 +5819,22 @@ async function tryRetryNow() {
   if (!chat.value || view.isStreaming) return
   const chatId = chat.value.chat_id
   if (store.recoveryOutcomeStorageUnavailable || store.unknownRecoveryOutcomes[chatId]) {
-    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.')
+    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.', { source: { chatId } })
     return
   }
   const ready = readyRecovery.value
   if (chat.value.retry?.mode === 'continue_recovery') {
     if (!ready || ready.chatId !== chatId) {
-      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.')
+      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.', { source: { chatId } })
       return
     }
     try { await store.continueRecovery(chatId, ready.failureId, true) }
-    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e)) }
+    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e), { source: { chatId } }) }
     return
   }
   const scheduleId = chat.value.retry?.schedule_id
   if (!scheduleId) {
-    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.')
+    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
     return
   }
   if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
@@ -5818,7 +5842,7 @@ async function tryRetryNow() {
   })) return
   if (chat.value?.chat_id !== chatId) return
   try { await store.tryChatRetryNow(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
 }
 
 async function stopRetry() {
@@ -5827,7 +5851,7 @@ async function stopRetry() {
     const chatId = chat.value.chat_id
     const scheduleId = chat.value.retry?.schedule_id
     if (!scheduleId) {
-      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.')
+      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
       return
     }
     if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
@@ -5836,7 +5860,7 @@ async function stopRetry() {
     if (chat.value?.chat_id !== chatId) return
     stopFocusPending = true
     try { await store.stopChatRetry(chatId, scheduleId) }
-    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
     return
   }
   await stopObservedRecovery()
@@ -5858,7 +5882,7 @@ async function stopObservedRecovery() {
       try { await store.stopRecovery(chatId, recoveryId) } catch (e) { stopFocusPending = false; throw e }
     }
   } catch (e) {
-    store.pushErrorToast('Could not stop continuation', errorMessage(e))
+    store.pushErrorToast('Could not stop continuation', errorMessage(e), { source: { chatId } })
   }
 }
 
@@ -5935,6 +5959,7 @@ async function selectPermissionMode(mode: BridgeMode) {
     store.pushErrorToast(
       t('Could not change permission mode'),
       `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
+      { source: { chatId } },
     )
   }
 }
@@ -5990,7 +6015,7 @@ async function applyModelChoice(
         try {
           await store.updateChat(chatId, { thinking_level: updates.thinking_level ?? '' })
         } catch (e) {
-          store.pushErrorToast('Could not apply the thinking level', errorMessage(e))
+          store.pushErrorToast('Could not apply the thinking level', errorMessage(e), { source: { chatId } })
         }
       }
     } else {
@@ -5998,7 +6023,7 @@ async function applyModelChoice(
     }
     return true
   } catch (e) {
-    store.pushErrorToast('Could not switch model', errorMessage(e))
+    store.pushErrorToast('Could not switch model', errorMessage(e), { source: { chatId } })
     return false
   }
 }
@@ -6058,7 +6083,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const currentRoute = activeBucket.value
   if (recovery && targetRoute !== currentRoute) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.')
+    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.', { source: { chatId } })
     return
   }
   const updates: {
@@ -6076,12 +6101,12 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const staged = recovery ? stagedThinkingLevel.value : null
   if (recovery && (recovery.chatId !== chatId || chat.value.failure_id !== recovery.failureId)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.')
+    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.', { source: { chatId } })
     return
   }
   if (recovery && (!sameModelAndRoute || staged !== null)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.')
+    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.', { source: { chatId } })
     return
   }
   if (staged !== null) {
@@ -6126,7 +6151,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
       try {
         await runRecovery(recovery)
       } catch (e) {
-        store.pushErrorToast('Could not retry the failed turn', errorMessage(e))
+        store.pushErrorToast('Could not retry the failed turn', errorMessage(e), { source: { chatId } })
       }
     }
   } finally {
@@ -6155,7 +6180,7 @@ async function selectThinking(level: string) {
       showModelPicker.value = false
     }
   } catch (e) {
-    store.pushErrorToast('Could not change the thinking level', errorMessage(e))
+    store.pushErrorToast('Could not change the thinking level', errorMessage(e), { source: { chatId: intentChatId } })
   }
 }
 
@@ -6234,9 +6259,10 @@ const heldSettledTask = computed(() => {
 
 async function continueChat() {
   if (!chat.value) return
+  const chatId = chat.value.chat_id
+  const task = heldSettledTask.value
   isContinuing.value = true
   try {
-    const task = heldSettledTask.value
     if (task) {
       const answer = await api.post<TaskAttemptActionResponse>(
         `/api/tasks/${encodeURIComponent(task.id)}/attempt/${encodeURIComponent(task.attempt_id)}/retry`,
@@ -6247,10 +6273,12 @@ async function continueChat() {
       if (next) await store.switchChat(next)
       return
     }
-    await store.continueArchivedChat(chat.value.chat_id)
+    await store.continueArchivedChat(chatId)
   } catch (e) {
     console.error('Failed to continue archived chat:', e)
-    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`)
+    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`, {
+      source: task ? { chatId, taskId: task.id, attemptId: task.attempt_id || undefined } : { chatId },
+    })
   } finally {
     isContinuing.value = false
   }
@@ -7293,7 +7321,7 @@ onMounted(() => {
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, var(--fg) 7%, transparent);
-  color: var(--fg);
+  color: var(--ink-code, var(--fg));
   font-family: var(--font-mono);
   font-size: 0.88em;
 }
@@ -7302,6 +7330,7 @@ onMounted(() => {
   padding: 0;
   border: 0;
   background: transparent;
+  color: inherit;
   font-size: inherit;
 }
 
@@ -7396,7 +7425,11 @@ onMounted(() => {
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+/* A colour theme may give bold its own ink; a link's or heading's bold keeps theirs. */
+.message-content :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.message-content :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .message-content :deep(h1) { font-size: 1.35em; }
 .message-content :deep(h2) { font-size: 1.18em; }
 .message-content :deep(h3) { font-size: 1.08em; }
@@ -7414,11 +7447,11 @@ onMounted(() => {
 .message-content :deep(:last-child) { margin-bottom: 0; }
 .message-content :deep(li) { padding-left: 0; }
 .message-content :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .message-content :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 .message-content :deep(hr) {
   border: 0;
@@ -7667,8 +7700,9 @@ onMounted(() => {
   gap: var(--space-2);
   width: 100%;
   min-height: var(--touch);
-  padding: var(--space-2) 0;
+  padding: var(--space-2) 12px;
   border: 0;
+  border-radius: var(--radius);
   background: none;
   color: var(--fg2);
   font-family: var(--font);
@@ -7975,13 +8009,26 @@ onMounted(() => {
   display: inline-block;
 }
 
-.queued-messages {
+.queued-messages,
+.queued-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.queued-messages {
   padding: 6px 0;
   flex-shrink: 0;
 }
+/* Capped so an expanded queue scrolls by itself instead of pushing the
+   transcript off screen. The inset keeps row focus rings inside the clip. */
+.queued-list {
+  max-height: min(var(--app-h, 100dvh) * 0.4, 26rem);
+  margin: -3px;
+  padding: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.queued-list > .queued-chip { flex-shrink: 0; }
 .queued-head {
   display: flex;
   align-items: center;
@@ -8044,6 +8091,8 @@ onMounted(() => {
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
+/* Opened in full, the text takes the row's width and the actions follow it. */
+.queued-list .queued-body:has(.queued-text--full) { flex-basis: 100%; }
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
@@ -8817,13 +8866,6 @@ onMounted(() => {
 .chat-comment-trigger-icon { font-size: var(--text-sm); line-height: 1; }
 @media (pointer: coarse) {
   .chat-comment-trigger { min-height: var(--touch); }
-}
-
-.chat-comment-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.32);
 }
 
 /* Messages container takes the full pane; comment surfaces are popovers. */

@@ -1026,7 +1026,10 @@ async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
 
 
 async def _op_chat_suggest_archive(service: CiaoMcpService) -> dict[str, Any]:
-    """Suggest archiving this chat after a successful interactive turn. Never archives it."""
+    """Suggest archiving this chat after a successful interactive turn. Never archives it.
+
+    Not while your reply leaves a proposal or recommendation for the user to decide on.
+    """
     return await service._invoke(
         "chat_suggest_archive", lambda cp, p: cp.suggest_archive(p),
         mutating=True, managed_write=True,

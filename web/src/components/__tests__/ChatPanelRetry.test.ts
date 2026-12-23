@@ -936,7 +936,7 @@ describe('ChatPanel retry from error bubble', () => {
       expect(labels).toEqual(['Run scheduled prompt', 'Stop trying', 'Fix this error'])
       const fixError = vi.spyOn(store, 'fixError').mockResolvedValue(undefined as never)
       await fix.trigger('click')
-      expect(fixError).toHaveBeenCalledWith({ errorText: 'Error: strange failure 42', context: 'Tidy my memory' })
+      expect(fixError).toHaveBeenCalledWith({ errorText: 'Error: strange failure 42', context: 'Tidy my memory', chatId: 'chat-1' })
       wrapper.unmount()
     })
 

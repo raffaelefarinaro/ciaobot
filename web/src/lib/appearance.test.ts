@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
   APPEARANCE_CACHE_KEY,
-  CUSTOM_TOKEN_NAMES,
   DEFAULT_PAIRS,
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
@@ -25,49 +24,6 @@ afterEach(() => {
   document.documentElement.classList.remove('theme-light')
 })
 
-describe('applyAppearanceToRoot', () => {
-  it('sets data-text-contrast for soft and removes it for normal', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ text_contrast: 'soft' }, root)
-    expect(root.dataset.textContrast).toBe('soft')
-    applyAppearanceToRoot({ text_contrast: 'normal' }, root)
-    expect(root.dataset.textContrast).toBeUndefined()
-  })
-
-  it('ignores an unknown value', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ text_contrast: 'soft' }, root)
-    applyAppearanceToRoot({ text_contrast: 'loud' as never }, root)
-    expect(root.dataset.textContrast).toBe('soft')
-  })
-})
-
-describe('applyAppearanceToRoot body font', () => {
-  it('sets data-body-font for serif and mono and removes it for system', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ body_font: 'serif' }, root)
-    expect(root.dataset.bodyFont).toBe('serif')
-    applyAppearanceToRoot({ body_font: 'mono' }, root)
-    expect(root.dataset.bodyFont).toBe('mono')
-    applyAppearanceToRoot({ body_font: 'system' }, root)
-    expect(root.dataset.bodyFont).toBeUndefined()
-  })
-
-  it('ignores an unknown value', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ body_font: 'serif' }, root)
-    applyAppearanceToRoot({ body_font: 'comic' as never }, root)
-    expect(root.dataset.bodyFont).toBe('serif')
-  })
-
-  it('restores the body font from the paint cache', () => {
-    writeAppearanceCache({ ...DEFAULT_APPEARANCE, body_font: 'mono', revision: 'r' })
-    const root = document.createElement('html')
-    restoreAppearanceFromCache(root)
-    expect(root.dataset.bodyFont).toBe('mono')
-  })
-})
-
 describe('font tokens', () => {
   // Read from disk: under vitest a `?raw` glob returns '' for every .css file
   // (vitest's CSS handling), which silently turned off the .css half of this
@@ -79,15 +35,15 @@ describe('font tokens', () => {
     ]),
   ) as Record<string, string>
 
-  it('no component uses var(--font-sans) outside the global stylesheet and the Body font picker', () => {
-    // SettingsAppearance.vue is the one exception: its System button must draw
+  it('no component uses var(--font-sans) outside the global stylesheet and the theme editor', () => {
+    // ThemeEditorDialog.vue is the one exception: its System button must draw
     // itself in the system face even while Serif or Mono is active.
     const offenders = Object.entries(sources)
-      .filter(([path, text]) => !path.endsWith('/styles/app.css') && !path.endsWith('/SettingsAppearance.vue')
+      .filter(([path, text]) => !path.endsWith('/styles/app.css') && !path.endsWith('/ThemeEditorDialog.vue')
         && text.includes('var(--font-sans)'))
       .map(([path]) => path)
     expect(offenders).toEqual([])
-    const picker = Object.entries(sources).find(([path]) => path.endsWith('/SettingsAppearance.vue'))
+    const picker = Object.entries(sources).find(([path]) => path.endsWith('/ThemeEditorDialog.vue'))
     expect(picker?.[1].split('var(--font-sans)').length).toBe(2)
     expect(Object.keys(sources).some((path) => path.endsWith('/styles/app.css'))).toBe(true)
     expect(Object.keys(sources).some((path) => path.endsWith('settingsPanels.css'))).toBe(true)
@@ -137,17 +93,17 @@ describe('theme', () => {
 
 describe('appearance paint cache', () => {
   it('round-trips through localStorage', () => {
-    writeAppearanceCache({ ...DEFAULT_APPEARANCE, text_contrast: 'soft', revision: 'r' })
+    writeAppearanceCache({ ...DEFAULT_APPEARANCE, color_theme: 'nord', revision: 'r' })
     const root = document.createElement('html')
     restoreAppearanceFromCache(root)
-    expect(root.dataset.textContrast).toBe('soft')
+    expect(root.dataset.colorTheme).toBe('nord')
   })
 
   it('ignores malformed JSON', () => {
     localStorage.setItem(APPEARANCE_CACHE_KEY, '{nope')
     const root = document.createElement('html')
     expect(() => restoreAppearanceFromCache(root)).not.toThrow()
-    expect(root.dataset.textContrast).toBeUndefined()
+    expect(root.dataset.colorTheme).toBeUndefined()
   })
 
   it('does not throw when localStorage throws', () => {
@@ -161,45 +117,85 @@ describe('appearance paint cache', () => {
   })
 })
 
-describe('applyAppearanceToRoot custom colours', () => {
-  const dark = { bg: '#101018', fg: '#e8e8f0' }
-  const light = { bg: '#fdf6e3', fg: '#2b2b2b' }
-
-  it('applies the active mode pair as inline tokens and marks the root', () => {
+describe('applyAppearanceToRoot colour theme', () => {
+  it('paints the palette of the showing mode inline and marks the root', () => {
     const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
-    expect(root.style.getPropertyValue('--fg')).toBe('#e8e8f0')
-    expect(root.dataset.customColors).toBe('dark')
-  })
-
-  it('removes the tokens when the other mode has no pair, and applies it when it has', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
+    applyAppearanceToRoot({ color_theme: 'nord' }, root)
+    expect(root.dataset.colorTheme).toBe('nord')
+    expect(root.style.getPropertyValue('--bg')).toBe('#2e3440')
+    expect(root.style.getPropertyValue('--error-text')).toBe('#ffaca5')
     root.classList.add('theme-light')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    for (const name of CUSTOM_TOKEN_NAMES) expect(root.style.getPropertyValue(name)).toBe('')
-    expect(root.dataset.customColors).toBeUndefined()
-    applyAppearanceToRoot({ custom_colors: { dark, light } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#fdf6e3')
-    expect(root.dataset.customColors).toBe('light')
+    applyAppearanceToRoot({ color_theme: 'nord' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#eceff4')
   })
 
-  it('ignores a stored pair that fails the readability check', () => {
+  it('removes every token again for the default', () => {
     const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark: { bg: '#1a1a2e', fg: '#5a5a70' } } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('')
-    expect(root.dataset.customColors).toBeUndefined()
+    applyAppearanceToRoot({ color_theme: 'dracula' }, root)
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
+    expect(root.dataset.colorTheme).toBeUndefined()
+    expect(root.getAttribute('style') ?? '').toBe('')
   })
 
-  it('clears the tokens when custom colours are reset, and restores them from the cache', () => {
+  it('keeps the current theme when the value is not one this build knows', () => {
     const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    applyAppearanceToRoot({ custom_colors: {} }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('')
-    writeAppearanceCache({ ...DEFAULT_APPEARANCE, custom_colors: { dark }, revision: 'r' })
-    restoreAppearanceFromCache(root)
+    applyAppearanceToRoot({ color_theme: 'dracula' }, root)
+    applyAppearanceToRoot({ color_theme: 'no-such-theme' }, root)
+    expect(root.dataset.colorTheme).toBe('dracula')
+    expect(root.style.getPropertyValue('--bg')).toBe('#282a36')
+  })
+
+  it('wears the body font and Soft contrast of a theme and drops both with it', () => {
+    const sides = { dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' } }
+    const custom_themes = {
+      'custom-soft': { label: 'Soft', ...sides, font: 'serif' as const, contrast: 'soft' as const },
+      'custom-mono': { label: 'Mono', ...sides, font: 'mono' as const },
+    }
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ custom_themes, color_theme: 'custom-soft' }, root)
+    expect(root.dataset.bodyFont).toBe('serif')
     expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    expect(root.style.getPropertyValue('--fg')).toBe('#d2d2da')
+    applyAppearanceToRoot({ color_theme: 'custom-mono' }, root)
+    expect(root.dataset.bodyFont).toBe('mono')
+    expect(root.style.getPropertyValue('--fg')).toBe('#e8e8f0')
+    applyAppearanceToRoot({ color_theme: 'nord' }, root)
+    expect(root.dataset.bodyFont).toBeUndefined()
+    applyAppearanceToRoot({ color_theme: 'default', custom_themes: {} }, root)
+  })
+
+  it('paints the inks with the palette and clears them with it', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'synthwave' }, root)
+    expect(root.style.getPropertyValue('--ink-heading')).toMatch(/^#[0-9a-f]{6}$/)
+    expect(root.style.getPropertyValue('--ink-workspace')).not.toBe(root.style.getPropertyValue('--ink-project'))
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
+    expect(root.getAttribute('style') ?? '').toBe('')
+  })
+
+  it('wears a theme of the person\'s own and drops it when it is deleted', () => {
+    const mine = { label: 'Mine', dark: { bg: '#101018', fg: '#e8e8f0', heading: '#ffcc00' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' } }
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ custom_themes: { 'custom-mine': mine }, color_theme: 'custom-mine' }, root)
+    expect(root.dataset.colorTheme).toBe('custom-mine')
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    expect(root.style.getPropertyValue('--ink-heading')).toBe('#ffcc00')
+    // An ink the person left out stays unset, so links keep the accent.
+    expect(root.style.getPropertyValue('--ink-link')).toBe('')
+    // A later change that says nothing about the themes still resolves it.
+    applyAppearanceToRoot({ color_theme: 'custom-mine' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    applyAppearanceToRoot({ custom_themes: {} }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('')
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
+  })
+
+  it('restores the theme from the paint cache', () => {
+    writeAppearanceCache({ ...DEFAULT_APPEARANCE, color_theme: 'rose-pine', revision: 'r' })
+    const root = document.createElement('html')
+    restoreAppearanceFromCache(root)
+    expect(root.dataset.colorTheme).toBe('rose-pine')
+    expect(root.style.getPropertyValue('--bg')).toBe('#191724')
   })
 })
 

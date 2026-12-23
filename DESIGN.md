@@ -123,6 +123,18 @@ only the visible section handles review shortcuts. Old Unsure, Skills and propos
 bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
 proposal links have a separate read-only view.
 
+Memory → Changes shows **Learning & improvement** below **This week** in the
+rail. Use the workspace’s reported time window, retain measured zeros and omit
+unknown counts. Hide the section when no counts are available.
+
+Task completion and approval share one optional **Anything worth remembering?**
+field. Explain what to include: “What worked, what you corrected, or what
+you’d like done differently next time.” Save feedback as the resolution only.
+Keep historical resolution editing separate. When current progress notes
+identify one distinct procedure, offer an unchecked **Confirm reuse of {skill}**
+checkbox on approval. Only this confirmation supplies a decision reason.
+Clear it when the task revision, attempt or procedure changes.
+
 Home’s **At a glance** shows Memory Queue for waiting Unsure items, open
 questions, actionable proposals or a failed or incomplete read. Captures alone
 leave no row or divider. Keep capture counts out of mixed summaries and show
@@ -198,7 +210,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Colors
 
 - Layered indigo, warm amber by default, and a light theme with the same tonal hierarchy. Workspace hue means ownership; start neutral when the workspace hue is unknown. Reserve accent for current location, focus, progress and one primary action per region.
-- Keep semantic colors independent of workspace hue; red and yellow stay out of the workspace presets. Pair status with words, shape or a labelled icon. Accent fills use `--on-accent` and red text uses `--error-text`. Check AA contrast in dark and light, including hover and custom appearances.
+- Settings → Appearance → **Colour theme** swaps the surface, text and border tokens for a named palette (the editor families Solarized, Gruvbox, Dracula, Nord, Catppuccin, Tokyo Night, Rosé Pine and One, and the louder Matrix, Amber Terminal, Synthwave, Cyberpunk, Hot Dog Stand and Eight-Bit, where the text itself is coloured); **Ciaobot** is the default above. Every palette has a dark and a light side with the same tonal hierarchy, so Theme still chooses the mode. A palette also gives each kind of information its own ink so a reader can orient at a glance: headings, bold, inline code, links, project names and workspace names (`--ink-*`, each with a fallback to today's colour, so the default theme is unchanged). Use an ink only for its own kind. A palette never sets the accent: workspace hue keeps meaning ownership. **New theme…** copies the selected theme into an editor where a person names it and picks the background, text and inks for both sides, with a live preview per side; the app derives surfaces and borders, refuses unreadable body text and quietly moves an unreadable ink toward the text colour. A person's themes follow the built-in ones in the picker, and **Edit theme…** appears while one is selected. Each option previews its own page and text colour in the showing mode. A theme also holds its body font and its text contrast (Soft dims body text a little); font size stays a separate setting, so changing theme never resizes text. An ink left empty stays automatic and keeps the app's own colour for that kind.
+- Keep semantic colors independent of workspace hue; red and yellow stay out of the workspace presets. Pair status with words, shape or a labelled icon. Accent fills use `--on-accent` and red text uses `--error-text`. Check AA contrast in dark and light, including hover and custom appearances. A new palette must keep body, secondary and error text and every ink at 4.5:1 on its surfaces, give each ink a different colour, and keep every workspace accent at 3:1 on the page (`colorThemes.test.ts`).
 
 ## Typography
 
@@ -223,8 +236,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
   inside one Home sidebar card. Separate the two visible sections with one
-  hairline. Once Pinned has loaded, show **Nothing pinned yet** in secondary
-  text below its heading if empty. While the card is docked beside the chats,
+  hairline. With no visible pins, show a single **＋ Pin something** action
+  during loading and when empty. While the card is docked beside the chats,
   neither section has a collapse control. Keep **Add** available and separate
   preview expansion from folding. When the pane is 940px or less and the card
   stacks below the chats in one column, keep a collapse chevron on **At a
@@ -356,8 +369,9 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
 - With the empty chat textarea focused and no attachments or blocking cards, Enter or Cmd/Ctrl+Enter invokes **Send now** for the first queued row when available (**Stop reply & send now** during a reply), regardless of the Enter-to-send preference.
 - Queued and unconfirmed rows show the same attachment chips as the composer above the typed text: image pills with round thumbnails, comment chips for chat and file references, and file chips. Do not draw square image thumbnails or raw comment/attachment markup in the queued row.
-- A live queued message says **Sends after this reply**. During a reply, a single parked message says **Waiting for you** and offers **Send next** only in **More queued message actions**. With several messages, parked rows say **Waiting** and offer **Send next** inline. Parked messages require an explicit send. When idle, show **Waiting** and **Send now**.
-- An automatic hold says **Waiting for the agent to finish replying**, even without a visible turn. Hide send actions for that entry and **Send all now** until release. If the hold goes unconfirmed for 30 seconds, restore manual retry without sending anything. Background shells and subagents never hold a message, and a message the engine queues shows as a queued row at once, never as a send stuck on Thinking. **Send next** requests delivery after the running reply; **Send now** requests delivery when no foreground reply is running. The row’s **More queued message actions** menu holds edit, removal, moves to adjacent entries in the same queue (waiting or live), and, while a reply runs, **Stop reply & send now** for just this message. Sending leaves the composer draft intact.
+- During a reply, queued messages say **Sends after this reply** and need no send action; there is no **Send next**. After an error or a question they run once the next reply finishes. After Stop they wait for the person's next message: during an automated reply those rows say **Waiting for you**. When idle, show **Waiting** and **Send now**.
+- An automatic hold says **Waiting for the agent to finish replying**, even without a visible turn. Hide send actions for that entry and **Send all now** until release. If the hold goes unconfirmed for 30 seconds, restore manual retry without sending anything. Background shells and subagents never hold a message, and a message the engine queues shows as a queued row at once, never as a send stuck on Thinking. **Send now** requests delivery when no foreground reply is running. The row’s **More queued message actions** menu holds edit, removal, moves to adjacent entries in the same queue (waiting or live), and, while a reply runs, **Stop reply & send now** for just this message. Sending leaves the composer draft intact.
+- From three queued messages, keep only the next one as a full row and count the rest on the composer’s dock strip (**5 more queued**, plus **2 waiting for you** for held rows during a reply). Expanding the strip lists every row in a region capped at 40% of the viewport that scrolls by itself, so the queue never pushes the conversation off screen. Rows clamp text at two lines; only text that is actually cut offers **Show more**.
 - **Send all now** requests delivery of the waiting messages together, in queue order. Keep one queue error per chat and update it with the latest failure. Clear it once the affected entries leave the queue, even if other messages remain. Ignore late errors for entries already gone. A failed action leaves the messages available to retry.
 - File viewers keep Download available for accessible originals even when no preview can be shown. MP4 previews use the browser's playback controls, start paused and preserve playback when a chat turn finishes.
 - HTML previews open through 10 MiB. Above that, show the file size, the

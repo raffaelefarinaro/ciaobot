@@ -2336,6 +2336,14 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
             if chat_id != principal.chat_id:
                 raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
+            loop_run = self.pcm.loop_run_before_network_retry(chat_id, prompt)
+            if loop_run is not None:
+                return _ok({
+                    "chat_id": chat_id,
+                    "status": "not_needed",
+                    "loop_next_run": loop_run.isoformat(),
+                    "note": "No retry was set: this chat's loop runs again first and repeats the check.",
+                })
             turn = self._agent_turn(principal)
             armed: str = self.pcm.arm_network_retry(
                 chat_id, prompt, provenance={"origin": "agent_send", "hops": turn.hops},

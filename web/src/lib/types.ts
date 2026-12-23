@@ -322,7 +322,7 @@ export interface ChatInfo {
   pending_permission?: string
   // Manual holds (Stop, error, question or retry) and automatic holds
   // while the agent's own reply finishes. Only the latter carry settling.
-  pending_queue?: Array<{ id: string; text: string; images?: string[]; settling?: boolean }>
+  pending_queue?: Array<{ id: string; text: string; images?: string[]; settling?: boolean; held?: boolean }>
   pending_takes?: Array<{ entry_id: string; text: string; images?: string[] }>
   retry?: ChatRetryInfo | null
   forked_from_chat_id?: string
@@ -597,7 +597,7 @@ export type ChatControl =
     } }
   | { name: 'ciao.question_resolved'; value: { request_id: string; session_id?: string } }
   | { name: 'ciao.queued'; value: { id?: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; send_id?: string } }
-  | { name: 'ciao.queue_state'; value: { queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }> } }
+  | { name: 'ciao.queue_state'; value: { queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; held?: boolean }> } }
   | { name: 'ciao.queue_take_result'; value: { request_id: string; entry_id: string; ok: boolean; text: string; images: string[] } }
   | { name: 'ciao.queue_send_error'; value: { message: string; entry_ids?: string[] } }
   // Stop cancelled a prompt before the provider picked it up: its user turn
@@ -658,6 +658,7 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  errorSource?: import('./fixError').ErrorSource
   queueEntryIds?: string[]
   notificationEventId?: string
   notificationKind?: 'result' | 'approval' | 'question'

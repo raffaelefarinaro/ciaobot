@@ -292,6 +292,8 @@ class ChatStreamingHost(Protocol):
         image_refs: list[str] | None = None,
     ) -> str: ...
 
+    def drop_retry_superseded_by_loop(self, chat_id: str, stream: ChatStream) -> None: ...
+
     @staticmethod
     def _failed_turn_provenance(chat: ChatInfo | None) -> dict: ...
 
@@ -392,6 +394,7 @@ class ChatStreamingHost(Protocol):
 
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None: ...
 
+    def adopt_next_waiting(self, chat_id: str, stream: ChatStream) -> None: ...
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None: ...
 
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None: ...
@@ -1342,6 +1345,7 @@ class ChatStreaming:
                     break
 
                 if not had_error and not stream.user_stopped:
+                    self._host.adopt_next_waiting(chat_id, stream)
                     self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = self._next_queued(chat_id, stream)
                 # A user Stop holds the whole queue: what is queued is parked
@@ -1399,6 +1403,7 @@ class ChatStreaming:
                     # after the last await, before closing that admission.
                     await refresh_location()
                     if not (refresh_cancelled or stream.user_stopped):
+                        self._host.adopt_next_waiting(chat_id, stream)
                         self._host._defer_live_background_followups(chat_id, stream)
                         next_pending = self._next_queued(chat_id, stream)
                         if reload_requested and not reloaded and next_pending is None:
@@ -1699,6 +1704,11 @@ class ChatStreaming:
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None and chat_now.retry_status == "pending":
                     self._host._clear_chat_retry(chat_now)
+            elif (
+                turn_succeeded and not had_error and stream.loop_dispatch is not None
+                and turn_unattended and not permission_denied and not began_compact and not hidden
+            ):
+                self._host.drop_retry_superseded_by_loop(chat_id, stream)
             elif (
                 turn_succeeded and not had_error and not is_retry and not turn_unattended
                 and not began_compact and not stream.network_retry_armed and not hidden

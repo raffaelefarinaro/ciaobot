@@ -121,6 +121,23 @@ cat ciao/stock/provider-versions.json
 claude --version; codex --version; opencode --version; agy --version
 ```
 
+On each pass, check [OpenCode #73011](https://github.com/anomalyco/opencode/issues/73011)
+and [#69553](https://github.com/anomalyco/opencode/pull/69553) against the latest
+released CLI. Record the version, evidence and decision in the OpenCode ACP
+session database locks row of `docs/UPKEEP.md`. If a fix ships:
+
+1. Compare the affected and candidate versions in disposable homes with a
+   loopback model. Start a second ACP server while the first streams. Exercise
+   writes at dispatch and mid-turn. Verify both sessions resume with complete
+   replies and each test tool runs exactly once.
+2. Before adopting a shared service, open two managed chats in one workspace.
+   Call `context` in each and again in the first after the second connects.
+   Verify each retains its own chat identity and permissions. Keep private
+   processes if isolation fails or cannot be verified.
+3. Check whether ACP now reports a typed lock error. Prefer that signal when
+   available, retain coverage for supported older CLIs, and verify unrelated
+   `-32603` errors stay unclassified. Never replay a failed prompt automatically.
+
 Then prove each installed adapter still opens a session against the
 installed CLI. `references/acp-smoke.cjs` sends `initialize` and
 `session/new` and prints the time, the model count and any error; exit 1 is

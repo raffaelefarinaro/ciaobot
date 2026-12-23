@@ -1,0 +1,117 @@
+"""Shadow review with real proposal files and no schedule or model calls."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ciao import cli, learning_opportunities as learning
+from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.skill_proposals import learning_history, read_proposals
+from tests.test_skill_proposals import _write, proposal
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> CiaoConfig:
+    cfg = CiaoConfig(
+        pwa_auth_token="test-secret", workspace_root=tmp_path, state_path=tmp_path / ".runtime",
+        media_root=tmp_path / "media", vault_root=tmp_path / "memory-vault",
+        workspaces={name: WorkspaceConfig(name=name, vault_root=f"memory-vault/{name}")
+                    for name in ("personal", "work")},
+    )
+    for name in cfg.workspace_names():
+        cfg.workspace_vault_root(name).mkdir(parents=True, exist_ok=True)
+    return cfg
+
+
+def test_history_is_minimal_and_does_not_reopen_decisions(tmp_path: Path) -> None:
+    today = datetime.now(UTC).date()
+    for i, (kind, status, days) in enumerate([
+        ("skill-edit", "applied", 29), ("skill-edit", "rejected", 30),
+        ("automation", "rejected", 6), ("automation", "rejected", 7),
+    ]):
+        _write(tmp_path, f"case-{i}.md", proposal(
+            kind=kind, status=status, created=(today - timedelta(days=days)).isoformat(),
+            change="Private procedure", extra="Private body"))
+    data = learning_history(tmp_path)
+    assert not data["incomplete"]
+    assert all(set(i) == {"created", "status", "type", "target"} for i in data["items"])
+    assert read_proposals(tmp_path)["items"] == []
+    result = learning._feedback(data, today)
+    assert result["remaining"] == 2
+    assert result["counts"] == {
+        "skill_proposed": 1, "skill_applied": 1, "skill_rejected": 0,
+        "automation_proposed": 2, "automation_applied": 0, "automation_dismissed": 2,
+    }
+    assert {i["type"]: i["rule"] for i in result["previous"]} == {
+        "automation": "explicit_request_only", "skill-edit": "new_evidence_required",
+    }
+
+
+def test_shadow_command_is_scoped_read_only_and_retry_safe(
+    config: CiaoConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    vault = config.workspace_vault_root("work")
+    date = datetime.now(UTC).date().isoformat()
+    _write(config.workspace_vault_root("personal"), "private.md",
+           proposal(created=date).replace("weekly-summary", "other-workspace"))
+    for i in range(3):
+        _write(vault, f"idea-{i}.md", proposal(kind="automation", created=date)
+               .replace("weekly-summary", f"follow-up-{i}"))
+    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "work")
+    monkeypatch.setattr(CiaoConfig, "from_env", lambda *_: config)
+    before = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
+    for _ in range(2):
+        assert cli.main(["learning-digest"]) == 0
+        raw = capsys.readouterr().out
+        assert "other-workspace" not in raw and "chat-a290cb48" not in raw
+        result = json.loads(raw)
+        assert result["feedback"]["remaining"] == 0
+        assert len(result["feedback"]["previous"]) == 3
+        assert {i["rule"] for i in result["feedback"]["previous"]} == {"skip_open"}
+    assert before == {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
+    stats = learning.learning_summary(config, "work")
+    assert stats["automation_proposed"] == 3 and stats["skill_proposed"] == 0
+    assert "previous" not in stats and "tasks" not in stats
+
+
+def test_missing_or_unregistered_workspace_never_falls_back(
+    config: CiaoConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CIAO_ACTIVE_WORKSPACE", raising=False)
+    assert cli.main(["learning-digest"]) == 1
+    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "unknown")
+    monkeypatch.setattr(CiaoConfig, "from_env", lambda *_: config)
+    assert cli.main(["learning-digest"]) == 1
+    with pytest.raises(ValueError):
+        learning.learning_digest(config, "unknown")
+
+
+def test_incomplete_inventory_suppresses_suggestions(config: CiaoConfig) -> None:
+    vault = config.workspace_vault_root("work")
+    path = _write(vault, "normal.md", proposal())
+    path.with_name("unsafe.md").symlink_to(path)
+    result = learning.learning_digest(config, "work")
+    assert result["feedback"]["incomplete"] and not result["feedback"]["remaining"]
+    assert learning.learning_summary(config, "work")["skill_proposed"] is None
+
+
+def test_numeric_yaml_date_does_not_crash_changes_feed(config: CiaoConfig) -> None:
+    _write(config.workspace_vault_root("work"), "bad.md", proposal(created="20261223"))
+    assert learning.learning_summary(config, "work")["skill_proposed"] is None
+
+
+@pytest.mark.parametrize("broken", ["---\ntype: [invalid\n---\n", proposal(status="unknown")])
+def test_unreadable_prior_decisions_block_a_repeat_offer(config, broken):
+    _write(config.workspace_vault_root("work"), "prior.md", broken)
+    result = learning.learning_digest(config, "work")
+    assert result["feedback"]["remaining"] == 0 and result["feedback"]["incomplete"]
+
+
+def test_incomplete_task_history_is_not_zero(
+    config: CiaoConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(learning, "task_learning_digest", lambda *_: {"incomplete": True})
+    assert learning.learning_digest(config, "work")["feedback"]["remaining"] == 0
+    assert learning.learning_summary(config, "work")["tasks_examined"] is None

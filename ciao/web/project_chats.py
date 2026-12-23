@@ -163,7 +163,7 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at", "archive_suggested_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id",
+        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "queue_held",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -337,6 +337,7 @@ from ciao.schedules import (
     ScheduleEntry,
     ScheduleStore,
     ScheduleStoreCorrupt,
+    compute_next_run,
     is_care_schedule_id,
     is_system_schedule_id,
     loop_end_reason,
@@ -568,10 +569,12 @@ def _load_retry_provenance(raw: object) -> dict:
     origin = raw.get("origin")
     hops = raw.get("hops")
     ceiling = raw.get("mode_ceiling")
+    loop_id = raw.get("loop_id")
     return {
         "origin": origin if origin in TURN_ORIGINS and origin != "retry" else "agent_send",
         "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
         **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
+        **({"loop_id": loop_id} if isinstance(loop_id, str) and loop_id else {}),
     }
 
 
@@ -1326,6 +1329,9 @@ class ChatInfo:
     # `to_dict` copies the list so a reload can show the chips; callers must
     # not receive the live list.
     pending_queue: list[dict] = field(default_factory=list)
+    # A Stop holds the waiting queue until the person's next turn. Without it,
+    # waiting entries run on their own after the next reply.
+    queue_held: bool = False
     taken_edits: list[dict] = field(default_factory=list)
     # Provider-neutral conversation fork lineage. Forks are normal chats with
     # a fresh provider session; these fields only preserve their relationship
@@ -1423,6 +1429,24 @@ class ChatInfo:
             and self.retry_status != "pending" and not (confirm_replay and self.session_id)
         )
 
+    def sends_automatically(self, entry: dict) -> bool:
+        """Whether a waiting entry runs on its own after the next reply.
+
+        A late reply's own hold releases its batch itself, and an agent's
+        entry never runs at a mode above its sender's.
+        """
+        return not (
+            self.queue_held or entry.get("background_batch")
+            or over_mode_ceiling(entry.get("mode_ceiling"), self.mode)
+        )
+
+    def waiting_view(self) -> list[dict]:
+        """The waiting queue, with ``held`` on entries that need the person."""
+        return [
+            entry if entry.get("background_batch") or self.sends_automatically(entry) else {**entry, "held": True}
+            for entry in self.pending_queue
+        ]
+
     def to_dict(self, *, local: bool | None = None) -> dict:
         self.taken_edits = [entry for entry in self.taken_edits
                             if time.monotonic() - entry["taken_at"] < _TAKEN_EDIT_TTL_S][-_MAX_TAKEN_EDITS:]
@@ -1463,8 +1487,9 @@ class ChatInfo:
                     "text": str(entry.get("text", "")),
                     "images": [str(ref) for ref in (entry.get("images") or [])],
                     **({"settling": True} if entry.get("background_batch") else {}),
+                    **({"held": True} if entry.get("held") else {}),
                 }
-                for entry in self.pending_queue
+                for entry in self.waiting_view()
                 if not (entry.get("origin") == "background_run" and entry.get("background_batch"))
             ],
             "pending_takes": [
@@ -2000,6 +2025,7 @@ class ProjectChatManager:
                     and all(isinstance(part, str) for part in draft)
                 ) else None,
                 queue_care=cd.get("queue_care") is True,
+                queue_held=cd.get("queue_held") is True,
                 retry_image_refs=list(cd.get("retry_image_refs", [])),
                 retry_next_at=_load_retry_timing(cd)[0],
                 retry_last_error=cd.get("retry_last_error", ""),
@@ -2237,6 +2263,7 @@ class ProjectChatManager:
                     **({"unsure_discussion": True} if c.unsure_discussion else {}),
                     "memory_draft": list(c.memory_draft) if c.memory_draft else None,
                     "queue_care": c.queue_care,
+                    **({"queue_held": True} if c.queue_held else {}),
                     "retry_prompt_parts": ({
                         "schedule_id": c.retry_schedule_id,
                         "parts": [list(part) for part in c.retry_prompt_parts],
@@ -7156,6 +7183,7 @@ class ProjectChatManager:
                 capsule += (
                     "\n[Before replying: if the user’s final deliverable is verified and nothing remains, "
                     "call chat {action:'suggest_archive'} once. Skip for questions, ongoing work, "
+                    "proposals or recommendations the user has not decided on, "
                     "or an explicit archive or keep-open choice.]"
                 )
         return f"[CIAO_CONTEXT_BEGIN]\n{capsule}\n[CIAO_CONTEXT_END]\n\n"
@@ -8127,6 +8155,10 @@ class ProjectChatManager:
         )
         if chat is not None:
             chat.archive_activity_generation += 1
+            if not (origin or hops or unattended or stream.user_stopped) and chat.queue_held:
+                # The person's next message, sent during an automated turn.
+                chat.queue_held = False
+                stream.publish_pending()
         # Match public_queue: a live wake is internal work, not an editable
         # draft. Its user_echo will draw the notice when the turn starts.
         if origin == "background_run":
@@ -8324,6 +8356,25 @@ class ProjectChatManager:
             **({"settling": True} if not live else {}),
             "waiting": not live, **({"send_id": send_id} if send_id else {}),
         }
+
+    def adopt_next_waiting(self, chat_id: str, stream: ChatStream) -> None:
+        """Move the next waiting entry into a finishing turn's queue, so it runs next.
+
+        One at a time: the rest stay persisted on the chat, so a crash cannot
+        lose them. While a late reply holds the queue all of them move, which
+        keeps their order when they are deferred to it together.
+        """
+        chat = self._chats.get(chat_id)
+        if chat is None or chat.queue_held or chat.memory_draft is not None or chat.pending_question:
+            return
+        ready = [entry for entry in chat.pending_queue if chat.sends_automatically(entry)]
+        if not ready:
+            return
+        if self._background_followup_owner(chat) is None and not self._person_followups_held(chat_id):
+            ready = ready[:1]
+        moved = {id(entry) for entry in ready}
+        chat.pending_queue = [entry for entry in chat.pending_queue if id(entry) not in moved]
+        stream.adopt_waiting(ready)
 
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
         chat = self._chats.get(chat_id)
@@ -8593,7 +8644,7 @@ class ProjectChatManager:
             if batch and len(selected) == len(wanted) and all(
                 entry.get("background_batch") == batch for entry in selected
             ):
-                return NativeQueueHold(public_queue(stream.pending if stream else [], chat.pending_queue))
+                return NativeQueueHold(public_queue(stream.pending if stream else [], chat.waiting_view()))
             return False
         live = stream if stream is not None and not stream.background else None
         overflow: list[dict] = []
@@ -8778,6 +8829,9 @@ class ProjectChatManager:
                 position,
             )
         chat.pending_queue = [*chat.pending_queue[:position], entry, *chat.pending_queue[position:]]
+        if restored_batch is None:
+            # The restored prompt waits for the person, not for this drive's tail.
+            chat.queue_held = True
         stream.followup_entry = None
         stream.followup_position = None
         self._save()
@@ -9592,6 +9646,57 @@ class ProjectChatManager:
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
+    def _live_loop_id(self, chat: ChatInfo, stream: ChatStream | None) -> str:
+        """The loop whose work the current turn does: its own run, or the network retry of one."""
+        if stream is None or stream.background:
+            return ""
+        origin = str(chat.user_turn_origin.get(str(chat.user_turn_count - 1)) or "")
+        # A person's queued message can continue a loop run's stream.
+        if stream.loop_dispatch is not None:
+            return stream.loop_dispatch[0] if origin == "loop" else ""
+        if chat.retry_status == "pending" and self._owns_retry(chat.chat_id, stream):
+            return str(chat.retry_provenance.get("loop_id") or "")
+        return ""
+
+    def loop_run_before_network_retry(self, chat_id: str, prompt: str = "") -> datetime | None:
+        """When this turn's loop runs again, if that is no later than a network retry would.
+
+        That run repeats the same check, so a retry would only duplicate it.
+        None when the turn is not a loop's, the retry is for another prompt, or
+        the loop ends first.
+        """
+        chat = self._chats.get(chat_id)
+        live = self._broker.get(chat_id)
+        if chat is None or live is None or self.schedule_store is None:
+            return None
+        text = (prompt or "").strip()
+        if text and text != (live.prompt_text or "").strip():
+            return None
+        loop_id = self._live_loop_id(chat, live)
+        entry = self.schedule_store.get(loop_id) if loop_id else None
+        if entry is None or entry.owner_chat_id != chat_id:
+            return None
+        due = compute_next_run(entry)
+        if due is None:
+            return None
+        now = datetime.now(UTC)
+        due = max(due.astimezone(UTC), now)
+        attempts = chat.retry_attempts if chat.retry_kind == _NETWORK_RETRY_KIND else 0
+        if due > now + timedelta(seconds=_network_retry_interval(attempts)) or loop_end_reason(entry, due):
+            return None
+        return due
+
+    def drop_retry_superseded_by_loop(self, chat_id: str, stream: ChatStream) -> None:
+        """A loop's later run succeeded: drop the network retry its earlier run left."""
+        chat = self._chats.get(chat_id)
+        if chat is None or stream.loop_dispatch is None or stream.network_retry_armed:
+            return
+        if (chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND
+                and chat.retry_recovery == ""
+                and chat.retry_provenance.get("loop_id") == self._live_loop_id(chat, stream)):
+            logger.info("chat %s: a later loop run succeeded; dropping the pending network retry", chat_id)
+            self._clear_chat_retry(chat)
+
     def arm_network_retry(
         self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
         image_refs: list[str] | None = None,
@@ -9616,6 +9721,10 @@ class ProjectChatManager:
             text = (live.prompt_text or "").strip()
         if not text:
             return "no_prompt"
+        # Remember the loop, so its next successful run can drop this retry.
+        if live is not None and text == (live.prompt_text or "").strip():
+            if loop_id := self._live_loop_id(chat, live):
+                provenance = {**(provenance or {}), "loop_id": loop_id}
         images = list(image_refs or [])
         if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
             images = list(chat.retry_image_refs)
@@ -9977,6 +10086,8 @@ class ProjectChatManager:
             "images": list(chat.retry_image_refs), "origin": str(provenance.get("origin") or "agent_send"),
             "evidence_excluded": True, "hops": int(provenance.get("hops", 1) or 1),
             **({"unattended": True} if chat.retry_unattended else {}),
+            # Keeps it from running on its own while the chat stays raised.
+            "mode_ceiling": provenance["mode_ceiling"],
         }
         logger.info("chat %s was raised above its agent retry's sender; parking the retry", chat.chat_id)
         chat.pending_queue = [*chat.pending_queue, entry]
@@ -10523,6 +10634,8 @@ class ProjectChatManager:
                 if dead_permission_request:
                     chat_meta.pending_permission = ""
                     self._release_shell_finished_waiting(chat_id)
+                if not (compact or _reload_continuation or unattended or hops) and origin in {"", "retry"}:
+                    chat_meta.queue_held = False
                 if not (compact or _reload_continuation):
                     chat_meta.pending_question = ""
                     self._release_shell_finished_waiting(chat_id)
@@ -10595,7 +10708,7 @@ class ProjectChatManager:
             self.actions_runtime.invalidate_input(chat_id)
         self._broker.register(chat_id, stream)
         if chat_meta is not None:
-            stream.waiting = lambda: chat_meta.pending_queue
+            stream.waiting = chat_meta.waiting_view
         if turn_index is not None:
             self._streaming.start_turn_perf(chat_id, turn_index)
 
@@ -12511,8 +12624,23 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is not None:
             chat.archive_activity_generation += 1
+            newly_held, chat.queue_held = not chat.queue_held, True
+            if newly_held and chat.pending_queue:
+                self._streaming._save_at_turn_end(chat_id)
         if chat is not None and chat.retry_status == "pending":
-            self.stop_chat_retry(chat_id)
+            marker = chat.retry_recovery
+            if isinstance(marker, dict) and marker.get("claim") and marker.get("owner") == restart_resume.PROCESS_TOKEN:
+                # The turn being stopped is this recovery's own attempt, so its
+                # claim ends with it. `stop_chat_retry` refuses a claimed one.
+                try:
+                    self._clear_chat_retry(chat, status="stopped")
+                    self._settle_schedule_retry(chat_id, succeeded=False)
+                except Exception:
+                    # The claim is already marked aborted. A failed save must
+                    # not leave the reply running.
+                    logger.exception("Could not clear the stopped recovery for %s", chat_id)
+            else:
+                self.stop_chat_retry(chat_id)
         stream = self._broker.get(chat_id)
         if stream is not None and stream.managed_mcp is not None:
             attachment = stream.managed_mcp

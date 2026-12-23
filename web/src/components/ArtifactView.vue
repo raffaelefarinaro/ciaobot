@@ -11,6 +11,7 @@ import { apiErrorMessage } from '../lib/errorMessage'
 import { formatTime } from '../lib/time'
 import { useProjectStore } from '../stores/projects'
 import { useFileViewerStore } from '../stores/fileViewer'
+import { useArtifactIndexes } from '../composables/useArtifactIndex'
 import AppIcon from './AppIcon.vue'
 import ArtifactGallery from './ArtifactGallery.vue'
 import ArtifactLink from './ArtifactLink.vue'
@@ -47,6 +48,7 @@ const resume = ref(false)
 const history = ref<ArtifactRevision[]>()
 const historyError = ref('')
 const endpoint = (suffix = '') => artifactUrl(props.workspace, props.artifactId, suffix)
+const index = useArtifactIndexes().forWorkspace(props.workspace)
 const linked = computed(() => projects.workspaceProjects.find(p => p.project_id === item.value?.project_id))
 const enabled = computed(() => item.value?.schedules.some(s => s.enabled))
 let read = 0
@@ -63,6 +65,7 @@ async function create(project: string) {
   busy.value = true
   try {
     const created = await createArtifact(props.workspace, title, project ? { project_id: project } : undefined)
+    index.update(created.id, created)
     if (current()) await router.push(`/artifacts/${created.id}`)
   } catch (e) {
     actionError.value = apiErrorMessage(e)
@@ -166,7 +169,7 @@ defineExpose({ title: computed(() => item.value?.title), dismiss })
 
 function change(fields: ArtifactChanges) {
   return run(async () => {
-    item.value = await api.patch<Artifact>(endpoint(), fields)
+    item.value = await index.write(api.patch<Artifact>(endpoint(), fields))
     if ('archived' in fields) {
       dismiss()
       resume.value = false
@@ -199,6 +202,7 @@ async function remove() {
   const from = router.currentRoute.value
   await run(async () => {
     await api.del(`${endpoint()}&confirm=${encodeURIComponent(props.artifactId)}`)
+    index.update(props.artifactId)
     if (router.currentRoute.value === from && projects.activeWorkspace === props.workspace) await router.replace('/artifacts')
   })
 }
@@ -209,7 +213,7 @@ async function restore(row: ArtifactRevision) {
     title: t('Restore revision from {date}?').replace('{date}', formatTime(row.updated_at)), confirmLabel: t('Restore revision'),
   })) return
   await run(async () => {
-    item.value = await api.post<Artifact>(endpoint('/restore'), { revision: row.revision, expected_revision })
+    item.value = await index.write(api.post<Artifact>(endpoint('/restore'), { revision: row.revision, expected_revision }))
     dismiss()
   })
 }

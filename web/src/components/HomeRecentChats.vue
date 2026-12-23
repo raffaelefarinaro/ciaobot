@@ -1015,7 +1015,7 @@ defineExpose({ onArrow })
   min-width: 0;
   flex: 0 1 auto;
   overflow: hidden;
-  color: var(--fg2);
+  color: var(--ink-project, var(--fg2));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
