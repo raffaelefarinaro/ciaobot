@@ -11,10 +11,11 @@ import pytest
 
 from ciao import loop_wake, pr_watch
 from ciao.control_plane import ControlPlaneError
-from ciao.pr_watch import PrWatchError, change_note, normalize_pr_url, snapshot
+from ciao.pr_watch import PrWatchError, after_run, carry_over, change_note, normalize_pr_url, snapshot
 from ciao.schedules import (
     WATCH_ERROR_LIMIT,
     WATCH_FINAL_NOTE,
+    WATCH_FINAL_UNREAD_NOTE,
     LoopRefused,
     ScheduleEntry,
     ScheduleManager,
@@ -86,6 +87,54 @@ def test_what_wakes_the_model(old: dict[str, Any] | None, new: dict[str, Any], n
 def test_only_the_newest_attempt_of_a_check_counts() -> None:
     seen = _pr("OPEN", _check("a", "SUCCESS", "2026-12-23T13:00:00Z"), _check("a", "CANCELLED"))
     assert seen["failed"] == [] and seen["checks"] == 1
+
+
+def test_a_check_github_gave_up_on_did_not_pass() -> None:
+    assert change_note(PENDING, _pr("OPEN", _check("a", "STALE"))) == "1 check failed or did not run."
+
+
+def test_a_second_request_for_changes_wakes_again() -> None:
+    def asked(at: str) -> dict[str, Any]:
+        reviews = [{"state": "CHANGES_REQUESTED", "submittedAt": at}, {"state": "COMMENTED", "submittedAt": "2027"}]
+        return _pr("OPEN", reviewDecision="CHANGES_REQUESTED", latestReviews=reviews)
+
+    first = asked("2026-12-23T12:00:00Z")
+    assert change_note(first, first) == ""
+    assert change_note(first, asked("2026-12-23T13:00:00Z")) == "A reviewer requested changes."
+
+
+def test_a_queued_rerun_is_newer_than_the_finished_attempt() -> None:
+    seen = _pr("OPEN", _check("a", "", "0001-01-01T00:00:00Z"), _check("a", "CANCELLED"))
+    assert seen["pending"] and seen["failed"] == []
+
+
+@pytest.mark.parametrize("old", [_pr("OPEN"), _pr("OPEN", _check("a", "FAILURE"))])
+def test_checks_that_turn_green_between_two_looks_wake(old: dict[str, Any]) -> None:
+    assert change_note(old, _pr("OPEN", _check("a"))) == "All checks finished and none failed."
+
+
+def test_green_checks_wake_after_a_run_only_on_a_new_commit() -> None:
+    green = _pr("OPEN", _check("a"))
+    # A failed read wakes on the stored state, so a second run may end on the same one.
+    stored = after_run(after_run(green))
+    assert change_note(stored, green) == ""
+    assert change_note(stored, {**green, "head": "own-fix"}) == "All checks finished and none failed."
+
+
+def test_a_conflict_github_is_recomputing_is_not_news_again() -> None:
+    conflict = _pr("OPEN", mergeable="CONFLICTING")
+    unknown = carry_over(conflict, _pr("OPEN", mergeable="UNKNOWN"))
+    assert change_note(conflict, unknown) == "" and change_note(unknown, conflict) == ""
+
+
+def test_a_failure_on_push_is_not_hidden_by_the_same_job_on_the_pull_request() -> None:
+    def job(run: int, conclusion: str, started: str) -> dict[str, str]:
+        return {**_check("test", conclusion, started), "detailsUrl": f"https://github.com/octo/app/actions/runs/{run}/job/1"}
+
+    push = job(1, "FAILURE", "2026-12-23T12:00:00Z")
+    assert len(_pr("OPEN", push, job(2, "SUCCESS", "2026-12-23T12:00:01Z"))["failed"]) == 1
+    # A second attempt of the same run replaces the first.
+    assert _pr("OPEN", push, job(1, "SUCCESS", "2026-12-23T13:00:00Z"))["failed"] == []
 
 
 def test_text_from_github_never_reaches_the_snapshot() -> None:
@@ -265,6 +314,15 @@ async def test_a_quiet_loop_reports_once_before_it_ends(tmp_path: Path, interval
 
 
 @pytest.mark.asyncio
+async def test_an_unread_last_check_does_not_claim_nothing_changed(tmp_path: Path) -> None:
+    rig = _Rig(tmp_path)
+    await rig.at(0.5)
+    rig.answer = PrWatchError("offline")
+    await rig.at(54)
+    assert rig.wakes == [WATCH_FINAL_UNREAD_NOTE]
+
+
+@pytest.mark.asyncio
 async def test_a_slow_read_does_not_hold_the_tick_and_ends_with_the_loop(tmp_path: Path) -> None:
     rig = _Rig(tmp_path)
     gate = asyncio.Event()
@@ -280,6 +338,19 @@ async def test_a_slow_read_does_not_hold_the_tick_and_ends_with_the_loop(tmp_pat
     await rig.manager.tick(START + timedelta(seconds=50))
     await asyncio.sleep(0)
     assert task.cancelled() and not rig.manager._watch_reads
+
+
+@pytest.mark.asyncio
+async def test_a_wake_cut_off_by_a_restart_is_delivered_again(tmp_path: Path) -> None:
+    rig = _Rig(tmp_path)
+    await rig.at(0.5)
+    rig.answer, rig.status = _pr("MERGED"), "running"
+    await rig.at(6)
+    rig.manager._dispatched_ids.clear()
+    assert rig.manager.reconcile_interrupted_runs() == [rig.id]
+    rig.status = "ok"
+    await rig.at(12)
+    assert rig.wakes == ["The pull request was merged."] * 2
 
 
 def test_the_store_refuses_any_other_target(tmp_path: Path) -> None:
@@ -298,6 +369,8 @@ def test_an_ordinary_loop_stores_no_watch_fields(tmp_path: Path) -> None:
 def test_the_tool_starts_a_watching_loop(tmp_path: Path) -> None:
     plane, store = _plane(tmp_path)
     data = _start(plane, watch=f"{URL}/")["data"]
+    counted = store.get(_start(plane, prompt="count", watch=URL, until=None, max_runs=2)["data"]["id"])
+    assert datetime.fromisoformat(counted.expires_at) - datetime.fromisoformat(counted.created_at) == timedelta(days=1)
     assert data["watch"] == URL and store.get(data["id"]).watch == URL
     with pytest.raises(ControlPlaneError) as refused:
         _start(plane, prompt="other", watch="octo/app#12")

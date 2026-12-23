@@ -6530,7 +6530,11 @@ class CiaoControlPlane:
             if isinstance(max_runs, bool) or not isinstance(max_runs, int) or not 1 <= max_runs <= LOOP_MAX_RUNS:
                 raise ControlPlaneError("loop_invalid", f"max_runs must be from 1 to {LOOP_MAX_RUNS}")
             # The run cap is the bound; the expiry leaves one interval of slack past the last run.
-            duration = min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            # A watching loop spends a run only when it wakes, so it gets the full day instead.
+            duration = (
+                LOOP_MAX_DURATION_MINUTES if watched
+                else min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            )
             runs = max_runs
         collapsed = " ".join(prompt.split())
         try:

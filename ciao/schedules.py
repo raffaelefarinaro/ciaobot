@@ -43,7 +43,7 @@ from zoneinfo import ZoneInfo
 from ciao.config import registered_workspace_name
 from ciao.jsonio import read_json_dict
 from ciao.os_support.locks import lock_exclusive, unlock
-from ciao.pr_watch import PrWatchError, change_note, normalize_pr_url, read_pull_request
+from ciao.pr_watch import PrWatchError, after_run, carry_over, change_note, normalize_pr_url, read_pull_request
 from ciao.schedule_command import normalize_schedule_command
 from ciao.models import BridgeMode
 
@@ -133,6 +133,7 @@ WATCH_ERROR_LIMIT = 3
 WATCH_RESULT_MAX_AGE_S = 60.0
 WATCH_FINAL_SLACK = timedelta(seconds=90)
 WATCH_FINAL_NOTE = "Nothing changed. This is the last check before the loop ends."
+WATCH_FINAL_UNREAD_NOTE = "The pull request could not be read. This is the last check before the loop ends."
 
 # Routines an agent armed (``agent_hops > 0``) get the same kind of bounds as
 # loops. A person's routine (depth 0) has none of them. An agent schedule
@@ -4156,11 +4157,9 @@ class ScheduleManager:
                     self._on_loop_stopped(latest, denied_tool)
                 return
             if latest.watch and status == "ok":
-                # The run may have pushed a fix itself. Take the next head as given
-                # instead of waking the model for its own commit.
                 seen = _watch_snapshot(latest)
                 if seen is not None:
-                    latest.watch_state = json.dumps({**seen, "head": ""}, sort_keys=True)
+                    latest.watch_state = json.dumps(after_run(seen), sort_keys=True)
         # A chat-owned loop is never re-homed (see project_chats._rehome_interval_chat),
         # so there is nothing to carry over for it.
         rehomed = bool(entry.web_chat_id) and entry.web_chat_id != bound_before
@@ -4238,10 +4237,14 @@ class ScheduleManager:
                 note = f"The pull request could not be read {errors} times in a row."
                 errors = 0
         else:
-            note = change_note(_watch_snapshot(entry), seen)
-            state = json.dumps(seen, sort_keys=True)
+            before = _watch_snapshot(entry)
+            note = change_note(before, seen)
+            state = json.dumps(carry_over(before, seen), sort_keys=True)
         if not note and entry.fail_streak:
-            note = "Nothing new, but the previous wake-up failed before it finished."
+            note = (
+                "The pull request could not be read, and the previous wake-up failed before it finished."
+                if seen is None else "Nothing new, but the previous wake-up failed before it finished."
+            )
         expires = _parse_utc_stamp(entry.expires_at)
         if not note and expires is not None:
             # A loop must not end in silence: without a run in its last stretch,
@@ -4249,7 +4252,7 @@ class ScheduleManager:
             closing = expires - interval_delta(entry) - WATCH_FINAL_SLACK
             last_run = parse_dispatch_stamp(entry)
             if now >= closing and (last_run is None or last_run < closing):
-                note = WATCH_FINAL_NOTE
+                note = WATCH_FINAL_UNREAD_NOTE if seen is None else WATCH_FINAL_NOTE
         return {
             "watch_state": state, "watch_checked_at": _utc_stamp(now),
             "watch_errors": errors, "watch_note": note,
@@ -4679,6 +4682,10 @@ class ScheduleManager:
             if entry.last_status != "running":
                 continue
             entry.last_status = "error"
+            if entry.watch:
+                # The change was stored with the run that was cut off. Look again
+                # from the start, so what needs attention wakes the chat once more.
+                entry.watch_state = ""
             self._persist(entry, base)
             repaired.append(entry.schedule_id)
             logger.info(

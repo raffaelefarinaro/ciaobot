@@ -1323,7 +1323,8 @@ async def _op_loop_start(
     watch: a GitHub pull request URL. The engine then checks it every `every`
         without a turn and wakes this chat only on a merge, close, failed or
         finished checks, review, conflict or new head, and once before the end.
-        Only wake-ups count towards max_runs. Prefer this to polling a PR.
+        Only wake-ups count towards max_runs, and with max_runs the loop ends
+        after 24 hours at the latest. Prefer this to polling a PR.
 
     At most three loops per chat and twenty per engine. A loop belongs to this
     chat and is listed in Automations. Plan-mode chats cannot start loops.
