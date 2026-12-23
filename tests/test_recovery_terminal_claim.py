@@ -109,3 +109,62 @@ async def test_terminal_enospc_releases_only_its_finished_claim(tmp_path, monkey
         manager._cancel_retry_task(chat.chat_id)
         observer._cancel_retry_task(chat.chat_id)
         project_chats._ABORTED_RECOVERY_CLAIMS.discard(marker["claim"])
+
+
+@pytest.mark.parametrize("save_fails", [False, True])
+@pytest.mark.parametrize("send_queued", [False, True])
+async def test_stop_ends_a_running_recovery_and_frees_the_queue(tmp_path, monkeypatch, send_queued, save_fails):
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("recovery", workspace="personal")
+    chat = manager.create_chat(project.project_id, title="recovery")
+    chat.session_id, chat.last_error, chat.last_response_status = "session", "failure", "error"
+    manager._save()
+    assert manager.schedule_continue_recovery(chat.chat_id, "session", "failure", 0)
+    manager._cancel_retry_task(chat.chat_id)
+    entered = asyncio.Event()
+    calls = []
+
+    async def provider(chat_id, prompt, images=None, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            entered.set()
+            await asyncio.Event().wait()
+        yield ResultEvent(type="result", result="done", session_id="session", is_error=False,
+                          effective_model=chat.model, usage={}, quota={}, cost_usd=0.0)
+
+    monkeypatch.setattr(manager, "stream_chat", provider)
+    monkeypatch.setattr(manager, "_STOP_GRACE_S", 0.05)
+    stream = manager.try_chat_retry_now(chat.chat_id)
+    assert stream is not None
+    await asyncio.wait_for(entered.wait(), 5)
+    claim = chat.retry_recovery["claim"]
+    assert manager.queue_message(chat.chat_id, "queued", entry_id="q-a")
+
+    if save_fails:
+        save_checked = manager._save_checked
+
+        def refuse_clear(*args, **kwargs):
+            if kwargs.get("reason") == "clear_recovery_claim":
+                raise OSError(errno.ENOSPC, "registry full")
+            return save_checked(*args, **kwargs)
+
+        monkeypatch.setattr(manager, "_save_checked", refuse_clear)
+    try:
+        if send_queued:
+            assert await asyncio.wait_for(manager.stop_and_send_queued(chat.chat_id, "q-a"), 5)
+            following = manager._broker.get(chat.chat_id)
+            if following is not None:
+                await asyncio.wait_for(manager._streaming.drive_task(chat.chat_id, following), 5)
+            assert calls == ["continue", "queued"]
+            assert chat.pending_queue == []
+        else:
+            await asyncio.wait_for(manager.stop_chat(chat.chat_id), 5)
+            assert calls == ["continue"]
+            assert [entry["id"] for entry in chat.pending_queue] == ["q-a"]
+        assert manager._broker.get(chat.chat_id) is None
+        # Stop ends the recovery too: it must not fire again.
+        assert manager.recovery_status(chat.chat_id)["status"] == "stopped"
+        assert manager.try_chat_retry_now(chat.chat_id) is None
+    finally:
+        project_chats._ABORTED_RECOVERY_CLAIMS.discard(claim)
+        manager._cancel_retry_task(chat.chat_id)

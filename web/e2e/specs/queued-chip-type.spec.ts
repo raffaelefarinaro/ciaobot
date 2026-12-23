@@ -197,7 +197,7 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
 for (const width of [320, 1280]) {
   test.describe(`queue at ${width}px`, () => {
     test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320, serviceWorkers: 'block' })
-    test('a sole parked message offers Send next only in More during a reply', async ({ page }, testInfo) => {
+    test('a queued message needs no send action during a reply', async ({ page }, testInfo) => {
       await isolate(page, `queued-single-${width}-${testInfo.workerIndex}`)
       const sends: unknown[] = []
       page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
@@ -210,23 +210,21 @@ for (const width of [320, 1280]) {
       })
       await expect(page.locator('.send-btn.is-stop')).toBeVisible()
       const trigger = page.getByRole('button', { name: 'More queued message actions' })
-      for (const waiting of [false, true]) {
-        const queue = [{ id: 'q1', text: 'Include the notes from Monday.', waiting }]
+      for (const [name, state] of Object.entries({
+        live: { waiting: false }, parked: { waiting: true }, held: { waiting: true, held: true },
+      })) {
+        const queue = [{ id: 'q1', text: 'Include the notes from Monday.', ...state }]
         await page.request.post('/__fixture__/chat-frame', { data: {
           chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue } }],
         } })
-        await expect(page.locator('.queued-state')).toHaveText(waiting ? 'Waiting for you' : 'Sends after this reply')
+        await expect(page.locator('.queued-state')).toHaveText(name === 'held' ? 'Waiting for you' : 'Sends after this reply')
         await expect(page.locator('.queued-send-now')).toHaveCount(0)
-        await page.screenshot({ path: testInfo.outputPath(waiting ? 'parked.png' : 'automatic.png'), scale: 'css' })
+        await page.screenshot({ path: testInfo.outputPath(`${name}.png`), scale: 'css' })
       }
       await trigger.press('ArrowDown')
-      const next = page.getByRole('menuitem', { name: 'Send next' })
-      await expect(next).toBeFocused()
+      await expect(page.getByRole('menuitem')).toHaveText(['Edit message', 'Stop reply & send now', 'Remove message'])
       await page.screenshot({ path: testInfo.outputPath('menu.png'), scale: 'css' })
       expect(sends).toEqual([])
-      await next.press('Enter')
-      await expect.poll(() => sends).toEqual([{ type: 'queue_send_now', entry_ids: ['q1'] }])
-      await expect(trigger).toBeFocused()
     })
 
     test('keyboard reorders and removes the selected message', async ({ page }, testInfo) => {

@@ -288,8 +288,8 @@ async def test_send_now_of_a_parked_wake_keeps_its_origin(tmp_path: Path) -> Non
     await _wait_for(lambda: stream.done)
     echo = next(e for e in stream.buffered_events() if e.get("type") == "user_echo")
     assert echo["origin"] == "background_run"
-    assert chat.user_turn_origin == {"0": "background_run"}
-    assert [e["id"] for e in chat.pending_queue] == ["p2"]
+    assert chat.user_turn_origin["0"] == "background_run"
+    assert chat.pending_queue == []
 
 
 async def test_send_now_of_a_wake_with_a_typed_entry_has_no_origin(

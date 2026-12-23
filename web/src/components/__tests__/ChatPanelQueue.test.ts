@@ -309,54 +309,32 @@ describe('ChatPanel queued messages', () => {
     wrapper.unmount()
   })
 
-  it('keeps a sole parked message manual across a running reply', async () => {
-    const { wrapper, store } = await mountPanel(s => {
-      s.streaming['chat-1'] = true
-      queue(s, [{ id: 'a', text: 'one', waiting: true }])
-    })
-    openSocket(store)
-    await wrapper.get('.chat-input').setValue('draft')
-    expect(wrapper.find('.queued-send-now').exists()).toBe(false)
-    expect(wrapper.get('.queued-state').text()).toBe('Waiting for you')
-    const menu = wrapper.getComponent(QueuedMessageMenu)
-    expect(menu.props('canSendNext')).toBe(true)
-    store.streaming['chat-1'] = false
-    await nextTick()
-    expect(menu.props('canSendNext')).toBe(false)
-    expect(wrapper.get('.queued-send-now').text()).toBe('Send now')
-    store.streaming['chat-1'] = true
-    await nextTick()
-    expect(send).not.toHaveBeenCalled()
-    menu.vm.$emit('next')
-    expect(send).toHaveBeenCalledOnce()
-    expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['a'] })
-    expect(store.queuedFor('chat-1')[0].waiting).toBe(true)
-    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('draft')
-    wrapper.unmount()
-  })
-
-  it('a running turn shows Send next inline only on waiting chips in a longer queue', async () => {
+  it('queued chips need no send action during a reply', async () => {
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true
-      queue(s, [{ id: 'a', text: 'one' }, { id: 'b', text: 'two', waiting: true }])
+      queue(s, [
+        { id: 'a', text: 'one', waiting: true }, { id: 'b', text: 'stopped', waiting: true, held: true },
+        { id: 'c', text: 'two' },
+      ])
     })
     openSocket(store)
-    expect(wrapper.find('.queued-mode').exists()).toBe(false)
+    await wrapper.get('.dock-strip').trigger('click')
+    const labels = () => wrapper.findAll('.queued-chip .queued-state').map(l => l.text())
+    expect(labels()).toEqual(['Sends after this reply', 'Waiting for you', 'Sends after this reply'])
+    expect(wrapper.find('.queued-send-now').exists()).toBe(false)
     expect(wrapper.find('.queued-send-all').exists()).toBe(false)
-    const buttons = wrapper.findAll('.queued-send-now')
-    expect(buttons.map(b => b.text())).toEqual(['Send next'])
-    expect(buttons[0].attributes('title')).toBe('Run after this reply')
-    await buttons[0].trigger('click')
-    expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['b'] })
-    const labels = wrapper.findAll('.queued-chip .queued-state').map(l => l.text())
-    expect(labels).toEqual(['Sends after this reply', 'Waiting'])
+    store.streaming['chat-1'] = false
+    await nextTick()
+    expect(labels()).toEqual(['Waiting', 'Waiting', 'Waiting'])
+    expect(wrapper.findAll('.queued-send-now').map(b => b.text())).toEqual(['Send now', 'Send now', 'Send now'])
+    expect(send).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
   it('folds a long queue behind the next message and says what still needs a decision', async () => {
     const { wrapper, store } = await mountPanel(s => {
       s.streaming['chat-1'] = true
-      queue(s, ['one', 'two', 'three', 'four'].map((text, i) => ({ id: text, text, waiting: i < 2 })))
+      queue(s, ['one', 'two', 'three', 'four'].map((text, i) => ({ id: text, text, waiting: i < 2, held: i < 2 })))
     })
     const texts = () => wrapper.findAll('.queued-chip .queued-text').map(row => row.text())
     expect(texts()).toEqual(['one'])
@@ -384,8 +362,8 @@ describe('ChatPanel queued messages', () => {
     await wrapper.get('.chat-input').setValue('unsent draft')
     const menus = wrapper.findAllComponents(QueuedMessageMenu)
     expect(menus.map(menu => menu.props())).toEqual([
-      { streaming: true, canSendNext: false, canMoveUp: false, canMoveDown: false },
-      { streaming: true, canSendNext: false, canMoveUp: false, canMoveDown: false },
+      { streaming: true, canMoveUp: false, canMoveDown: false },
+      { streaming: true, canMoveUp: false, canMoveDown: false },
     ])
     menus[1].vm.$emit('interrupt')
     expect(send).toHaveBeenCalledTimes(1)
@@ -453,7 +431,6 @@ describe('ChatPanel queued messages', () => {
       socket.onmessage!({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'b', text: 'follow-up', waiting: true, settling: true }] } }) })
       await nextTick()
       expect(wrapper.find('.queued-send-now').exists()).toBe(false)
-      expect(wrapper.getComponent(QueuedMessageMenu).props('canSendNext')).toBe(false)
       store.streaming['chat-1'] = false
       await vi.advanceTimersByTimeAsync(30_000)
       expect(send).not.toHaveBeenCalled()

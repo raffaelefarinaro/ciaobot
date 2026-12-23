@@ -104,7 +104,7 @@ async def test_postcommit_publication_failure_does_not_skip_driver_or_change_pen
         probe.release.set()
         events = await consume(stream)
         assert any(event["type"] == "queue_state" for event in events)
-        assert len(probe.calls) == 1
+        assert [prompt for _, prompt in probe.calls] == ["continue", "later"]
         assert task.cancelling() == 0 and manager._retry_tasks[chat.chat_id] is task
         assert chat.retry_status == "pending" and chat.retry_prompt == "previous"
     finally:
@@ -267,6 +267,9 @@ class _DriveHost:
         self.detached_names: list[str] = []
         self.drain_awaits: list[str] = []
         self.followup_terminals: list[tuple[str, bool]] = []
+
+    def adopt_next_waiting(self, chat_id: str, stream: ChatStream) -> None:
+        pass
 
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
         # This host has no background follow-up owner.
@@ -2238,7 +2241,8 @@ async def test_send_after_a_withdrawn_stop_still_waits_for_the_old_drain(
         hold.gate.set()
         probe.release.set()
         await consume(second)
-        assert len(probe.calls) == 1
+        # The withdrawn prompt follows the new one.
+        assert [prompt for _, prompt in probe.calls] == ["send again", "send behind the drain"]
         assert hold.task.done()
     finally:
         hold.gate.set()

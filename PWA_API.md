@@ -1214,14 +1214,16 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 **Appearance settings (Settings → General → Appearance)**
 
 ```bash
-# Read the engine-shared appearance: `text_contrast` ("normal" or "soft"),
-# `body_font` ("system", "serif" or "mono"),
-# `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
-# and "system" still resolves per device from its OS), `font_scale` (0.8 to 1.5
+# Read the engine-shared appearance: `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
+# and "system" still resolves per device from its OS), `color_theme` (a named
+# palette: "default", "solarized", "gruvbox", "dracula", "nord", "catppuccin",
+# "tokyo-night", "rose-pine", "one", "matrix", "amber", "synthwave",
+# "cyberpunk", "hot-dog-stand" or "eight-bit"; each has a dark and a light
+# side, so it combines with `theme`; or the id of one of `custom_themes`),
+# `custom_themes` (the person's own themes, `{}` or `{"custom-my-theme":
+# {"label": "...", "dark": {...}, "light": {...}, "font": "serif", "contrast": "soft"}}`), `font_scale` (0.8 to 1.5
 # in steps of 0.05; `null` means the PWA's shipped default, 1.15, and stays
-# `null` until someone changes the size), `custom_colors` (`{}` or
-# `{"dark": {"bg": "#rrggbb", "fg": "#rrggbb"}, "light": {...}}`, either mode
-# optional) and `revision`.
+# `null` until someone changes the size) and `revision`.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/appearance"
 
 # Include the revision returned by GET; a stale revision gets 409. Engine-shared,
@@ -1229,16 +1231,30 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/appea
 # `appearance_settings_changed`.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
   -H 'content-type: application/json' \
-  -d '{"revision":"<revision-from-GET>","text_contrast":"soft","theme":"dark","font_scale":1.25}'
+  -d '{"revision":"<revision-from-GET>","theme":"dark","font_scale":1.25}'
 
-# Custom colours: the engine validates hex shape only (`#rrggbb`, stored
-# lowercase; a malformed entry or unknown mode is 400; `{}` or `null` resets).
-# The readability rule (WCAG AA 4.5:1 for body text) is enforced by the PWA, not
-# the server: a hand-sent unreadable pair is stored but the PWA never paints it,
-# and Settings › Appearance › Reset recovers.
+# Colour theme: an unknown name is 400 and "default" returns to Ciaobot's own
+# palette.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
   -H 'content-type: application/json' \
-  -d '{"revision":"<revision-from-GET>","custom_colors":{"dark":{"bg":"#101018","fg":"#e8e8f0"}}}'
+  -d '{"revision":"<revision-from-GET>","color_theme":"tokyo-night"}'
+
+# Your own themes: `custom_themes` replaces the whole map (`{}` or `null`
+# deletes them all), so send the themes you want to keep as well. At most 24.
+# An id looks like `custom-my-theme` (lowercase letters, digits and single
+# hyphens, 48 characters at most); `label` is 1 to 40 printable characters.
+# Each side needs `bg` and `fg` and may add one colour per kind of
+# information: `heading`, `emphasis`, `code`, `link`, `project`, `workspace`.
+# A theme may also set `font` ("serif" or "mono", the body font; code stays
+# monospace) and `contrast` ("soft" dims body text a little).
+# All colours are `#rrggbb`; anything else is 400. A kind left out
+# keeps the app's automatic colour. The PWA owns readability: it derives the surfaces from `bg` and `fg`, paints
+# nothing for a side whose text is below 4.5:1, and moves an unreadable ink
+# toward the text colour. The same request may name the new theme in
+# `color_theme`; deleting the theme in use returns `color_theme` to "default".
+curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
+  -H 'content-type: application/json' \
+  -d '{"revision":"<revision-from-GET>","color_theme":"custom-night-shift","custom_themes":{"custom-night-shift":{"label":"Night shift","dark":{"bg":"#000000","fg":"#f0f0f0","heading":"#00ff88","link":"#66ccff"},"light":{"bg":"#fdf6e3","fg":"#2b2b2b","heading":"#006644","link":"#005599"}}}}'
 ```
 
 **MCP servers**
@@ -1701,7 +1717,7 @@ The server starts or queues an accepted `message` before writing its acknowledge
 
 **Dictation edits.** An ordinary `message` with a valid `send_id` may include `voice_corrections: [{"heard":"Moonbin","intended":"Moonbeam"}]`. Send at most eight single-word spelling variants (2–24 characters each), with the intended spelling present in `text` and the replaced word absent. Omit dates, times, numbers, audio, keystrokes and earlier drafts. The server ignores unrelated replacements and invalid evidence without rejecting the message. These pairs are never echoed, logged or sent with the provider prompt. Workspace Care keeps them in an owner-only cache and never publishes a pair or misheard word to the provider-loaded workspace guide; an intended spelling appears there only when independently known from a project, a person or repeated human text. A duplicate frame or `origin: "retry"` adds no evidence.
 
-**Queue management**: follow-up `message` frames queue during a turn and normally flush as separate user turns when it finishes. Ordinary follow-ups also queue while the agent's own late reply settles and while a host wake takes its turn. Background shells and subagents that are still running never hold a message: with no foreground turn, it starts one at once. A `delivery` key is ignored. `queued {id, text, images, waiting}` acknowledges the entry. A `message` sent while the client saw no turn can also be answered with `queued` (a turn raced it, or the agent's own late reply holds it); its `send_id` names the send, and the client replaces that send's optimistic bubble and Thinking state with the queue chip. When a queued turn starts, its `user_echo` includes `entry_id` so the client removes only the flushed item and keeps later queue entries visible. The client can also send `queue_reorder {entry_id, before_id}` (move `entry_id` before `before_id`, or to the end when `before_id` is null), `queue_edit {entry_id, text, images?}`, `queue_remove {entry_id}` and `queue_send_now {entry_ids}`. `queue_send_now` carries 1 to 100 entry ids of at most 128 characters, and a malformed frame is ignored. With no live foreground turn it starts a turn from those waiting entries (texts joined with `"\n\n"`, images in list order). During a turn it moves those waiting entries into the live queue, ahead of later entries, so they run after the current turn. Send now waits only for the agent's own late reply to settle, never for background shells or subagents. A turn can own at most 100 send IDs; when a combined batch would exceed that cap, overflow entries stay waiting and the server publishes `queue_state`, so they can be sent as later turns without losing retry deduplication. The server confirms with `queue_state {queue: [{id, text, images?, waiting}]}`. `waiting: true` marks an entry persisted on the chat (held by a settling late reply, Stop, an error or a question pause); `waiting: false` marks an entry of the running turn's own queue. Waiting entries come first.
+**Queue management**: follow-up `message` frames queue during a turn and normally flush as separate user turns when it finishes. Ordinary follow-ups also queue while the agent's own late reply settles and while a host wake takes its turn. Background shells and subagents that are still running never hold a message: with no foreground turn, it starts one at once. A `delivery` key is ignored. `queued {id, text, images, waiting}` acknowledges the entry. A `message` sent while the client saw no turn can also be answered with `queued` (a turn raced it, or the agent's own late reply holds it); its `send_id` names the send, and the client replaces that send's optimistic bubble and Thinking state with the queue chip. When a queued turn starts, its `user_echo` includes `entry_id` so the client removes only the flushed item and keeps later queue entries visible. The client can also send `queue_reorder {entry_id, before_id}` (move `entry_id` before `before_id`, or to the end when `before_id` is null), `queue_edit {entry_id, text, images?}`, `queue_remove {entry_id}` and `queue_send_now {entry_ids}`. `queue_send_now` carries 1 to 100 entry ids of at most 128 characters, and a malformed frame is ignored. With no live foreground turn it starts a turn from those waiting entries (texts joined with `"\n\n"`, images in list order). During a turn it moves those waiting entries into the live queue, ahead of later entries, so they run after the current turn. Send now waits only for the agent's own late reply to settle, never for background shells or subagents. A turn can own at most 100 send IDs; when a combined batch would exceed that cap, overflow entries stay waiting and the server publishes `queue_state`, so they can be sent as later turns without losing retry deduplication. The server confirms with `queue_state {queue: [{id, text, images?, waiting}]}`. `waiting: true` marks an entry persisted on the chat (parked by a settling late reply, Stop, an error or a question pause); `waiting: false` marks an entry of the running turn's own queue. Waiting entries come first.
 
 An internal `background_run` completion notice skips `queued`, `queue_state.queue` and `ChatInfo.pending_queue` while the engine owns delivery, including while a native reply settles. Notices that arrive during a refused prompt wait in order and resume automatically in the same session. Each notice gets a transcript card when it runs. A manually parked notice still appears with `waiting: true` in `queue_state.queue` so the user can resume or remove it.
 
@@ -1711,13 +1727,13 @@ Editing a queued message uses `queue_take {entry_id, request_id}`. The server re
 
 **Idempotent sends.** A `message` frame may carry a `send_id`: the client mints one per logical send and reuses it when it retries the same send. The engine records the id per user turn (`ChatInfo.user_turn_send_ids`, keyed by turn index) and echoes it on that turn's `user_echo`. A frame whose `send_id` already owns a turn or a live/parked queue entry starts no second turn: the server answers with `user_echo {duplicate: true, text, images, send_id, turn_index?, sent_at?}` and logs the suppression. Combined send-now turns retain every constituent id in the same bounded turn-history slot; cancellation, parking, adoption, and normal flush transfer that ownership without changing the existing single-send echo. The retained send-id history covers the newest 64 turns. `/messages` user rows never carry IDs: they mark the client's own optimistic bubble, and including IDs in history would make a history row indistinguishable from that copy. A deliberate repeat of the same text carries a fresh id and is never suppressed. A frame without a `send_id` behaves as before (every frame starts a turn).
 
-**Stop holds the whole queue.** After a user Stop nothing queued is sent automatically: queued messages are parked on the chat with their chips (`queue_state`). Send now (`queue_send_now`) with nothing running sends those entries now as a new turn: texts joined with a blank line, all images, list order, through the normal start path (prefix, capsule and `@file` refs apply). The new turn carries `origin` only when every sent entry carries the same one. They leave the waiting queue; every other waiting entry stays waiting.
+**Stop holds the whole queue.** After a user Stop nothing queued is sent until the person's next turn: queued messages are parked on the chat with their chips (`queue_state`). Send now (`queue_send_now`) with nothing running sends those entries now as a new turn: texts joined with a blank line, all images, list order, through the normal start path (prefix, capsule and `@file` refs apply). The new turn carries `origin` only when every sent entry carries the same one. They leave the waiting queue; the other waiting entries follow that turn in order.
 
-**Manually parked entries require explicit action.** A queue parked on the chat (after Stop, an error, a question pause or a retry) is never re-seeded or flushed by a later message you send. Its chips stay visible in `queue_state` (which lists waiting entries first, then the running turn's own queue), and an entry leaves only through Send now, `queue_take` or `queue_remove`. With a turn running, `queue_send_now` on a waiting entry moves it into the running turn's queue ahead of later entries, so it flushes as the next turn when the turn ends normally, and parks again if the turn is stopped. Send now with nothing to send (blank text and no image that still resolves) returns without changes and leaves the entries waiting. During a restart drain the frame is answered with `server_restarting`.
+**Parked entries follow the next reply.** A queue parked on the chat (after an error, a question pause or a retry) runs in order, one turn each, once a foreground turn ends normally. Each entry stays persisted until its own turn starts. They run ahead of messages queued during that turn. An entry carries `held: true` in `queue_state` and `ChatInfo.pending_queue` when it does not run on its own: after a Stop, until the person's next turn (a loop, wake or other automated turn does not lift the hold), and while an agent's entry sits in a chat raised above its sender's mode. A client may still send `queue_send_now` for a waiting entry during a turn, which moves it into the running turn's queue. Send now with nothing to send (blank text and no image that still resolves) returns without changes and leaves the entries waiting. During a restart drain the frame is answered with `server_restarting`.
 
-**Stop & send now** is the same `queue_send_now` frame with `interrupt: true` and exactly one queued entry ID. The engine checks that the entry is still in this chat, stops the current reply, then sends just that entry through the normal path. Other entries stay parked. If the chat is already idle, it sends the selected entry without stopping anything. Invalid interrupt frames are ignored. A missing entry, overlapping Stop or new turn during the handoff, or changed chat/workspace prevents dispatch. The action cannot bypass managed background settlement.
+**Stop & send now** is the same `queue_send_now` frame with `interrupt: true` and exactly one queued entry ID. The engine checks that the entry is still in this chat, stops the current reply, then sends that entry through the normal path. Other entries follow its reply. This also works while an automatic recovery is running: Stop ends that recovery. If the chat is already idle, it sends the selected entry without stopping anything. Invalid interrupt frames are ignored. A missing entry, overlapping Stop or new turn during the handoff, or changed chat/workspace prevents dispatch. The action cannot bypass managed background settlement.
 
-**Automatic holds.** `queued`, `queue_state.queue[]` and `ChatInfo.pending_queue[]` may also carry `settling: true` on an entry waiting for the agent's own reply to settle. The engine owns automatic delivery. Unlike a manual hold after Stop, this entry can leave without user action. If a send request races that hold and is declined, the requesting socket receives the current `queue_state` instead of an error. The PWA hides send actions involving that entry while the signal is fresh. After 30 seconds without confirmation it offers manual retry; the engine still checks readiness.
+**Automatic holds.** `queued`, `queue_state.queue[]` and `ChatInfo.pending_queue[]` may also carry `settling: true` on an entry waiting for the agent's own reply to settle. The engine owns automatic delivery. Unlike a hold after Stop, this entry can leave without user action. If a send request races that hold and is declined, the requesting socket receives the current `queue_state` instead of an error. The PWA hides send actions involving that entry while the signal is fresh. After 30 seconds without confirmation it offers manual retry; the engine still checks readiness.
 
 Other `queue_send_now` failures return `queue_send_error {message, entry_ids?}` on the requesting socket. Validated requests echo the selected IDs so the client can retire the error when those entries leave the queue and ignore late rejections. Oversized requests return only the message. This is an action failure and does not end an active reply. A missing image in a selected entry leaves the selection queued, so it can be edited and retried. An automatic batch parked in the queue does not block a separate explicit send.
 

@@ -1048,24 +1048,22 @@
           <div class="queued-body">
             <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped>
               <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
-              <span v-else-if="sendNextInMenu" class="queued-state">{{ t('Waiting for you') }}</span>
-              <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? t('Sends after this reply') : t('Waiting') }}</span>
+              <span v-else-if="view.isStreaming" class="queued-state">{{ q.held ? t('Waiting for you') : t('Sends after this reply') }}</span>
+              <span v-else class="queued-state">{{ t('Waiting') }}</span>
             </QueuedMessageContent>
           </div>
           <div class="queued-actions">
             <button
-              v-if="!q.settling && !sendNextInMenu && (q.waiting || !view.isStreaming)"
+              v-if="!q.settling && !view.isStreaming"
               type="button"
               class="queued-send-now"
-              :title="view.isStreaming ? t('Run after this reply') : t('Request to send this message now')"
+              :title="t('Request to send this message now')"
               @click="sendNow($event, [q.id])"
-            >{{ view.isStreaming ? t('Send next') : t('Send now') }}</button>
+            >{{ t('Send now') }}</button>
             <QueuedMessageMenu
               :streaming="view.isStreaming && !q.settling"
-              :can-send-next="sendNextInMenu"
               :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
               :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
-              @next="store.sendQueuedNow(chat.chat_id, [q.id])"
               @edit="startEditQueue(q)"
               @up="store.reorderQueued(chat.chat_id, i, i - 1)"
               @down="store.reorderQueued(chat.chat_id, i, i + 1)"
@@ -2166,10 +2164,6 @@ const visibleQueued = computed(() =>
 
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
-const sendNextInMenu = computed(() => {
-  const [entry] = view.currentQueued
-  return view.isStreaming && view.currentQueued.length === 1 && !!entry.waiting && !entry.settling
-})
 
 // When the chip that holds focus leaves the visible rows (it was sent, removed
 // or moved behind the dock strip), focus would fall to <body>. Hand it to the composer instead.
@@ -2328,9 +2322,9 @@ const dockDeferred = computed<DockItem[]>(() => {
   } else if (!dockExpanded.value && queueFolds.value) {
     const more = view.currentQueued.length - 1
     items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
-    // During a reply, parked messages never send by themselves: say so while folded.
-    const parked = view.currentQueued.filter((q, i) => i && q.waiting).length
-    if (view.isStreaming && parked) items.push({ key: 'parked', label: t('{n} waiting for you').replace('{n}', `${parked}`) })
+    // Held messages wait for the person's next message: say so while folded.
+    const held = view.currentQueued.filter((q, i) => i && q.held).length
+    if (view.isStreaming && held) items.push({ key: 'held', label: t('{n} waiting for you').replace('{n}', `${held}`) })
   }
   return items
 })
@@ -7275,7 +7269,7 @@ onMounted(() => {
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, var(--fg) 7%, transparent);
-  color: var(--fg);
+  color: var(--ink-code, var(--fg));
   font-family: var(--font-mono);
   font-size: 0.88em;
 }
@@ -7284,6 +7278,7 @@ onMounted(() => {
   padding: 0;
   border: 0;
   background: transparent;
+  color: inherit;
   font-size: inherit;
 }
 
@@ -7378,7 +7373,11 @@ onMounted(() => {
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+/* A colour theme may give bold its own ink; a link's or heading's bold keeps theirs. */
+.message-content :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.message-content :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .message-content :deep(h1) { font-size: 1.35em; }
 .message-content :deep(h2) { font-size: 1.18em; }
 .message-content :deep(h3) { font-size: 1.08em; }
@@ -7396,11 +7395,11 @@ onMounted(() => {
 .message-content :deep(:last-child) { margin-bottom: 0; }
 .message-content :deep(li) { padding-left: 0; }
 .message-content :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .message-content :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 .message-content :deep(hr) {
   border: 0;

@@ -229,7 +229,7 @@ npm test             # vitest
 npm run test:e2e     # Playwright browser suite (see Testing below)
 ```
 
-Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. PR-blocking minimum: `npm run build` passes.
+Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. It needs about 2 GB of heap, more than Node allows by default on a machine with 8 GB of memory or less (the GitHub macOS runner has 7 GB), so the script raises the limit. PR-blocking minimum: `npm run build` passes.
 
 The component workshop runs without an engine: `npm run storybook` serves it at
 `http://127.0.0.1:6006`, and `npm run build-storybook` writes the ignored
@@ -350,7 +350,7 @@ web/
   src/
     main.ts               Vue bootstrap + iOS viewport / keyboard / zoom plumbing
     App.vue               root component; loads the global stylesheet
-    styles/app.css        global CSS tokens (--bg, --fg, --accent; `data-text-contrast="soft"` on `<html>` lowers --fg; `data-body-font` swaps --font), caret, shared focus utilities
+    styles/app.css        global CSS tokens (--bg, --fg, --accent; `data-body-font` on `<html>`, set by the colour theme, swaps --font), caret, shared focus utilities
     router.ts             routes: /login, /, /chat/:id, /project/:id, /schedules, /tasks,
                            /memory, /stats, /settings, /settings/:tab, /quick
     components/           one Vue SFC per feature pane (including HomeIntake, HomeReviewSummary, UsageView (the /stats Usage page; data from lib/usageStats.ts),
@@ -1241,7 +1241,7 @@ heading bars and project indentation as the loaded sidebar.
   not iPad), Settings hides Keyboard shortcuts and Start at sign-in, and the
   Devices pairing card shows the address to add instead of its QR code.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
-  `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
+  `settings/SettingsAppearance.vue` (Colour theme with `settings/ThemeEditorDialog.vue` for a person's own themes, which also hold the body font and text contrast; `lib/colorThemes.ts` is the catalogue of named palettes, each with a dark and a light side and one ink per kind of information, it turns a person's theme into a full readable palette, and its test holds every palette to AA text; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
   it through `lib/appearance.ts`, and keeps `ciao-theme`, `ciao-font-scale` and
   `ciao-appearance` as paint caches only. Devices holds phone pairing
@@ -1331,7 +1331,7 @@ establish:
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |
 | `task-card-alignment.spec.ts` | That every text block under a task card's title (meta line, agent note, archived caption, the band's state word) starts at the title's text column, and the band's dot centres under the Done ring, at 1280px and under iPhone touch emulation where the checkbox box is 44px instead of 28px. The hanging indent leans on both netting 20px, which only layout can confirm. |
 | `webhook-actions.spec.ts` | Every trigger control and its delete menu stays within the viewport and passes corner hit-tests at desktop, 390px touch width and 200% page-zoom reflow, with History closed and open. Ancestor clipping can hide controls without causing document overflow. |
-| `appearance-settings.spec.ts` | Settings › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
+| `appearance-settings.spec.ts` | Settings › Appearance is engine-wide. A theme's body font swaps the prose face while code stays monospace, and its Soft contrast dims `--fg` in dark and light, a colour theme repaints `--bg` and `--fg` in both modes and comes back from the engine after a reload, a theme of your own starts from the selected one, refuses unreadable text, is worn on save, survives a reload and can be deleted, the theme and its font survive a reload with the local caches cleared (only the engine can restore them), a theme without inks keeps the accent on links and an untouched side stock, and under Pixel 5 touch emulation every control in the card and in the theme editor is at least 44×44px with no sideways scroll at 390px. |
 | `touch-targets.spec.ts` | Home, chat, tasks, automations, every Memory section, the project, schedule and task detail pages and every Settings tab under iPhone touch emulation: every control at least 44×44px. It also clicks each menu, popover and dialog trigger and measures what opens (model pickers, the workspace form, chat details), and checks `.field-info` panels stay inside the viewport and beside their glyph. Measures buttons, links, ARIA widgets, inputs (checkboxes and radios through their label), `summary` and opened `<details>`; inline prose links and visually hidden keyboard controls are exempt. jsdom applies no CSS, so only a real engine under `(pointer: coarse)` can measure it. |
 | `events-reconnect.spec.ts` | That the *browser* notices a severed `/ws/events` socket, re-dials, and applies the snapshot the new socket carries. A vitest fake can only close itself. |
 | `chat-stalled.spec.ts` | That a silent turn swaps Working for Not responding, offers one decision (disabled while the disk is full), clears itself when the agent speaks, sends its prompt only after the stop, and that Home restarts several silent chats one after another. |

@@ -392,6 +392,7 @@ class ChatStreamingHost(Protocol):
 
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None: ...
 
+    def adopt_next_waiting(self, chat_id: str, stream: ChatStream) -> None: ...
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None: ...
 
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None: ...
@@ -711,7 +712,6 @@ class ChatStreaming:
         # complete reply for the transcript handover and the title (#2139).
         last_answer_text = ""
         had_error = False
-        was_stopped = False  # outlives `stream.user_stopped`, which each tail resets
         permission_denied = False
         # One-line error text that ended the turn, persisted as chat.last_error.
         last_error_text = ""
@@ -1343,6 +1343,7 @@ class ChatStreaming:
                     break
 
                 if not had_error and not stream.user_stopped:
+                    self._host.adopt_next_waiting(chat_id, stream)
                     self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = self._next_queued(chat_id, stream)
                 # A user Stop holds the whole queue: what is queued is parked
@@ -1354,7 +1355,6 @@ class ChatStreaming:
                 stream.exclude_queue_starter = False
                 if stream.user_stopped:
                     stream.user_stopped = False
-                    was_stopped = True
                     # A user Stop drops the reload this turn owed.
                     stream.reload_continue = stream.reload_continue_unattended = False
                 # `chat_reload`: drop the provider so the next turn respawns
@@ -1401,6 +1401,7 @@ class ChatStreaming:
                     # after the last await, before closing that admission.
                     await refresh_location()
                     if not (refresh_cancelled or stream.user_stopped):
+                        self._host.adopt_next_waiting(chat_id, stream)
                         self._host._defer_live_background_followups(chat_id, stream)
                         next_pending = self._next_queued(chat_id, stream)
                         if reload_requested and not reloaded and next_pending is None:
@@ -1423,7 +1424,6 @@ class ChatStreaming:
                 if stream.user_stopped:
                     park_rest = True
                     stream.user_stopped = False
-                    was_stopped = True
                     stream.reload_continue = stream.reload_continue_unattended = False
                 if next_pending is None or had_error or park_rest:
                     stream.accepting_queue = False
@@ -1768,8 +1768,7 @@ class ChatStreaming:
                 current_chat = self._host._chats.get(chat_id)
                 marker = current_chat.retry_recovery if current_chat is not None else ""
                 if current_chat is not None and isinstance(marker, dict) and marker.get("claim"):
-                    # A stopped attempt is over for good, even if the abort surfaced as an error.
-                    if had_error and not (was_stopped or stream.user_stopped):
+                    if had_error:
                         try:
                             self._host._release_recovery_claim(chat_id)
                         except Exception:

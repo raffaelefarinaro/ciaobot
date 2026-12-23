@@ -1,13 +1,11 @@
 import { ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { isLightTheme } from '../lib/theme'
-import type { ColorPair } from '../lib/contrast'
+import { DEFAULT_COLOR_THEME, isColorTheme, type UserThemes } from '../lib/colorThemes'
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
   applyTheme,
-  isBodyFont,
-  isTextContrast,
   isTheme,
   readLocalTheme,
   restoreAppearanceFromCache,
@@ -42,19 +40,24 @@ function engineFontScale(): number {
   return settings.value.font_scale ?? DEFAULT_FONT_SCALE
 }
 
-function validColors(value: unknown): value is AppearancePayload['custom_colors'] {
+function validUserThemes(value: unknown): value is UserThemes {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  return Object.entries(value).every(([mode, pair]) => {
-    if (mode !== 'dark' && mode !== 'light') return false
-    const candidate = pair as Partial<ColorPair> | null
-    return !!candidate && typeof candidate.bg === 'string' && typeof candidate.fg === 'string'
+  return Object.values(value).every((theme) => {
+    const candidate = theme as Partial<UserThemes[string]> | null
+    return !!candidate && typeof candidate.label === 'string'
+      && [candidate.dark, candidate.light].every((side) =>
+        !!side && typeof side.bg === 'string' && typeof side.fg === 'string')
   })
 }
 
 /** Applies an engine value (GET, PATCH result, snapshot or change event). */
 export function applyAppearanceSettings(value: Partial<AppearancePayload>): void {
-  if (isTextContrast(value.text_contrast)) settings.value.text_contrast = value.text_contrast
-  if (isBodyFont(value.body_font)) settings.value.body_font = value.body_font
+  if (validUserThemes(value.custom_themes)) settings.value.custom_themes = value.custom_themes
+  if (isColorTheme(value.color_theme, settings.value.custom_themes)) settings.value.color_theme = value.color_theme
+  // A theme deleted on another device leaves nothing to wear.
+  else if (!isColorTheme(settings.value.color_theme, settings.value.custom_themes)) {
+    settings.value.color_theme = DEFAULT_COLOR_THEME
+  }
   if (value.theme === null) settings.value.theme = null
   else if (isTheme(value.theme)) {
     settings.value.theme = value.theme
@@ -68,7 +71,6 @@ export function applyAppearanceSettings(value: Partial<AppearancePayload>): void
     // than whatever the engine just said: keep it and let the save settle it.
     if (!fontChangePending()) setFontScale(engineFontScale())
   }
-  if (validColors(value.custom_colors)) settings.value.custom_colors = value.custom_colors
   if (typeof value.revision === 'string') settings.value.revision = value.revision
   loaded.value = true
   applyAppearanceToRoot(settings.value, document.documentElement)
@@ -118,7 +120,7 @@ function save(patch: Partial<AppearancePayload>): Promise<void> {
   return result
 }
 
-// Flipping Theme (or the OS scheme) switches which mode's custom pair shows.
+// Flipping Theme (or the OS scheme) switches which side of the colour theme shows.
 watch(isLightTheme, () => {
   const root = document.documentElement
   // Before the first engine value, `settings` is still the defaults; applying

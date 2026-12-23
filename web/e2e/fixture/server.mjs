@@ -557,7 +557,7 @@ function sessionOf(req) {
   const id = /(?:^|;\s*)e2e_session=([^;]+)/.exec(cookie)?.[1] || 'default'
   let state = sessions.get(id)
   if (!state) {
-    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { text_contrast: 'normal', body_font: 'system', theme: null, font_scale: null, custom_colors: {}, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {}, stalled: {} }
+    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { theme: null, color_theme: 'default', custom_themes: {}, font_scale: null, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {}, stalled: {} }
     sessions.set(id, state)
   }
   return state
@@ -1447,8 +1447,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'PATCH' && pathname === '/api/settings/appearance') {
       const state = sessionOf(req)
-      for (const key of ['text_contrast', 'body_font', 'theme', 'font_scale', 'custom_colors']) {
+      for (const key of ['theme', 'color_theme', 'custom_themes', 'font_scale']) {
         if (body && body[key] !== undefined) state.appearance[key] = body[key]
+      }
+      // As the engine does: a worn theme that was deleted falls back to the default.
+      if (state.appearance.color_theme.startsWith('custom-')
+        && !Object.hasOwn(state.appearance.custom_themes || {}, state.appearance.color_theme)) {
+        state.appearance.color_theme = 'default'
       }
       state.appearance.revision = `a${Number(state.appearance.revision.slice(1)) + 1}`
       return sendJson(res, state.appearance)

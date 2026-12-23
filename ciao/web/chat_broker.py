@@ -221,7 +221,8 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
 
     ``waiting`` entries are parked on the chat (Stop, an error, a question
     pause): they come first and carry ``waiting: true``, so a client never has
-    to infer which chips are held.
+    to infer which chips are held. ``held`` marks a waiting entry that will not
+    run on its own after the current reply (see ``ChatInfo.waiting_view``).
     """
     return [
         {
@@ -230,6 +231,7 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
             "images": list(entry.get("images") or []),
             "waiting": is_waiting,
             **({"settling": True} if is_waiting and entry.get("background_batch") else {}),
+            **({"held": True} if is_waiting and entry.get("held") else {}),
         }
         for is_waiting, group in ((True, waiting or []), (False, entries))
         for entry in group
@@ -1204,6 +1206,8 @@ class ChatStream:
         """
         if self._done or not queue:
             return
+        if self.waiting is not None:
+            queue = self.waiting()
         self.publish({"type": "queue_state", "queue": public_queue([], queue)})
 
     def publish_live(self, payload: dict) -> None:
