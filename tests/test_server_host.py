@@ -2246,7 +2246,9 @@ def test_host_run_move_spawns_the_move_child(
         env=env,
         start_new_session=True,
     )
-    host_pgid = os.getpgid(host.pid)
+    # start_new_session makes the host the group leader. A fast move can
+    # finish before the parent gets a chance to query the live process.
+    host_pgid = host.pid
     try:
         assert host.wait(timeout=30) == 0
         rec = json.loads(record.read_text())
@@ -2483,12 +2485,12 @@ def test_host_descendants_share_job_group_and_die_with_it(
         env=env,
         start_new_session=True,
     )
-    host_pgid = os.getpgid(host.pid)
+    host_pgid = host.pid
     try:
         rec = _read_json(record)
         descendant_pid, descendant_pgid = _read_descendant(descendant_file)
         # The host is the group/session leader, and the child shares it.
-        assert host_pgid == host.pid
+        assert rec["ppid"] == host.pid
         assert rec["pgid"] == host_pgid
         assert rec["sid"] == host_pgid
         assert descendant_pgid == host_pgid
@@ -2636,10 +2638,11 @@ def test_host_stop_escalates_stalled_child(
         env=env,
         start_new_session=True,
     )
-    host_pgid = os.getpgid(host.pid)
+    host_pgid = host.pid
     try:
         rec = _read_json(record)
-        descendant_pid, _ = _read_descendant(descendant_file)
+        descendant_pid, descendant_pgid = _read_descendant(descendant_file)
+        assert rec["pgid"] == rec["sid"] == descendant_pgid == host_pgid
         host.send_signal(signal.SIGTERM)
         started = time.time()
         assert host.wait(timeout=SHORT_STOP_GRACE_SECONDS + 10) == 137
