@@ -16,6 +16,27 @@ async function setup(page: Page) {
   await boot(page, '/login', '#setup-password')
 }
 
+test('host setup selects workspace and separate notes through the Mac picker', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const paths = ['/Users/me/Ciaobot', '/Users/me/Reading Notes', null]
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: {
+      ciaobotFolderPicker: { postMessage: async () => paths.shift() },
+    } } })
+  })
+  await setup(page)
+  await page.route('**/api/setup/inspect-folder?*', route => route.fulfill({ json: {
+    mode: 'scratch', existing_workspaces: [], notes_resolved: '/Users/me/Reading Notes', notes_identity: 'fixture',
+  } }))
+  await page.locator('#setup-workspace-browse').click()
+  await expect(page.locator('#setup-workspace')).toHaveValue('/Users/me/Ciaobot')
+  await page.locator('.notes-choice input').check()
+  await page.locator('#setup-notes-browse').click()
+  await expect(page.locator('#setup-notes-folder')).toHaveValue('/Users/me/Reading Notes')
+  await page.locator('#setup-notes-browse').click()
+  await expect(page.locator('#setup-notes-folder')).toHaveValue('/Users/me/Reading Notes')
+  await page.locator('.form-group').filter({ has: page.locator('#setup-workspace') }).screenshot({ path: info.outputPath('setup-folders.png') })
+})
+
 test('setup keeps the chosen language through automatic startup and onboarding', async ({ page }, info) => {
   await page.addInitScript(() => Object.assign(window, { __CIAOBOT_DESKTOP__: true }))
   await page.route('**/api/setup/finish', route => route.fulfill({ json: { ok: true } }))
