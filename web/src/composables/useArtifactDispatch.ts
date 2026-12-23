@@ -81,6 +81,7 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
         let sent = false
         let confirmed = false
         let closed = false
+        const queueId = ref<string>()
         const timeout = setTimeout(() => finish(sent ? 'unconfirmed' : 'error'), SEND_TIMEOUT_MS)
         const stop = store.observeChatEvents(id, (event, activeRun) => {
           if (closed || !sent || generation !== ticket) return
@@ -89,8 +90,7 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
           if (event.type === 'RUN_ERROR') {
             if ((event.ciao?.send_id ?? activeRun) === sendId) finish('error', true)
           } else if (event.type === 'RUN_STARTED' && event.threadId === id && event.runId === sendId) {
-            accept()
-            report('working')
+            started()
           } else if (event.type === 'RUN_FINISHED' && event.threadId === id && event.runId === sendId) {
             if (event.outcome?.type === 'cancelled' || event.result?.is_error || event.result?.stopped) finish('error', true)
             else if (store.activeQuestions[id]?.length || store.pendingPermissions[id]?.length) finish('waiting', true)
@@ -99,15 +99,21 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
             finish('error', true)
           } else if (event.type === 'CUSTOM' && event.name === 'ciao.queued' && event.value.send_id === sendId) {
             accept()
+            queueId.value = event.value.id || sendId
             report(event.value.waiting ? 'waiting' : 'queued')
           } else if (event.type === 'CUSTOM' && event.name === 'ciao.user_echo' && event.value.send_id === sendId) {
-            accept()
-            if (!event.value.duplicate) report('working')
+            if (event.value.duplicate) accept()
+            else started()
           } else if (activeRun === sendId && confirmed) {
             report(store.activeQuestions[id]?.length || store.pendingPermissions[id]?.length
               || store.activeCapabilityQuestions[id]?.length ? 'waiting' : 'working')
           }
         })
+        function started() {
+          queueId.value = undefined
+          accept()
+          report('working')
+        }
         function accept() {
           if (confirmed) return
           confirmed = true
@@ -138,12 +144,27 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
             finish('error')
           }
         }
-        const unwatch = watch(() => store.chatSocketReady(id), send)
+        // Follow only an acknowledged entry, never an optimistic chip. A
+        // removal can race a drain, so keep listening for the matching run.
+        const stopQueue = watch(() => {
+          const entryId = queueId.value
+          if (!entryId) return
+          const entry = store.queuedMessages[id]?.find(item => item.id === entryId)
+          return !entry ? 'unconfirmed' : entry.waiting ? 'waiting' : 'queued'
+        }, next => {
+          if (next) report(next)
+        })
+        const unwatch = watch(() => store.chatSocketReady(id), ready => {
+          if (ready) send()
+          // Only viewed chats get the store's automatic reconnect and replay.
+          else if (confirmed && target === 'new' && !store.isViewedChat(id)) finish('unconfirmed')
+        })
         release = () => {
           if (closed) return
           closed = true
           clearTimeout(timeout)
           unwatch()
+          stopQueue()
           stop()
           resolve(false)
           if (target === 'new' && !store.isViewedChat(id)) store.disconnectWs(id)

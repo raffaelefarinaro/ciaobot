@@ -13,6 +13,7 @@ class Socket {
   static OPEN = 1
   readyState = 0
   onopen?: () => void
+  onclose?: (event: CloseEvent) => void
   onmessage?: (event: { data: string }) => void
   send = vi.fn<(data: string) => void>()
   close = vi.fn()
@@ -115,6 +116,56 @@ it('creates one background chat in the source project and keeps the current view
   expect(await result).toBe(false)
   expect(events).toEqual(['error'])
   expect(socket.close).toHaveBeenCalledOnce()
+})
+
+it.each(['snapshot', 'local removal', 'take for editing'])('stops claiming a removed entry is queued: %s', async removal => {
+  const { store, dispatch, events } = setup()
+  const result = dispatch('same', 'current')
+  const [socket] = sockets
+  await socket.open()
+  const [{ runId }] = socket.runs()
+  const entry = { id: 'server-entry', text: 'same' }
+  const other = { id: 'other', text: 'same' }
+  socket.emit({ type: 'CUSTOM', name: 'ciao.queued', value: { ...entry, send_id: runId } })
+  expect(await result).toBe(true)
+  socket.emit({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [other, { ...entry, waiting: true }] } })
+  await nextTick()
+  expect(events).toEqual(['accepted', 'queued', 'waiting'])
+  if (removal === 'snapshot') {
+    socket.emit({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [other] } })
+  } else if (removal === 'local removal') {
+    store.removeQueued('a', 1)
+  } else {
+    socket.emit({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { ok: true, entry_id: entry.id, text: entry.text } })
+  }
+  await nextTick()
+  expect(events.at(-1)).toBe('unconfirmed')
+  expect(socket.runs()).toHaveLength(1)
+  // A queue snapshot can race a drain. Only the matching run can resolve it.
+  socket.emit({ type: 'RUN_STARTED', threadId: 'a', runId })
+  socket.emit({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } })
+  await nextTick()
+  expect(events.at(-1)).toBe('working')
+})
+
+it('marks an accepted background run unconfirmed on socket loss without retrying', async () => {
+  const { dispatch, events, destination, store } = setup()
+  vi.spyOn(api, 'post').mockResolvedValue(chat('b'))
+  const result = dispatch('new', 'new')
+  await vi.advanceTimersByTimeAsync(0)
+  const [socket] = sockets
+  await socket.open()
+  const [{ runId }] = socket.runs()
+  socket.emit({ type: 'RUN_STARTED', threadId: 'b', runId })
+  expect(await result).toBe(true)
+  socket.readyState = 3
+  socket.onclose?.({ code: 1006 } as CloseEvent)
+  await vi.advanceTimersByTimeAsync(16_000)
+  expect(events).toEqual(['accepted', 'working', 'unconfirmed'])
+  expect(destination.value).toBe('b')
+  expect(store.activeChatId).toBe('a')
+  expect(sockets).toHaveLength(1)
+  expect(socket.runs()).toHaveLength(1)
 })
 
 it('invalidates an in-flight create even if the user returns to the same chat', async () => {
