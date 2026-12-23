@@ -1981,7 +1981,10 @@ class CiaoControlPlane:
     def _chat_state_fields(self, chat: Any) -> dict[str, Any]:
         """The state cleanup routines read: turn in flight, waiting on the user, last outcome."""
         get_active_stream = getattr(self.pcm, "get_active_stream", None)
+        stalled_turns = getattr(self.pcm, "stalled_turns_by_chat", None)
+        stalled = stalled_turns().get(chat.chat_id) if stalled_turns is not None else None
         return {
+            **({"stalled": stalled} if stalled else {}),
             "active_turn": (
                 get_active_stream(chat.chat_id) is not None
                 if get_active_stream is not None

@@ -16,6 +16,7 @@ from ciao.memory_tool import prune_expired_entries
 from ciao.providers.base import (
     ActiveHandle, BaseProvider, ProviderCapabilities,
 )
+from ciao.turn_stall import QuietTurn
 from ciao.workspace_guide import guide_path
 
 ProviderImpl = BaseProvider
@@ -218,6 +219,10 @@ class ProviderService:
     @property
     def result_work_pending(self) -> bool:
         return self._provider is not None and self._provider.result_work_pending
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        return self._provider.quiet_turn if self._provider is not None else None
 
     @property
     def background_activity_age(self) -> float:

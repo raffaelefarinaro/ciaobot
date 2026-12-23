@@ -59,6 +59,7 @@ import type {
   WorkspaceName,
   WorkspaceProviderOption,
   WorkspacesResponse,
+  StalledTurn,
 } from '../lib/types'
 import { isChatAction, normalizeChatActions } from '../lib/chatActions'
 import { checkingHealth, failedHealth, readyHealth, type SourceHealth } from '../lib/sourceHealth'
@@ -1424,6 +1425,14 @@ export const useProjectStore = defineStore('projects', () => {
   // Keep this separate from streaming: a pending result never locks the composer.
   const pendingResults = ref(new Set<string>())
 
+  // Running turns the engine reports as silent: the snapshot (sparse and complete) and
+  // `chat_stalled`. The turn's end clears the mark here, ahead of the engine's next sweep.
+  const stalledTurns = ref<Record<string, StalledTurn>>({})
+
+  function chatStalled(chatId: string): StalledTurn | null {
+    return (isChatStreaming(chatId) && stalledTurns.value[chatId]) || null
+  }
+
   function resultOutstanding(chatId: string): boolean {
     return chatRunningAgents(chatId) > 0 || pendingResults.value.has(chatId)
   }
@@ -1503,8 +1512,10 @@ export const useProjectStore = defineStore('projects', () => {
   function projectIsStreaming(projectId: string): boolean {
     // Same visibility rules as projectChats: a chat hidden from the sidebar
     // (archived or remote) must never light the project header dot.
+    // A silent turn is not work either: its row asks for a decision instead.
     return chats.value.some(
-      c => c.project_id === projectId && !c.archived && c.local !== false && isChatStreaming(c.chat_id),
+      c => c.project_id === projectId && !c.archived && c.local !== false
+        && isChatStreaming(c.chat_id) && !chatStalled(c.chat_id),
     )
   }
 
@@ -1983,7 +1994,7 @@ export const useProjectStore = defineStore('projects', () => {
     // malformed-helper fallback stays reachable as a chat row but has no row to
     // announce and is intentionally not counted here.
     if (chatIsMemoryPass(chatId)) return false
-    if (chatNeedsInput(chatId)) return true
+    if (chatNeedsInput(chatId) || chatStalled(chatId)) return true
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat || chat.archived) return false
@@ -2671,6 +2682,7 @@ export const useProjectStore = defineStore('projects', () => {
   function markServerStreamEnded(chatId: string): void {
     delete projectStreaming.value[chatId]
     delete wakeStreaming.value[chatId]
+    delete stalledTurns.value[chatId]
   }
 
   /**
@@ -5453,6 +5465,7 @@ export const useProjectStore = defineStore('projects', () => {
         for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
         runningAgents.value = {}
         for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
+        stalledTurns.value = { ...msg.stalled }
         pendingResults.value = new Set(msg.result_pending ?? [])
         awaitingActivitySnapshot.value = false
         if (msg.restarting) {
@@ -5498,6 +5511,10 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_agents':
         applyRunningAgents(msg.chat_id, msg.running_agents)
+        break
+      case 'chat_stalled':
+        if (msg.stalled) stalledTurns.value[msg.chat_id] = msg.stalled
+        else delete stalledTurns.value[msg.chat_id]
         break
       case 'chat_result_pending':
         if (msg.pending) pendingResults.value.add(msg.chat_id)
@@ -7339,7 +7356,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,

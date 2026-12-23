@@ -711,9 +711,12 @@ async def test_write_failure_is_visible_and_reset_clears_failure(tmp_path, monke
         conversation_log.append_events(chat.chat_id, [{"type": "RUN_ERROR", "message": "secret value"}])
         with pytest.raises(OSError, match="conversation"):
             await conversation_log.history(pcm, chat)
+        assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
     assert "OSError" in caplog.text
     assert "sensitive path" not in caplog.text and "secret value" not in caplog.text
-    assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
+    # The refused events were kept, so the history is whole once the disk accepts them.
+    _, batches = await conversation_log.history(pcm, chat)
+    assert [event["message"] for batch in batches for event in batch] == ["secret value"]
     pcm.new_session(chat.chat_id)
     assert await conversation_log.history(pcm, chat) == ([], [])
 

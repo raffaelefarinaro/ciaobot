@@ -373,7 +373,7 @@ from ciao.transcripts import (
     _global_sessions_present,
     parse_archive_turns,
 )
-from ciao import loop_wake, shell_wake
+from ciao import loop_wake, shell_wake, turn_stall
 from ciao.web import chat_service, conversation_log
 from ciao.web.commands import RepoSkillScope
 from ciao.web import restart_resume
@@ -1784,6 +1784,10 @@ class ProjectChatManager:
         self._claimed_shell_ids: dict[str, set[str]] = {}
         # A claimed card a superseded drain did not publish, by chat.
         self._unsent_echo: dict[str, str] = {}
+        # Running turns that went silent, by chat, as the clients were last told.
+        self._stalled_turns: dict[str, dict[str, Any]] = {}
+        self._stall_sweeper: asyncio.Task[None] | None = None
+        self._disk_low_seen_at: float | None = None
         self._provider_idle_timeout = _PROVIDER_IDLE_TIMEOUT_SECONDS
         self._provider_reap_interval = _PROVIDER_REAP_INTERVAL_SECONDS
         # Fold turn journals left behind by a crashed process into their
@@ -6551,6 +6555,8 @@ class ProjectChatManager:
         # nothing about whether the chat is still in use.
         self._provider_last_used[chat_id] = time.monotonic()
         self._ensure_provider_reaper()
+        if _has_running_loop():
+            self._ensure_stall_sweeper()
         return self._providers[chat_id]
 
     def _pop_provider(self, chat_id: str) -> ProviderService | None:
@@ -6857,8 +6863,89 @@ class ProjectChatManager:
             )
         return reclaimed
 
+    # ── Silent turns ─────────────────────────────────────────────────────
+
+    def _ensure_stall_sweeper(self) -> None:
+        if self._stall_sweeper is None or self._stall_sweeper.done():
+            self._stall_sweeper = asyncio.get_running_loop().create_task(
+                self._stall_sweep_loop(), name="turn-stall-sweep"
+            )
+
+    async def _stall_sweep_loop(self) -> None:
+        while True:
+            await asyncio.sleep(turn_stall.STALL_SWEEP_SECONDS)
+            try:
+                if self._providers or self._stalled_turns:
+                    await self.sweep_stalled_turns()
+            except Exception:  # noqa: BLE001 — a sweep failure must not kill the loop
+                logger.exception("Silent turn sweep failed")
+
+    async def sweep_stalled_turns(self) -> None:
+        """Publish `chat_stalled` for each chat whose turn went silent or spoke again."""
+        try:
+            free = (await asyncio.to_thread(shutil.disk_usage, self._config.workspace_root)).free
+        except OSError:
+            free = None
+        if free is not None and free < turn_stall.DISK_LOW_BYTES:
+            self._disk_low_seen_at = time.monotonic()
+        for chat_id in {*self._providers, *self._stalled_turns}:
+            state = self._stalled_turn(chat_id)
+            told = self._stalled_turns.get(chat_id)
+            if state is None and told is None:
+                continue
+            if state is not None and told is not None:
+                if state["disk"] == told["disk"] and state["step_open"] == told["step_open"]:
+                    continue
+                state["since"] = told["since"]
+            chat = self._chats.get(chat_id)
+            if state is None:
+                self._stalled_turns.pop(chat_id, None)
+            else:
+                self._stalled_turns[chat_id] = state
+                logger.warning(
+                    "Turn for chat %s went silent: provider=%s since=%s step_open=%s disk=%s",
+                    chat_id, chat.provider if chat is not None else "",
+                    state["since"], state["step_open"], state["disk"] or "ok",
+                )
+            self._events.publish({
+                "type": "chat_stalled",
+                "chat_id": chat_id,
+                "project_id": chat.project_id if chat is not None else "",
+                "stalled": state,
+            })
+
+    def _stalled_turn(self, chat_id: str) -> dict[str, Any] | None:
+        chat = self._chats.get(chat_id)
+        stream = self._broker.get(chat_id)
+        # A turn waiting for the person is silent on purpose.
+        if (
+            chat is None or stream is None or stream.background or stream.user_stopped
+            or chat.pending_question or chat.pending_permission
+        ):
+            return None
+        turn: turn_stall.QuietTurn | None = getattr(self._providers.get(chat_id), "quiet_turn", None)
+        if turn is None or not turn_stall.is_stalled(turn):
+            return None
+        low_at = self._disk_low_seen_at
+        return {
+            "since": (datetime.now(UTC) - timedelta(seconds=turn.seconds)).isoformat(),
+            "step_open": turn.step_open,
+            "disk": turn_stall.disk_state(turn, None if low_at is None else time.monotonic() - low_at),
+        }
+
+    def stalled_turns_by_chat(self) -> dict[str, dict[str, Any]]:
+        """Chats told to clients as silent whose turn still runs (the `/ws/events` snapshot map)."""
+        return {
+            chat_id: state for chat_id, state in self._stalled_turns.items()
+            if self._stalled_turn(chat_id) is not None
+        }
+
     async def stop_provider_reaper(self) -> None:
-        """Cancel the sweep task. Called from the server's shutdown hook."""
+        """Cancel the sweep tasks. Called from the server's shutdown hook."""
+        sweeper, self._stall_sweeper = self._stall_sweeper, None
+        if sweeper is not None:
+            sweeper.cancel()
+            await asyncio.gather(sweeper, return_exceptions=True)
         task = self._provider_reaper
         self._provider_reaper = None
         if task is None or task.done():
