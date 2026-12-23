@@ -22,7 +22,7 @@ const receipt: OnboardingReceipt = {
 const baseRoutes = (body: OnboardingReceipt) => [
   route('GET', '/api/onboarding', () => json(body)),
   route('GET', '/api/workspaces', () => json({ workspaces: [{ name: WORKSPACE, default_provider: 'codex', provider_overrides: { codex: { model: 'storybook-codex' } } }] })),
-  route('GET', '/api/setup-status', () => json({ bootstrap: false, ready: true, workspace_root: '/Users/storybook/Ciaobot' })),
+  route('GET', '/api/setup-status', () => json({ bootstrap: false, ready: true, workspace_root: '/Users/storybook/Ciaobot', vault_root: '/Users/storybook/Notes' })),
 ]
 const routes = baseRoutes(receipt)
 
@@ -84,7 +84,7 @@ export const AfterSetup: Story = {
   render: () => h(Host),
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(canvasElement.querySelector('#onboarding-title')?.textContent).toBe('Your folder'))
-    await waitFor(() => expect(canvasElement.textContent).toContain('/Users/storybook/Ciaobot'))
+    await waitFor(() => expect(canvasElement.textContent).toContain('/Users/storybook/Notes'))
     expect(canvasElement.textContent).toContain(WORKSPACE)
     expect(canvasElement.querySelector('.ob-button.leave')?.textContent).toBe('Leave setup')
   },

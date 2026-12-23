@@ -31,7 +31,7 @@ describe('LoginView away from the host', () => {
     const mod = await import('../LoginView.vue')
     const wrapper = mount(mod.default as never, { global: { plugins: [router], stubs: { Teleport: true } } })
     await flushPromises()
-    await wrapper.get('#setup-workspace-browse').trigger('click')
+    await wrapper.get('#setup-vault-browse').trigger('click')
     await flushPromises()
     expect(pickNativeFolder).not.toHaveBeenCalled()
     expect(wrapper.find('.picker-modal').exists()).toBe(true)

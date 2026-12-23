@@ -5,6 +5,7 @@ import type { SetupStatus, SetupProviderStatus } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { setDesktopClientForStory } from '../lib/pwaPlatform'
 import { mountConnected } from './mountConnected'
+import { inspectVaultUrl } from '../components/onboarding/setupVault'
 
 /**
  * Synthetic connected fixtures for the startup/offline/login story slice
@@ -23,10 +24,9 @@ export const LOGIN_SETUP_DONE_PATH = '/api/setup/finish'
 /** The synthetic password the login plays type (never a real one). */
 export const LOGIN_PASSWORD = 'storybook-password'
 
-/** The workspace folder the wizard starts with (the component's own default). */
-export const LOGIN_WORKSPACE = '~/Ciaobot'
+/** The synthetic vault a wizard story chooses; the field starts empty. */
+export const LOGIN_VAULT = '~/storybook-notes'
 /** Encoded once for the exact route paths the boundary matches. */
-const inspected = (path: string) => `/api/setup/inspect-folder?path=${encodeURIComponent(path)}`
 const listed = (path: string) => `/api/setup/list-dirs?path=${encodeURIComponent(path)}`
 
 export function json(body: unknown, status = 200): Response {
@@ -76,9 +76,9 @@ export function statusRoute(respond: () => Response | Promise<never>): FixtureRo
   return route('GET', LOGIN_STATUS_PATH, respond)
 }
 
-/** GET /api/setup/inspect-folder for an exactly encoded folder path. */
+/** GET /api/setup/inspect-folder for an exactly encoded vault path. */
 export function inspectRoute(path: string, respond: () => Response | Promise<never>): FixtureRoute {
-  return route('GET', inspected(path), respond)
+  return route('GET', inspectVaultUrl(path), respond)
 }
 
 /** GET /api/setup/list-dirs for an exactly encoded folder path. */
@@ -98,21 +98,16 @@ export function listing(path: string, dirs: DirListing['dirs'] = [], parent: str
   return { path, display_path: path, parent, home: '~', dirs }
 }
 
-/** The folder inspect answer: no existing workspaces, plus optional notes. */
-export function inspectAnswer(extra: { existing_workspaces?: string[]; cloud_sync_warning?: string; macos_access_note?: string } = {}): Response {
-  return json({
-    mode: 'vault',
-    existing_workspaces: extra.existing_workspaces ?? [],
-    ...(extra.cloud_sync_warning ? { cloud_sync_warning: extra.cloud_sync_warning } : {}),
-    ...(extra.macos_access_note ? { macos_access_note: extra.macos_access_note } : {}),
-  })
+/** The vault inspect answer: a resolved folder the wizard can finish with, plus optional notes. */
+export function inspectAnswer(extra: { cloud_sync_warning?: string; macos_access_note?: string } = {}, vault = LOGIN_VAULT): Response {
+  return json({ mode: 'vault', existing_workspaces: [], notes_resolved: vault, notes_identity: 'storybook-identity', ...extra })
 }
 
 /** The wizard's two fixed reads: the probe route and its poll, plus the folder inspection answer. */
-export function wizardRoutes(workspace: string, respond: () => Response | Promise<never>): FixtureRoute[] {
+export function wizardRoutes(vault: string, respond: () => Response | Promise<never>): FixtureRoute[] {
   return [
     statusRoute(() => json(bootstrapStatus())),
-    inspectRoute(workspace, respond),
+    inspectRoute(vault, respond),
   ]
 }
 
