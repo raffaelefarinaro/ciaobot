@@ -292,6 +292,8 @@ class ChatStreamingHost(Protocol):
         image_refs: list[str] | None = None,
     ) -> str: ...
 
+    def drop_retry_superseded_by_loop(self, chat_id: str, stream: ChatStream) -> None: ...
+
     @staticmethod
     def _failed_turn_provenance(chat: ChatInfo | None) -> dict: ...
 
@@ -1702,6 +1704,11 @@ class ChatStreaming:
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None and chat_now.retry_status == "pending":
                     self._host._clear_chat_retry(chat_now)
+            elif (
+                turn_succeeded and not had_error and stream.loop_dispatch is not None
+                and turn_unattended and not permission_denied and not began_compact and not hidden
+            ):
+                self._host.drop_retry_superseded_by_loop(chat_id, stream)
             elif (
                 turn_succeeded and not had_error and not is_retry and not turn_unattended
                 and not began_compact and not stream.network_retry_armed and not hidden
