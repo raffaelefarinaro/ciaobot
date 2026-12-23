@@ -8,7 +8,9 @@ For Managed MCP Care, follow the active checklist and the steps' transport instr
 
 For attended managed MCP turns, use `vault` (actions `search`, `related`, `create_note`) and `memory` (actions `status`, `add`, `replace`, `remove`). Follow their scoped authorization and report refusals. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
 
-Write only under the `vault=<path>` root in `<ciao-context>`. Existing notes may have been misfiled by an older curator; their location never overrides the configured vault.
+For requested shared work in attended chats, read [Shared brains](../shared-brains.md) first. Use `vault {action:'brain_find'}` for lookup, `vault {action:'brain_setup'}` for requested initialization, `vault {action:'brain_template'}` for a draft and `vault {action:'brain_sync'}` for authorized single-note Git publishing. Keep shared facts in their own folder. Unattended Care must never open, edit or publish shared notes. The engine checks them read-only after the turn.
+
+For private notes, write only under the `vault=<path>` root in `<ciao-context>`. Existing notes may have been misfiled by an older curator; their location never overrides the configured vault.
 
 Read-only recall is handled inline by the system prompt (`vault {action:'search'}`, answer from vault evidence only). This skill covers writes and curation. The daily Workspace care schedule owns its unattended rules and decides what is due; follow that prompt for the run. Perform mutating vault passes sequentially.
 

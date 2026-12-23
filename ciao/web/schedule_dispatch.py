@@ -35,7 +35,7 @@ from ciao import job_runs
 from ciao import loop_wake
 from ciao import provider_registry
 from ciao import schedules as schedule_support
-from ciao.care_report import read_care_report
+from ciao.care_report import fresh_report_stamp, publish_shared_health, read_care_report, shared_care_report
 from ciao.config import CiaoConfig
 from ciao.error_log import clear_error_log, tail_error_log
 from ciao.fts_search import ConnectedWorkspaceChanged
@@ -92,12 +92,14 @@ def _review_managed_queue(
                     refresh_voice_vocabulary(config, workspace, projects, chats, still_current)
                 except Exception as exc:
                     logger.warning("Workspace Care could not refresh speech hints (%s)", type(exc).__name__)
-            if counts is not None and any(link.enabled for link in workspace.shared_brains):
+            if counts is not None and any(link.enabled for link in workspace.shared_brains) and still_current():
                 try:
                     external = capture_external_care(config, workspace, store, run_id, still_current)
                 except (OSError, ConnectedWorkspaceChanged, ValueError, RecursionError) as exc:
                     logger.warning("Workspace Care could not check linked notes (%s)", type(exc).__name__)
                     external = {"external_care": "unavailable"}
+                if summary := shared_care_report(external):
+                    external["external_care_report"] = summary
     except (OSError, ValueError, RecursionError, WorkspaceRegistryConflict) as exc:
         logger.warning("Workspace Care could not review the managed Queue (%s)", type(exc).__name__)
         return {"managed_queue_review": "unavailable"}
@@ -1134,6 +1136,7 @@ class ScheduleDispatcher:
         rechecking = care_run and schedule_support.is_care_recheck(entry)
         queue_workspace = None
         queue_extra: dict[str, object] = {}
+        report_stamp = ""
         completed_care_turn: TurnReference | None = None
         completed_care_execution: ChatStream | None = None
         if (
@@ -1145,7 +1148,7 @@ class ScheduleDispatcher:
         ):
             workspace = self._host._config.workspace(_sched_exec_workspace)
             if workspace is not None and workspace._lifetime_persisted:
-                queue_workspace = dataclasses.replace(workspace)
+                queue_workspace = dataclasses.replace(workspace, shared_brains=list(workspace.shared_brains))
         if care_run:
             self._host.begin_care_run(target_id)
         watch = None
@@ -1375,6 +1378,10 @@ class ScheduleDispatcher:
 
                 if queue_workspace is not None and still_current():
                     try:
+                        if any(link.enabled for link in queue_workspace.shared_brains):
+                            report_stamp = await asyncio.to_thread(
+                                fresh_report_stamp, self._host._config, queue_workspace, _sched_started,
+                            )
                         queue_extra = await asyncio.to_thread(
                             _review_managed_queue, self._host._config, queue_workspace, _sched_dispatch_id, still_current,
                             tuple(self._host._projects.values()), tuple(self._host._chats.values()),
@@ -1485,6 +1492,16 @@ class ScheduleDispatcher:
             # overlap: the health field belongs to the dispatch the row still names,
             # while a completed run credits the occurrence it was dispatched for
             # either way (issue #490).
+            if (
+                report_stamp and queue_workspace is not None and _row_status == "ok"
+                and chat_service._schedule_run_clean(outcome)
+            ):
+                try:
+                    await asyncio.to_thread(
+                        publish_shared_health, self._host._config, queue_workspace, _sched_started, report_stamp, queue_extra,
+                    )
+                except (OSError, ValueError, RuntimeError, WorkspaceRegistryConflict) as exc:
+                    logger.warning("Workspace Care could not publish shared health (%s)", type(exc).__name__)
             if not row_settled:
                 self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
             if care_run:
@@ -1492,6 +1509,18 @@ class ScheduleDispatcher:
                     outcome, _sched_status, counts=counts, needs=needs, error=_sched_error,
                     needs_user=needs_user, archive_failed=archive_failed,
                 )
+                if (
+                    _sched_status == "ok" and not outcome.retry_pending and not outcome.follow_up_unfinished
+                    and (summary := shared_care_report(queue_extra))
+                ):
+                    result["external_care_report"] = "\n".join(summary)
+                    sampled = queue_extra.get("external_care_counts")
+                    if isinstance(sampled, dict) and sampled.get("new"):
+                        text = f"{text} Review new workspace-wide shared notes in Memory → Queue.".strip()
+                    elif queue_extra.get("external_care") in ("partial", "unavailable") or (
+                        isinstance(sampled, dict) and sampled.get("empty")
+                    ):
+                        text = f"{text} Shared notes: {summary[0]}".strip()
                 if text:
                     self._host.announce_schedule_run_end(target_id, text)
         finally:

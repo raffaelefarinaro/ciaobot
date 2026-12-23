@@ -20,8 +20,13 @@ from datetime import date
 from pathlib import Path
 
 from ciao import note_paths
+from ciao.brain_templates import (
+    CONTROL_RE,
+    NoteCreateError as NoteCreateError,
+    render_note as render_note,
+    render_shared_note,
+)
 from ciao.entity_types import EntityType, EntityTypeRegistry, load_entity_types
-from ciao.frontmatter import yaml_scalar
 from ciao.file_kernel import portable_name_problem, safe_note_stem
 from ciao.vault_index import is_reserved_bookkeeping
 
@@ -30,17 +35,8 @@ MAX_DESCRIPTION_CHARS = 500
 MAX_TITLE_CHARS = 200
 
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_-]*")
-_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 MAX_FOLDER_PART_CHARS = 80
 MAX_FOLDER_DEPTH = 8
-
-
-class NoteCreateError(ValueError):
-    """A refusal with a stable ``code`` the control plane maps one to one."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,28 +101,6 @@ def normalize_description(text: str) -> str:
     return collapsed
 
 
-def render_note(
-    type_id: str,
-    title: str,
-    description: str,
-    tags: list[str],
-    body: str,
-    *,
-    today: str,
-) -> str:
-    """The note's bytes: canonical frontmatter, an H1, then the body."""
-    lines = ["---", f"type: {yaml_scalar(type_id)}", f"title: {yaml_scalar(title)}"]
-    if description:
-        lines.append(f"description: {yaml_scalar(description)}")
-    lines.append(f"tags: [{', '.join(yaml_scalar(tag) for tag in tags)}]")
-    lines += [f"created: {today}", f"updated: {today}", "---", "", f"# {title}"]
-    text = "\n".join(lines) + "\n"
-    stripped = body.strip("\n")
-    if stripped:
-        text += "\n" + stripped + "\n"
-    return text
-
-
 def _check_name_part(part: str, *, code: str, what: str) -> None:
     """Refuse a name Windows cannot hold, on every platform.
 
@@ -176,7 +150,7 @@ def _folder_parts(raw: str) -> list[str]:
 def note_stem(title: str) -> str:
     if (
         not title.strip()
-        or _CONTROL_RE.search(title)
+        or CONTROL_RE.search(title)
         or len(title) > MAX_TITLE_CHARS
     ):
         raise NoteCreateError(
@@ -232,6 +206,8 @@ def create_note(
     path: str,
     today: date,
     before_write: Callable[[], None] | None = None,
+    aliases: list[str] | None = None,
+    related: list[str] | None = None,
 ) -> CreatedNote:
     """Write one new note and return where it landed."""
     entry = resolve_type(load_entity_types(registry_root), note_type)
@@ -244,7 +220,10 @@ def create_note(
     clean_tags = parse_tags(tags, entry.id)
     target, rel = plan_destination(notes_root, folder, title)
     stamp = today.isoformat()
-    text = render_note(entry.id, title.strip(), description, clean_tags, body, today=stamp)
+    text = render_shared_note(
+        entry.id, title.strip(), description, clean_tags, body, today=stamp,
+        aliases=[] if aliases is None else aliases, related=[] if related is None else related,
+    )
     if before_write is not None:
         before_write()
     try:

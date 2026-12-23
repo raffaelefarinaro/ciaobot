@@ -453,7 +453,7 @@ function sharedBrainPreview(state, workspace, path) {
     path,
     name: derivedSharedBrainName(path.toLowerCase(), new Set(existing.map(brain => brain.name))),
     kind: identity ? 'git' : 'folder',
-    sync: identity && !duplicate ? { origin: `https://${identity}`, approval: `reviewed:${path}` } : null,
+    sync: identity && !duplicate ? { origin: sharedBrainOrigin(identity), approval: `reviewed:${path}` } : null,
     sync_unavailable: duplicate ? 'This repository already has a Git link in this workspace' : '',
   }
 }
@@ -493,6 +493,8 @@ function saveSharedBrains(state, name, rows) {
     paths.add(path)
     const kept = byPath.get(path)
     const kind = row?.kind ?? kept?.kind ?? 'folder'
+    const routing = Object.fromEntries(['project_ids', 'purpose', 'audience', 'include_topics', 'exclude_topics', 'git_push']
+      .filter(key => key in row).map(key => [key, row[key]]))
     if (kept) {
       if (kind !== kept.kind) {
         return `Shared brain '${kept.name}' is already linked as ${kept.kind}; unlink and add it again to change kind`
@@ -502,7 +504,7 @@ function saveSharedBrains(state, name, rows) {
       }
       names.add(kept.name)
       identities.set(kept.identity, kept.name)
-      out.push(typeof row?.enabled === 'boolean' ? { ...kept, enabled: row.enabled } : kept)
+      out.push({ ...kept, ...routing, enabled: row.enabled ?? kept.enabled })
       continue
     }
     let identity
@@ -524,7 +526,7 @@ function saveSharedBrains(state, name, rows) {
     const brainName = requested || derivedSharedBrainName(identity, names)
     names.add(brainName)
     identities.set(identity, brainName)
-    out.push({ name: brainName, path, identity, kind, enabled: row?.enabled !== false })
+    out.push({ name: brainName, path, identity, kind, enabled: row?.enabled !== false, ...routing })
   }
   state.sharedBrains = { ...(state.sharedBrains || {}), [name]: out }
   state.sharedBrainRevisions ??= {}
@@ -532,19 +534,23 @@ function saveSharedBrains(state, name, rows) {
   return null
 }
 
+function sharedBrainOrigin(identity) {
+  return identity === 'github.com/acme/team-notes' ? 'https://github.com/Acme/Team-Notes.git' : `https://${identity}`
+}
+
 /** Live state of each linked brain: two are up to date, one has local changes. */
 function sharedBrainStates(state, name) {
-  return (state.sharedBrains?.[name] ?? []).map(({ name: brain, path, identity, kind, enabled }) => {
+  return (state.sharedBrains?.[name] ?? []).map(({ name: brain, path, identity, kind, enabled, ...routing }) => {
     if (kind === 'folder') {
       return {
-        name: brain, kind, enabled: enabled !== false, identity, path,
+        ...routing, name: brain, kind, enabled: enabled !== false, identity, path,
         origin_changed: false, missing: false,
         problem: path === '/synthetic/unavailable-folder' ? 'inaccessible' : '',
         branch: '', head: '', head_date: '', dirty: false, upstream: false,
         fetched_at: null, last_update: null,
       }
     }
-    const base = { name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
+    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
     const at = '2026-11-22T10:00:00Z'
     if (path === '/synthetic/team-notes-dirty') return { ...base, dirty: true, last_update: { outcome: 'skipped', reason: 'local_changes', detail: '', at } }
     return { ...base, last_update: { outcome: 'up_to_date', reason: '', detail: '', at } }

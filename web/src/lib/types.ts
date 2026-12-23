@@ -85,11 +85,20 @@ export interface WorkspaceInfo {
   shared_brains?: SharedBrainLink[]
 }
 
+export interface SharedBrainRouting {
+  project_ids?: string[]
+  purpose?: string
+  audience?: string
+  include_topics?: string
+  exclude_topics?: string
+  git_push?: boolean
+}
+
 /**
  * A save row for one shared-brain folder. The name is optional and taken from the
  * repository when absent; it is set once, at link time.
  */
-export interface SharedBrainRow {
+export interface SharedBrainRow extends SharedBrainRouting {
   path: string
   name?: string
   /** Omitted keeps a retained row's kind; new rows default to local-only. */
@@ -135,7 +144,9 @@ export interface SharedBrainUpdate {
 }
 
 /** Live state of one linked brain, from `GET /api/workspaces/{name}/shared-brains`. */
-export interface SharedBrainState {
+export interface SharedBrainState extends SharedBrainRouting {
+  /** Exact verified Git destination for consent. Never sent back in a save row. */
+  push_origin?: string
   name: string
   kind: SharedBrainKind
   /** Off keeps the brain registered but out of chats and the memory pass. */

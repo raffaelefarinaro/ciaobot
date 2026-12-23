@@ -953,7 +953,9 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     assert "kind" not in properties["request_action"]
                     assert "provider_settings" in properties["request_action"]["action"]["enum"]
                     assert set(properties["context"]["action"]["enum"]) == {"get", "logs", "usage", "workspaces"}
-                    assert set(properties["vault"]["action"]["enum"]) == {"search", "create_note", "related"}
+                    assert set(properties["vault"]["action"]["enum"]) == {
+                        "search", "create_note", "related", "brain_setup", "brain_find", "brain_template", "brain_sync",
+                    }
                     assert set(properties["artifact"]["action"]["enum"]) == {"list", "get", "create", "publish"}
                     assert "artifact_id" in properties["schedule"]
                     assert set(properties["memory"]["action"]["enum"]) == {
@@ -1074,6 +1076,122 @@ def managed_question_turn(managed_memory_turn):
     stream.admitted_turn = current_chat.turn_reference(0)
     stream.start_execution(stream.admitted_turn)
     return service, current_chat, project, stream
+
+
+@pytest.mark.asyncio
+async def test_brain_setup_and_find_are_scoped_to_the_project(managed_question_turn) -> None:
+    from ciao.config import SharedBrainLink
+    from tests.test_shared_brain_graph import approved_identity
+
+    service, chat, _, stream = managed_question_turn
+    service.control_plane.pcm.get_project(chat.project_id).kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "shared-decision-fixture"
+    root.mkdir()
+    link = SharedBrainLink(
+        name="team", path=str(root), identity=f"folder:{root}", kind="folder",
+        directory_identity=approved_identity(root), project_ids=(chat.project_id,),
+        audience="Private setting", exclude_topics="Budget",
+    )
+    workspace = config.workspace("personal")
+    workspace.shared_brains = [link]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **kwargs):
+        return (await dispatcher.dispatch(token, action, kwargs))[1]
+
+    args = dict(brain="team", public_purpose="Delivery decisions", categories=["decision"])
+    chat.mode = "plan"
+    assert (await call("brain_find"))["data"]["enabled"] == ["team"]
+    assert (await call("brain_setup", **args))["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "auto"
+    chat.user_turn_unattended["0"] = True
+    assert not (await call("brain_setup", **args))["ok"]
+    chat.user_turn_unattended.clear()
+    assert not (await call("brain_setup", **{**args, "categories": ["../invalid"]}))["ok"]
+    assert not list(root.iterdir())
+    result = await call("brain_setup", **args)
+    assert result["ok"], result
+    assert result["data"]["status"] == "initialized"
+    assert result["data"]["collections"] == ["Decisions"]
+    assert (root / "Decisions").is_dir() and not (root / "People").exists()
+    assert "Private setting" not in (root / "README.md").read_text()
+    assert (root / "Templates/decision.md").is_file()
+    assert (await call("brain_setup", **args))["data"]["status"] == "existing"
+    target = root / "Delivery.md"
+    rendered = await call("brain_template", note_type="decision", title="Delivery", aliases=["Rollout"],
+                          related=["Owner.md"])
+    assert rendered["ok"], rendered
+    target.write_text(rendered["data"]["markdown"])
+    (root / "Owner.md").write_text("# Owner\n")
+    found = await call("brain_find", brain="team", query="rollout")
+    assert found["ok"], found
+    assert found["data"]["matches"] == [
+        {"path": "Delivery.md", "exact": True, "title": "Delivery", "related": ["Owner.md"]},
+    ]
+    chat.helper = {"kind": "memory_pass", "source_chat_id": "chat-source", "archive_policy": "when_clean"}
+    assert not (await call("brain_find", brain="team", query="Rollout"))["ok"]
+    chat.helper = {}
+    chat.queue_care = True
+    assert not (await call("brain_find"))["ok"]
+    chat.queue_care = False
+    assert not (await call("brain_sync", brain="team", path="Delivery.md", expected_sha256="a"*64))["ok"]
+    workspace.shared_brains = [replace(link, project_ids=("different-project",))]
+    config.persist_workspace_registry()
+    assert (await call("brain_find"))["data"]["enabled"] == []
+    assert not (await call("brain_find", brain="team", query="rollout"))["ok"]
+    assert not (await call("brain_setup", **args))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_brain_reads_and_pushes_recheck_turn_ownership(managed_question_turn, monkeypatch) -> None:
+    from ciao import brain_git, brain_management
+    from ciao.config import SharedBrainLink
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "team"
+    root.mkdir()
+    link = SharedBrainLink(
+        name="team", path=str(root), identity="github.com/example/team",
+        kind="git", git_push=True, project_ids=(chat.project_id,),
+    )
+    config.workspace("personal").shared_brains = [link]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+    args = {"brain": "team", "path": "Rollout.md", "expected_sha256": "f" * 64}
+
+    async def conflict(*args, **kwargs):
+        raise brain_git.BrainGitConflict()
+
+    monkeypatch.setattr(brain_git, "sync_note", conflict)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "brain_git_conflict"
+
+    async def stale(*args, before_push, **kwargs):
+        stream.user_stopped = True
+        before_push()
+        pytest.fail("stale push reached transport")
+
+    monkeypatch.setattr(brain_git, "sync_note", stale)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "execution_unverified"
+    stream.user_stopped = False
+
+    def revoked(*args):
+        service.registry.end_execution(token)
+        return {"title": "never return this"}
+
+    monkeypatch.setattr(brain_management, "find_notes", revoked)
+    result = (await dispatcher.dispatch(token, "brain_find", {"brain": "team", "query": "needle"}))[1]
+    assert result["error"]["code"] == "execution_unverified"
+    assert "never return this" not in str(result)
 
 
 @pytest.mark.asyncio
