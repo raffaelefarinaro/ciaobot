@@ -116,6 +116,14 @@ it('follows visible header history only for an unclaimed horizontal edge swipe',
     swipe(wrapper.element)
     wrapper.element.removeAttribute('data-dismissable-layer')
     const finger = { clientX: 10, clientY: 0 } as Touch
+    const board = document.createElement('div')
+    const column = board.appendChild(document.createElement('div'))
+    wrapper.element.appendChild(board)
+    board.scrollLeft = 90
+    column.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [finger] }))
+    board.scrollLeft = 0
+    column.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [{ clientX: 100, clientY: 0 } as Touch] }))
+    expect(back).not.toHaveBeenCalled()
     window.dispatchEvent(new TouchEvent('touchstart', { touches: [finger] }))
     window.dispatchEvent(new TouchEvent('touchstart', { touches: [finger, finger] }))
     window.dispatchEvent(new TouchEvent('touchend', { changedTouches: [{ clientX: 100, clientY: 0 } as Touch] }))

@@ -32,6 +32,7 @@
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
           </template>
         </div>
+        <p v-if="moreVoices" class="hint voice-hint">{{ t('For more voices, choose {model}.').replace('{model}', () => title(moreVoices!.id)) }}</p>
         <div v-if="model" class="model-info">
           <p class="hint">
             <template v-if="mobile">{{ model.installed ? t('Installed') : t('Not installed') }} · {{ size(model.bytes) }} · </template>
@@ -107,6 +108,10 @@ const voices = computed(() => {
 })
 const selectedVoice = computed(() =>
   voices.value.find(choice => choice.voice === model.value?.selectedVoice)?.key ?? voices.value[0]?.key ?? '')
+const moreVoices = computed(() => library.value?.supportsVoicePicker && voices.value.length === 1
+  && model.value?.languages.includes('en')
+  ? library.value.models.find(item => item.id.endsWith('-9voices') && item.id !== chosen.value)
+  : undefined)
 async function chooseVoice(event: Event) {
   const picker = event.target as HTMLSelectElement
   const choice = voices.value.find(item => item.key === picker.value)
@@ -171,6 +176,7 @@ onUnmounted(stopPreview)
 .picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
 .picker button.btn-secondary.btn-small { min-height: var(--touch); }
 .source-info { margin-bottom: var(--space-2); }
+.voice-hint { margin-top: var(--space-2); }
 .model-info {
   display: flex;
   justify-content: space-between;

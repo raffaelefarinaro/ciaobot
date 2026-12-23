@@ -1778,7 +1778,7 @@ const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
 
-let touchTracking: { x: number; y: number; path: string; action: 'close' | 'open' | HTMLButtonElement } | null = null
+let touchTracking: { x: number; y: number; path: string; action: 'close' | 'open' | HTMLButtonElement; scrolled: () => boolean } | null = null
 
 function edgeAction(): 'open' | HTMLButtonElement {
   // Home and the Settings index keep drawer access even with prior history.
@@ -1808,13 +1808,16 @@ function onTouchStart(e: TouchEvent) {
     if (x > EDGE_WIDTH) return
   } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
   if (swipeBlocked(e)) return
-  touchTracking = { x, y, path: route.fullPath, action: sidebarCollapsed.value ? edgeAction() : 'close' }
+  // A nested board or chip strip can consume a horizontal swipe itself.
+  const offsets = e.composedPath().filter(el => el instanceof Element).map(el => [el, el.scrollLeft] as const)
+  touchTracking = { x, y, path: route.fullPath, action: sidebarCollapsed.value ? edgeAction() : 'close',
+    scrolled: () => offsets.some(([el, left]) => el.scrollLeft !== left) }
 }
 
 function onTouchEnd(e: TouchEvent) {
   const start = touchTracking
   touchTracking = null
-  if (!start || e.type === 'touchcancel' || e.touches.length || start.path !== route.fullPath || swipeBlocked(e)) return
+  if (!start || e.type === 'touchcancel' || e.touches.length || start.path !== route.fullPath || swipeBlocked(e) || start.scrolled()) return
   const t = e.changedTouches[0]
   const dx = t.clientX - start.x
   const dy = t.clientY - start.y
