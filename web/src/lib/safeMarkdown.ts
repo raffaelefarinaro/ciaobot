@@ -10,6 +10,7 @@ import {
   type FileMentionTargets,
   findFileMentionSpans,
   hasKnownFileExtension,
+  isDeliverablePath,
   isFolderLinkPath,
   isPlausibleFilePath,
   linkifyHtml,
@@ -58,6 +59,8 @@ const DEAD_LINK_CLASS = 'markdown-dead-link'
  * another one's opt-in.
  */
 let openLocalFiles = false
+// Only assistant transcripts delegate explicit local deliverables to the viewer.
+let chatFileViewer = false
 
 /**
  * Whether a link target can be followed. The sanitizer's own URI policy
@@ -173,9 +176,14 @@ chatMarkdownRenderer.code = function code(token: Tokens.Code): string {
  */
 function chatFileHref(href: string): string {
   const raw = (href || '').trim()
-  // In-page anchors, absolute URLs and mailto: are ordinary links. A leading
-  // `/` is left alone too: the viewer resolves against the workspace root, so
-  // an absolute filesystem path is not something it could open.
+  // An explicit local file URL is unambiguous. Pass only its decoded path
+  // to the viewer, never an authority or a navigable file: href.
+  if (chatFileViewer && /^file:\//i.test(raw)) {
+    const path = localPathOf(raw.split(/[?#]/, 1)[0])
+    if (/^\/(?!\/)/.test(path) && !/[\x00-\x1f\\]/.test(path) && isDeliverablePath(path)) return path
+    return ''
+  }
+  // Keep root-relative web routes, fragments and other schemes as links.
   if (!raw || raw.startsWith('#') || raw.startsWith('/')) return ''
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return ''
   const path = raw.split('#')[0].split('?')[0]
@@ -502,6 +510,7 @@ export function renderMarkdown(
   opts: RenderOptions = {},
 ): string {
   openLocalFiles = !!opts.openLocal
+  chatFileViewer = !!opts.chatId
   try {
     const lifted = liftCommentReferences(text)
     const html = lifted.restore(chatMarkdownParser.parse(lifted.text) as string)
@@ -513,6 +522,7 @@ export function renderMarkdown(
   } catch {
     return neutralizeDeadAnchors(sanitizeHtml(text), !!opts.chatId)
   } finally {
+    chatFileViewer = false
     openLocalFiles = false
   }
 }

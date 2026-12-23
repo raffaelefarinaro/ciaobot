@@ -44,7 +44,7 @@ export function approveProposal(
   return startFileDiscussion(store, {
     path: openPath,
     seed: approveDraft(proposal.kind, openPath),
-    title: `Approve: ${title.slice(0, 60)}`,
+    title: `${proposal.kind === 'automation' ? 'Review' : 'Approve'}: ${title.slice(0, 60)}`,
     workspace,
     stillCurrent,
     ...(deferOpen ? { deferOpen } : {}),

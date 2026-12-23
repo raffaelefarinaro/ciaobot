@@ -73,8 +73,7 @@ import { askConfirm, askConfirmReason, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore, type TaskDeleteReview } from '../stores/itemPeek'
-import { cleanReason } from '../lib/decisionReasons'
-import DecisionReason from './DecisionReason.vue'
+import { singleProcedure } from '../lib/decisionReasons'
 import DictationField from './DictationField.vue'
 import { renderUserMarkdown } from '../lib/safeMarkdown'
 import {
@@ -1505,11 +1504,10 @@ const createTitleField = ref<HTMLInputElement | null>(null)
 const createSaving = ref(false)
 const recording = reactive({
   createTitle: false, createBody: false, title: false, body: false,
-  resolution: false, reason: false, progress: false, editProgress: false,
+  resolution: false, progress: false, editProgress: false,
 })
 const detailRecording = computed(() => recording.title || recording.body)
 const reviewDictation = ref(false)
-const resolutionRecording = computed(() => recording.resolution || recording.reason)
 const progressRecording = computed(() => recording.progress || recording.editProgress)
 const editorRecording = computed(() => detailRecording.value || progressRecording.value)
 const createForm = reactive({ title: '', project_id: '', due: '', body: '' })
@@ -1567,11 +1565,21 @@ const resolutionField = ref<HTMLTextAreaElement | null>(null)
 const resolutionMode = ref<ResolutionMode>('complete')
 const resolutionTaskId = ref('')
 const resolutionDraft = ref('')
-const resolutionReason = ref('')
+const reuseConfirmed = ref(false)
 const resolutionError = ref('')
 const resolutionBusy = ref(false)
 
 const resolutionTask = computed(() => tasks.value.find((task) => task.id === resolutionTaskId.value) ?? null)
+const reuseSkill = computed(() => {
+  const task = resolutionTask.value
+  if (resolutionMode.value !== 'complete' || !task || !awaitsReview(task)) return ''
+  return singleProcedure(heldDescription(task)?.updates ?? [])
+})
+// Consent belongs to the exact evidence reviewed, even if a replacement
+// attempt or revision names the same skill. Keep the feedback draft intact.
+watch([reuseSkill, () => resolutionTask.value?.revision, () => resolutionTask.value?.live_attempt_id], () => {
+  reuseConfirmed.value = false
+}, { flush: 'sync' })
 const resolutionFocusActive = computed(() => resolutionOpen.value && !pendingConfirm.value)
 
 useModalFocus(resolutionEl, resolutionFocusActive, {
@@ -1582,12 +1590,12 @@ useModalFocus(resolutionEl, resolutionFocusActive, {
 const resolutionTitle = computed(() => {
   if (resolutionMode.value === 'edit') return t('Edit resolution')
   return resolutionTask.value && isReviewReady(resolutionTask.value)
-    ? t('Approve with resolution')
-    : t('Complete with resolution')
+    ? t('Approve task')
+    : t('Complete task')
 })
 const resolutionSubmitLabel = computed(() => {
   if (resolutionMode.value === 'edit') return t('Save resolution')
-  return resolutionTask.value && isReviewReady(resolutionTask.value) ? t('Approve done') : t('Mark done')
+  return resolutionTask.value && isReviewReady(resolutionTask.value) ? t('Approve') : t('Mark done')
 })
 
 /** Open the sheet for one task. `draft` is what the field starts with. */
@@ -1596,7 +1604,7 @@ function openResolution(task: Task, mode: ResolutionMode, draft = '') {
   resolutionTaskId.value = task.id
   resolutionMode.value = mode
   resolutionDraft.value = draft
-  resolutionReason.value = ''
+  reuseConfirmed.value = false
   resolutionError.value = ''
   resolutionOpen.value = true
 }
@@ -1625,7 +1633,7 @@ function resetResolution() {
   resolutionOpen.value = false
   resolutionTaskId.value = ''
   resolutionDraft.value = ''
-  resolutionReason.value = ''
+  reuseConfirmed.value = false
   resolutionError.value = ''
 }
 
@@ -1639,7 +1647,7 @@ function resetResolution() {
  */
 async function submitResolution() {
   const task = resolutionTask.value
-  if (!task || resolutionBusy.value || resolutionRecording.value) return
+  if (!task || resolutionBusy.value || recording.resolution) return
   // A completion closes the editor behind this sheet. If the editor holds a
   // title that cannot be saved, completing would leave a closed-on-arrival
   // guard behind it: refuse before writing, not after. (Board mode keeps its
@@ -1683,7 +1691,7 @@ async function submitResolution() {
       ? await board.update(workspace.value, task.id, revision, { resolution: text })
       : await board.complete(
         workspace.value, task.id, revision, text,
-        isReviewReady(task) ? cleanReason(resolutionReason.value) : undefined,
+        reuseConfirmed.value && reuseSkill.value ? reuseSkill.value : undefined,
         pendingDonePlacement.value ?? undefined,
       )
   } finally {
@@ -1736,6 +1744,7 @@ function focusHandoffFor(taskId: string): string {
 async function refreshResolutionTask() {
   const id = resolutionTaskId.value
   if (!id || resolutionBusy.value) return
+  reuseConfirmed.value = false
   resolutionError.value = ''
   await board.reload(workspace.value)
   const read = await board.get(workspace.value, id)
@@ -2457,7 +2466,7 @@ async function requestClose(): Promise<boolean> {
   if (!overlay.value) return false
   if (overlayClosed.value) return true
   if (pendingConfirm.value) return false
-  if (detailSaving.value || resolutionBusy.value || resolutionRecording.value || delegateBusy.value) return false
+  if (detailSaving.value || resolutionBusy.value || recording.resolution || delegateBusy.value) return false
   // Commit the editor first and only then drop a sheet above it: a refused or
   // re-edited save leaves the editor open, so a completion note must still be
   // there. Closing the sheets first was how a rejected save ate that note.
@@ -4480,36 +4489,36 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         </header>
         <form class="task-form" novalidate @submit.prevent="submitResolution">
           <div class="form-group">
-            <label for="task-resolution-text">{{ t('Resolution (optional)') }}</label>
-            <p id="task-resolution-help" class="hint">{{ t('How was this completed? What worked, and how did you check it?') }}</p>
+            <label for="task-resolution-text">
+              {{ resolutionMode === 'edit' ? t('Resolution') : t('Anything worth remembering?') }}
+              <span v-if="resolutionMode === 'complete'">{{ t('(optional)') }}</span>
+            </label>
+            <p v-if="resolutionMode === 'complete'" id="task-resolution-help" class="hint">{{ t('What worked, what you corrected, or what you’d like done differently next time.') }}</p>
             <DictationField @recording="recording.resolution = $event">
               <textarea
                 id="task-resolution-text"
                 ref="resolutionField"
                 v-model="resolutionDraft"
-                rows="6"
-                aria-describedby="task-resolution-help"
+                :rows="resolutionMode === 'edit' ? 6 : 4"
+                :aria-describedby="resolutionMode === 'complete' ? 'task-resolution-help' : undefined"
                 :disabled="resolutionBusy"
               ></textarea>
             </DictationField>
           </div>
-          <DecisionReason
-            v-if="resolutionMode === 'complete' && resolutionTask && isReviewReady(resolutionTask)"
-            id-prefix="task-approve"
-            @recording="recording.reason = $event"
-            v-model="resolutionReason"
-            :disabled="resolutionBusy"
-          />
+          <label v-if="reuseSkill" class="task-confirm-reuse">
+            <input v-model="reuseConfirmed" type="checkbox" :disabled="resolutionBusy">
+            <span>{{ t('Confirm reuse of {skill}').replace('{skill}', reuseSkill) }}</span>
+          </label>
           <div v-if="resolutionError" class="task-action-error" role="alert">
             <span>{{ resolutionError }}</span>
             <button type="button" class="btn-chip task-chip" :disabled="resolutionBusy" @click="refreshResolutionTask">{{ t('Refresh task') }}</button>
           </div>
-          <p v-if="resolutionRecording" class="hint" role="status">{{ t('Stop dictation to save.') }}</p>
+          <p v-if="recording.resolution" class="hint" role="status">{{ t('Stop dictation to save.') }}</p>
           <div class="form-actions">
             <button
               type="submit"
               class="btn-primary"
-              :disabled="resolutionBusy || resolutionRecording"
+              :disabled="resolutionBusy || recording.resolution"
             >{{ resolutionBusy ? t('Saving…') : resolutionSubmitLabel }}</button>
             <button type="button" class="btn-small" :disabled="resolutionBusy" @click="closeResolution">{{ t('Cancel') }}</button>
           </div>
@@ -4571,6 +4580,23 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
   gap: var(--space-1);
 }
 .task-chip { gap: var(--space-1); }
+.task-form .task-confirm-reuse {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.task-confirm-reuse input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
 .task-chip-count {
   font-family: var(--font-mono);
   font-size: var(--text-xs);

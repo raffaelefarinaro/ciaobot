@@ -15,6 +15,7 @@ import re
 import stat
 import threading
 import weakref
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -36,6 +37,10 @@ _slots = threading.BoundedSemaphore(256)
 _BATCH_EVENTS = 128
 _queued: dict[Path, list[dict]] = {}
 _failed: set[Path] = set()
+# Batches a full or failing disk refused, oldest first: written before the next access,
+# so the history has no gap once there is space. Past the cap the path joins ``_failed``.
+_unsaved: dict[Path, list[list[dict]]] = {}
+_MAX_UNSAVED_EVENTS = 20_000
 _TYPES = {
     "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR", "STEP_STARTED", "STEP_FINISHED",
     "SUBAGENT_STARTED", "SUBAGENT_FINISHED", "SUBAGENT_ERROR",
@@ -123,7 +128,9 @@ def _mutation(path: Path, fn: Callable, *args: Any) -> None:
     try:
         fn(*args)
     except Exception as exc:
-        _failed.add(path)
+        # An unsaved batch is retried by the next access; anything else is lost.
+        if not (isinstance(exc, OSError) and _unsaved.get(path)):
+            _failed.add(path)
         logger.error("Could not persist conversation events (%s)", type(exc).__name__)
 
 
@@ -157,8 +164,10 @@ def forget(pcm: Any, chat: Any) -> None:
 
 def _remove(path: Path) -> None:
     with keyed_lock(str(path)):
+        _indexes.pop(path, None)
         _pending.pop(path, None)
         _contexts.pop(path, None)
+        _unsaved.pop(path, None)
         try:
             with _directory(path.parent) as directory:
                 os.unlink(path.name, dir_fd=directory)
@@ -433,6 +442,24 @@ def _migrate(
     return event
 
 
+def _append_line(handle: BinaryIO, line: bytes) -> int:
+    """Append one durable line and return where it starts, or leave the file as it was: a retry must not write it twice.
+
+    Written past the handle's buffer, which would try the refused bytes again on close.
+    """
+    fd = handle.fileno()
+    end = handle.seek(0, os.SEEK_END)
+    try:
+        written = 0
+        while written < len(line):
+            written += os.pwrite(fd, line[written:], end + written)
+        os.fsync(fd)
+    except OSError:
+        os.ftruncate(fd, end)
+        raise
+    return end
+
+
 def _repair_tail(handle: BinaryIO) -> None:
     end = handle.seek(0, os.SEEK_END)
     if end:
@@ -451,8 +478,83 @@ def _repair_tail(handle: BinaryIO) -> None:
     raise ValueError("Missing conversation snapshot")
 
 
+@dataclass
+class HistoryWindow:
+    """Tail page or absolute detail slot. The worker fills in the run range."""
+    limit: int
+    offset: int
+    slot: int | None = None
+    first_run: int = 0
+    total_runs: int = 0
+
+
+# Only offsets, never message contents. Owned by the conversation FIFO.
+_INDEX_CHATS = 64
+_INDEX_RUNS = 8192
+_indexes: OrderedDict[Path, tuple[tuple[int, ...], list[tuple[int, int]]]] = OrderedDict()
+
+
+def _stamp(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _record_starts(starts: list[tuple[int, int]], pos: int, batch: list[dict]) -> None:
+    for i, event in enumerate(batch):
+        if not starts or event["type"] == "RUN_STARTED":
+            starts.append((pos, i))
+
+
+def _run_window(handle: BinaryIO, path: Path, info: os.stat_result,
+                window: HistoryWindow, row_count: int) -> list[list[dict]]:
+    cached = _indexes.pop(path, None)
+    if cached and cached[0] == _stamp(info):
+        starts = cached[1]
+    else:
+        starts = []
+        pos = handle.tell()
+        for line in handle:
+            if not line.endswith(b"\n"):
+                break
+            # The writer emits literal ASCII event types. Confirm matches in
+            # parsed events: tool output can contain the same string.
+            if not starts or b'"RUN_STARTED"' in line:
+                _record_starts(starts, pos, json.loads(line))
+            pos += len(line)
+    if len(starts) <= _INDEX_RUNS:
+        _indexes[path] = _stamp(info), starts
+        if len(_indexes) > _INDEX_CHATS:
+            _indexes.popitem(last=False)
+    window.total_runs = len(starts)
+    if window.slot is not None:
+        start = window.slot - row_count
+        end = start + 1
+    else:
+        end = len(starts) - window.offset
+        start = max(0, end - window.limit)
+    if start < 0 or start >= len(starts) or end <= start:
+        return []
+    window.first_run = start
+    pos, skip = starts[start]
+    stop_pos, stop_index = starts[end] if end < len(starts) else (info.st_size, 0)
+    handle.seek(pos)
+    runs: list[list[dict]] = []
+    while pos < stop_pos or (pos == stop_pos and stop_index):
+        line = handle.readline()
+        if not line.endswith(b"\n"):
+            break
+        # A single batch can end one run and start several more.
+        stop = stop_index if pos == stop_pos else None
+        for event in json.loads(line)[skip:stop]:
+            if not runs or event["type"] == "RUN_STARTED":
+                runs.append([])
+            runs[-1].append(event)
+        skip = 0
+        pos += len(line)
+    return runs
+
+
 def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
-            prepare_only: bool = False) -> tuple[list[dict], list[list[dict]]]:
+            prepare_only: bool = False, window: HistoryWindow | None = None) -> tuple[list[dict], list[list[dict]]]:
     if events is not None:
         with _guard:
             if _queued.get(path) is events:
@@ -465,6 +567,16 @@ def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
         batch = _display_events(chat.chat_id, events, path) if events else []
         if events and not batch:
             return [], []
+        if batch and path not in _failed:
+            backlog = _unsaved.setdefault(path, [])
+            if sum(map(len, backlog)) + len(batch) > _MAX_UNSAVED_EVENTS:
+                del _unsaved[path]
+                raise OSError("Too many unsaved conversation events")
+            backlog.append(batch)
+        elif batch:
+            # Already incomplete: keep the later events, but never claim the history is whole.
+            _unsaved[path] = [batch]
+        backlog = _unsaved.get(path, [])
         if not path.parent.exists():
             _durable_directory(path.parent)
         with _directory(path.parent) as directory:
@@ -473,21 +585,34 @@ def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
             try:
                 fd = os.open(path.name, flags, dir_fd=directory)
             except FileNotFoundError:
-                _migrate(pcm, chat, path, directory, batch)
+                _migrate(pcm, chat, path, directory, [event for part in backlog for event in part])
                 migrated = True
                 fd = os.open(path.name, flags, dir_fd=directory)
             with os.fdopen(fd, "r+b") as handle:
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not is_private_descriptor_strict(fd):
                     raise OSError("Unsafe conversation file")
-                if prepare_only:
+                try:
+                    while backlog:
+                        _repair_tail(handle)
+                        pos = _append_line(handle, json.dumps(backlog[0], allow_nan=False).encode() + b"\n")
+                        saved = backlog.pop(0)
+                        # A read can follow in this same call, so `info` must describe the file as written.
+                        before, info = info, os.fstat(fd)
+                        cached = _indexes.get(path)
+                        if cached and cached[0] == _stamp(before):
+                            _record_starts(cached[1], pos, saved)
+                            if len(cached[1]) <= _INDEX_RUNS:
+                                _indexes[path] = _stamp(info), cached[1]
+                            else:
+                                del _indexes[path]
+                except OSError as exc:
+                    # Readers see this error: keep the system's text, which can name a path, out of it.
+                    raise OSError(exc.errno, "Could not save the pending conversation events") from None
+                _unsaved.pop(path, None)
+                if prepare_only or batch:
                     return [], []
-                if batch:
-                    _repair_tail(handle)
-                    handle.write(json.dumps(batch, allow_nan=False).encode() + b"\n")
-                    handle.flush()
-                    os.fsync(fd)
-                    return [], []
+                handle.seek(0)
                 first = json.loads(handle.readline())
                 if first["type"] != "MESSAGES_SNAPSHOT":
                     raise ValueError("Invalid conversation snapshot")
@@ -498,6 +623,11 @@ def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
                     handle.seek(start)
                 rows = [{"role": m["role"], "content": m["content"], **m["ciao"]}
                         for m in first["messages"]]
+                if window is not None:
+                    selected = _run_window(handle, path, info, window, len(rows))
+                    live = window.first_run + len(selected) == window.total_runs
+                    _close_interrupted_runs(selected, chat.chat_id, pcm._broker.get(chat.chat_id) if live else None)
+                    return rows, selected
                 runs: list[list[dict]] = []
                 for line in handle:
                     if not line.endswith(b"\n"):
@@ -553,11 +683,11 @@ def _close_interrupted_runs(runs: list[list[dict]], chat_id: str, stream: Any) -
         })
 
 
-async def history(pcm: Any, chat: Any) -> tuple[list[dict], list[list[dict]]]:
+async def history(pcm: Any, chat: Any, window: HistoryWindow | None = None) -> tuple[list[dict], list[list[dict]]]:
     path = _path(pcm, chat)
     with _guard:
         _queued.pop(path, None)
-        future = _submit(_access, pcm, chat, path)
+        future = _submit(_access, pcm, chat, path, None, False, window)
     rows, runs = await asyncio.wrap_future(future)
     return rows, runs
 

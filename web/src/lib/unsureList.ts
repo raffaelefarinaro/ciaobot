@@ -9,7 +9,7 @@ import { isChatId } from './chatLinks'
 import { resolveUnder, sourceKey, type ReviewSource } from './reviewQueue'
 
 /** The kinds the stock memory guide allows; '' is a plain fact or change. */
-export type UnsureKind = '' | 'observation' | 'drop' | 'restore' | 'category' | 'repo' | 'rule'
+export type UnsureKind = '' | 'observation' | 'drop' | 'restore' | 'category' | 'repo' | 'rule' | 'projects'
 
 export interface UnsureItem {
   /** A hash of the exact line: the page names the line by it when it acts. */
@@ -61,6 +61,7 @@ export function kindLabel(kind: UnsureKind): string {
     case 'category': return 'category'
     case 'repo': return 'repo'
     case 'rule': return 'rule'
+    case 'projects': return 'project notes'
   }
 }
 
@@ -70,7 +71,9 @@ export function kindLabel(kind: UnsureKind): string {
  * chat (curation-pass-1-unsure.md), so Approve opens that chat instead.
  */
 export function appliesUnattended(item: UnsureItem): boolean {
-  if (item.malformed || !item.proposal?.trim()) return false
+  if (item.malformed) return false
+  if (item.kind === 'projects') return true
+  if (!item.proposal?.trim()) return false
   if (item.kind === 'drop' || item.kind === 'restore') return ['profile', 'memory'].includes(item.qualifier)
   return (item.kind === '' || item.kind === 'observation') && !!item.destination && item.destination_ok
 }
@@ -277,6 +280,11 @@ export function approveEffect(item: UnsureItem): ApproveEffect {
       }
     case 'rule':
       return { ...base, chat: true, where: item.qualifier, whereIsNote: false, how: 'This changes a decision rule, so Approve opens a chat that applies it.' }
+    case 'projects':
+      return {
+        ...base, chat: false, line: '', where: '', whereIsNote: false,
+        how: 'Workspace care sorts one project per run, starting with the longest note, and takes this line off the list. Dismiss it to leave your notes as they are.',
+      }
     case 'observation':
       return {
         ...base, chat: false,

@@ -398,6 +398,101 @@ def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, 
     return config, manager, workspace, brain
 
 
+def test_care_findings_are_actionable_without_copying_shared_data(tmp_path: Path) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    for status in ("paused", "active"):
+        (brain / f"{status}.md").write_text(
+            f"---\ntitle: Confidential Launch\nstatus: {status}\nupdated: 2001-01-01\n---\n"
+            "Private team text\npassword=DO_NOT_COPY\n"
+        )
+    before = {p.name: p.read_bytes() for p in brain.iterdir()}
+    result = _review_managed_queue(config, workspace, "signals", lambda: True)
+    assert result["external_care_counts"] == {
+        "conflict": 1, "same_title": 1, "stale": 2, "disconnected": 2, "metadata": 2,
+        "checked": 1, "sampled": 2, "ready": 2, "new": 2, "setup": 1, "limited": 1,
+    }
+    assert "Confirm which owner" in result["external_care_report"][0]
+    for secret in ("Confidential", "Private team", "DO_NOT_COPY", "active.md", "paused.md", str(brain)):
+        assert secret not in json.dumps(result)
+    rows, _ = CaptureStore(config.state_path.parent, workspace).review_page()
+    assert len(rows) == 2 and all(row.conflicting for row in rows)
+    assert {p.name: p.read_bytes() for p in brain.iterdir()} == before
+
+
+@pytest.mark.parametrize("scope", [{"enabled": False}, {"enabled": False, "project_ids": ("restricted",)}])
+def test_workspace_care_never_opens_ineligible_brain(tmp_path: Path, monkeypatch, scope) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    workspace.shared_brains[0] = dataclasses.replace(workspace.shared_brains[0], **scope)
+    config.persist_workspace_registry()
+    (brain / "Private.md").write_text("Stay scoped.")
+    monkeypatch.setattr("ciao.shared_brain_graph.open_registered_brain", lambda *_: pytest.fail("opened"))
+    result = _review_managed_queue(config, workspace, "scoped", lambda: True)
+    assert not any(key.startswith("external_care") for key in result)
+    assert not list(config.state_path.parent.glob("shared-brain-care-*.json"))
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_project_care_is_count_only_even_with_workspace_captures(tmp_path: Path, monkeypatch, mixed) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    scoped = tmp_path.resolve() / "scoped"
+    scoped.mkdir()
+    workspace.shared_brains[:] = (workspace.shared_brains if mixed else []) + [SharedBrainLink(
+        name="restricted", path=str(scoped), identity=f"folder:{scoped}", kind="folder",
+        directory_identity=approved_identity(scoped), project_ids=("secret-project",),
+    )]
+    config.persist_workspace_registry()
+    (brain / "Allowed.md").write_text("Ordinary evidence.")
+    (scoped / ".ciaoignore").write_text("Ignored/\n")
+    (scoped / "Ignored").mkdir()
+    (scoped / "Ignored" / "Private.md").write_text("Do not read.")
+    for name in ("HiddenA.md", "HiddenB.md"):
+        (scoped / name).write_text("# Restricted title\nSensitive fact")
+    capture = CaptureStore.capture
+    called = []
+
+    def guarded(store, source, *args, **kwargs):
+        called.append(source.external.path)
+        assert source.external.path == "Allowed.md"
+        return capture(store, source, *args, **kwargs)
+
+    monkeypatch.setattr(CaptureStore, "capture", guarded)
+    result = _review_managed_queue(config, workspace, "project", lambda: True)
+    counts = result["external_care_counts"]
+    assert counts["checked"] == 1 + mixed and counts["sampled"] == 2 + mixed
+    assert counts["duplicate"] == 1
+    runtime = config.state_path.parent
+    assert called == (["Allowed.md"] if mixed else [])
+    assert len(CaptureStore(runtime, workspace).review_page()[0]) == int(mixed)
+    checkpoints = list(runtime.glob("shared-brain-care-*.json"))
+    assert len(checkpoints) == int(mixed)
+    assert (runtime / "external-care").exists() == mixed
+    for secret in ("HiddenA", "HiddenB", "Restricted title", "Sensitive fact", "secret-project", str(scoped)):
+        assert secret not in repr(result) and all(secret not in path.read_text() for path in checkpoints)
+
+
+def test_care_topics_filter_before_comparison_and_queue(tmp_path: Path, monkeypatch) -> None:
+    from ciao import shared_brain_review as review
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    workspace.shared_brains[0] = dataclasses.replace(
+        workspace.shared_brains[0], include_topics="Release; Launch", exclude_topics="Finance, Payroll",
+    )
+    config.persist_workspace_registry()
+    (brain / "Payroll.md").write_text("# Release\nExcluded text")
+    (brain / "Plans.md").write_text("# Release\nAllowed text")
+    original = review.inspect_page
+
+    def inspect(page, today):
+        assert [n.path for n in page.notes] == ["Plans.md"]
+        return original(page, today)
+
+    monkeypatch.setattr(review, "inspect_page", inspect)
+    result = _review_managed_queue(config, workspace, "topics", lambda: True)
+    assert result["external_care_counts"]["sampled"] == 1
+    rows, _ = CaptureStore(config.state_path.parent, workspace).review_page()
+    assert [row.source.external.path for row in rows] == ["Plans.md"]
+
+
 @pytest.mark.asyncio
 async def test_linked_care_revision_is_delivered_only_to_explicit_queue_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -708,6 +803,60 @@ def test_rename_back_cannot_revive_dormant_linked_evidence_after_failed_scrub(
     assert _review_managed_queue(config, restored, "fresh", lambda: True)["external_care"] == "completed"
     [fresh], _ = store.review_page()
     assert review("work", fresh).json()["excerpt"] == "Fresh revision."
+
+
+@pytest.mark.parametrize("scrub_failure", [False, True])
+def test_project_restriction_revokes_queue_and_checkpoint(tmp_path, monkeypatch, scrub_failure):
+    from ciao.memory_queue_maintenance import sweep_active_queues
+
+    config, manager, workspace, brain = _linked_care_world(tmp_path)
+    note = brain / "restricted-source.md"
+    note.write_text("Linked before the project restriction.")
+    _review_managed_queue(config, workspace, "before-scope", lambda: True)
+    store = CaptureStore(config.state_path.parent, workspace)
+    [old], _ = store.review_page()
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app)
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    project = manager._general_project_for("work")
+    settings = "/api/workspaces/work"
+    queue = "/api/memory/managed-queue?workspace=work"
+    old_read = {"action": "read_linked", "capture_id": old.source.capture_id}
+
+    def change_scope(project_ids):
+        revision = client.get(settings + "/shared-brains").json()["revision"]
+        return client.patch(settings, json={
+            "shared_brains": [{"name": "team", "path": str(brain), "kind": "folder", "project_ids": project_ids}],
+            "shared_brains_if": revision,
+        })
+
+    assert client.post(queue, json=old_read).status_code == 200
+    with monkeypatch.context() as fault:
+        if scrub_failure:
+            def fail_scrub(*args, **kwargs):
+                raise OSError("synthetic interrupted scrub")
+
+            fault.setattr(CaptureStore, "revoke_external_links", fail_scrub)
+        response = change_scope([project.project_id])
+        assert response.status_code == 200, response.text
+        assert client.post(queue, json=old_read).status_code == (409 if scrub_failure else 404)
+        assert json.loads(checkpoint.read_text())["links"] == {}
+        if not scrub_failure:
+            assert store.get(old.source.capture_id).source.external is None
+            assert client.get(queue).json()["captures"] == []
+    result = _review_managed_queue(config, config.workspace("work"), "after-scope", lambda: True)
+    assert result["external_care_counts"]["sampled"] == 1
+    assert "ready" not in result["external_care_counts"]
+    assert change_scope([]).status_code == 200
+    # The bytes are unchanged: a fresh link lifetime must still block the
+    # previous signed locator, even before deferred cleanup can retry.
+    assert config.workspace("work").shared_brains[0].lifetime_id != workspace.shared_brains[0].lifetime_id
+    assert client.post(queue, json=old_read).status_code in (404, 409)
+    sweep_active_queues(config)
+    assert store.get(old.source.capture_id).source.external is None
+    assert client.post(queue, json=old_read).status_code == 404
 
 
 def test_reenabling_link_requires_durable_cleanup_after_failed_disable_scrub(

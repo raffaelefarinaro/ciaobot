@@ -10,12 +10,15 @@ import secrets
 import stat
 import threading
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime
+from itertools import combinations
 from pathlib import Path
 
-from ciao import vault_index
+from ciao import shared_brain_graph as graph, vault_index
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.file_kernel import queue_lock, write_queue_atomically
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
@@ -28,6 +31,7 @@ MAX_NOTE_BYTES = 8192
 MAX_NOTES_PER_BRAIN = 2
 MAX_ENTRIES_PER_BRAIN = 256
 MAX_DEPTH = 3
+STALE_DAYS = 30
 MAX_PATH_CHARS = 200
 MAX_REVIEW_CHARS = 360
 MAX_REVIEW_BYTES = 4096
@@ -252,11 +256,15 @@ def _note(directory: Directory, path: str, ignore: vault_index.VaultIgnore) -> E
 
 def _scan(
     root: Directory, stack: list[_Position], ignore: vault_index.VaultIgnore,
+    *, sample_seed: str | None = None,
 ) -> tuple[list[EvidenceNote], bool]:
     identity = _identity(os.fstat(root.fd))
     pending = MAX_ENTRIES_PER_BRAIN
     limited = False
     notes: list[EvidenceNote] = []
+    # Project-restricted scans cannot persist path-bearing continuation stacks.
+    # Rank eligible entries per dispatch and open only the winning paths.
+    ranked: list[tuple[bytes, str]] = []
 
     def visit(directory: Directory, depth: int) -> None:
         nonlocal pending, limited
@@ -318,6 +326,19 @@ def _scan(
                 else:
                     limited = True
             elif name.lower().endswith(".md") and not vault_index.is_generated_vault_file(name):
+                if sample_seed is not None:
+                    if (
+                        not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_size > MAX_NOTE_BYTES or folder_io.is_dataless(info)
+                    ):
+                        limited = True
+                        return
+                    rank = hashlib.sha256(f"{sample_seed}\0{path}".encode()).digest()
+                    ranked.append((rank, path))
+                    if len(ranked) > MAX_NOTES_PER_BRAIN:
+                        ranked.remove(max(ranked))
+                        limited = True
+                    return
                 try:
                     notes.append(_read(directory, path, info, identity))
                 except folder_io.FolderChanged:
@@ -353,6 +374,12 @@ def _scan(
     if not stack:
         stack.append(_Position("", identity))
     visit(root, 0)
+    for _, path in ranked:
+        note = _note(root, path, ignore)
+        if note is None:
+            limited = True
+        else:
+            notes.append(note)
     return notes, limited
 
 
@@ -362,6 +389,137 @@ class ReviewPage:
     notes: list[EvidenceNote]
     limited: bool
     unresolved: int = 0
+    from_start: bool = False
+
+
+@dataclass
+class PageFindings:
+    """Only counts leave the engine. Paths select exact, attended Queue references."""
+
+    counts: Counter[str] = field(default_factory=Counter)
+    candidates: set[str] = field(default_factory=set)
+    conflicts: set[str] = field(default_factory=set)
+
+    def flag(self, reason: str, *paths: str) -> None:
+        self.counts[reason] += 1
+        self.candidates.update(paths)
+        if reason == "conflict":
+            self.conflicts.update(paths)
+
+
+def _label(value: object) -> str:
+    return " ".join(value.casefold().split()) if isinstance(value, str) else ""
+
+
+def matches_topics(link: SharedBrainLink, note: EvidenceNote) -> bool:
+    """Literal phrases only. Folder-level exclusions are enforced earlier by .ciaoignore."""
+    def phrases(text: str) -> set[str]:
+        return {_label(part) for part in re.split(r"[,;\n]", text) if part.strip()}
+
+    excluded = phrases(link.exclude_topics)
+    included = phrases(link.include_topics)
+    content = _label(f"{note.path} {note.text}")
+    return not any(term in content for term in excluded) and (
+        not included or any(term in content for term in included)
+    )
+
+
+def eligible_page(link: SharedBrainLink, page: ReviewPage) -> ReviewPage:
+    notes = [note for note in page.notes if matches_topics(link, note)]
+    return page if len(notes) == len(page.notes) else replace(page, notes=notes, from_start=False)
+
+
+def project_health(root: Directory, link: SharedBrainLink, run: str, today: date) -> Counter[str]:
+    """Return only aggregate counters. No cursor, locator, signature or evidence leaves this scan."""
+    with _ignore_snapshot(root) as ignore:
+        notes, limited = _scan(root, [], ignore, sample_seed=run)
+        page = eligible_page(link, ReviewPage("", notes, limited, from_start=True))
+        counts = inspect_page(page, today).counts
+        counts["sampled"] += len(page.notes)
+        return counts
+
+
+def _updated(value: object) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+
+def inspect_page(page: ReviewPage, today: date) -> PageFindings:
+    """Compare within this brain and page only. Never infer a whole graph from a sample."""
+    result = PageFindings()
+    if page.limited:
+        result.flag("limited")
+    if not page.notes and page.from_start and not page.limited:
+        result.flag("empty")
+    scan = graph.Scan(truncated=page.limited or not page.from_start)
+    metadata: dict[str, dict] = {}
+    for note in page.notes:
+        path = note.path
+        if not note.text.strip():
+            result.flag("blank")
+            continue
+        front = vault_index.FRONTMATTER_RE.match(note.text)
+        body = note.text[front.end():] if front else note.text
+        try:
+            fields = graph.safe_metadata(note.text)
+            heading, destinations, citations = graph._markdown_details(body, scan)
+        except (RecursionError, ValueError, TypeError, OverflowError):
+            result.flag("limited")
+            continue
+        if path.casefold() == "readme.md" and heading == "Shared brain" and "INDEX.md" in destinations:
+            # The overview alone does not count as a substantive team note.
+            if page.from_start and not page.limited and len(page.notes) == 1:
+                result.flag("starter")
+            continue
+        title = _label(fields.get("title")) or _label(fields.get("name")) or heading or Path(path).stem
+        kind = _label(fields.get("type"))
+        scan.notes[path] = graph.Note(path, title, kind, graph._related(fields), destinations, citations)
+        metadata[path] = fields
+        if not body.strip():
+            result.flag("blank", path)
+        updated = _updated(fields.get("updated"))
+        if not kind or not updated:
+            result.flag("metadata", path)
+        observed = updated or datetime.fromtimestamp(note.file_version[1] // 1_000_000_000, UTC).date()
+        if (today - observed).days >= STALE_DAYS:
+            result.flag("stale", path)
+
+    if scan.truncated and page.from_start and not page.limited:
+        result.counts["limited"] = 1
+    _, degree = graph._brain_edges(scan)
+    for path, node in scan.notes.items():
+        if not degree[path] and not node.citations and not any(graph._local_refs(path, node)):
+            result.flag("disconnected", path)
+    for left, right in combinations((n for n in page.notes if n.path in scan.notes), 2):
+        a, b = left.path, right.path
+        if a == b:
+            continue
+        if left.digest == right.digest:
+            result.flag("duplicate", a, b)
+            continue
+        x, y = scan.notes[a], scan.notes[b]
+        same_subject = _label(x.title) == _label(y.title)
+        if same_subject:
+            result.flag("same_title", a, b)
+            for key in ("status", "owner", "decision"):
+                first, second = _label(metadata[a].get(key)), _label(metadata[b].get(key))
+                if first and second and first != second and "[redacted]" not in first + second:
+                    result.flag("conflict", a, b)
+                    break
+        elif not degree[a] and not degree[b]:
+            # Require a specific shared topic, not just a common category or folder.
+            terms = set(re.findall(r"\w{4,}", _label(x.title))) & set(re.findall(r"\w{4,}", _label(y.title)))
+            if len(terms - {"notes", "project", "meeting", "weekly", "update", "review", "team"}) >= 2:
+                result.flag("link", a, b)
+    return result
 
 
 _Revision = tuple[str, int, int, int, int, int]  # SHA-256, device, inode, size, mtime, ctime
@@ -535,7 +693,7 @@ class ReviewRotation:
                         yield
 
                     self._save(state, publish)
-            page = ReviewPage(pending.page_id, notes, pending.limited)
+            page = ReviewPage(pending.page_id, notes, pending.limited, from_start=not current.stack)
             verify()
             if deliver is not None:
                 deliver(page)
@@ -652,7 +810,10 @@ def review_context(text: str) -> str:
 
 def rotation_key(workspace: str, link: SharedBrainLink) -> str:
     scope = (workspace, link.name, link.lifetime_id, link.kind, link.identity, link.path)
-    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+    # Preserve existing receipts for links with no topic rules. A narrower
+    # scope must invalidate previously signed locators and pending paths.
+    topics = (link.include_topics, link.exclude_topics) if link.include_topics or link.exclude_topics else ()
+    return hashlib.sha256(json.dumps((*scope, *topics)).encode()).hexdigest()
 
 
 def registered_rotation_keys(workspace: WorkspaceConfig) -> set[str]:
@@ -661,5 +822,5 @@ def registered_rotation_keys(workspace: WorkspaceConfig) -> set[str]:
 
 
 def enabled_links(workspace: WorkspaceConfig) -> tuple[SharedBrainLink, ...]:
-    """The operator-enabled sources a care run can inspect."""
-    return tuple(link for link in workspace.shared_brains if link.enabled)
+    """Workspace-wide Care and its Queue have no project authorization."""
+    return tuple(link for link in workspace.shared_brains if link.enabled and not link.project_ids)

@@ -36,6 +36,8 @@
   other `CIAO_*` variables: unset or override them to the disposable workspace
   before starting any engine.
   Live `python -m evals` requires a detached worktree and its own venv.
+- When renaming an eval, remove its empty old directory. The catalog reads
+  every task directory, including untracked empty ones, and requires `task.json`.
 - Use a branch off `develop`, preferably in a worktree. If reusing the main
   checkout's editable venv, set `PYTHONPATH=$PWD` from the worktree root.
   Remove any linked `web/node_modules` before staging; ignore rules cover the directory only.
@@ -46,7 +48,8 @@
   [CI and reruns](docs/DEVELOPMENT.md#branching-and-releases) and [ci.yml](.github/workflows/ci.yml).
   Backend work needs venv `mypy ciao` and full `pytest -n auto tests/` before
   it is complete. Use `cd web && npm test` to get the Node preflight before
-  Vitest, and `npm run build` for PWA changes. Avoid overlapping full suites.
+  Vitest, and `npm run build` for PWA changes. Run `npm run check:bundle` there
+  when a change adds code to Home or chat. Avoid overlapping full suites.
 - Archive tests: `_unlink_chat_images` resets `user_turn_count` to zero. Use
   the archived transcript for turn counts; setting `archived=True` alone
   misses that cleanup.

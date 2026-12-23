@@ -19,6 +19,16 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+it('checks draft eligibility before seeding or navigating to a late or mismatched chat', async () => {
+  const store = useProjectStore()
+  post.mockResolvedValueOnce({ chat_id: 'wrong', project_id: 'other' })
+  await expect(store.createChat('p', 'Setup', 'private draft', undefined, {
+    requireNew: true, shouldSeed: chat => chat.project_id === 'p',
+  })).rejects.toThrow('Could not open the chat draft.')
+  expect(readChatDraft('wrong')).toBeFalsy()
+  expect(store.activeChatId).not.toBe('wrong')
+})
+
 it('passes the care identity to General chat creation without drafting', async () => {
   const store = useProjectStore()
   post.mockResolvedValueOnce({ chat_id: 'new', project_id: 'p' })

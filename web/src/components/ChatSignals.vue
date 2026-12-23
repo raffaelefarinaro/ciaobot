@@ -22,6 +22,13 @@
       :aria-label="t('Memory pass needs you')"
     ><ActivityGlyph kind="alert" /></span>
     <span
+      v-else-if="primarySignal === 'stalled'"
+      class="chat-signal chat-signal--stalled"
+      role="img"
+      :title="t('Not responding')"
+      :aria-label="t('Not responding')"
+    ><ActivityGlyph kind="alert" /></span>
+    <span
       v-else-if="primarySignal === 'working'"
       class="chat-signal chat-signal--working"
       role="img"
@@ -131,9 +138,10 @@ const memoryAttention = computed(() => store.memoryPassNeedsAttention(props.chat
 // so the numeric counts remain reserved for project/workspace rollups.
 // Shells rank under working and over retry: a chat whose shells still run is
 // alive, and its retry (if any) waits behind them anyway.
-const primarySignal = computed<'needs' | 'memory' | 'working' | 'shells' | 'retry' | 'recovery' | null>(() => {
+const primarySignal = computed<'needs' | 'memory' | 'stalled' | 'working' | 'shells' | 'retry' | 'recovery' | null>(() => {
   if (needsInput.value) return 'needs'
   if (memoryAttention.value) return 'memory'
+  if (store.chatStalled(props.chatId)) return 'stalled'
   if (working.value) return 'working'
   if (shells.value > 0) return 'shells'
   if (retryPending.value) return 'retry'

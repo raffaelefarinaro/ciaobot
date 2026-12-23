@@ -1419,7 +1419,9 @@ MCP_REPORT_COMMAND = (
 MCP_PROGRESS_COMMAND = (
     "call the ciaobot MCP `task` tool with action `get` and task_id `{task_id}`, then call "
     "`task` with action `add_update`, that task_id, the returned revision as expected_revision, "
-    "and the progress note as inline Markdown text"
+    "and the progress note as inline Markdown text. If you used an owned workspace skill, "
+    "include `Procedure: <skill-slug>` on its own line in the next milestone note. "
+    "Never claim human confirmation with `Reused:`"
 )
 
 #: The instruction, in full. Explicit about the two things a finishing agent gets

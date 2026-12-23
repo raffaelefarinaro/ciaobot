@@ -413,6 +413,7 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         renaming = bool(route_name and requested and requested != route_name)
         from ciao.workspaces import workspace_registry_lock  # noqa: PLC0415
 
+        from ciao.config import SHARED_BRAIN_SETTINGS
         from ciao.workspaces import check_requested_brain_kinds, requested_brain_rows
 
         requested_rows = []
@@ -421,8 +422,11 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 requested_rows = requested_brain_rows(body["shared_brains"])
             except (ValueError, OSError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
-            if not conditional and any("sync_approval" in row for row in requested_rows):
-                return JSONResponse({"error": "A picker approval requires a shared brain revision"}, status_code=400)
+            if not conditional and any(
+                "sync_approval" in row or any(key in row for key in SHARED_BRAIN_SETTINGS)
+                for row in requested_rows
+            ):
+                return JSONResponse({"error": "Shared brain settings require a shared brain revision"}, status_code=400)
             body = {**body, "shared_brains": requested_rows}
 
         while True:
@@ -452,10 +456,23 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
                 try:
                     if requested_rows:
-                        check_requested_brain_kinds(registry_owner, requested_rows, existing_links)
+                        check_requested_brain_kinds(
+                            registry_owner, requested_rows, existing_links, replacing=existing.name if existing else "",
+                        )
                     workspace = await _workspace_from_request_async(
                         {**body, "name": requested} if renaming else body, config=config, existing=editing
                     )
+                    if any("project_ids" in row for row in requested_rows):
+                        prior = {link.path: link.project_ids for link in existing_links}
+                        added = {
+                            pid for link in workspace.shared_brains for pid in link.project_ids
+                            if pid not in prior.get(link.path, ())
+                        }
+                        if added and not added.issubset(
+                            p.project_id for p in request.app.state.project_chat_manager.list_projects(workspace.name)
+                            if p.workspace == workspace.name
+                        ):
+                            raise ValueError("Select projects from this workspace")
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
                 if not renaming and existing is not None and "shared_brains" in body:
@@ -3296,17 +3313,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     return result
 
 
-def _messages_json_response(
-    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
-    *, chat_id: str, runs: list[list[dict]], history_key: str = "",
-) -> JSONResponse:
-    """Page migrated messages and whole runs so deltas never lose their start."""
-    if "offset" not in params and "limit" not in params:
-        events = [conversation_log.snapshot(chat_id, rows)] if rows else []
-        events.extend(event for run in runs for event in run)
-        return JSONResponse(events)
-
-    total = len(rows) + len(runs)
+def _history_window(params: QueryParams, slot: int | None = None) -> conversation_log.HistoryWindow:
     try:
         limit = int(params.get("limit", _MSG_PAGE_DEFAULT_LIMIT))
     except ValueError:
@@ -3316,14 +3323,30 @@ def _messages_json_response(
         offset = int(params.get("offset", 0))
     except ValueError:
         offset = 0
-    offset = max(0, offset)
+    return conversation_log.HistoryWindow(limit, max(0, offset), slot)
+
+
+def _messages_json_response(
+    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
+    *, chat_id: str, runs: list[list[dict]], history_key: str = "",
+    window: conversation_log.HistoryWindow | None = None,
+) -> JSONResponse:
+    """Page migrated messages and whole runs so deltas never lose their start."""
+    if "offset" not in params and "limit" not in params:
+        events = [conversation_log.snapshot(chat_id, rows)] if rows else []
+        events.extend(event for run in runs for event in run)
+        return JSONResponse(events)
+
+    page = window or _history_window(params)
+    total = len(rows) + (page.total_runs if window else len(runs))
+    limit, offset = page.limit, page.offset
 
     end = max(0, total - offset)
     start = max(0, end - limit)
     items = transcript_service._prune_rows_for_wire(rows[start:end], start=start)
     events = [conversation_log.snapshot(chat_id, items, start)] if items else []
     for slot in range(max(start, len(rows)), end):
-        run = runs[slot - len(rows)]
+        run = runs[slot - len(rows) - page.first_run]
         events.extend(_collapsed_run(run, history_key, slot) if history_key else run)
     has_more = start > 0
     return JSONResponse({
@@ -3361,7 +3384,8 @@ async def chat_messages(request: Request) -> JSONResponse:
         pcm.schedule_repo_location_refresh(chat_id)
     try:
         key = conversation_log.history_key(pcm, chat) if compact or slot is not None else ""
-        rows, runs = await conversation_log.history(pcm, chat)
+        window = _history_window(params, slot) if compact or slot is not None else None
+        rows, runs = await conversation_log.history(pcm, chat, window)
     except (OSError, ValueError):
         return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
 
@@ -3374,9 +3398,9 @@ async def chat_messages(request: Request) -> JSONResponse:
     if key and not current():
         return JSONResponse({"error": "not found"}, status_code=404)
     if slot is not None:
-        if not len(rows) <= slot < len(rows) + len(runs):
+        if not runs:
             return JSONResponse({"error": "Activity unavailable"}, status_code=404)
-        run = runs[slot - len(rows)]
+        run = runs[0]
         revision = await asyncio.to_thread(_activity_revision, key, slot, run)
         if revision != params.get("revision"):
             return JSONResponse({"error": "Activity changed"}, status_code=409)
@@ -3397,7 +3421,7 @@ async def chat_messages(request: Request) -> JSONResponse:
     # send IDs with private history in a compressed response.
     if slot is None:
         response = await asyncio.to_thread(
-            _messages_json_response, params, rows, receipts, chat_id=chat_id, runs=runs, history_key=key,
+            _messages_json_response, params, rows, receipts, chat_id=chat_id, runs=runs, history_key=key, window=window,
         )
         if receipts is not None or ("limit" not in params and "offset" not in params):
             if key and not current():
@@ -5219,7 +5243,7 @@ async def care_report(request: Request) -> JSONResponse:
         # The detail can name an absolute path: it goes to the log, not the client.
         logger.warning("care report: vault for %s unavailable: %s", workspace, exc)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
-    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
+    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault, config=config, workspace_name=workspace)
     pcm = getattr(request.app.state, "project_chat_manager", None)
     discussions = pcm.care_discussions(workspace) if pcm else {}
     scope = discussion_scope(config.workspace(workspace), vault)
@@ -5571,10 +5595,17 @@ async def memory_changes(request: Request) -> JSONResponse:
         logger.warning("memory changes: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
     passes = _finished_memory_passes(request, workspace)
+
     def read() -> dict[str, Any]:
+        from ciao.learning_opportunities import learning_summary
+
         receipts = managed_note_receipts(config, owner)
         body = read_changes(vault, passes, managed=receipts)
         body["managed_notes_available"] = receipts is not None
+        try:
+            body["learning"] = learning_summary(config, workspace)
+        except OSError as exc:
+            logger.warning("memory changes: learning summary unavailable: %s", type(exc).__name__)
         return body
 
     body = await asyncio.to_thread(read)
@@ -7363,7 +7394,12 @@ async def settings_keyboard(request: Request) -> JSONResponse:
 
 
 _APPEARANCE_KEYS = frozenset(
-    {"text_contrast", "body_font", "theme", "font_scale", "custom_colors"}
+    {
+        "theme",
+        "color_theme",
+        "custom_themes",
+        "font_scale",
+    }
 )
 
 

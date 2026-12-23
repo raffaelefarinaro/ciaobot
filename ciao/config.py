@@ -560,6 +560,34 @@ def coerce_provider_overrides(raw: object) -> dict[str, dict[str, str]]:
 
 #: Local name of a shared brain: a-z, 0-9 and "-", 1 to 32 characters.
 SHARED_BRAIN_NAME_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$"
+SHARED_BRAIN_TEXT_FIELDS = ("purpose", "audience", "include_topics", "exclude_topics")
+SHARED_BRAIN_SETTINGS = (*SHARED_BRAIN_TEXT_FIELDS, "project_ids", "git_push")
+MAX_BRAIN_TEXT = 1000
+MAX_BRAIN_PROJECTS = 100
+
+
+def brain_settings_changes(row: dict[str, Any]) -> dict[str, Any]:
+    """Validate only supplied fields. Never turn a malformed scope into workspace access."""
+    changes: dict[str, Any] = {}
+    for key in SHARED_BRAIN_TEXT_FIELDS:
+        if key in row:
+            text = row[key]
+            if (not isinstance(text, str) or len(text) > MAX_BRAIN_TEXT
+                    or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text)):
+                raise ValueError(f"{key} must be text of at most {MAX_BRAIN_TEXT} characters")
+            changes[key] = text.strip()
+    if "project_ids" in row:
+        ids = row["project_ids"]
+        if (not isinstance(ids, list) or len(ids) > MAX_BRAIN_PROJECTS
+                or any(not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", pid) for pid in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError(f"project_ids must list at most {MAX_BRAIN_PROJECTS} distinct project IDs")
+        changes["project_ids"] = tuple(ids)
+    if "git_push" in row:
+        if not isinstance(row["git_push"], bool):
+            raise ValueError("git_push must be a boolean")
+        changes["git_push"] = row["git_push"]
+    return changes
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,6 +606,19 @@ class SharedBrainLink:
     # Private filesystem evidence captured when the operator links a directory.
     # A link without this evidence cannot authorize graph reads.
     directory_identity: RegistrationIdentity | None = None
+    project_ids: tuple[str, ...] = ()
+    purpose: str = ""
+    audience: str = ""
+    include_topics: str = ""
+    exclude_topics: str = ""
+    git_push: bool = False
+
+    def settings(self) -> dict[str, Any]:
+        return {
+            **{key: getattr(self, key) for key in SHARED_BRAIN_TEXT_FIELDS},
+            "project_ids": list(self.project_ids),
+            "git_push": self.git_push,
+        }
 
 
 @dataclass(slots=True)
@@ -622,6 +663,12 @@ def _has_control(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
+def _push_binding(row: dict[str, Any]) -> str:
+    """Prevent a registry edit from carrying an opt-in to a replacement registration."""
+    keys = ("lifetime_id", "kind", "path", "identity", "sync_approval", "directory_identity")
+    return hashlib.sha256(json.dumps([row.get(key) for key in keys]).encode()).hexdigest()
+
+
 def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
     """Private registry shape. Filesystem approval is local to the registry."""
     row: dict[str, Any] = {
@@ -630,6 +677,7 @@ def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
         "identity": link.identity,
         "lifetime_id": link.lifetime_id,
         "kind": link.kind,
+        **{key: value for key, value in link.settings().items() if value},
     }
     if not link.enabled:
         row["enabled"] = False
@@ -637,6 +685,8 @@ def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
         row["sync_approval"] = link.sync_approval
     if link.directory_identity is not None:
         row["directory_identity"] = list(link.directory_identity)
+    if link.git_push:
+        row["git_push_binding"] = _push_binding(row)
     return row
 
 
@@ -679,6 +729,11 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
         if not sound or clash:
             log.warning("Dropping an invalid shared brain row %r", name)
             continue
+        try:
+            settings = brain_settings_changes(row)
+        except ValueError:
+            log.warning("Dropping invalid shared brain settings row %r", name)
+            continue
         seen |= {f"name:{name}", f"path:{path}", f"id:{identity}"}
         effective_lifetime = (
             lifetime_id if isinstance(lifetime_id, str) and lifetime_id
@@ -703,6 +758,9 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
                 and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", volume)
             ):
                 pinned_identity = (volume, file_id, birth_ns)
+        if (not approval or pinned_identity is None or effective_lifetime != lifetime_id
+                or row.get("git_push_binding") != _push_binding(row)):
+            settings.pop("git_push", None)
         links.append(SharedBrainLink(
             name=name, path=path, identity=identity,
             lifetime_id=effective_lifetime,
@@ -710,6 +768,7 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             enabled=enabled if isinstance(enabled, bool) else True,
             sync_approval=approval,
             directory_identity=pinned_identity,
+            **settings,
         ))
     return links
 

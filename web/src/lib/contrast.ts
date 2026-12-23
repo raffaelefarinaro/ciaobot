@@ -1,7 +1,7 @@
 /**
  * WCAG 2.x contrast maths and the derivation of a custom colour scheme.
  *
- * Pure helpers (no Vue): the Custom colours dialog uses them to refuse an
+ * Pure helpers (no Vue): the theme editor uses them to refuse an
  * unreadable pair, and `applyAppearanceToRoot` uses them to apply only a pair
  * that still passes. The server validates hex shape only; this is the one
  * implementation of the readability rule.

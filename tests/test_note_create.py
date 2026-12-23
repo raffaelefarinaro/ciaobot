@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from ciao import async_reads
 from ciao import control_plane as cp
@@ -78,7 +79,9 @@ def test_creates_a_person_note_in_the_categorys_folder(tmp_path: Path) -> None:
     assert created.as_dict()["type"] == "person"
     assert (vault / "People" / "Sofia Rossi.md").read_bytes() == (
         b"---\ntype: person\ntitle: Sofia Rossi\ntags: [person]\n"
+        b"aliases: []\nrelated: []\n"
         b"created: 2026-10-27\nupdated: 2026-10-27\n---\n\n# Sofia Rossi\n"
+        b"\n## Role and context\n\n## Relationships\n\n## Interactions\n"
     )
 
 
@@ -105,7 +108,7 @@ def test_description_tags_and_body_are_stamped(tmp_path: Path) -> None:
     text = (vault / "People" / "Sofia Rossi.md").read_text(encoding="utf-8")
     block, body = split_frontmatter(text) or ("", "")
     keys = [line.split(":")[0] for line in block.splitlines()]
-    assert keys == ["type", "title", "description", "tags", "created", "updated"]
+    assert keys == ["type", "title", "description", "tags", "aliases", "related", "created", "updated"]
     assert "tags: [client/acme, roadmap]" in block
     assert body.endswith("# Sofia Rossi\n\nMet at the offsite.\n")
 
@@ -264,6 +267,17 @@ def test_tag_rules(tmp_path: Path) -> None:
     assert parse_tags(None, "person") == ["person"]
 
 
+@pytest.mark.parametrize("field,limit", [("aliases", 200), ("related", 512)])
+def test_reference_rules_before_writing(tmp_path: Path, field: str, limit: int) -> None:
+    vault = _vault(tmp_path)
+    for bad in ("text", [1], [" "], ["name\n"], ["a\u2028b"], ["x" * (limit + 1)], ["a"] * 33):
+        assert _code(vault, **{field: bad}) == f"note_{field}_invalid"
+    assert not (vault / "People").exists()
+    created = _create(vault, **{field: [" a ", "a", "x" * limit]})
+    header, _ = split_frontmatter(Path(created.path).read_text(encoding="utf-8")) or ("", "")
+    assert yaml.safe_load(header)[field] == ["a", "x" * limit]
+
+
 def test_no_folder_is_created_when_the_note_is_refused(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
 
@@ -414,5 +428,5 @@ def test_the_operation_takes_files_not_prose() -> None:
     params = set(inspect.signature(OPERATIONS_BY_NAME["note_create"].fn).parameters)
 
     assert params == {
-        "service", "note_type", "title", "description_file", "tags", "body_file", "path",
+        "service", "note_type", "title", "description_file", "tags", "body_file", "path", "aliases", "related",
     }

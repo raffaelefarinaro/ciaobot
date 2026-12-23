@@ -28,6 +28,15 @@
   /* Edges */
   --border: #2e3258;
   --border-strong: #3a3f70;
+  /* Inks: one colour per kind of information, set by a colour theme
+     (lib/colorThemes.ts). Unset here, so every `var(--ink-*, fallback)` uses
+     its fallback and the default theme keeps its plain text. */
+  --ink-heading: initial;   /* prose headings */
+  --ink-emphasis: initial;  /* bold in prose */
+  --ink-code: initial;      /* inline code */
+  --ink-link: initial;      /* prose links */
+  --ink-project: initial;   /* project names */
+  --ink-workspace: initial; /* workspace names */
   /* Status */
   --success: #4caf50;
   --upload-mint: #34d399;
@@ -120,12 +129,7 @@
   --error-text: #b3201f;        /* 6.7:1 on --bg2, 5.5:1 on --bg3, 4.6:1 on --bg3 under a 15% --error tint */
 }
 
-/* Text contrast: Soft. Only --fg moves; --fg2/--fg3 keep their values, so the
-   hierarchy stays. Dark #d2d2de is 11.4:1 on --bg; light #2e2f46 is ~11.9:1. */
-:root[data-text-contrast="soft"] { --fg: #d2d2de; }
-:root.theme-light[data-text-contrast="soft"] { --fg: #2e2f46; }
-
-/* Body font: swaps the --font token only; --font-mono users (code, badges,
+/* A theme's body font: swaps the --font token only; --font-mono users (code, badges,
    commands, timestamps) are untouched. */
 :root[data-body-font="serif"] { --font: var(--font-serif); }
 :root[data-body-font="mono"] { --font: var(--font-mono); }

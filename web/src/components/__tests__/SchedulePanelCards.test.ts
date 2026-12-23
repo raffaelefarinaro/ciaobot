@@ -1342,7 +1342,7 @@ describe('SchedulePanel Automations pages', () => {
     confirmMock.mockResolvedValueOnce(true)
     await wrapper.get('.automations-missed button').trigger('click')
     await flushPromises()
-    expect(toast).toHaveBeenCalledWith('Run not started', 'Already running')
+    expect(toast).toHaveBeenCalledWith('Run not started', 'Already running', { source: { scheduleId: 'sched-1', workspace: 'work' } })
     expect(wrapper.get('.automations-missed button').attributes('disabled')).toBeUndefined()
   })
 

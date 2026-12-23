@@ -18,7 +18,7 @@ You are running inside Ciaobot. The app's feature surface is not otherwise visib
 
 ## The one-paragraph pitch
 
-Ciaobot is a local-first personal assistant and second brain: a persistent personal workspace for Claude Code, Codex, Antigravity CLI and OpenCode. Your agents do the work; Ciaobot keeps project context, chats, files, schedules, and reviewable memory together. Notes and remembered knowledge stay in plain Markdown you own and can use without Ciaobot. Technically, it is a meta-harness around existing agent execution loops, not a replacement for them. Changing models or harnesses keeps the workspace, but does not make provider sessions, tools, or permissions interchangeable.
+Ciaobot is a local-first personal assistant and second brain for Claude Code, Codex, Antigravity CLI and OpenCode. Projects, chats, files, schedules and reviewable memory stay together across models. Your notes are portable Markdown. Each provider keeps its own sessions, tools and permissions.
 
 ## Connecting providers
 
@@ -50,7 +50,8 @@ Each area has a reference file next to this one. Open only the file the question
 | Area | What it covers | Read |
 |---|---|---|
 | Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
-| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup, shared brains | `references/memory.md` |
+| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
+| Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
@@ -71,9 +72,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 ## Companion tools
 
-Mac app: Settings → Preferences → This Mac → Keep this Mac awake prevents idle sleep while running. Off by default.
-
-The maintainer's open-source picks, each installable by asking the agent: system-wide dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); timed awake sessions, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → About Ciaobot → What can Ciaobot do?.
+Open [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) under Settings → Help & resources for FluidVoice (system-wide dictation), ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
 
 ## Privacy and trust posture
 

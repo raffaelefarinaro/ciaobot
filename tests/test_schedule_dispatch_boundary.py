@@ -1522,6 +1522,79 @@ async def test_a_clean_care_run_that_took_no_lease_stays_ok(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["nothing", "weekly", "failed", "replaced"])
+async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatch, case):
+    from starlette.testclient import TestClient
+
+    from ciao.care_report import fresh_report_stamp, publish_shared_health
+    from tests.session import signed_in
+    from tests.test_shared_brain_graph import approved_identity
+
+    rows = _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path.resolve() / "install")
+    workspace = config.workspace("personal")
+    brain = tmp_path.resolve() / "secret-root"
+    brain.mkdir()
+    workspace.shared_brains.append(SharedBrainLink(
+        name="restricted-brain", path=str(brain), identity=f"folder:{brain}", kind="folder",
+        directory_identity=approved_identity(brain), project_ids=("secret-project",),
+    ))
+    config.persist_workspace_registry()
+    source = brain / "Restricted.md"
+    source.write_text("---\nupdated: 2000-01-01\n---\n# Secret title\nConfidential body")
+    report = Path(config.workspace_vault_root("personal")) / "Workspace" / "Care-Report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    text = "2026-12-01\nWeekly done: 2026-12-01\n"
+    text += "- [x] hygiene: Review — done; verify: clean\n" if case == "weekly" else "Nothing due\n"
+    text += "## Notes\n- Keep this line.\n"
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "Finished", "is_error": case == "failed"}])
+    host._config = config
+    original = host.start_stream
+
+    def start(*args, **kwargs):
+        report.write_text(text)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(host, "start_stream", start)
+    if case == "replaced":
+        from ciao import shared_brain_review
+        check = shared_brain_review.project_health
+
+        def replace(*args):
+            report.write_text("Nothing due\n## Notes\n- Replaced.\n")
+            return check(*args)
+
+        monkeypatch.setattr(shared_brain_review, "project_health", replace)
+    entry = dataclasses.replace(_curation_entry(), scope="system", last_dispatch_id="care-aggregates")
+    result = await ScheduleDispatcher(host).dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    client = signed_in(TestClient(create_app(config)))
+    url = "/api/care-report?workspace=personal"
+    body = client.get(url).json()
+    assert body["notes"][0] == ("Replaced." if case == "replaced" else "Keep this line.")
+    assert body["counts"]["total"] == int(case == "weekly")
+    assert CaptureStore(config.state_path.parent, workspace).review_page() == ([], None)
+    directory = config.state_path.parent / "care-health"
+    if case in ("failed", "replaced"):
+        assert len(body["notes"]) == 1 and not directory.exists()
+        return
+    assert result["status"] == "ok"
+    assert "Shared brains checked: 1. Notes sampled: 1." in body["notes"]
+    assert any("Stale (1)" in line for line in body["notes"])
+    assert not any("Queue" in line for line in body["notes"])
+    record, = directory.glob("*.json")
+    for secret in ("secret-root", "restricted-brain", "secret-project", "Restricted.md", "Secret title", "Confidential"):
+        assert secret not in repr((body, result, host.started, rows[0].extra, record.read_text()))
+    assert report.read_text() == text and source.read_text().endswith("Confidential body")
+    before = record.stat().st_ino
+    started = datetime.fromisoformat(rows[0].started_at)
+    stamp = fresh_report_stamp(config, workspace, started)
+    publish_shared_health(config, workspace, started, stamp, rows[0].extra)
+    assert record.stat().st_ino == before and client.get(url).json()["notes"] == body["notes"]
+    report.write_text("Nothing due\n")
+    assert client.get(url).json()["notes"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [
     "clean", "failed", "permission-requested", "user-schedule", "moved",
     "stopped", "prompt-cancelled", "reused-stream", "changed-revision-at-review", "missing-follow-up",
@@ -1548,7 +1621,7 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         ]
         assert active_registry_owner(config.state_path.parent) is not None
         external_checks.append(run_id)
-        return {"external_care": "completed"}
+        return {"external_care": "completed", "external_care_counts": {"new": 1, "stale": 1}}
 
     monkeypatch.setattr("ciao.web.schedule_dispatch.capture_external_care", check_external)
     queues = {}
@@ -1624,7 +1697,7 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         _curation_entry(), scope="user" if mode == "user-schedule" else "system", last_dispatch_id="care-1",
     )
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
-    await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    result = await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
     assert "QUEUE_CONTENT_OUTSIDE_PROVIDER" not in repr(host.started)
 
     for name in ("work", "personal"):
@@ -1640,6 +1713,8 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         assert (proposal.care_review.run_id, proposal.care_review.revision) == ("care-1", 1)
         assert records[0].extra["managed_queue_reviewed"] == 1
         assert external_checks == ["care-1"]
+        assert "Verify notes" in result["external_care_report"]
+        assert len(host.run_end_notices) == 1 and "Memory → Queue" in host.run_end_notices[0][1]
     else:
         assert proposal.care_review is None
         assert "managed_queue_review" not in records[0].extra

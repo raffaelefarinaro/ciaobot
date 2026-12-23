@@ -1530,6 +1530,19 @@ class CiaoControlPlane:
                 raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
             raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
 
+    def attended_brain(self, principal: AgentPrincipal, brain: str):
+        """Scope shared writes to the current project and a person's live turn."""
+        from ciao.brain_management import select_link
+
+        workspace = self.config.workspace(self._workspace(principal))
+        if (workspace is None or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+                or self.chat_mode(principal) == "plan"):
+            raise ControlPlaneError("managed_write_forbidden", "An attended turn is required.")
+        try:
+            return workspace, select_link(workspace, principal.project_id, brain)
+        except ValueError as exc:
+            raise ControlPlaneError("brain_unavailable", "No matching brain in this project.") from exc
+
     async def note_create(
         self,
         principal: AgentPrincipal,
@@ -1538,6 +1551,8 @@ class CiaoControlPlane:
         title: str,
         description_file: str = "",
         tags: list[str] | None = None,
+        aliases: list[str] | None = None,
+        related: list[str] | None = None,
         body_file: str = "",
         path: str = "",
         effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
@@ -1589,6 +1604,8 @@ class CiaoControlPlane:
                     title=title,
                     description=description,
                     tags=tags,
+                    aliases=aliases,
+                    related=related,
                     body=body,
                     path=path,
                     today=today,
@@ -1981,7 +1998,10 @@ class CiaoControlPlane:
     def _chat_state_fields(self, chat: Any) -> dict[str, Any]:
         """The state cleanup routines read: turn in flight, waiting on the user, last outcome."""
         get_active_stream = getattr(self.pcm, "get_active_stream", None)
+        stalled_turns = getattr(self.pcm, "stalled_turns_by_chat", None)
+        stalled = stalled_turns().get(chat.chat_id) if stalled_turns is not None else None
         return {
+            **({"stalled": stalled} if stalled else {}),
             "active_turn": (
                 get_active_stream(chat.chat_id) is not None
                 if get_active_stream is not None
@@ -2301,6 +2321,14 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
             if chat_id != principal.chat_id:
                 raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
+            loop_run = self.pcm.loop_run_before_network_retry(chat_id, prompt)
+            if loop_run is not None:
+                return _ok({
+                    "chat_id": chat_id,
+                    "status": "not_needed",
+                    "loop_next_run": loop_run.isoformat(),
+                    "note": "No retry was set: this chat's loop runs again first and repeats the check.",
+                })
             turn = self._agent_turn(principal)
             armed: str = self.pcm.arm_network_retry(
                 chat_id, prompt, provenance={"origin": "agent_send", "hops": turn.hops},

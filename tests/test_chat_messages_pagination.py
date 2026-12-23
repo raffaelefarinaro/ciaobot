@@ -102,6 +102,49 @@ _SIX = [
 _SEGMENTS = {"a0764c30-d9b6-57fb-a0ea-c0b1a04c9f50": _SIX}
 
 
+async def test_history_open_skips_old_tool_batches(tmp_path, monkeypatch):
+    """Exercise the on-disk path, including a live tail and multi-run batches."""
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("History", workspace="personal").project_id, title="test")
+    cid = chat.chat_id
+    await conversation_log.prepare(pcm, chat)
+    path = conversation_log._path(pcm, chat)
+    with path.open("ab") as out:
+        def write(*events):
+            out.write(json.dumps(events).encode() + b"\n")
+
+        for i in range(20):
+            write({"type": "RUN_STARTED", "runId": str(i), "threadId": cid})
+            write(*[{"type": "TOOL_CALL_RESULT", "toolCallId": str(j),
+                     "content": "old-batch:" + "x" * 2048} for j in range(64)])
+            write({"type": "RUN_FINISHED", "runId": str(i), "threadId": cid})
+        write({"type": "RUN_STARTED", "runId": "recent"})
+        write({"type": "RUN_FINISHED", "runId": "recent"},
+              {"type": "RUN_STARTED", "runId": "live"})
+        write({"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg", "delta": "RUN_STARTED"})
+        out.write(b'[{"type":"RUN_STARTED"')
+
+    monkeypatch.setattr(pcm._broker, "get", lambda _: SimpleNamespace(done=False))
+    loads = json.loads
+    decoded = 0
+
+    def track(data, *args, **kwargs):
+        nonlocal decoded
+        if isinstance(data, bytes) and b"old-batch:" in data[:128]:
+            decoded += 1
+        return loads(data, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", track)
+    for offset in (b"0", b"-1"):
+        response = await chat_messages(_request(pcm, pcm._config, cid, b"limit=1&activity=summary&offset=" + offset))
+        page = loads(response.body)
+        assert page["total"] == 22 and page["nextOffset"] == 1
+        assert [event["type"] for event in page["events"]] == ["RUN_STARTED", "TEXT_MESSAGE_CONTENT"]
+    assert decoded == 0
+    previous = await chat_messages(_request(pcm, pcm._config, cid, b"limit=1&offset=1&activity=summary"))
+    assert loads(previous.body)["events"][-1] == {"type": "RUN_FINISHED", "runId": "recent"}
+
+
 async def test_activity_summary_and_revision_bound_detail(tmp_path):
     pcm = _make_manager(tmp_path)
     chat = pcm.create_chat(pcm.create_project("History", workspace="personal").project_id, title="test")
@@ -668,9 +711,12 @@ async def test_write_failure_is_visible_and_reset_clears_failure(tmp_path, monke
         conversation_log.append_events(chat.chat_id, [{"type": "RUN_ERROR", "message": "secret value"}])
         with pytest.raises(OSError, match="conversation"):
             await conversation_log.history(pcm, chat)
+        assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
     assert "OSError" in caplog.text
     assert "sensitive path" not in caplog.text and "secret value" not in caplog.text
-    assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id))).status_code == 503
+    # The refused events were kept, so the history is whole once the disk accepts them.
+    _, batches = await conversation_log.history(pcm, chat)
+    assert [event["message"] for batch in batches for event in batch] == ["secret value"]
     pcm.new_session(chat.chat_id)
     assert await conversation_log.history(pcm, chat) == ([], [])
 

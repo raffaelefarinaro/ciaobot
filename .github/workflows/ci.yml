@@ -3,6 +3,11 @@ name: Ciao CI
 on:
   pull_request:
     branches: [ develop, main ]
+  # Each merge into develop runs the three Linux gates on the merged commit.
+  # The Mac jobs do not: GitHub often has no Mac runner to give, and that held
+  # every merge. They run nightly, on release PRs and on manual dispatch.
+  push:
+    branches: [ develop ]
   workflow_dispatch:
 
 # The suite only needs to check out code and run tests; the GITHUB_TOKEN never
@@ -112,6 +117,7 @@ jobs:
 
   # Detection is independent of unit/build work so Chromium starts immediately.
   web-scope:
+    if: github.event_name != 'push'
     outputs:
       web_changed: ${{ steps.web-changes.outputs.web_changed }}
     runs-on: ubuntu-24.04
@@ -267,7 +273,10 @@ jobs:
 
   linux-e2e:
     needs: web-scope
-    if: ${{ always() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    # `!cancelled()`, not `always()`: the job must still report when the scope
+    # detector fails, but `always()` also ignores cancellation, so a superseded
+    # run kept its browser suite going and held back the new push's checks.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
     runs-on: ubuntu-24.04
     # The official Playwright image ships Chromium, WebKit and every system library
     # they need, so the job never runs `apt-get`. The old `playwright install --with-deps`
@@ -360,6 +369,7 @@ jobs:
   # Detection is separate so a develop PR that does not touch mac/,
   # pyproject.toml or uv.lock never waits for a macOS runner. Release PRs and manual runs always build it.
   mac-scope:
+    if: github.event_name != 'push'
     outputs:
       mac_changed: ${{ steps.mac-changes.outputs.mac_changed || steps.mac-full.outputs.mac_changed }}
     runs-on: ubuntu-24.04
@@ -404,7 +414,7 @@ jobs:
   # Linux, so it never queues for a macOS runner.
   mac-app:
     needs: mac-scope
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ${{ needs.mac-scope.outputs.mac_changed == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     env:
       # FluidAudio references Core ML int8, absent from the runner's default SDK.
