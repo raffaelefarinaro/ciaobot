@@ -6,6 +6,7 @@
 import { computed, ref } from 'vue'
 import { t } from '../i18n'
 import { formatTime } from '../lib/time'
+import { continueStalledChat } from '../lib/continueStalledChat'
 import { useProjectStore } from '../stores/projects'
 
 const props = defineProps<{ chatId: string }>()
@@ -22,7 +23,7 @@ async function restart() {
   held.value = live.value
   busy.value = true
   emit('busy', true)
-  await store.continueStalledChat(props.chatId)
+  await continueStalledChat(store, props.chatId)
   busy.value = false
   emit('busy', false)
 }

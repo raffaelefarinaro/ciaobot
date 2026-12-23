@@ -3,6 +3,7 @@
 import { toolCall, snapshot, sentRun } from '../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, test, vi, type Mock } from 'vitest'
 import { createPinia as newPinia, getActivePinia, setActivePinia } from 'pinia'
+import { continueStalledChat } from '../lib/continueStalledChat'
 import type { ProjectInfo, ChatInfo, ChatAction, ChatMessage } from '../lib/types'
 import { toChatMessage, type ServerRow } from '../lib/chatHistory'
 import {
@@ -11785,12 +11786,12 @@ describe('running background shells from /ws/events', () => {
     send(sock, { ...snapshot(), active_streams: [{ chat_id: 'a', project_id: 'p1' }] })
     apiPost.mockResolvedValueOnce({ stopped: false })
     const posts = () => apiPost.mock.calls.filter(([path]) => String(path).startsWith('/api/chats/a/')).map(([path]) => path)
-    expect(await store.continueStalledChat('a')).toBe(false)
+    expect(await continueStalledChat(store, 'a')).toBe(false)
     expect(posts()).toEqual(['/api/chats/a/stop'])
     expect(store.toasts.at(-1)?.title).toBe('Could not restart this chat')
 
     apiPost.mockResolvedValueOnce({ stopped: true }).mockResolvedValueOnce({ ok: true })
-    expect(await store.continueStalledChat('a')).toBe(true)
+    expect(await continueStalledChat(store, 'a')).toBe(true)
     expect(posts().slice(1)).toEqual(['/api/chats/a/stop', '/api/chats/a/prompt'])
     expect(apiPost).toHaveBeenLastCalledWith('/api/chats/a/prompt', { prompt: expect.stringContaining('stopped responding') })
   })

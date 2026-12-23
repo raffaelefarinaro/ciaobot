@@ -6295,26 +6295,6 @@ export const useProjectStore = defineStore('projects', () => {
     void api.post(`/api/chats/${chatId}/stop`, {})
   }
 
-  /**
-   * End a silent turn, then ask the agent to pick the work up. The prompt goes out
-   * only after the engine confirms the stop, so it can never queue behind the dead turn,
-   * and over HTTP, so it works for chats that are not open. False when the stop failed.
-   */
-  async function continueStalledChat(chatId: string): Promise<boolean> {
-    try {
-      const { stopped } = await api.post<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, {})
-      if (!stopped) throw new Error(t('The chat is still running. Try again in a moment.'))
-      delete stalledTurns.value[chatId]
-      await api.post(`/api/chats/${chatId}/prompt`, {
-        prompt: t('This turn stopped responding, so I stopped it. Check what your last steps completed, do not repeat finished ones, then continue.'),
-      })
-      return true
-    } catch (e) {
-      pushErrorToast(t('Could not restart this chat'), errorMessage(e))
-      return false
-    }
-  }
-
   // Compact requests in flight, per chat. The Compact button reads this while
   // the POST is out; once the server's stream starts, its own status events
   // and streaming state take over.
@@ -7329,7 +7309,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, continueStalledChat, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,

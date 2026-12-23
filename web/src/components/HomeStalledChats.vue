@@ -3,6 +3,7 @@
 import { computed, ref } from 'vue'
 import { formatLocale, t } from '../i18n'
 import type { ChatInfo } from '../lib/types'
+import { continueStalledChat } from '../lib/continueStalledChat'
 import { useProjectStore } from '../stores/projects'
 
 const props = defineProps<{ chats: ChatInfo[] }>()
@@ -24,7 +25,7 @@ async function restartAll() {
   done.value = 0
   // One at a time: each stop may wait for its agent process to close.
   for (const id of ids) {
-    if (store.chatStalled(id)) await store.continueStalledChat(id)
+    if (store.chatStalled(id)) await continueStalledChat(store, id)
     done.value++
   }
   total.value = 0
