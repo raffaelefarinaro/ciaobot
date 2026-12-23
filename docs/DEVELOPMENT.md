@@ -189,15 +189,17 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   planned service unit is only dry-run in the container and
   `systemd-analyze verify` re-checks it on the host, #3131). For a PR into
   `develop` whose three-dot diff from its base changes
-  `web/` or `.github/workflows/ci.yml`, `linux-e2e` runs alongside `linux-web`,
-  after the fast `web-scope` detector: it runs in the official Playwright
+  `web/` or `.github/workflows/ci.yml`, `linux-browser` runs alongside `linux-web`,
+  after the fast `web-scope` detector, as three parallel jobs: Storybook and
+  two halves of the Playwright suite. The required `linux-e2e` check reports
+  their combined result. Each runs in the official Playwright
   container image (`mcr.microsoft.com/playwright:v<playwright>-noble`), which
   already holds Chromium, WebKit and their system libraries, and runs
-  `npm run test:e2e` from the PR merge checkout. The image also supplies the
+  `npm run test:e2e -- --shard=<n>/2` from the PR merge checkout. The image also supplies the
   interpreter (Node 26.13.0 for the current tag, which `web/package.json`'s
   engines admits), so the job pins no `setup-node`. That command's npm
   prehook builds both the PWA and terminal harness from the tested checkout.
-  The job also builds Storybook and runs its Chromium interaction tests.
+  The Storybook job builds Storybook and runs its Chromium interaction tests.
   The image is used so the job never runs `apt-get`: on 2026-12-08 the
   `playwright install --with-deps` step spent the whole 30-minute bound on
   Ubuntu mirror retries across three runs without reaching a test, blocking
@@ -206,10 +208,10 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   if they drift, and `tests/test_ci_parallelism.py` also checks it. A PR that
   changes this workflow runs the job too, so a change to the browser gate is
   proven before merge rather than on the next web PR.
-  PRs changing neither run only the scope-validation step. A detector
+  PRs changing neither skip `linux-browser` and `linux-e2e` passes. A detector
   failure fails the stable `linux-e2e` check rather than silently skipping it.
   Failed Linux browser runs upload
-  `linux-playwright-traces` when Playwright produced traces.
+  `linux-playwright-traces-<suite>` when Playwright produced traces.
   `linux-server-latest-python` repeats the `linux-server` gates on
   Python 3.14, the newest interpreter `requires-python` admits, on release PRs
   and manual full runs. The checked-in `scripts/configure-github-branches.sh`
