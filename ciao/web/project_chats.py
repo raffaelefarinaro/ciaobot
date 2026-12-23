@@ -7156,6 +7156,7 @@ class ProjectChatManager:
                 capsule += (
                     "\n[Before replying: if the user’s final deliverable is verified and nothing remains, "
                     "call chat {action:'suggest_archive'} once. Skip for questions, ongoing work, "
+                    "proposals or recommendations the user has not decided on, "
                     "or an explicit archive or keep-open choice.]"
                 )
         return f"[CIAO_CONTEXT_BEGIN]\n{capsule}\n[CIAO_CONTEXT_END]\n\n"
