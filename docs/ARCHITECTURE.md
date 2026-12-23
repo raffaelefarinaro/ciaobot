@@ -824,8 +824,9 @@ review and curation. A delegated child (`POST /api/tasks/{id}/delegate`) already
 has its task's text.
 
 Managed `task` deletion defaults to a signed editor review. The permanent
-path matches a single task ID against the original user message on the live
-attended execution and uses `workspace_task_delete` under the workspace
+path matches an ID, internal task link or unique exact title against the original
+app message on the live attended execution. Title uniqueness is checked under
+the board lock. The operation uses `workspace_task_delete` under the workspace
 registration guard. The board's revision check, order cleanup, change event
 and decision log are shared with the editor. See [Agent control plane](AGENT_CONTROL_PLANE.md).
 

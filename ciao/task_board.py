@@ -214,7 +214,7 @@ class TaskBoardError(Exception):
 
     ``code`` is one of ``invalid_task``, ``unsupported_schema``,
     ``not_found``, ``revision_conflict``, ``unsafe_path``,
-    ``completion_requires_user``, ``bad_request``, ``read_failed``,
+    ``completion_requires_user``, ``title_not_unique``, ``bad_request``, ``read_failed``,
     ``order_conflict``, ``invalid_order`` or ``order_unreadable``:
 
     - ``invalid_task``: the file or the requested change does not satisfy
@@ -230,6 +230,8 @@ class TaskBoardError(Exception):
       real file must be, a non-regular file, or a path escaping the vault.
     - ``completion_requires_user``: the agent caller tried to set status
       ``done`` through the managed API without a resolution.
+    - ``title_not_unique``: a title-based deletion could not establish
+      that the requested task was its only exact match.
     - ``bad_request``: a managed-API argument has the wrong type (a
       non-string ``resolution`` or ``attempt_id`` on ``update``).
     - ``read_failed``: store I/O failed (directory traversal, read, lock
@@ -2356,8 +2358,13 @@ class TaskBoardStore:
             self._atomic_write(path, new_raw, existing=path)
             return parse_task(new_raw, expected_id=task_id)
 
-    def delete(self, task_id: str, *, expected_revision: str) -> None:
+    def delete(
+        self, task_id: str, *, expected_revision: str, expected_unique_title: str | None = None,
+    ) -> None:
         """Remove one task record, revision-checked.
+
+        For a request by title, require a single exact match in this
+        workspace at commit time, including tasks already marked done.
 
         The same protocol as :meth:`update`, for the one write that is not a
         rewrite: ``expected_revision`` is required and rechecked under the
@@ -2384,12 +2391,31 @@ class TaskBoardStore:
                 "an expected revision is required; this store never removes a task it has not read",
             )
         with _workspace_lock(self._workspace, self._runtime_dir):
+            title_verified = True
+            if expected_unique_title is not None:
+                # Resolve at commit time under the same lock as create/rename.
+                # A case or normalization variant can make a name ambiguous,
+                # but cannot itself authorize a non-exact match.
+                documents, invalid = self._scan()
+                key = unicodedata.normalize("NFC", expected_unique_title).casefold()
+                matches = [
+                    doc for doc in documents
+                    if unicodedata.normalize("NFC", doc.record.title).casefold() == key
+                ]
+                title_verified = (
+                    not invalid and len(matches) == 1 and matches[0].record.id == task_id
+                    and matches[0].record.title == expected_unique_title
+                    and matches[0].revision == expected
+                )
+            # Keep the target read next to the unlink even after a long scan.
             current_raw = self._read_file_bytes(path, task_id)
             if _revision(current_raw) != expected:
                 raise TaskBoardError(
                     "revision_conflict",
                     "the task changed since this removal was planned; nothing was removed",
                 )
+            if not title_verified:
+                raise TaskBoardError("title_not_unique", "Cannot verify one unique task title.")
             try:
                 path.unlink()
             except FileNotFoundError:

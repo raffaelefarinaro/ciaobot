@@ -57,11 +57,18 @@ flowchart LR
   source-chat check for automation writes, then the operation. Project and
   chat deletion return a review link. Task deletion defaults to the same review.
   `task {action:'delete', task_id, expected_revision, permanent:true}` requires
-  the entire current user message to read `Delete task <id>` (case-insensitive,
-  outer whitespace ignored). The engine compares the original prompt on the
-  first attended execution under the workspace registration lock. The argument
-  alone grants no authority. The board rechecks the revision under its own lock
-  and removes just that record. The agent-attributed delete decision records
+  a single direct message such as `Delete task Buy milk`, `Please delete the task “Buy milk”`,
+  `Delete task <id>` or `Delete task /tasks/<id>`. The verb is case-insensitive.
+  Use `task {action:'list', exact_title:'Buy milk'}` to resolve an exact,
+  case-sensitive title without returning unrelated records. Bare titles accept
+  simple words; use straight or curly double quotes for punctuation. IDs and
+  links are reserved and cannot fall back to titles. The engine checks the
+  original app message before provider context injection, on the first attended
+  execution under the workspace registration lock. The argument alone grants no
+  authority. Under the board lock the store rechecks the revision and, for title
+  requests, uniqueness across every status. Unreadable entries or even a second
+  case or NFC variant prevent title deletion. Use the editor review for ambiguous
+  requests after clarifying the target. The agent-attributed delete decision records
   the verified instruction itself as the reason.
   Results use stable `{ok,data}` / `{ok:false,error}` envelopes;
   error messages are sanitized and never quote the rejected value, and inputs

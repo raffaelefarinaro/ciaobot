@@ -14,6 +14,7 @@ import difflib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -413,6 +414,7 @@ _TASK_ERROR_CODES: dict[str, tuple[str, bool]] = {
     "unsafe_path": ("task_invalid", False),
     "unsupported_schema": ("task_unsupported_schema", False),
     "completion_requires_user": ("task_completion_requires_user", False),
+    "title_not_unique": ("task_title_not_unique", False),
     "read_failed": ("task_read_failed", True),
     # The order version moved: re-read the order and place again.
     "order_conflict": ("task_order_conflict", True),
@@ -681,6 +683,39 @@ def _completed_summary(completions: list[Completion]) -> dict[str, Any]:
         "completed_at": latest.completed_at.isoformat() if latest is not None else None,
         "has_resolution": latest is not None and bool(latest.resolution.strip()),
     }
+
+
+def _delete_title(prompt: str, task_id: str) -> str | None:
+    """Parse the entire original message. None means the ID was explicit."""
+    refused = ControlPlaneError("task_delete_requires_user", "Name one task explicitly.")
+    match = re.fullmatch(r"(?ai:(?:please )?delete (?:the )?task )(.+)", prompt.strip())
+    if not match or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+        raise refused
+    target = match[1]
+    if target.lower() == task_id or target == f"/tasks/{task_id}":
+        return None
+
+    # Quotes delimit one literal title. Bare titles use a narrower grammar
+    # so a list, a command suffix or a pasted block cannot extend the request.
+    if target.startswith(("“", '"')):
+        end = "”" if target.startswith("“") else '"'
+        if not target.endswith(end):
+            raise refused
+        title = target[1:-1]
+    else:
+        if (not re.fullmatch(r"[\w-]+(?: [\w-]+)*", target)
+                or re.search(r"(?ai:\b(?:and|or|then|except|unless|if|all|both|these|this|it)\b)", target)):
+            raise refused
+        title = target
+    # ID and link syntax is reserved even inside quotes. Never fall back to
+    # a similarly named task when the supplied ID points somewhere else.
+    if (
+        not title or len(title) > 200 or title != title.strip() or not title.isprintable()
+        or any(c in title for c in '“”"/\\:<>[]')
+        or re.fullmatch(r"[0-9a-fA-F]{32}", title)
+    ):
+        raise refused
+    return title
 
 
 def _clean_reason(value: object) -> str:
@@ -3687,6 +3722,7 @@ class CiaoControlPlane:
         expected_revision: str,
         reason: str | None = None,
         actor: Actor = "agent",
+        expected_unique_title: str | None = None,
     ) -> dict[str, Any]:
         """Remove one task record from one workspace, revision-checked.
 
@@ -3706,7 +3742,8 @@ class CiaoControlPlane:
         self._task_call(
             workspace,
             lambda store: store.delete(
-                clean, expected_revision=str(expected_revision or "")
+                clean, expected_revision=str(expected_revision or ""),
+                expected_unique_title=expected_unique_title,
             ),
         )
         self._record_task_decision(
@@ -5282,18 +5319,22 @@ class CiaoControlPlane:
         *,
         completed_since: str | None = None,
         completed_before: str | None = None,
+        exact_title: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Every task in the calling chat's workspace, optionally by completion window.
+        """Workspace tasks, optionally by completion window and exact title.
 
         A list rather than an envelope on purpose: ``_invoke`` wraps a
         non-dict result as ``{"ok": true, "data": …}``, and a board is a list
         of rows.
         """
-        return self.workspace_task_list(
+        rows = self.workspace_task_list(
             self._workspace(principal),
             completed_since=completed_since,
             completed_before=completed_before,
         )
+        if exact_title is None:
+            return rows
+        return [row for row in rows if row.get("title") == exact_title]
 
     def task_get(self, principal: AgentPrincipal, task_id: str) -> dict[str, Any]:
         """One task in the calling chat's workspace."""
@@ -5402,14 +5443,15 @@ class CiaoControlPlane:
             or stream.user_stopped or stream.has_pending or stream.admitted_turn is None
             or stream.execution != ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
             or self._unattended_turn(principal) or not self._person_typed_turn(principal)
-            or not task_id or task_id != task_id.strip()
-            or stream.prompt_text.strip().lower() != f"delete task {task_id}"
         ):
             raise ControlPlaneError("task_delete_requires_user", "Explicit task deletion required.")
+        # ChatStream stores the app message before provider context, file
+        # expansion or skill instructions. Never strip a user-supplied fence.
+        title = _delete_title(stream.prompt_text, task_id)
         # Record the verified instruction itself, never a model-authored rationale.
         return _ok(self.workspace_task_delete(
             workspace, task_id, expected_revision=expected_revision,
-            reason=stream.prompt_text.strip(), actor="agent",
+            reason=stream.prompt_text.strip(), actor="agent", expected_unique_title=title,
         ))
 
     def task_delete_review(

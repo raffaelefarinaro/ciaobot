@@ -1440,8 +1440,10 @@ depth its runs start at (`agent_hops`): 0 when the person asked for it on a
 turn they typed, otherwise one more than the asking turn; at a depth above 0
 it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` return a deletion review link.
 `task {action:'delete'}` also returns a review link by default. Test `permanent:true`
-with a disposable task and the exact attended message `Delete task <id>`; see
-`test_permanent_task_delete_requires_the_current_users_exact_request` for the
+with a disposable task and a direct message naming its unique exact title,
+ID or `/tasks/<id>` link. `test_task_delete_from_app_message` covers message
+admission, provider context injection, serialized MCP lookup and deletion.
+`test_permanent_task_delete_requires_the_current_users_exact_request` covers
 grant, turn, scope and revision checks. `request_action` raises a card on the calling chat from its
 current live turn; the card is the request, and only the user raises
 a permission mode. A self-reload waits until the current
