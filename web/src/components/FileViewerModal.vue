@@ -1786,6 +1786,7 @@ a.fv-text-btn { text-decoration: none; }
   font-family: var(--font-mono);
 }
 .fv-md :deep(:not(pre) > code) {
+  color: var(--ink-code, inherit);
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   padding: 1px 5px;
   border-radius: 4px;
@@ -1796,16 +1797,19 @@ a.fv-text-btn { text-decoration: none; }
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+.fv-md :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.fv-md :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .fv-md :deep(h1) { font-size: 1.5em; }
 .fv-md :deep(h2) { font-size: 1.25em; }
 .fv-md :deep(h3) { font-size: 1.1em; }
 .fv-md :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .fv-md :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 .fv-md :deep(.vault-link-unresolved) {
   color: var(--fg2);

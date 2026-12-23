@@ -561,7 +561,7 @@ onBeforeUnmount(() => {
    items are columns, where that basis is a height. Keep it a 10rem by 12px bar on the
    title line. */
 .title-rail-item .chat-title-shimmer { flex: none; width: 10rem; max-width: 100%; height: 12px; margin-block: calc((var(--text-lg) * 1.25 - 12px) / 2); }
-.title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--fg3); }
+.title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--ink-project, var(--fg3)); }
 /* A phone header is one row: the menu, this title and the ⋯ control. The title
    steps down to body size there so more of it fits between the two buttons; it
    stays one line, with the project beneath it. Same breakpoint as PaneHeader's
