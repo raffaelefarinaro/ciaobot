@@ -16,6 +16,10 @@ const reply = 'Sunday led the week with 96 orders.'
 for (const width of [1440]) {
   test(`Home keeps one compact pin action during a slow index read at ${width}px`, async ({ page }, info) => {
     await isolate(page, `home-art-load-${info.workerIndex}-${width}`)
+    const menus: string[] = []
+    page.on('request', request => {
+      if (/\/HomePinMenu-.*\.js$/.test(request.url())) menus.push(request.url())
+    })
     await page.setViewportSize({ width, height: 900 })
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
@@ -50,6 +54,7 @@ for (const width of [1440]) {
     await expect.poll(() => reachedLastBatch).toBe(true)
     await expect(rail.locator('[data-glance="queue"]')).toHaveCount(0)
     await settled(rail)
+    expect(menus).toEqual([])
     await rail.screenshot({ path: info.outputPath('empty-pinned.png') })
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(rail.getByText('Pin something')).toBeHidden()
