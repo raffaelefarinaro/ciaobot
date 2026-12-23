@@ -12,7 +12,8 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { buildFixPrompt, errorPage, type ErrorSource, type FixPromptInput } from '../lib/fixError'
+import type { ErrorSource, FixPromptInput } from '../lib/fixError'
+import { errorPage } from '../lib/errorPage'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
@@ -1704,8 +1705,9 @@ export const useProjectStore = defineStore('projects', () => {
       )
       return
     }
-    const chat = await createChat(general.project_id, opts.title || 'Fix error', undefined, undefined, { requireNew: true })
+    const { buildFixPrompt } = await import('../lib/fixError')
     const prompt = buildFixPrompt({ ...opts, source })
+    const chat = await createChat(general.project_id, opts.title || 'Fix error', undefined, undefined, { requireNew: true })
     await sendMessage(chat.chat_id, prompt)
     return chat
   }

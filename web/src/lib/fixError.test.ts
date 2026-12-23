@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildFixPrompt, CIAOBOT_ISSUES_URL, errorPage } from './fixError'
+import { buildFixPrompt, CIAOBOT_ISSUES_URL } from './fixError'
+import { errorPage } from './errorPage'
 
 describe('errorPage', () => {
   it('keeps known settings destinations and drops unrelated URL data', () => {
