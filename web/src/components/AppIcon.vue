@@ -118,6 +118,9 @@
       <polyline points="13 6 19 12 13 18" />
     </template>
 
+    <template v-else-if="name === 'download'">
+      <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+    </template>
     <template v-else-if="name === 'external-link'">
       <path d="M11 5H5v14h14v-6M13 5h6v6m0-6-8 8" />
     </template>
@@ -220,6 +223,7 @@ export type AppIconName =
   | 'refresh'
   | 'terminal'
   | 'arrow'
+  | 'download'
   | 'external-link'
   | 'chevron'
   | 'skill'

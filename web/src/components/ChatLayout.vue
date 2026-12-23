@@ -633,13 +633,10 @@ const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings
 // schedules and task-board views, does not have to restate the rest of the gate
 // and drift from it. Anything that owns the screen — a confirm dialog, the file
 // viewer modal — belongs in the base predicate, so a new overlay is declared once.
-const viewShortcutsActive = computed(() =>
-  viewMode.value !== 'settings'
-  && !pendingConfirm.value
-  && !pendingPrompt.value
-  && !fileViewer.isOpen
-  && !itemPeek.isOpen,
+const overlayOpen = computed(() =>
+  !!pendingConfirm.value || !!pendingPrompt.value || fileViewer.isOpen || itemPeek.isOpen,
 )
+const viewShortcutsActive = computed(() => viewMode.value !== 'settings' && !overlayOpen.value)
 // The chat-only chords are inert on the full-screen views that own the keyboard
 // themselves. `1`–`9` keep switching workspaces from all of them: they are gated
 // on `viewShortcutsActive`, which the board does not exclude.
@@ -1472,7 +1469,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   // bell), so this never steals the key from them.
   if (matchesShortcut(e, 'closeChat')) {
     // The confirm dialog and the file viewer own Esc while they are up.
-    if (pendingConfirm.value || pendingPrompt.value || fileViewer.isOpen || itemPeek.isOpen) return
+    if (overlayOpen.value) return
     // Any open Reka layer (dialog, menu, popover) owns Esc: Reka marks each one
     // `data-dismissable-layer` and closes it from its own window listener,
     // which is registered after this one and so runs after it. Without this,
@@ -1772,53 +1769,65 @@ function closeProject() {
   if (isMobile.value) sidebarCollapsed.value = false
 }
 
-// Edge-swipe to open the sidebar on mobile. Swipe-left on an open sidebar
-// closes it. Touch state is captured only when the gesture starts from the
+// Edge-swipe follows the visible page Back button, otherwise opens the drawer.
+// Swipe-left closes an open sidebar. Only track gestures starting from the
 // left edge (or from inside the open sidebar), so normal horizontal scrolling
 // inside messages / code blocks stays untouched.
-const EDGE_WIDTH = 24 // px from left where a swipe-to-open can begin
-const OPEN_THRESHOLD = 60 // px of rightward travel to count as "open"
+const EDGE_WIDTH = 24 // px from left where a right swipe can begin
+const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
 
-let touchStartX = 0
-let touchStartY = 0
-let touchTracking: 'open' | 'close' | null = null
+let touchTracking: { x: number; y: number; path: string; action: 'close' | 'open' | HTMLButtonElement; scrolled: () => boolean } | null = null
+
+function edgeAction(): 'open' | HTMLButtonElement {
+  // Home and the Settings index keep drawer access even with prior history.
+  // Only the main pane owns this gesture. Overflow menus and v-show-hidden
+  // headers (e.g. the task list under a detail page) have no visible arrow.
+  if (viewMode.value === 'chat') return 'open'
+  const selector = viewMode.value === 'settings'
+    ? '.chat-body > .settings-pane > button.settings-back'
+    : '.chat-body .pane-header > .header-lead > button.header-back'
+  for (const button of chatMainEl.value?.querySelectorAll<HTMLButtonElement>(selector) ?? []) {
+    if (button.getClientRects().length) return button
+  }
+  return 'open'
+}
+
+function swipeBlocked(e: TouchEvent) {
+  return !isMobile.value || e.defaultPrevented || overlayOpen.value
+    || !!document.querySelector('[data-dismissable-layer], [aria-modal="true"]')
+}
 
 function onTouchStart(e: TouchEvent) {
-  if (!isMobile.value) return
-  if (e.touches.length !== 1) { touchTracking = null; return }
-  const t = e.touches[0]
-  touchStartX = t.clientX
-  touchStartY = t.clientY
-  if (sidebarCollapsed.value && touchStartX <= EDGE_WIDTH) {
-    touchTracking = 'open'
-  } else if (!sidebarCollapsed.value) {
-    // Only start a close-tracker if the touch began inside the sidebar pane,
-    // not on the backdrop (backdrop has its own @click to close).
-    const target = e.target as HTMLElement | null
-    if (target && target.closest('.sidebar')) {
-      touchTracking = 'close'
-    } else {
-      touchTracking = null
-    }
-  } else {
-    touchTracking = null
-  }
+  touchTracking = null
+  if (e.touches.length !== 1) return
+  const { clientX: x, clientY: y } = e.touches[0]
+  // The backdrop has its own click-to-close.
+  if (sidebarCollapsed.value) {
+    if (x > EDGE_WIDTH) return
+  } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
+  if (swipeBlocked(e)) return
+  // A nested board or chip strip can consume a horizontal swipe itself.
+  const offsets = e.composedPath().filter(el => el instanceof Element).map(el => [el, el.scrollLeft] as const)
+  touchTracking = { x, y, path: route.fullPath, action: sidebarCollapsed.value ? edgeAction() : 'close',
+    scrolled: () => offsets.some(([el, left]) => el.scrollLeft !== left) }
 }
 
 function onTouchEnd(e: TouchEvent) {
-  if (!touchTracking) return
-  const t = e.changedTouches[0]
-  const dx = t.clientX - touchStartX
-  const dy = t.clientY - touchStartY
-  const horizontal = Math.abs(dy) < Math.abs(dx) * VERTICAL_TOLERANCE
-  if (touchTracking === 'open' && horizontal && dx > OPEN_THRESHOLD) {
-    sidebarCollapsed.value = false
-  } else if (touchTracking === 'close' && horizontal && dx < -CLOSE_THRESHOLD) {
-    sidebarCollapsed.value = true
-  }
+  const start = touchTracking
   touchTracking = null
+  if (!start || e.type === 'touchcancel' || e.touches.length || start.path !== route.fullPath || swipeBlocked(e) || start.scrolled()) return
+  const t = e.changedTouches[0]
+  const dx = t.clientX - start.x
+  const dy = t.clientY - start.y
+  const horizontal = Math.abs(dy) < Math.abs(dx) * VERTICAL_TOLERANCE
+  if (start.action === 'close' && horizontal && dx < -CLOSE_THRESHOLD) {
+    sidebarCollapsed.value = true
+  } else if (sidebarCollapsed.value && horizontal && dx > RIGHT_THRESHOLD && start.action === edgeAction()) {
+    if (start.action === 'open') sidebarCollapsed.value = false
+    else start.action.click()
+  }
 }
 
 onMounted(() => {

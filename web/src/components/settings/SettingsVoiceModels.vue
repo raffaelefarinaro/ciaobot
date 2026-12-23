@@ -32,6 +32,7 @@
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
           </template>
         </div>
+        <p v-if="moreVoices" class="hint voice-hint">{{ t('For more voices, choose {model}.').replace('{model}', () => title(moreVoices!.id)) }}</p>
         <div v-if="model" class="model-info">
           <p class="hint">
             <template v-if="mobile">{{ model.installed ? t('Installed') : t('Not installed') }} · {{ size(model.bytes) }} · </template>
@@ -86,27 +87,31 @@ const chosen = ref(includedModel)
 const names = computed(() => new Intl.DisplayNames(formatLocale.value, { type: 'language' }))
 const name = (code: string) => names.value.of(code) ?? code
 const size = (bytes: number) => `${(bytes / 1e6).toLocaleString(formatLocale.value, { maximumFractionDigits: 1 })} MB`
-function title(id: string, showCount = true) {
+function title(id: string) {
   const [, count, language, variant] = id.split('-')
   const label = language === 'multilingual' ? t('Multilingual') : name(language)
-  return `Phonon ${count.toUpperCase()} · ${label}${showCount && variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
+  return `Phonon ${count.toUpperCase()} · ${label}${variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
 }
 
 const model = computed(() => library.value?.models.find(item => item.id === chosen.value))
-// Each voice belongs to a checkpoint. Choosing it also activates that model.
-const voices = computed(() => (library.value?.models ?? []).filter(item => item.installed).flatMap(item => {
+const voices = computed(() => {
+  const item = model.value
+  if (!item?.installed) return []
   const names = item.voices?.length ? item.voices : [undefined]
   return names.map(voice => ({
+    // Both native gesture handlers verify this exact tuple against the option dataset.
     key: JSON.stringify([item.id, voice]),
     model: item.id,
     voice,
-    label: `${voice ?? (item.id === includedModel ? 'Toby' : t('Default'))} · ${title(item.id, false)}`,
+    label: voice ?? (item.id === includedModel ? 'Toby' : t('Default')),
   }))
-}))
-const selectedVoice = computed(() => {
-  const item = model.value
-  return JSON.stringify([item?.id, item?.selectedVoice ?? item?.voices?.[0]])
 })
+const selectedVoice = computed(() =>
+  voices.value.find(choice => choice.voice === model.value?.selectedVoice)?.key ?? voices.value[0]?.key ?? '')
+const moreVoices = computed(() => library.value?.supportsVoicePicker && voices.value.length === 1
+  && model.value?.languages.includes('en')
+  ? library.value.models.find(item => item.id.endsWith('-9voices') && item.id !== chosen.value)
+  : undefined)
 async function chooseVoice(event: Event) {
   const picker = event.target as HTMLSelectElement
   const choice = voices.value.find(item => item.key === picker.value)
@@ -171,6 +176,7 @@ onUnmounted(stopPreview)
 .picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
 .picker button.btn-secondary.btn-small { min-height: var(--touch); }
 .source-info { margin-bottom: var(--space-2); }
+.voice-hint { margin-top: var(--space-2); }
 .model-info {
   display: flex;
   justify-content: space-between;

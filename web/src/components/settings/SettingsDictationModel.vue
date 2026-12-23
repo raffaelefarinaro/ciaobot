@@ -9,9 +9,19 @@
           :disabled="!!busy || failed || changing" @click="run('apple')">
           <span>{{ t('Apple Dictation') }}<small>{{ t('Built in') }}</small></span>
         </button>
-        <button type="button" data-dictation-op="fluid" :aria-pressed="engine === 'fluid'"
-          :disabled="!!busy || failed || state !== 'installed'" @click="run('fluid')">
-          <span>Fluid Speech Pro<small>{{ state === 'installed' ? t('Installed') : '652 MB' }}</small></span>
+        <button type="button" :data-dictation-op="fluidOp" :aria-pressed="engine === 'fluid'"
+          :disabled="busy || failed || changing || (needsDownload && !canDownload)" @click="run(fluidOp)">
+          <TransferFill v-if="downloading" :percent="progress * 100" />
+          <span>Fluid Speech Pro<small>
+            <template v-if="downloading">{{ t('Downloading…') }}</template>
+            <template v-else-if="state === 'installed'">{{ t('Installed') }}</template>
+            <template v-else><span v-if="needsDownload && canDownload && !failed" class="sr-only">{{ t('Download and use') }} </span>652 MB</template>
+          </small></span>
+          <span v-if="downloading" class="transfer-status">{{ percent }}</span>
+          <span v-else-if="needsDownload && canDownload && !failed" class="transfer-status">
+            <template v-if="state === 'error'">{{ t('Retry') }}</template>
+            <AppIcon v-else name="download" :size="20" />
+          </span>
         </button>
       </div>
       <div class="routine-info">
@@ -28,21 +38,21 @@
       <div class="model-actions">
         <span v-if="failed" class="action-result --error" role="alert">{{ t('Could not update the dictation model. Check its status and try again.') }}</span>
         <span v-else-if="state === 'error'" class="action-result --error" role="alert">{{ canDownload ? t('Fluid Speech Pro is unavailable. Retry the download.') : t('Unavailable') }}</span>
-        <span v-else-if="!engine || changing" role="status">
+        <span v-else-if="!engine || changing" role="status" :class="{ 'sr-only': engine && downloading }">
           <template v-if="state === 'checking'">{{ t('Checking…') }}</template>
           <template v-else-if="state === 'removing'">{{ t('Removing…') }}</template>
-          <template v-else-if="state === 'downloading'">{{ t('Downloading…') }} {{ progress.toLocaleString(formatLocale, { style: 'percent' }) }}</template>
+          <template v-else-if="downloading">{{ t('Downloading…') }} {{ percent }}</template>
           <template v-else>{{ state === 'installed' ? t('Installed') : t('Not installed') }}</template>
         </span>
         <button v-if="failed" class="btn-secondary btn-small" :disabled="!!busy" @click="refresh">{{ t('Check again') }}</button>
         <button v-else-if="needsDownload && macSource && !canDownload" class="set-link set-link--quiet" :disabled="!!busy" @click="refresh">{{ t('Recheck') }}</button>
-        <button v-if="!failed && needsDownload && (canDownload || macSource)" class="btn-secondary btn-small" :class="{ unavailable: !canDownload }" data-dictation-op="download" :disabled="!!busy || !canDownload" @click="run('download')">
-          {{ state === 'error' ? t('Retry') : engine ? t('Download and use') : t('Download') }}
+        <button v-if="!engine && !failed && needsDownload && (canDownload || macSource)" class="btn-secondary btn-small" :class="{ unavailable: !canDownload }" data-dictation-op="download" :disabled="!!busy || !canDownload" @click="run('download')">
+          {{ state === 'error' ? t('Retry') : t('Download') }}
         </button>
         <button v-else-if="!failed && state === 'downloading' && canCancel" class="btn-secondary btn-small" data-dictation-op="cancel" :disabled="!!busy" @click="run('cancel')">{{ t('Cancel') }}</button>
         <button v-if="!failed && (state === 'installed' || (state === 'error' && canRemove))" class="set-link set-link--quiet" data-dictation-op="remove" :disabled="!!busy" @click="run('remove')">{{ engine ? t('Remove Fluid Speech Pro') : t('Remove') }}</button>
       </div>
-      <progress v-if="!failed && state === 'downloading'" :value="progress" max="1" aria-label="Fluid Speech Pro" />
+      <progress v-if="downloading" :class="{ 'sr-only': engine }" :value="progress" max="1" aria-label="Fluid Speech Pro" />
     </div>
   </section>
 </template>
@@ -53,6 +63,8 @@ import { useEventListener } from '@vueuse/core'
 import { formatLocale, t } from '../../i18n'
 import type { DictationHandler, DictationOp, DictationStatus } from '../../lib/voiceModels'
 import { isIosClient, isPhone } from '../../lib/pwaPlatform'
+import AppIcon from '../AppIcon.vue'
+import TransferFill from '../TransferFill.vue'
 
 const props = defineProps<{ handler: DictationHandler }>()
 const state = ref<DictationStatus['state']>('checking')
@@ -69,6 +81,9 @@ const needsDownload = computed(() => state.value === 'absent' || state.value ===
 // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
 const canDownload = computed(() => !mobile.value || (macSource.value && available.value))
 const failed = ref(false)
+const fluidOp = computed(() => needsDownload.value ? 'download' : 'fluid')
+const downloading = computed(() => !failed.value && state.value === 'downloading')
+const percent = computed(() => progress.value.toLocaleString(formatLocale.value, { style: 'percent' }))
 const busy = ref(false)
 let poll: ReturnType<typeof setTimeout> | undefined
 let sequence = 0
@@ -89,7 +104,7 @@ async function run(op: DictationOp, retries = 2) {
     if (ticket !== sequence) return
     state.value = reply.state
     engine.value = reply.engine
-    progress.value = reply.progress
+    progress.value = Number.isFinite(reply.progress) ? Math.max(0, Math.min(1, reply.progress)) : 0
     canRemove.value = reply.canRemove === true
     canCancel.value = reply.canCancel !== false
     macSource.value = reply.macSource === true
@@ -128,6 +143,10 @@ onUnmounted(() => {
   margin-bottom: var(--space-3);
 }
 .dictation-choices button {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -154,8 +173,19 @@ onUnmounted(() => {
 }
 .dictation-choices button[aria-pressed="true"]::before { border: 5px solid var(--accent); }
 .dictation-choices button:enabled:hover { border-color: var(--accent); }
+.transfer-status {
+  display: flex;
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.dictation-choices .upload-water { border-radius: inherit; }
+.dictation-choices button:has(.upload-water) { border-color: var(--upload-mint); }
 .dictation-choices button:disabled { cursor: default; color: var(--fg2); opacity: 1; }
 .dictation-choices small { display: block; margin-top: var(--space-1); color: var(--fg2); font-size: var(--text-sm); }
+.dictation-choices button:has(.upload-water),
+.dictation-choices button:has(.upload-water) :is(.transfer-status, small) { color: var(--fg); }
 .model-actions {
   display: flex;
   flex-wrap: wrap;
@@ -164,6 +194,7 @@ onUnmounted(() => {
   gap: var(--space-2);
   margin-top: var(--space-3);
 }
-progress { width: 100%; accent-color: var(--accent); }
+.model-actions:empty { display: none; }
+progress:not(.sr-only) { width: 100%; accent-color: var(--accent); }
 .model-actions button.unavailable { color: var(--fg2); cursor: not-allowed; }
 </style>
