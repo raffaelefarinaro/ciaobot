@@ -16,6 +16,7 @@
     "test-storybook": "node scripts/check-node.mjs && vitest run --config .storybook/vitest.config.ts",
     "pretest:e2e": "vite build && vite build --mode e2e",
     "test:e2e": "playwright test",
+    "check:bundle": "vite build && playwright test chat-file-open --project=chromium -g \"stays below the cost|only when the user needs it\"",
     "storybook": "node scripts/check-node.mjs && storybook dev --host 127.0.0.1 -p 6006",
     "build-storybook": "node scripts/check-node.mjs && storybook build --output-dir dist/storybook",
     "preview": "vite preview"
