@@ -55,6 +55,9 @@ def loop_wake_prompt(entry: ScheduleEntry, *, now: datetime) -> str:
         f"ends {_ends_text(entry, now)}. {MCP_STOP_HINT}"
     )
     body = fence(LOOP_PROMPT_TAG, entry.prompt, label=_PROMPT_LABEL)
+    if entry.watch and entry.watch_note:
+        # Both parts are the engine's own words: a validated URL and a fixed sentence.
+        header = f"{header}\n\nWatched {entry.watch}: {entry.watch_note} Read its current state before you act."
     return f"{header}\n\n{body}"
 
 

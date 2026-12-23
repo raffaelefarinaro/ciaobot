@@ -140,6 +140,7 @@ def test_an_ordinary_row_keeps_the_revision_it_had_before_loops(tmp_path: Path) 
         "created_at", "scope", "editable", "removable", "fail_streak", *LOOP_KEYS,
         # Added after loops; unset fields must stay out of the old digest.
         "agent_hops", "command_approval", "classifying_dispatch_id", "artifact_id", "artifact_paused",
+        "watch", "watch_state", "watch_checked_at", "watch_errors", "watch_note",
     }
     content = {k: v for k, v in asdict(old).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
