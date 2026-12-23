@@ -70,6 +70,33 @@ it('validates a native parent folder with the original workspace name before mov
   }
 })
 
+it('keeps folder navigation after a failed lookup and requires a fresh move plan', async () => {
+  const { wrapper } = await mountSettings({ local: true })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_, body) => ({
+    target: (body as { target: string }).target, ok: true, warnings: [], refusals: [],
+  }) as never)
+  try {
+    await wrapper.findAll('button').find(b => b.text() === 'Move…')!.trigger('click')
+    await flushPromises()
+    const move = () => document.querySelector<HTMLButtonElement>('.move-action--primary')!
+    expect(move().disabled).toBe(false)
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Unreadable folder'))
+    document.querySelector<HTMLButtonElement>('.dir-entry')!.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('Unreadable folder')
+    expect(document.querySelectorAll('.dir-entry')).toHaveLength(2)
+    expect(move().disabled).toBe(true)
+    const retry = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Try again')!
+    retry.click()
+    await flushPromises()
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(move().disabled).toBe(false)
+    expect(document.body.textContent).not.toContain('Unreadable folder')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('moves the workspace from the dialog and waits for the restart', async () => {
   const { wrapper } = await mountSettings({ local: true })
   const post = vi.spyOn(api, 'post').mockImplementation(async (path, body) => {

@@ -39,6 +39,8 @@
           <li v-for="warning in plan.warnings" :key="warning" class="move-note">{{ warning }}</li>
         </ul>
         <p v-if="error" class="move-note move-note--refusal" role="alert">{{ error }}</p>
+        <button v-if="failedPath" type="button" class="move-action move-action--cancel"
+          :disabled="loading" @click="browse(failedPath)">{{ t('Try again') }}</button>
 
         <div class="move-actions">
           <DialogClose as-child>
@@ -86,6 +88,7 @@ const props = defineProps<{ open: boolean; workspaceRoot: string }>()
 const emit = defineEmits<{ close: []; started: [target: string] }>()
 
 const listing = ref<DirectoryListing | null>(null)
+const failedPath = ref('')
 const loading = ref(false)
 const name = ref('')
 const plan = ref<MovePlan | null>(null)
@@ -120,7 +123,7 @@ function parentOf(path: string): string {
 
 const target = computed(() => {
   const folder = name.value.trim()
-  if (!listing.value || !folder || /[\\/]/.test(folder)) return ''
+  if (failedPath.value || !listing.value || !folder || /[\\/]/.test(folder)) return ''
   const sep = listing.value.path.includes('\\') ? '\\' : '/'
   return listing.value.path.replace(/[\\/]$/, '') + sep + folder
 })
@@ -131,12 +134,16 @@ async function browse(path: string) {
   error.value = ''
   try {
     const result = await api.get<DirectoryListing>(`/api/workspace-move/dirs?path=${encodeURIComponent(path)}`)
-    if (seq === browseSeq) listing.value = result
+    if (seq === browseSeq) {
+      listing.value = result
+      failedPath.value = ''
+    }
   } catch (e) {
     if (seq !== browseSeq) return
     ++planSeq
     plan.value = null
-    listing.value = null
+    // Keep the last usable directory for navigation, never for a move.
+    failedPath.value = path
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     if (seq === browseSeq) loading.value = false
@@ -190,6 +197,7 @@ watch(
   ([value]) => {
     ++browseSeq
     ++planSeq
+    failedPath.value = ''
     listing.value = null
     if (!value) return
     name.value = basename(props.workspaceRoot)
