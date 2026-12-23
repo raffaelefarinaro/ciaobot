@@ -792,7 +792,10 @@ async def test_managed_load_timeout_has_distinct_sanitized_phase(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
     scenario: dict[str, Any], outcome: str,
 ) -> None:
-    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S", 0.2, raising=False)
+    # Only the hang waits this out. A loaded runner can take longer than 0.2 s
+    # to deliver the error, which must not read as a timeout.
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S",
+                        0.2 if outcome == "timeout" else 30.0, raising=False)
     monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.01)
     config, calls = _install(monkeypatch, tmp_path,
                              initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
