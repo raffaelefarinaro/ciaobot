@@ -112,6 +112,8 @@ ciao/                          Python backend (Starlette).
   project_folder_move.py       Moving a project folder inside the vault and repointing every reference to it, all or nothing: `move_project_folder` is what closing a project (into `projects/completed/`) and reopening it use.
   proposal_files.py            The proposal-file validator behind `ciao proposal-check`: a `Workspace/Proposals/<slug>.md` file (type `skill-edit`, `upstream-issue`, `guide-edit` or `note-retire`, front matter `type, target, title, summary, rationale, evidence, proposed_change, created, status`, then a Markdown body) is checked for required fields, per-type target shape, evidence list, size and credential-shaped text; `check` returns every problem at once and never edits the file; `read_front_matter` is its YAML read, shared with `skill_proposals`.
   skill_proposals.py           Bounded no-follow reads of open proposals, credential withholding and confined attended decisions. Queue lists all supported kinds with byte revisions and file identities. Reject and undo validate and write through pinned directory descriptors, with the concurrency limitation described above.
+  task_learning.py             Read-only task signals from typed task records, updates, completions and decisions in one workspace. Groups procedures and dated titles locally. Emits counts and scoped references without prose.
+  learning_opportunities.py    Ranks weekly leads, folds proposal decisions into review guidance and projects aggregate counts into Memory → Changes. CLI: `ciao learning-digest`.
   decision_rules.py            Standing review rules distilled from the operator's decision logs (#1745): `build_digest` groups the last 180 days of operator task decisions (memory decisions are no longer recorded, so the memory section has no rows; agent-made ones are only counted, except an agent delete or complete that carries the user's reason, which is operator evidence) under closed-vocabulary keys with sanitised, capped excerpts and ready-made citations; `write_managed` lints model-written rule lines (known key, verbatim cite, no markup, 2500-char cap, no unapproved verdict flip) and splices them between `ciao:rules` markers in `Workspace/Memory-Review-Rules.md` / `Workspace/Task-Rules.md` without touching the operator's text; `load_for_prompt` returns the file fenced as evidence for the memory pass and task delegation. CLI: `ciao decisions-digest`, `ciao decision-rules-write`.
   task_decisions.py            The workspace-scoped, append-only log of operator task decisions (#1726): one JSON row per delete, reject (release of a `ready_for_review` attempt), approve and complete (an agent closing a task on the user's say-so), with a reason (optional except on the agent's delete and complete), in `Workspace/Task-Decisions.jsonl` in the vault. It outlives a deleted task file and is read by the weekly pass.
   memory_queue_capture.py      Private workspace-lifetime receipts and proposals. Source and event IDs retain their first evidence snapshot and provider/model route. The partition lock serializes writes. Browser staging and the standalone extraction worker can only write proposals; approval is recorded separately from application. No production extraction transport is registered.
@@ -243,7 +245,7 @@ ciao/                          Python backend (Starlette).
     routes_voice_models.py     Session-protected discovery and read-only transfer of optional Mac voice assets. The engine ships only the pinned names, sizes and digests in ciao/stock/voice-models.json. tests/test_voice_models.py checks order and contents against VoiceModel.swift and fluid-speech.sha256. Verification and bounded reads run on workers. A thread-safe in-memory LRU holds one catalog's worth of verified file stamps (device, inode, ctime, mtime, size and expected digest). Each request reopens files and checks type and link safety. Changed stamps require a fresh hash. iOS verifies its own copy and runs inference locally, including offline.
     routes_chat.py             Chat WebSocket + events routes.
     conversation_events.py     AG-UI 1.0 run, message, reasoning, tool and subagent events for a chat. The broker publishes each transition once, independently of the number of connected browsers.
-    conversation_log.py        Workspace-scoped replay log in the private runtime. Imports older conversations through transcript_service into a MESSAGES_SNAPSHOT once, then records display events. History reads page through the snapshot and subsequent runs. Live permissions and queue management stay with the engine.
+    conversation_log.py        Workspace-scoped replay log in the private runtime. Imports older conversations through transcript_service into a MESSAGES_SNAPSHOT once, then records display events. Summary pages and Activity expansion use a bounded in-memory index of run positions (byte offset and event within a batch). The conversation worker builds it on first read, extends it on append and checks file identity and modification metadata before reuse. Live permissions and queue management stay with the engine.
     routes_chat_actions.py     POST /api/chats/{id}/actions/{aid}/start|dismiss|continue: browser-only action routes.
     routes_node.py             Package status, changelog and update routes (`/api/package/*`).
     routes_mcp_agent.py        Engine-owned stateless Streamable HTTP SDK adapter at `POST /agent/mcp`, with peer, authority, bearer and bounded-body admission before SDK dispatch. Its `tools/list` marks only `request_action` with `_meta["anthropic/alwaysLoad"]`, so Claude Code loads that tool upfront instead of deferring it behind tool search; other providers ignore the key. Keep that set tiny: each upfront tool costs context on every turn.
@@ -613,6 +615,8 @@ second control plane. A successful tools-list response marks only the live
 grant that admitted the request, after the response is sent. External MCP configuration and
 credentials remain provider-owned; Ciaobot neither reads nor edits them and keeps no MCP inventory or status.
 OpenCode's managed session open/load has a 90-second ceiling to allow its native project and MCP setup to finish. Other agents retain the 30-second ceiling. Managed discovery has its own deadline after session setup, and a prompt still requires successful discovery on the live grant.
+
+If Claude times out or disconnects during discovery, the provider can replace an idle adapter once before dispatch. It unlinks the old process credential before closing the transport. The replacement gets a new credential and must list tools against the same unstarted turn grant. Stop, revoked grants, rejected credentials and pending native work prevent this reconnect. Configuration and prompt delivery remain outside the retry loop.
 `chat {action:'follow_up'}` and conditional self-archive share one pending review per chat. The caller registers it while tracked work is outstanding. The engine delivers a fixed prompt with the final host notice or after the native reply drains, under a fresh grant. A provider-native late turn gets its own fresh grant while open, linked to the live process and revoked on close; between turns the credential still resolves to nothing usable. Archiving an idle sibling instead uses the caller's live grant through the target's metadata commit.
 
 `chat {action:'suggest_archive'}` attaches advice to the caller's verified
@@ -733,11 +737,20 @@ Where reusable lessons and related facts go. An attended chat handles explicit
 memory instructions. Workspace Care maintains existing memory through its active
 checklist. New captured activity enters the Queue for attended drafting.
 
+Weekly opportunities combines the read-only task digest with current project
+objectives, schedule coverage and proposal decisions. No captured chat text or
+Queue store is passed to Care. A direct chat can offer one specific follow-up;
+consent to an inactive draft grants no execution authority. Weekly Care writes
+ordinary proposal files. Its rolling allowance counts skill and automation
+proposals created in the past seven UTC calendar days, including rejected ones.
+This is review guidance for the agent, not an access control on Markdown edits.
+
 | The lesson applies to… | Destination | What may happen |
 | --- | --- | --- |
 | A skill this workspace owns under `skills/` | a `skill-edit` proposal file under `Workspace/Proposals/` | a person, or an attended chat they ask, edits the skill from the file |
 | A packaged, mirrored or shared skill | an `upstream-issue` proposal file | a person files the issue from the file |
 | No skill at all | a `skill-edit` proposal file for a new skill | a person creates the skill |
+| A check, recurring review or retirement | an `automation` proposal file | an attended chat checks coverage and offers an inactive draft; live changes need separate approval |
 | A project this workspace owns | that project's canonical vault note | written directly |
 | A cross-project preference or identity | a bounded region when supported; Unsure only for an admitted decision or conflict | written directly or ticked by a person |
 | A one-off episode | the event log | kept as history rather than durable guidance |

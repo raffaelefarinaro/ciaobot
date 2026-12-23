@@ -3037,6 +3037,27 @@ def _resolve_workspace_and_vaults(
     return workspace, resolved, resolved, name
 
 
+def _learning_digest_command(args: argparse.Namespace) -> int:
+    """Only the registered active workspace. Never fall back to cwd or another vault."""
+    from ciao.config import CiaoConfig, installed_workspace_env
+    from ciao.learning_opportunities import learning_digest
+
+    active = os.environ.get("CIAO_ACTIVE_WORKSPACE", "").strip()
+    if not active:
+        print("An active workspace is required.", file=sys.stderr)
+        return 1
+    env = installed_workspace_env(os.environ)
+    if not env.get("PWA_AUTH_TOKEN", "").strip():
+        env["PWA_AUTH_TOKEN"] = "learning-digest"
+    config = CiaoConfig.from_env(env)
+    if config.workspace(active) is None:
+        print("Unknown active workspace.", file=sys.stderr)
+        return 1
+    result = learning_digest(config, active)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def _decisions_digest_command(args: argparse.Namespace) -> int:
     """Print the operator's recent decisions grouped for the weekly rules pass.
 
@@ -3108,7 +3129,8 @@ def _unsure_check_command(args: argparse.Namespace) -> int:
         print(f"ciao unsure-check: cannot read the list: {exc}", file=sys.stderr)
         return 2
     items = [
-        {"id": item["id"], "raw": item["raw"], "eligible": unsure_list.actionable(item)}
+        {"id": item["id"], "raw": item["raw"], "eligible": unsure_list.actionable(item),
+         "blocker": unsure_list.review_blocker(item)}
         for item in result["items"] if item["checked"]
     ]
     json.dump({"found": result["found"], "items": items}, sys.stdout, ensure_ascii=False)
@@ -4281,6 +4303,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     memory_audit_parser.set_defaults(func=_memory_audit_command)
 
+    learning = subparsers.add_parser(
+        "learning-digest", help="Read-only JSON: task patterns and proposal feedback for this workspace."
+    )
+    learning.set_defaults(func=_learning_digest_command)
+
     decisions_digest_parser = subparsers.add_parser(
         "decisions-digest",
         help="Group the operator's recent memory and task decisions for the weekly rules pass.",
@@ -4372,7 +4399,7 @@ def build_parser() -> argparse.ArgumentParser:
         "proposal-check",
         help="Check a Workspace/Proposals/<slug>.md file for the required format.",
         description=(
-            "Validates a proposal file (type skill-edit, upstream-issue, guide-edit or "
+            "Validates a proposal file (type skill-edit, automation, upstream-issue, guide-edit or "
             "note-retire): front matter fields, values, evidence, body and credential-shaped "
             "text. Prints every problem so the file can be fixed; exit 0 valid, 1 problems, "
             "2 unreadable. Never edits the file."

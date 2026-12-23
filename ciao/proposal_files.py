@@ -1,6 +1,6 @@
 """The proposal file: what an agent writes when it is asked for a proposal.
 
-A skill edit, an upstream issue, a guide edit or a note retirement is the
+A skill edit, an upstream issue, a guide edit, a note retirement or an automation proposal is the
 result of a request, not a queue entry. The agent writes one Markdown file,
 ``Workspace/Proposals/<slug>.md``, with YAML front matter and a body. A person
 files the issue or applies the edit from that file, or asks the agent to.
@@ -20,7 +20,7 @@ import yaml
 
 from ciao.redact import redact_text
 
-PROPOSAL_TYPES = ("skill-edit", "upstream-issue", "guide-edit", "note-retire")
+PROPOSAL_TYPES = ("skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation")
 PROPOSAL_STATUSES = ("draft", "ready", "applied", "rejected")
 PROPOSALS_DIR = "Proposals"
 
@@ -41,7 +41,7 @@ MAX_TITLE_CHARS = 120
 MAX_SUMMARY_CHARS = 400
 MAX_EVIDENCE_ITEMS = 20
 
-_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.md")
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*(?:\n|\Z)(.*)\Z", re.DOTALL)
@@ -56,6 +56,11 @@ def _relative_path_problem(value: str, *, suffix: str = "") -> str | None:
 
 
 def _target_problem(kind: str, target: str) -> str | None:
+    if kind == "automation" and not _SLUG.fullmatch(target):
+        return (
+            "`target` for an automation is a stable lowercase slug for its purpose, "
+            "including the project when applicable, for example `analytics-weekly-funnel`"
+        )
     if kind == "skill-edit" and not _SKILL_NAME.fullmatch(target):
         return "`target` for a skill-edit is the skill's name, for example `weekly-review`"
     if kind == "upstream-issue" and not _REPO.fullmatch(target):
@@ -100,7 +105,7 @@ def check(text: str, *, filename: str, parent: str | None = None) -> list[str]:
     problems: list[str] = []
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
         return [f"the file is over {MAX_FILE_BYTES // 1024} KB; cut it down"]
-    if not _SLUG.fullmatch(filename):
+    if not filename.endswith(".md") or not _SLUG.fullmatch(filename[:-3]):
         problems.append(
             f"file name `{filename}` must be a lowercase slug such as `tighten-memory-skill.md`"
         )
@@ -160,7 +165,9 @@ def check(text: str, *, filename: str, parent: str | None = None) -> list[str]:
     if not _blank(created):
         if isinstance(created, _dt.datetime):
             problems.append("`created` is a date as YYYY-MM-DD, without a time")
-        elif not isinstance(created, _dt.date):
+        elif not isinstance(created, (_dt.date, str)):
+            problems.append("`created` must be a date as YYYY-MM-DD")
+        elif isinstance(created, str):
             try:
                 _dt.date.fromisoformat(str(created))
             except ValueError:

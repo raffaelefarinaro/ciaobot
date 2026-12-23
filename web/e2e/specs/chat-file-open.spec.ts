@@ -268,7 +268,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // replay in the shared socket store. Detailed Activity stays lazy.
   // Named colour themes: CI measured 309,637 on dbc1b1f79 and 313,241 with
   // the palettes (+3,604), which the shell needs for its first paint.
-  expect(compressedHomeBytes).toBeLessThan(314_000)
+  // The silent-turn mark lives in the shared store, chat rows and Home rows;
+  // its cards and restart code are lazy. Node 26.15.1: 313,167 on 8289ad39e,
+  // 313,482 with it (+315). CI measured 313,852 on that base, so the budget
+  // moves to 315,000.
+  expect(compressedHomeBytes).toBeLessThan(315_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

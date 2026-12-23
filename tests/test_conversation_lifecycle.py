@@ -224,6 +224,35 @@ async def test_history_refused_by_a_full_disk_is_written_once_there_is_space(adm
 
 
 @pytest.mark.asyncio
+async def test_a_page_read_right_after_a_retry_uses_the_written_file(admission_case, monkeypatch):
+    pcm, chat, _ = admission_case
+    conversation_log.bind(pcm)
+    conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, "zero", "zero"))
+
+    async def page(offset=0):
+        window = conversation_log.HistoryWindow(limit=2, offset=offset)
+        _, runs = await conversation_log.history(pcm, chat, window)
+        return _texts(runs), window.total_runs
+
+    assert await page() == (["zero"], 1)
+    real = os.pwrite
+
+    def refuse(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(conversation_log.os, "pwrite", refuse)
+    for run in ("one", "two"):
+        conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, run, run))
+        await conversation_log.flush()
+    monkeypatch.setattr(conversation_log.os, "pwrite", real)
+    # The read itself writes the backlog, then answers from the index it just extended.
+    assert await page() == (["one", "two"], 3)
+    assert await page(offset=1) == (["zero", "one"], 3)
+    conversation_log._indexes.clear()
+    assert await page() == (["one", "two"], 3)
+
+
+@pytest.mark.asyncio
 async def test_too_much_unsaved_history_is_reported_as_incomplete(admission_case, monkeypatch):
     pcm, chat, _ = admission_case
     conversation_log.bind(pcm)

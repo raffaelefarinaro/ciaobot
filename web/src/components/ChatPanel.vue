@@ -2966,14 +2966,23 @@ function checkScroll() {
 
 // Prepend an older history page while keeping the viewport anchored to the
 // rows the user is looking at: compensate for the height the prepend adds.
+const anchoringOlder = new Set<string>()
 async function loadOlderAnchored() {
   const el = messagesEl.value
   const chatId = props.chatId
-  if (!el || !chatId) return
+  // The store finishes before Vue's scroll watchers. Until the new height
+  // has been compensated they still see scrollTop 0 and request another
+  // page, counting the second prepend twice.
+  if (!el || !chatId || anchoringOlder.has(chatId)) return
+  anchoringOlder.add(chatId)
   const prevHeight = el.scrollHeight
-  await store.loadOlderMessages(chatId)
-  await nextTick()
-  if (messagesEl.value === el) el.scrollTop += el.scrollHeight - prevHeight
+  try {
+    await store.loadOlderMessages(chatId)
+    await nextTick()
+    if (messagesEl.value === el && props.chatId === chatId) el.scrollTop += el.scrollHeight - prevHeight
+  } finally {
+    anchoringOlder.delete(chatId)
+  }
 }
 
 function expandLazyStep(step: { i?: number }): void {
@@ -4414,6 +4423,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     store.pushErrorToast(
       t('Could not fork conversation'),
       'This answer is no longer available as a fork point.',
+      { source: { chatId: sourceChatId } },
     )
     return
   }
@@ -4426,6 +4436,7 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     store.pushErrorToast(
       t('Could not fork conversation'),
       error instanceof Error ? error.message : String(error),
+      { source: { chatId: sourceChatId } },
     )
   } finally {
     forkLoadingKey.value = null
@@ -5035,11 +5046,12 @@ function openComposerLoop() {
 async function stopComposerLoop() {
   const [loop] = chatLoops.value
   if (!loop || chatLoops.value.length !== 1) return
+  const source = { chatId: props.chatId, scheduleId: loop.schedule_id, workspace: loop.workspace || store.activeWorkspace }
   try {
     await taskStore.deleteSchedule(loop.schedule_id)
   } catch (error) {
     if ((error as { status?: number } | null)?.status === 404) await taskStore.fetchSchedules().catch(() => undefined)
-    else store.pushErrorToast('Could not stop the loop', 'Try again.')
+    else store.pushErrorToast('Could not stop the loop', 'Try again.', { source })
   }
 }
 
@@ -5621,7 +5633,7 @@ async function checkUnknownRecovery() {
     const status = await store.checkRecoveryStatus(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery status', body: `Status: ${status.status}; mode: ${status.mode}; state: ${status.recovery_state || 'not reported'}. Refresh and reconcile the chat before taking further action.` })
   } catch (e) {
-    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`)
+    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`, { source: { chatId } })
   }
 }
 async function acknowledgeUnknownRecovery() {
@@ -5634,7 +5646,7 @@ async function acknowledgeUnknownRecovery() {
     await store.acknowledgeRecoveryReconciled(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery warning cleared', body: 'Refresh the chat to verify the current failure before continuing.' })
   } catch (e) {
-    store.pushErrorToast('Recovery is not reconciled', errorMessage(e))
+    store.pushErrorToast('Recovery is not reconciled', errorMessage(e), { source: { chatId } })
   }
 }
 // The next row that is not a trace, or -1.
@@ -5712,7 +5724,7 @@ async function retryFromError(errorIdx: number) {
   } catch (e) {
     store.pushErrorToast(ready.mode === 'continue' ? 'Could not continue' : 'Could not retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5748,7 +5760,7 @@ async function retryHourlyFromError(errorIdx: number) {
   } catch (e) {
     store.pushErrorToast('Could not schedule the retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5761,7 +5773,7 @@ async function openFixChat(errorIdx: number) {
   const prior = lastUserBefore(errorIdx)
   const context = prior ? prior.text : undefined
   try {
-    await store.fixError({ errorText, context })
+    await store.fixError({ errorText, context, chatId: props.chatId })
   } catch (e) {
     store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
   }
@@ -5771,22 +5783,22 @@ async function tryRetryNow() {
   if (!chat.value || view.isStreaming) return
   const chatId = chat.value.chat_id
   if (store.recoveryOutcomeStorageUnavailable || store.unknownRecoveryOutcomes[chatId]) {
-    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.')
+    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.', { source: { chatId } })
     return
   }
   const ready = readyRecovery.value
   if (chat.value.retry?.mode === 'continue_recovery') {
     if (!ready || ready.chatId !== chatId) {
-      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.')
+      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.', { source: { chatId } })
       return
     }
     try { await store.continueRecovery(chatId, ready.failureId, true) }
-    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e)) }
+    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e), { source: { chatId } }) }
     return
   }
   const scheduleId = chat.value.retry?.schedule_id
   if (!scheduleId) {
-    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.')
+    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
     return
   }
   if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
@@ -5794,7 +5806,7 @@ async function tryRetryNow() {
   })) return
   if (chat.value?.chat_id !== chatId) return
   try { await store.tryChatRetryNow(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
 }
 
 async function stopRetry() {
@@ -5803,7 +5815,7 @@ async function stopRetry() {
     const chatId = chat.value.chat_id
     const scheduleId = chat.value.retry?.schedule_id
     if (!scheduleId) {
-      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.')
+      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
       return
     }
     if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
@@ -5812,7 +5824,7 @@ async function stopRetry() {
     if (chat.value?.chat_id !== chatId) return
     stopFocusPending = true
     try { await store.stopChatRetry(chatId, scheduleId) }
-    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
     return
   }
   await stopObservedRecovery()
@@ -5834,7 +5846,7 @@ async function stopObservedRecovery() {
       try { await store.stopRecovery(chatId, recoveryId) } catch (e) { stopFocusPending = false; throw e }
     }
   } catch (e) {
-    store.pushErrorToast('Could not stop continuation', errorMessage(e))
+    store.pushErrorToast('Could not stop continuation', errorMessage(e), { source: { chatId } })
   }
 }
 
@@ -5911,6 +5923,7 @@ async function selectPermissionMode(mode: BridgeMode) {
     store.pushErrorToast(
       t('Could not change permission mode'),
       `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
+      { source: { chatId } },
     )
   }
 }
@@ -5966,7 +5979,7 @@ async function applyModelChoice(
         try {
           await store.updateChat(chatId, { thinking_level: updates.thinking_level ?? '' })
         } catch (e) {
-          store.pushErrorToast('Could not apply the thinking level', errorMessage(e))
+          store.pushErrorToast('Could not apply the thinking level', errorMessage(e), { source: { chatId } })
         }
       }
     } else {
@@ -5974,7 +5987,7 @@ async function applyModelChoice(
     }
     return true
   } catch (e) {
-    store.pushErrorToast('Could not switch model', errorMessage(e))
+    store.pushErrorToast('Could not switch model', errorMessage(e), { source: { chatId } })
     return false
   }
 }
@@ -6034,7 +6047,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const currentRoute = activeBucket.value
   if (recovery && targetRoute !== currentRoute) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.')
+    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.', { source: { chatId } })
     return
   }
   const updates: {
@@ -6052,12 +6065,12 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const staged = recovery ? stagedThinkingLevel.value : null
   if (recovery && (recovery.chatId !== chatId || chat.value.failure_id !== recovery.failureId)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.')
+    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.', { source: { chatId } })
     return
   }
   if (recovery && (!sameModelAndRoute || staged !== null)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.')
+    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.', { source: { chatId } })
     return
   }
   if (staged !== null) {
@@ -6102,7 +6115,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
       try {
         await runRecovery(recovery)
       } catch (e) {
-        store.pushErrorToast('Could not retry the failed turn', errorMessage(e))
+        store.pushErrorToast('Could not retry the failed turn', errorMessage(e), { source: { chatId } })
       }
     }
   } finally {
@@ -6131,7 +6144,7 @@ async function selectThinking(level: string) {
       showModelPicker.value = false
     }
   } catch (e) {
-    store.pushErrorToast('Could not change the thinking level', errorMessage(e))
+    store.pushErrorToast('Could not change the thinking level', errorMessage(e), { source: { chatId: intentChatId } })
   }
 }
 
@@ -6210,9 +6223,10 @@ const heldSettledTask = computed(() => {
 
 async function continueChat() {
   if (!chat.value) return
+  const chatId = chat.value.chat_id
+  const task = heldSettledTask.value
   isContinuing.value = true
   try {
-    const task = heldSettledTask.value
     if (task) {
       const answer = await api.post<TaskAttemptActionResponse>(
         `/api/tasks/${encodeURIComponent(task.id)}/attempt/${encodeURIComponent(task.attempt_id)}/retry`,
@@ -6223,10 +6237,12 @@ async function continueChat() {
       if (next) await store.switchChat(next)
       return
     }
-    await store.continueArchivedChat(chat.value.chat_id)
+    await store.continueArchivedChat(chatId)
   } catch (e) {
     console.error('Failed to continue archived chat:', e)
-    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`)
+    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`, {
+      source: task ? { chatId, taskId: task.id, attemptId: task.attempt_id || undefined } : { chatId },
+    })
   } finally {
     isContinuing.value = false
   }

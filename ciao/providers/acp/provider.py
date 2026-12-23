@@ -833,36 +833,33 @@ class AcpProvider(BaseProvider):
                         result = f"{self.spec.id} agent did not start: {exc.__cause__}"
                     yield ResultEvent(type="result", is_error=True, result=result, prompt_not_sent=True)
                     return
-            connection = self._connection
-            assert connection is not None
-            if attachment is not None:
-                assert registry is not None and self._mcp_link is not None
-                self._mcp_link[0].link(self._mcp_link[1], attachment.bearer)
-            previous_session = self._session
-            phase = "session_open"
-            if attachment is None:
-                session, replaced = await self._session_for(connection, request)
-            else:
-                # Enter session setup on this task. A spawned waiter would
-                # leave a gap before setup detaches the checked old session.
-                timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
-                async with asyncio.timeout(timeout):
-                    session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
-            turn_session = session
-            # Stop can arrive during discovery or apply, before a prompt is
-            # writable. A native reply may already be open on this session.
-            handle.session = session
-            if handle.stopped:
-                await session.cancel()
-            request.replacement_session_id = session.session_id if replaced else None
-            if session is not previous_session:
-                # A pending foreground request supplies no attendance to a
-                # native reply. Only a successful write establishes that.
-                self._managed_unattended = True
-            if attachment is not None:
+            reconnected = False
+            while True:
+                connection = self._connection
+                assert connection is not None
+                previous_session = self._session
+                phase = "session_open"
+                if attachment is None:
+                    session, replaced = await self._session_for(connection, request)
+                else:
+                    assert registry is not None and self._mcp_link is not None
+                    credential = self._mcp_link[1]
+                    registry.link(credential, attachment.bearer)
+                    # Enter setup on this task so the checked session cannot change.
+                    timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
+                    async with asyncio.timeout(timeout):
+                        session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
+                turn_session = handle.session = session
+                if handle.stopped:
+                    await session.cancel()
+                request.replacement_session_id = session.session_id if replaced else None
+                if session is not previous_session:
+                    # Only a successful prompt write establishes attendance.
+                    self._managed_unattended = True
+                if attachment is None:
+                    break
                 phase = "discovery"
-                assert registry is not None and self._mcp_link is not None
-                credential = self._mcp_link[1]
+                assert registry is not None
                 if session is previous_session:
                     # The agent listed this session's tools on an earlier turn.
                     registry.adopt_discovery(credential, attachment.bearer)
@@ -870,7 +867,7 @@ class AcpProvider(BaseProvider):
                 while not registry.is_discovered(attachment.bearer):
                     if not connection.alive:
                         discovery_outcome = "disconnected"
-                        raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
+                        break
                     if asyncio.get_running_loop().time() >= deadline:
                         discovery_outcome = "timeout"
                         preserve_on_discovery_timeout = (
@@ -880,8 +877,38 @@ class AcpProvider(BaseProvider):
                             and registry.link_rejected(credential)
                             and (self.background_work_outstanding or self.native_followups_unsettled)
                         )
-                        raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
+                        break
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
+                if discovery_outcome is None:
+                    break
+                # Claude can leave a live adapter without a tool list. Replace
+                # only an idle process, once, before config or prompt dispatch.
+                # Keep the original single-use grant and Stop handle throughout.
+                if (
+                    self.spec.id != "claude" or reconnected or handle.stopped
+                    or self._connection is not connection or self._session is not session
+                    or self._managed_attachment is not attachment or self._late_managed_attachment is not None
+                    or self.background_work_outstanding or session.late_followups_pending or self.result_work_pending
+                    or registry.link_rejected(credential) or registry.resolve(credential) != attachment.bearer
+                    or not registry.clear_discovery(attachment.bearer)
+                ):
+                    raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
+                logger.warning("Claude managed MCP discovery outcome=%s; reconnecting before dispatch.", discovery_outcome)
+                reconnected = True
+                discovery_outcome = None
+                turn_session = handle.session = None
+                request.replacement_session_id = None
+                phase = "connection_start"
+                await self._close_transport()
+                if (
+                    handle.stopped or self._managed_attachment is not attachment
+                    or not registry.clear_discovery(attachment.bearer)
+                ):
+                    raise ManagedMcpError("Managed MCP grant is unavailable.")
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    yield refusal
+                    return
+                await self._start(request, key)
             if replaced:
                 prepend_stable_context(request)
             try:
@@ -1016,10 +1043,20 @@ class AcpProvider(BaseProvider):
             # gets a safe diagnosis, never raw adapter text on managed turns.
             connection = self._connection
             connection_alive = connection is not None and connection.alive
-            reason = (
-                _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None
-                else _failure_reason(exc, provider=self.spec.id)
-            )
+            # The chat error may be the only evidence left after log rotation.
+            # Report only facts observed before dispatch, never adapter output.
+            reason: str | None
+            if discovery_outcome == "disconnected":
+                reason = "The adapter disconnected during managed MCP discovery. The prompt was not sent."
+            elif preserve_on_discovery_timeout:
+                reason = (
+                    "Managed MCP discovery timed out after a refused request. "
+                    "The session was kept open for background work. The prompt was not sent."
+                )
+            elif discovery_outcome == "timeout":
+                reason = "Managed MCP discovery timed out while the adapter was connected. The prompt was not sent."
+            else:
+                reason = _failure_reason(exc, provider=self.spec.id)
             if attachment is not None:
                 if not reason and phase == "prompt" and isinstance(exc, RequestError):
                     reason = _prompt_error_reason(exc)
@@ -1506,6 +1543,10 @@ class AcpProvider(BaseProvider):
         late, self._late_managed_attachment = self._late_managed_attachment, None
         if late is not None and late.registry is not None:
             late.registry.revoke(late.bearer)
+        await self._close_transport()
+
+    async def _close_transport(self) -> None:
+        """Retire the process credential before awaiting any session cleanup."""
         link, self._mcp_link = self._mcp_link, None
         if link is not None:
             link[0].unlink(link[1])

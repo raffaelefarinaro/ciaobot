@@ -12,7 +12,8 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { buildFixPrompt } from '../lib/fixError'
+import type { ErrorSource, FixPromptInput } from '../lib/fixError'
+import { errorPage } from '../lib/errorPage'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
@@ -310,6 +311,10 @@ export const useProjectStore = defineStore('projects', () => {
     return confirmedEmptyHistory.value.has(chatId)
   }
   const messageLoadGenerations = new Map<string, symbol>()
+  // One slot can expand into a whole run. Bound the first paint, then use
+  // full pages for scrollback and reconciliation with an existing timeline.
+  const OPEN_HISTORY_LIMIT = 12
+  const HISTORY_LIMIT = 50
   // The chat activity stamp (`last_activity_at`, else `created_at`) each
   // cached transcript reflects: the value the chat list held when the newest
   // applied /messages request was issued. cachedHistoryIsCurrent compares it
@@ -389,8 +394,8 @@ export const useProjectStore = defineStore('projects', () => {
     activeChatId,
     ownerOf: (id) => (chats.value.some(c => c.chat_id === id) ? 'chat' : 'project'),
     mutateChatPin: (chatId, path, expectedRevision) => patchChatPin(chatId, path, expectedRevision),
-    notifyPinError: (_chatId, message) => {
-      pushErrorToast('Could not update pinned file', message)
+    notifyPinError: (chatId, message) => {
+      pushErrorToast('Could not update pinned file', message, { source: { chatId } })
     },
   })
   const {
@@ -589,7 +594,7 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs(chatId)
     const ws = sockets.value[chatId]
     if (ws?.readyState !== WebSocket.OPEN) {
-      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.')
+      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.', { source: { chatId } })
       return
     }
     const { rejection, ...payload } = frame
@@ -1538,8 +1543,33 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Toasts ──────────────────────────────────────────────────────────
 
-  function pushToast(toast: Omit<InAppToast, 'id'>): InAppToast {
+  function captureErrorSource(target: Partial<ErrorSource> = {}): ErrorSource {
+    const chat = target.chatId ? chats.value.find(c => c.chat_id === target.chatId) : undefined
+    const projectId = target.projectId || chat?.project_id
+    const project = projectId ? projects.value.find(p => p.project_id === projectId) : undefined
+    const helper = chat?.helper
+    return {
+      workspace: project?.workspace || activeWorkspace.value,
+      page: target.chatId || target.scheduleId || projectId || target.completedProject ? undefined : errorPage(window.location),
+      projectId,
+      scheduleId: chat?.schedule_id,
+      taskId: helper?.kind === 'task_delegation' ? helper.task_id : taskSignals.taskForChat(chat)?.id,
+      attemptId: helper?.kind === 'task_delegation' ? helper.attempt_id : undefined,
+      ...(helper?.kind === 'memory_pass' ? { sourceChatId: helper.source_chat_id } : {}),
+      ...target,
+    }
+  }
+
+  function pushToast(toast: Omit<InAppToast, 'id'>, target?: Partial<ErrorSource>): InAppToast {
     const t: InAppToast = { id: ++toastCounter, ...toast }
+    if (t.variant === 'error' && !t.noFix && !t.fixRoute && !t.restoreDraft) {
+      t.errorSource = captureErrorSource({
+        action: t.title,
+        chatId: t.chat_id || undefined,
+        ...(t.project_id && { projectId: t.project_id }),
+        ...target,
+      })
+    }
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
@@ -1587,16 +1617,17 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean },
+    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean; source?: Partial<ErrorSource> },
   ): InAppToast {
+    const { source, ...options } = opts || {}
     return pushToast({
       chat_id: '',
       title,
       body: errorText,
       variant: 'error',
       errorText,
-      ...opts,
-    })
+      ...options,
+    }, source)
   }
 
   function dismissToast(id: number) {
@@ -1635,9 +1666,6 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
-  // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
-  // (falling back to a GitHub issue if the bug is in Ciaobot itself).
   // The active workspace's auto-managed General project, or null if absent.
   // Shared by fixError and the Cmd+T "new chat in General" shortcut.
   function generalProject(workspace: WorkspaceName = activeWorkspace.value) {
@@ -1680,15 +1708,12 @@ export const useProjectStore = defineStore('projects', () => {
     return chatNeedsYou(chat.chat_id) || chatUnread(chat.chat_id) > 0
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
+  // Open in the originating workspace even if the user switched after the toast,
   // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
   // (falling back to a GitHub issue if the bug is in Ciaobot itself).
-  async function fixError(opts: {
-    errorText: string
-    context?: string
-    title?: string
-  }): Promise<ChatInfo | undefined> {
-    const general = generalProject()
+  async function fixError(opts: FixPromptInput & { title?: string; chatId?: string }): Promise<ChatInfo | undefined> {
+    const source = opts.source || captureErrorSource({ chatId: opts.chatId })
+    const general = generalProject(source.workspace)
     if (!general) {
       pushErrorToast(
         'Cannot open fix chat',
@@ -1696,8 +1721,9 @@ export const useProjectStore = defineStore('projects', () => {
       )
       return
     }
-    const chat = await createChat(general.project_id, opts.title || 'Fix error')
-    const prompt = buildFixPrompt({ errorText: opts.errorText, context: opts.context })
+    const { buildFixPrompt } = await import('../lib/fixError')
+    const prompt = buildFixPrompt({ ...opts, source })
+    const chat = await createChat(general.project_id, opts.title || 'Fix error', undefined, undefined, { requireNew: true })
     await sendMessage(chat.chat_id, prompt)
     return chat
   }
@@ -3642,7 +3668,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
         }).catch(() => {})
       }
-      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`)
+      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`, { source: { chatId } })
       if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
         rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
         const readStart = chatReadStart()
@@ -3985,7 +4011,8 @@ export const useProjectStore = defineStore('projects', () => {
     }
     let reveal = !opts?.background
     try {
-      const applied = await loadMessagesFromServer(chatId, opts?.refreshFrom)
+      const coldOpen = opts?.waitForSettledReply && !opts.background && !messages.value[chatId]?.length
+      const applied = await loadMessagesFromServer(chatId, opts?.refreshFrom, coldOpen ? OPEN_HISTORY_LIMIT : HISTORY_LIMIT)
       if (opts?.background) {
         reveal = Boolean(applied && messages.value[chatId]?.length && hasSettledHistory(chatId))
         return
@@ -3995,12 +4022,16 @@ export const useProjectStore = defineStore('projects', () => {
         && !messages.value[chatId]?.length && !historyMeta.value[chatId]?.total) {
         confirmedEmptyHistory.value.add(chatId)
       }
-      if (opts?.waitForSettledReply) {
+      if (opts?.waitForSettledReply && messageLoadGenerations.get(chatId) === generation) {
+        // The current read has replaced the stale cache. If a stream starts
+        // during the wait, ChatPanel can now show its live turn immediately.
+        if (applied) delete staleHistoryHidden.value[chatId]
+        if (isChatStreaming(chatId) || hasSettledHistory(chatId)) return
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
         // tail belongs to a live stream; archived chats never receive result WS.
         for (const delay of [50, 100, 150, 200, 300]) {
-          if (chats.value.some(chat => chat.chat_id === chatId) || bootstrapped.value) break
+          if (isChatStreaming(chatId) || chats.value.some(chat => chat.chat_id === chatId) || bootstrapped.value) break
           await sleep(delay)
         }
       }
@@ -4018,7 +4049,7 @@ export const useProjectStore = defineStore('projects', () => {
           for (const delay of [300, 700, 1500, 3000]) {
             if (messageLoadGenerations.get(chatId) !== generation) return
             await sleep(delay)
-            if (messageLoadGenerations.get(chatId) !== generation) return
+            if (messageLoadGenerations.get(chatId) !== generation || isChatStreaming(chatId)) return
             await loadMessagesFromServer(chatId)
             if (hasSettledHistory(chatId) || streaming.value[chatId] || projectStreaming.value[chatId]) break
           }
@@ -4037,7 +4068,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  async function loadMessagesFromServer(chatId: string, refreshFrom?: number) {
+  async function loadMessagesFromServer(chatId: string, refreshFrom?: number, pageLimit = HISTORY_LIMIT) {
     // Restore the AskUserQuestion picker before touching history. Runs on every
     // chat open / reconnect, so a reloaded chat paused on a question shows the
     // interactive picker again instead of the dead trace row. Independent of
@@ -4101,7 +4132,7 @@ export const useProjectStore = defineStore('projects', () => {
       // The server caps ownership lookups at 100 IDs per history page.
       // Extra batches only need receipts. Failure to read them must neither
       // discard a draft nor prevent the successful history read from rendering.
-      const serverMsgs = await fetchPage(ids.splice(0, 100), 50)
+      const serverMsgs = await fetchPage(ids.splice(0, 100), pageLimit)
       while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
       // A suspended tab can miss more than a page of activity. Without
       // the intervening user row the merge would put the answer in the
@@ -4114,12 +4145,14 @@ export const useProjectStore = defineStore('projects', () => {
         // A stale Activity revision can belong to any previously loaded
         // page. Extend the same race-checked refresh through that slot.
         const target = refreshFrom == null ? cachedEnd : Math.min(cachedEnd, refreshFrom)
-        if (cachedEnd && boundary != null && boundary > target) {
+        // A tail of cancelled runs has no visible row to scroll from.
+        // Continue only until there is an anchor, or we reach the start.
+        if ((cachedEnd || !serverMsgs.rows.length) && boundary > target) {
           const pages = [serverMsgs.rows]
           let total = serverMsgs.total
-          while (boundary > target) {
+          while (boundary > target && (cachedEnd || !pages.at(-1)?.length)) {
             if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
-            const limit = Math.min(200, boundary - target)
+            const limit = Math.min(cachedEnd ? 200 : HISTORY_LIMIT, boundary - target)
             let page = await fetchPage([], limit, total - boundary)
             if (page.total < serverMsgs.total) return
             // Offsets count back from the live end. Correct once if new
@@ -4137,8 +4170,9 @@ export const useProjectStore = defineStore('projects', () => {
           }
           serverMsgs.start = boundary
           serverMsgs.rows = pages.reverse().flat()
-          serverMsgs.hasMore = cached[0].i !== 0
-          serverMsgs.nextOffset = serverMsgs.hasMore ? serverMsgs.total - (cached[0].i ?? boundary) : null
+          const first = cached[0]?.i ?? boundary
+          serverMsgs.hasMore = first > 0
+          serverMsgs.nextOffset = first > 0 ? serverMsgs.total - first : null
         }
       }
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
@@ -4164,10 +4198,10 @@ export const useProjectStore = defineStore('projects', () => {
         total: env.total,
         hasMore: Boolean(env.hasMore),
         nextOffset: env.nextOffset ?? null,
-        limit: env.limit || 50,
+        limit: HISTORY_LIMIT,
       }
 
-      const windowRows = visibleRows(env.rows)
+      let windowRows = visibleRows(env.rows)
       // A cancelled run can occupy a page slot without producing any rows.
       // Retire its cached echo by slot: a later run can reuse the turn index.
       const rowKey = (row: ChatMessage) => `${row.i}:${row.run_row ?? ''}`
@@ -4202,6 +4236,15 @@ export const useProjectStore = defineStore('projects', () => {
       } else {
         // Index-addressed merge: refresh rows we already hold, append new
         // tail rows, keep older pages loaded via loadOlderMessages.
+        // A full refresh can reach further back than the short open page.
+        // Only scrollback may prepend those slots; keep its boundary even
+        // when this response went all the way back to slot zero.
+        if (firstIndex != null && firstIndex > env.start) {
+          windowRows = windowRows.filter(row => row.i == null || row.i >= firstIndex)
+          historyMeta.value[chatId] = {
+            total: env.total, hasMore: true, nextOffset: env.total - firstIndex, limit: HISTORY_LIMIT,
+          }
+        }
         //
         // Rows are looked up by their ABSOLUTE index, never by `abs -
         // firstIndex`: `local` is not a contiguous run of server-indexed
@@ -6325,7 +6368,7 @@ export const useProjectStore = defineStore('projects', () => {
       await api.post(`/api/chats/${chatId}/compact`, {})
       reattachActiveChatSocket(chatId)
     } catch (e) {
-      pushErrorToast('Could not compact chat', errorMessage(e))
+      pushErrorToast('Could not compact chat', errorMessage(e), { source: { chatId } })
     } finally {
       delete compactRequests.value[chatId]
     }

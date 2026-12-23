@@ -11,8 +11,8 @@
  * that card would present those ids to a vault that has never heard of them.
  * The same hold applies to a create's description and to a delete's row filter.
  *
- * The switch is the only thing under test; the reads and the refusal paths are
- * the store's existing contract and `TaskBoardView.test.ts` covers them mounted.
+ * Also exercise the order of detail reads and board refreshes independently
+ * of the mounted editor.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -100,6 +100,38 @@ describe('taskBoard store', () => {
     vi.clearAllMocks()
   })
 
+  it.each(['unchanged', 'changed', 'removed', 'switched back', 'another task'])(
+    'checks a delayed detail response against the refreshed board: %s', async (scenario) => {
+      const store = useTaskBoardStore()
+      get.mockResolvedValue({ workspace: 'personal', tasks: [task(), task({ id: 'other' })] })
+      await store.reload('personal')
+      const pending = deferred<ReturnType<typeof stored>>()
+      get.mockReturnValueOnce(pending.promise)
+      const detail = store.get('personal', 'ship')
+      if (scenario === 'switched back') {
+        get.mockResolvedValueOnce({ workspace: 'work', tasks: [task()] })
+        await store.reload('work')
+      }
+      if (scenario === 'removed') get.mockResolvedValueOnce({ workspace: 'personal', tasks: [] })
+      if (scenario === 'changed') get.mockResolvedValueOnce({ workspace: 'personal', tasks: [task({ revision: NEXT_REVISION })] })
+      await store.reload('personal')
+      if (scenario === 'another task') {
+        get.mockResolvedValueOnce(stored({ id: 'other' }))
+        await store.get('personal', 'other')
+      }
+      pending.resolve(stored({ revision: REVISION, body: 'Review the report.' }))
+      if (scenario === 'unchanged') {
+        expect((await detail)?.body).toBe('Review the report.')
+        expect(store.described?.id).toBe('ship')
+      } else {
+        expect(await detail).toBeNull()
+        expect(store.described?.id).toBe(scenario === 'another task' ? 'other' : undefined)
+        if (scenario === 'changed') expect(store.revisionOf('ship')).toBe(NEXT_REVISION)
+        if (scenario === 'removed') expect(store.rows).toHaveLength(0)
+      }
+    },
+  )
+
   it('adopts a write answer while the board still draws the workspace it was made for', async () => {
     const store = useTaskBoardStore()
     get.mockResolvedValue({ workspace: 'personal', tasks: [task()] })
@@ -184,18 +216,14 @@ describe('taskBoard store', () => {
       })
     })
 
-    it('complete sends the reason only when there is one', async () => {
+    it('complete keeps feedback separate from a confirmed procedure', async () => {
       const store = useTaskBoardStore()
       post.mockResolvedValue(stored({ status: 'done' }))
-      await store.complete('personal', 'ship', REVISION, 'note', ' good as is ')
+      await store.complete('personal', 'ship', REVISION, 'note', 'weekly-report')
       expect(post).toHaveBeenLastCalledWith('/api/tasks/ship/complete', {
-        workspace: 'personal', expected_revision: REVISION, resolution: 'note', reason: 'good as is',
+        workspace: 'personal', expected_revision: REVISION, resolution: 'note', reason: 'Reused: weekly-report',
       })
       await store.complete('personal', 'ship', REVISION, 'note')
-      expect(post).toHaveBeenLastCalledWith('/api/tasks/ship/complete', {
-        workspace: 'personal', expected_revision: REVISION, resolution: 'note',
-      })
-      await store.complete('personal', 'ship', REVISION, 'note', '\n ')
       expect(post).toHaveBeenLastCalledWith('/api/tasks/ship/complete', {
         workspace: 'personal', expected_revision: REVISION, resolution: 'note',
       })

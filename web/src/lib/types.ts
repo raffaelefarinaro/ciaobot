@@ -669,6 +669,7 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  errorSource?: import('./fixError').ErrorSource
   queueEntryIds?: string[]
   notificationEventId?: string
   notificationKind?: 'result' | 'approval' | 'question'

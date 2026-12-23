@@ -36,6 +36,8 @@
   other `CIAO_*` variables: unset or override them to the disposable workspace
   before starting any engine.
   Live `python -m evals` requires a detached worktree and its own venv.
+- When renaming an eval, remove its empty old directory. The catalog reads
+  every task directory, including untracked empty ones, and requires `task.json`.
 - Use a branch off `develop`, preferably in a worktree. If reusing the main
   checkout's editable venv, set `PYTHONPATH=$PWD` from the worktree root.
   Remove any linked `web/node_modules` before staging; ignore rules cover the directory only.

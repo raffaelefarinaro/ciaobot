@@ -174,7 +174,7 @@ async function onFix(toast: InAppToast) {
     return
   }
   try {
-    await store.fixError({ errorText: toast.errorText || toast.body, title: 'Fix error' })
+    await store.fixError({ errorText: toast.errorText || toast.body, title: 'Fix error', source: toast.errorSource })
   } catch (e) {
     store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
   }

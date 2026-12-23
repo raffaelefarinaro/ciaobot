@@ -1906,7 +1906,9 @@ async function doRestore(cp: CompletedProject) {
     if (restored) expandedProjects.add(restored.project_id)
     if (!completedProjects.value.length) archiveOpen.value = false
   } catch (e) {
-    store.pushErrorToast(t('Could not restore project'), `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not restore project'), `${errorMessage(e)}`, {
+      source: { workspace: cp.workspace, completedProject: cp.stem },
+    })
   } finally {
     restoringStem.value = null
   }
@@ -1986,7 +1988,7 @@ async function confirmDeleteProject(id: string) {
       body: projectDeleteToastBody(report),
     })
   } catch (e) {
-    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`, { source: { projectId: id } })
   }
 }
 
