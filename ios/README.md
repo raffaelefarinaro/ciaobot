@@ -79,6 +79,10 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   units). The bridge sends `{id, type: "phrase", text: "0"}` with the zero-based
   index as each phrase reaches playback. Missing or invalid metadata uses
   whole-text playback without phrase events.
+- **Listen controls.** With `window.ciaoVoicePause` set to true, send
+  `{op: "pause", id}` or `{op: "resume", id}` using the current standalone
+  `speak` ID (omit `monitor`). Pause holds the player and phrase highlights
+  even while audio loads. Stop discards the queue.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
   Wait for `recording` after `preparing` before speaking.

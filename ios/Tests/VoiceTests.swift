@@ -586,6 +586,56 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(queue.played())
     }
 
+    func testPauseDefersLoadingAndInFlightPhraseBoundaries() {
+        var queue = PlaybackQueue()
+        queue.paused = true
+        XCTAssertNil(queue.schedule(phrase: 0))
+        XCTAssertNil(queue.schedule(phrase: 1))
+        XCTAssertNil(queue.takeBoundary())
+        queue.paused = false
+        XCTAssertEqual(queue.takeBoundary(), 0)
+        XCTAssertNil(queue.takeBoundary())
+        queue.paused = true
+        XCTAssertNil(queue.played())
+        XCTAssertNil(queue.schedule(phrase: 2))
+        queue.paused = false
+        XCTAssertEqual(queue.takeBoundary(), 1)
+        XCTAssertEqual(queue.played(), 2)
+        XCTAssertNil(queue.played())
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    @MainActor
+    func testPauseOnlyControlsCurrentStandaloneReadingAndStopClearsIt() {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        defer { bridge.stop() }
+        let page = WKWebView()
+        func send(_ op: String, id: String = "read", foreground: Bool = true, monitor: Bool? = nil) {
+            var body: [String: Any] = ["op": op, "id": id, "text": "Hello", "output": "apple"]
+            if let monitor { body["monitor"] = monitor }
+            bridge.handle(body, from: page, foreground: foreground)
+        }
+        send("speak")
+        send("pause", id: "old")
+        send("pause", foreground: false)
+        XCTAssertFalse(bridge.queue.paused)
+        send("pause")
+        send("resume", id: "old")
+        XCTAssertTrue(bridge.queue.paused)
+        send("resume")
+        XCTAssertFalse(bridge.queue.paused)
+        send("pause")
+        send("stop")
+        XCTAssertFalse(bridge.queue.paused)
+        XCTAssertTrue(bridge.queue.isEmpty)
+        for enabled in [false, true] {
+            send("speak", monitor: enabled)
+            send("pause")
+            XCTAssertFalse(bridge.queue.paused)
+            send("stop")
+        }
+    }
+
     func testPhononSelectionAndSpeed() {
         #if targetEnvironment(simulator)
         XCTAssertFalse(PhononSpeech.isAvailable)

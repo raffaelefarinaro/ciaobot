@@ -43,6 +43,7 @@ import {
   MAX_ARTIFACT_TYPE_TEXT,
   parseArtifactRect,
   type ArtifactHighlight,
+  type ArtifactRect,
   type ArtifactSelection,
 } from '../lib/artifactBridge'
 
@@ -73,6 +74,7 @@ const emit = defineEmits<{
   // A text selection in the frame (new, or moved by a scroll): the parent
   // floats its Comment button at `rect`, in frame-viewport coordinates.
   (e: 'selection', selection: ArtifactSelection): void
+  (e: 'draft-moved', rect: ArtifactRect): void
   // The reported selection collapsed, or the frame's document went away.
   (e: 'selection-cleared'): void
   // A printable key or paste inside the frame while a selection is reported:
@@ -149,6 +151,9 @@ function onMessage(e: MessageEvent): void {
       elementTag: typeof data.elementTag === 'string' ? data.elementTag : undefined,
       rect,
     })
+  } else if (data.action === 'draft-moved') {
+    const rect = parseArtifactRect(data.rect)
+    if (rect) emit('draft-moved', rect)
   } else if (data.action === 'selection-cleared') {
     emit('selection-cleared')
   } else if (data.action === 'type') {

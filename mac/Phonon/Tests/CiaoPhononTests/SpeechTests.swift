@@ -120,6 +120,15 @@ final class SpeechTests: XCTestCase {
         XCTAssertGreaterThan(peak, 0.001)
     }
 
+    func testShortSentencesShareOnePromptThroughByteLimit() {
+        XCTAssertEqual(PhononSpeech.prompts("Ready?\0Go!"), ["Ready? Go!"])
+        let tail = String(repeating: "é", count: 156) + "."
+        let text = "Ready? " + tail
+        XCTAssertEqual(text.utf8.count, 320)
+        XCTAssertEqual(PhononSpeech.prompts(text), [text])
+        XCTAssertEqual(PhononSpeech.prompts(text + "!"), ["Ready?", tail + "!"])
+    }
+
     func testLeadSentenceAndBoundedRemainder() {
         let tail = String(repeating: "Read this next. ", count: 120)
         let prompts = PhononSpeech.prompts("Dr. Smith is ready! " + tail)

@@ -271,6 +271,8 @@ final class NativeVoiceTests: XCTestCase {
     }
 
     private final class Playback: VoicePlayback {
+        var pauses = [Bool]()
+        func setPaused(_ paused: Bool) { pauses.append(paused) }
         var stopped = false
         var callbacks = [NativeVoice.RecognitionCallback]()
         var recordings = [Recording]()
@@ -291,6 +293,59 @@ final class NativeVoiceTests: XCTestCase {
             return recording
         }
         func stop() { stopped = true }
+    }
+
+    func testPauseOnlyControlsCurrentStandaloneReadingEvenDuringLoading() {
+        let playback = Playback()
+        playback.preparing = true
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        let read = ["op": "speak", "id": "r", "language": "auto", "text": "Hello."]
+        voice.receive(read, activated: false)
+        voice.receive(["op": "pause", "id": "old"], activated: true)
+        voice.receive(["op": "pause", "id": "r", "extra": "x"], activated: true)
+        voice.receive(["op": "pause", "id": "r"], activated: false)
+        playback.output?(.ready)
+        voice.receive(["op": "resume", "id": "old"], activated: true)
+        voice.receive(["op": "resume", "id": "r"], activated: false)
+        XCTAssertEqual(playback.pauses, [true, false])
+        XCTAssertEqual(events.compactMap { $0["type"] }, ["loading", "ready"])
+        voice.receive(["op": "pause", "id": "r"], activated: false)
+        voice.receive(["op": "stop", "id": "r"], activated: false)
+        voice.receive(["op": "resume", "id": "r"], activated: false)
+        XCTAssertTrue(playback.stopped)
+        XCTAssertFalse(voice.isLive)
+        for enabled in [false, true] {
+            var reply: [String: Any] = read
+            reply["monitor"] = enabled
+            for activated in [false, true] {
+                voice.receive(reply, activated: activated)
+                voice.receive(["op": "pause", "id": "r"], activated: true)
+                playback.output?(.ready)
+                voice.receive(["op": "resume", "id": "r"], activated: true)
+            }
+        }
+        XCTAssertEqual(playback.pauses, [true, false, true])
+        voice.reset()
+    }
+
+    func testPausedQueueDefersFirstBufferAndRacingBoundaryUntilResume() {
+        var queue = SpeechQueue()
+        XCTAssertNil(queue.setPaused(true))
+        XCTAssertNil(queue.schedule(phrase: 0))
+        XCTAssertNil(queue.schedule(phrase: 1))
+        XCTAssertFalse(queue.canPlay)
+        XCTAssertEqual(queue.setPaused(false), 0)
+        XCTAssertTrue(queue.canPlay)
+        XCTAssertNil(queue.setPaused(true))
+        XCTAssertNil(queue.played())
+        XCTAssertNil(queue.schedule(phrase: 2))
+        XCTAssertFalse(queue.canPlay)
+        XCTAssertEqual(queue.setPaused(false), 1)
+        XCTAssertNil(queue.setPaused(false))
+        XCTAssertEqual(queue.played(), 2)
+        XCTAssertNil(queue.played())
+        XCTAssertFalse(queue.canPlay)
     }
 
     func testListenPhrasesFollowPlaybackAndIgnoreReplacedCallbacks() throws {

@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, effectScope, ref } from 'vue'
 import { useFileComments } from '../useFileComments'
 
 // A read-only CSV body: each cell is a td.csv-cell-wrap wrapping a span.csv-cell,
@@ -30,7 +30,7 @@ function frameRect(): DOMRect {
   return { top: 0, bottom: 1000, left: 0, right: 1000, width: 1000, height: 1000, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
 }
 
-function setup() {
+function setup(source = '') {
   const container = document.createElement('div')
   const body = document.createElement('div')
   container.getBoundingClientRect = frameRect
@@ -47,9 +47,10 @@ function setup() {
   cellSpan = body.querySelector('td[data-col="0"] .csv-cell') as HTMLElement
   outside = body.querySelector('.outside') as HTMLElement
 
-  const comments = useFileComments({
+  const scope = effectScope()
+  const comments = scope.run(() => useFileComments({
     path: () => 'data.csv',
-    content: () => '',
+    content: () => source,
     commentsForFile: computed(() => []),
     isCommentable: computed(() => true),
     containerEl: ref(container),
@@ -58,10 +59,12 @@ function setup() {
     preEl: ref(undefined),
     preCodeEl: ref(undefined),
     scrollToHighlight: vi.fn(),
-  })
+  }))!
+  scopes.push(scope)
   return { comments, body }
 }
 
+const scopes: ReturnType<typeof effectScope>[] = []
 beforeEach(() => {
   setActivePinia(createPinia())
   root = document.createElement('div')
@@ -69,8 +72,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const scope of scopes.splice(0)) scope.stop()
   window.getSelection()?.removeAllRanges()
   root.remove()
+})
+
+it('counts formatted phrases when mapping repeated rendered text back to source lines', () => {
+  const { comments } = setup('**foo** bar\n\nfoo bar\n\nfoo bar')
+  expect(comments.computeSelectionLines(document.createRange(), 'foo bar', 1)).toEqual({ start: 3, end: 3 })
 })
 
 describe('useFileComments CSV cell anchor', () => {

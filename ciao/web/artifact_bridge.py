@@ -298,6 +298,9 @@ BRIDGE_SCRIPT = r"""(function () {
   var current = null
   var selectTimer = null
   var scrollQueued = false
+  // The painted draft outlives the native selection. Keep its final text
+  // range (or fallback mark) until the parent replaces the highlights.
+  var draftEnd = null
   // The page has a composer open: take no keys or pastes at all.
   var busy = false
   // A key was just forwarded and the page has not answered yet: keep
@@ -374,11 +377,15 @@ BRIDGE_SCRIPT = r"""(function () {
   // box moves: a scroll (capture, so the artifact's own scrollers count) or a
   // resize of the frame (the panel around it was dragged, the window resized).
   function onMoved() {
-    if (!reportedKey || scrollQueued) return
+    if ((!reportedKey && !draftEnd) || scrollQueued) return
     scrollQueued = true
     var run = function () {
       scrollQueued = false
       if (reportedKey) reportSelection(true)
+      if (draftEnd) {
+        var box = endBox(draftEnd)
+        if (box) post({ type: 'ciao:artifact-comment', action: 'draft-moved', rect: box })
+      }
     }
     if (window.requestAnimationFrame) window.requestAnimationFrame(run)
     else setTimeout(run, 16)
@@ -694,6 +701,7 @@ BRIDGE_SCRIPT = r"""(function () {
       var parent = t.node.parentNode
       if (!parent) continue
       parent.replaceChild(mark, t.node)
+      if (!id && !draftEnd) draftEnd = mark
       if (from > 0) parent.insertBefore(document.createTextNode(text.slice(0, from)), mark)
       if (to < text.length) parent.insertBefore(document.createTextNode(text.slice(to)), mark.nextSibling)
     }
@@ -702,14 +710,21 @@ BRIDGE_SCRIPT = r"""(function () {
   // Locate the quote in el's raw text content. Quotes are stored
   // whitespace-collapsed, but textContent keeps the document's newlines and
   // indentation, so a plain indexOf misses every multi-line selection.
-  function findQuote(text, quote) {
-    var at = text.indexOf(quote)
-    if (at >= 0) return { start: at, end: at + quote.length }
+  function findQuote(text, quote, start) {
+    if (!quote) return null
     var pattern = quote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')
-    var m = null
-    try { m = new RegExp(pattern).exec(text) } catch (e) { m = null }
-    if (!m) return null
-    return { start: m.index, end: m.index + m[0].length }
+    var re = new RegExp(pattern, 'g')
+    // An edit can shift offsets without changing the selected element.
+    // Prefer the nearest occurrence when the same text appears twice.
+    var best = null
+    var m
+    while ((m = re.exec(text))) {
+      if (!best || Math.abs(m.index - start) < Math.abs(best.start - start)) {
+        best = { start: m.index, end: m.index + m[0].length }
+      }
+      if (m.index >= start) break
+    }
+    return best
   }
 
   // Prefer the stored offsets, but only when the text still sitting there is
@@ -740,10 +755,11 @@ BRIDGE_SCRIPT = r"""(function () {
         return { start: start, end: stop }
       }
     }
-    return findQuote(text, c.quote)
+    return findQuote(text, collapse(c.quote), start)
   }
 
   function applyComments(comments) {
+    draftEnd = null
     clearMarks()
     if (!comments || !comments.length) return
     var api = hasHighlightApi()
@@ -779,6 +795,7 @@ BRIDGE_SCRIPT = r"""(function () {
         for (var r = 0; r < ranges.length; r++) highlight.add(ranges[r])
         if (ranges.length) paintedAny = true
         if (ranges.length && id) painted.push({ id: id, ranges: ranges })
+        if (ranges.length && c.draft) draftEnd = ranges[ranges.length - 1]
       } else {
         wrapRange(el, span.start, span.end, id)
       }
@@ -791,6 +808,7 @@ BRIDGE_SCRIPT = r"""(function () {
     if (!data || data.frame !== 'ciao-artifact') return
     if (data.type === 'ciao:comments-enable') { enabled = true; return }
     if (data.type === 'ciao:comments-disable') {
+      draftEnd = null
       clearReported()
       burst = false
       enabled = false
