@@ -1179,6 +1179,13 @@ first. Ciaobot disables OpenCode's file watcher in its ACP children to avoid
 watching every ancestor during startup. Reload the provider to pick up
 configuration changes; standalone OpenCode keeps its own watcher settings.
 
+OpenCode 2.6.6 can report a SQLite lock as a generic ACP `-32603` during
+`session/prompt`. For an otherwise unexplained managed prompt failure,
+Ciaobot checks the last 64 KiB of the local OpenCode log for a lock on the
+same session during this prompt, within five seconds of failure. Only a
+fixed diagnostic leaves the check. Missing evidence keeps the generic
+error. Never replay the prompt automatically: tools may already have run.
+
 Managed chats use the normal engine listener and scoped MCP attachment, not
 CLI credentials, a transport selector or a persisted setting. The adapter must
 advertise ACP HTTP MCP support. Managed session setup has a
