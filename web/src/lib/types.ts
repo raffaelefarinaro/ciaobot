@@ -613,10 +613,19 @@ export type ChatControl =
   // liveness signal only and must not mutate chat UI state.
   | { name: 'ciao.keepalive'; value: Record<string, never> }
 
+/** A running turn the agent has sent nothing for in a long time. */
+export interface StalledTurn {
+  since: string
+  /** A tool or subagent is still open, so the silence may be a long step. */
+  step_open: boolean
+  /** `full` now, `was_full` around the moment it went silent. */
+  disk: '' | 'full' | 'was_full'
+}
+
 // Global awareness events from /ws/events
 export type EventsWsMessage =
   | { type: 'keepalive' }
-  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; result_pending?: string[]; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; stalled?: Record<string, StalledTurn>; result_pending?: string[]; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
   | { type: 'chat_result_pending'; chat_id: string; pending: boolean }
   | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; revision: string }
   | ({ type: 'appearance_settings_changed' } & AppearancePayload)
@@ -625,6 +634,8 @@ export type EventsWsMessage =
   // How many background shells the chat's live agent session runs now; 0 clears the mark.
   | { type: 'chat_shells'; chat_id: string; project_id: string; running_shells: number }
   | { type: 'chat_agents'; chat_id: string; project_id: string; running_agents: number }
+  // A running turn went silent; null once it speaks again.
+  | { type: 'chat_stalled'; chat_id: string; project_id: string; stalled: StalledTurn | null }
   | { type: 'chat_created'; chat: ChatInfo }
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
   | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }

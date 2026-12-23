@@ -61,6 +61,7 @@ from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, T
 from ciao.providers.acp.shell_output import claude_shell_end, read_tail
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_secret_line, redact_text
+from ciao.turn_stall import QuietTurn
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,10 @@ class AcpSession:
         # When a running turn last produced output of its own (``time.monotonic``). A deferred end
         # older than it arrived before that output, so the turn answered it and it is not announced.
         self._last_turn_output_at = 0.0
+        # When the agent last sent anything for this session, and the calls it has not finished:
+        # together they tell a turn that is quiet because it works from one that was lost.
+        self._last_update_at = 0.0
+        self._open_calls: set[str] = set()
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
         self._text = TurnText()
@@ -545,11 +550,13 @@ class AcpSession:
         return []
 
     def _emit(self, event: StreamEvent) -> None:
+        self._last_update_at = time.monotonic()
         self._note_update([event], kind="permission_request")
         self._outer_emit(event)
 
     def on_update(self, update: Mapping[str, Any]) -> None:
         """Enqueue one update. Synchronous: no await before the queue put."""
+        self._last_update_at = time.monotonic()
         session_id = update.get("sessionId")
         if isinstance(session_id, str) and self.session_id and session_id != self.session_id:
             if self._replaying and self.spec.subagent_sessions:
@@ -723,6 +730,12 @@ class AcpSession:
             self._in_setup_rpc = False
 
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
+        for event in events:
+            if isinstance(event, ToolUseEvent) and event.tool_use_id:
+                if event.type == "tool_result":
+                    self._open_calls.discard(event.tool_use_id)
+                elif event.type == "tool_use":
+                    self._open_calls.add(event.tool_use_id)
         self._finish_shells(events)
         self._track_shells(events)
         self._report_shells()
@@ -1413,7 +1426,8 @@ class AcpSession:
             self._idle_checkpoint_enabled = True
         self._normalizer.resume_children()
         self._prompt_active = True
-        self._prompt_started_at = time.monotonic()
+        self._prompt_started_at = self._last_update_at = time.monotonic()
+        self._open_calls.clear()
         if self._late_open:
             if not self._late_own:
                 # Background progress alone (a subagent's nested events, an end
@@ -1603,6 +1617,16 @@ class AcpSession:
     @property
     def turn_running(self) -> bool:
         return self._prompt_active
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        """How long the running prompt has been silent; None when no prompt runs."""
+        if not self._prompt_active:
+            return None
+        return QuietTurn(
+            seconds=time.monotonic() - self._last_update_at,
+            step_open=bool(self._open_calls or self.running_agents),
+        )
 
     @property
     def late_turn_open(self) -> bool:

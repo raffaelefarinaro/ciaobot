@@ -589,9 +589,9 @@
           @click="toggleLiveTrace"
         >
           <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          <ActivityGlyph kind="working" />
-          <span class="trace-label">{{ t('Working') }}</span>
-          <span class="live-preview" aria-live="polite" aria-atomic="true">
+          <ActivityGlyph :kind="store.chatStalled(chat.chat_id) ? 'alert' : 'working'" />
+          <span class="trace-label">{{ store.chatStalled(chat.chat_id) ? t('Not responding') : t('Working') }}</span>
+          <span v-if="!store.chatStalled(chat.chat_id)" class="live-preview" aria-live="polite" aria-atomic="true">
             <Transition name="live-step" mode="out-in">
               <span :key="liveStepIdentity" class="live-preview-text" :aria-hidden="liveStepPreview === LIVE_STEP_PLACEHOLDER ? 'true' : undefined">{{ liveStepPreview }}</span>
             </Transition>
@@ -757,6 +757,8 @@
           {{ runningShellsLabel(backgroundShells) }}
         </span>
       </div>
+
+      <ChatStalledTurn v-if="store.chatStalled(chat.chat_id) || restartingStalled" :key="`stalled-${chat.chat_id}`" :chat-id="chat.chat_id" @busy="restartingStalled = $event" />
 
       <ArchiveSuggestion
         v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
@@ -1771,6 +1773,9 @@ import { handleAppLinkClick } from '../lib/appLinks'
 
 // Only chats opened from a task need the handover disclosure. The original
 // message stays readable if the optional chunk is unavailable.
+const ChatStalledTurn = defineAsyncComponent(() => import('./ChatStalledTurn.vue'))
+// The stop clears the silent mark before the restart is over: the card stays until then.
+const restartingStalled = ref(false)
 const TaskHandoverCard = defineAsyncComponent({
   loader: () => import('./TaskHandoverCard.vue'),
   errorComponent: {

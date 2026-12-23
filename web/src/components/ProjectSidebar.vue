@@ -1522,7 +1522,7 @@ const dictatingRename = ref(false)
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
   chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
-    && store.chatReplyPending(chat.chat_id),
+    && store.chatReplyPending(chat.chat_id) && !store.chatStalled(chat.chat_id),
 ))
 
 const hasAutomationWarning = computed(() => {

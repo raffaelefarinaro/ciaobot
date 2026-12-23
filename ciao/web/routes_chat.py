@@ -618,6 +618,7 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_title`              {chat_id, title}
     - `chat_shells`             {chat_id, project_id, running_shells}  (background shells running now)
     - `chat_agents`             {chat_id, project_id, running_agents}  (live-session subagents tracked now)
+    - `chat_stalled`            {chat_id, project_id, stalled}  ({since, step_open, disk}; null = the turn spoke again or ended)
     - `chat_result_pending`     {chat_id, pending} (reply still in progress, independent of shells)
     - `server_restarting`       {message}  (restart drain began; show overlay)
 
@@ -667,6 +668,8 @@ async def ws_events(websocket: WebSocket) -> None:
             # from the live sessions. A chat missing from it runs none (an engine restart empties it).
             "running_shells": pcm.running_shells_by_chat(),
             "running_agents": pcm.running_agents_by_chat(),
+            # Sparse and COMPLETE: running turns that went silent.
+            "stalled": pcm.stalled_turns_by_chat(),
             "result_pending": pcm.pending_result_chat_ids(),
             "keyboard_shortcuts": (
                 websocket.app.state.app_settings.settings.keyboard_shortcuts or {}

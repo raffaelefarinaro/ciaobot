@@ -56,6 +56,7 @@ from ciao.providers.acp.session import (
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
+from ciao.turn_stall import QuietTurn
 from ciao.providers.base import (
     ActiveHandle,
     BaseProvider,
@@ -1448,6 +1449,11 @@ class AcpProvider(BaseProvider):
     def native_followups_unsettled(self) -> bool:
         session = self._session
         return session is not None and self.is_connected and session.late_followups_pending
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        session = self._session
+        return session.quiet_turn if session is not None else None
 
     @property
     def seconds_since_activity(self) -> float:
