@@ -113,12 +113,49 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   while (mounted.length) mounted.pop()!.unmount()
   document.body.innerHTML = ''
 })
 
 
 describe('SettingsSharedBrains loading and failures', () => {
+  it('reviews a native selection without linking and preserves it on cancellation', async () => {
+    const postMessage = vi.fn().mockResolvedValueOnce('/x/y').mockResolvedValueOnce(null)
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage } } })
+    const view = await mountCard()
+    apiGet.mockResolvedValueOnce(CANDIDATE)
+    await button(view, 'Choose folder')!.trigger('click')
+    await flushPromises()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'pick' })
+    expect(apiGet).toHaveBeenLastCalledWith('/api/workspaces/personal/shared-brains/preview?path=%2Fx%2Fy&revision=rev-1')
+    await button(view, 'Change folder')!.trigger('click')
+    await flushPromises()
+    expect(button(view, 'Link folder')).toBeDefined()
+    expect(updateWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('ignores native selection after a workspace switch', async () => {
+    let select!: (value: string) => void
+    const pending = new Promise<string>(resolve => { select = resolve })
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage: () => pending } } })
+    const view = await mountCard()
+    await button(view, 'Choose folder')!.trigger('click')
+    projectStore.activeWorkspace = 'other'
+    await flushPromises()
+    select('/x/y')
+    await flushPromises()
+    expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining('/preview?'))
+  })
+
+  it('falls back to host navigation if the native bridge refuses the request', async () => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage: vi.fn().mockRejectedValue(new Error()) } } })
+    const view = await mountCard()
+    apiGet.mockResolvedValueOnce({ path: '/x', display_path: '/x', parent: '/', dirs: [] })
+    await button(view, 'Choose folder')!.trigger('click')
+    await flushPromises()
+    expect(button(view, 'Use this folder')).toBeDefined()
+  })
   it("reads the active workspace's brains on mount", async () => {
     await mountCard()
     expect(apiGet).toHaveBeenCalledWith('/api/workspaces/personal/shared-brains')

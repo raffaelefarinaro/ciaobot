@@ -124,7 +124,7 @@
               type="button"
               class="btn-small"
               :disabled="!folderListing || browsing || inspecting || Boolean(browseError) || listStale"
-              @click="inspectFolder"
+              @click="inspectFolder()"
             >{{ inspecting ? t('Checking folder…') : t('Use this folder') }}</button>
             <button v-if="browseError" type="button" class="btn-secondary btn-small" @click="browse(browseError)">{{ t('Try again') }}</button>
             <button type="button" class="btn-secondary btn-small" @click="closePicker">{{ t('Cancel') }}</button>
@@ -143,8 +143,9 @@
 
 <script setup lang="ts">
 import { t } from '../../i18n'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DirectoryNavigation, { type DirectoryListing } from '../DirectoryNavigation.vue'
+import { hasNativeFolderPicker, pickNativeFolder } from '../../lib/nativeFolder'
 import { api } from '../../lib/api'
 import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
@@ -285,6 +286,21 @@ async function closePicker(): Promise<void> {
 }
 
 async function openPicker(): Promise<void> {
+  if (hasNativeFolderPicker()) {
+    const mine = ++pickerTicket
+    let path: string | null | undefined
+    try { path = await pickNativeFolder() } catch { /* Keep the host browser available. */ }
+    if (mine !== pickerTicket || path === null) return
+    if (path) {
+      candidate.value = null
+      automaticUpdates.value = false
+      saveError.value = ''
+      picking.value = true
+      await inspectFolder(path)
+      if (pickerError.value) directPath.value = path
+      return
+    }
+  }
   candidate.value = null
   automaticUpdates.value = false
   saveError.value = ''
@@ -319,8 +335,7 @@ async function browse(path: string, typed = false): Promise<void> {
   }
 }
 
-async function inspectFolder(): Promise<void> {
-  const path = folderListing.value?.path
+async function inspectFolder(path = folderListing.value?.path): Promise<void> {
   if (!path || browsing.value || inspecting.value || listStale.value) return
   const mine = ++pickerTicket
   const epoch = workspaceEpoch
@@ -384,6 +399,7 @@ async function removeBrain(brain: SharedBrainState): Promise<void> {
 }
 
 onMounted(load)
+onBeforeUnmount(resetPicker)
 watch(workspace, () => {
   // Another workspace's list must never stand in for this one's.
   ++workspaceEpoch

@@ -13,7 +13,12 @@
         </DialogDescription>
 
         <p class="move-label">{{ t('Put it in') }}</p>
-        <DirectoryNavigation class="move-browser" :listing="listing" :loading="loading" @navigate="browse" />
+        <div v-if="nativePicker" class="move-folder">
+          <code>{{ listing?.display_path || listing?.path || '…' }}</code>
+          <button type="button" class="move-action move-action--cancel" :disabled="loading || starting"
+            @click="chooseParent">{{ t('Choose folder') }}</button>
+        </div>
+        <DirectoryNavigation v-else class="move-browser" :listing="listing" :loading="loading" @navigate="browse" />
 
         <label class="move-label" for="workspace-move-name">{{ t('Folder name') }}</label>
         <input
@@ -42,7 +47,7 @@
           <button
             type="button"
             class="move-action move-action--primary"
-            :disabled="!plan?.ok || planning || starting || plan.target !== target"
+            :disabled="!plan?.ok || loading || planning || starting || plan.target !== target"
             @click="startMove"
           >
             {{ starting ? t('Starting…') : t('Move') }}
@@ -66,6 +71,7 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { hasNativeFolderPicker, pickNativeFolder } from '../lib/nativeFolder'
 import DirectoryNavigation, { type DirectoryListing } from './DirectoryNavigation.vue'
 
 interface MovePlan {
@@ -87,6 +93,21 @@ const planning = ref(false)
 const starting = ref(false)
 const error = ref('')
 const nameInput = ref<HTMLInputElement | null>(null)
+const nativePicker = ref(hasNativeFolderPicker())
+let browseSeq = 0
+
+async function chooseParent() {
+  const seq = ++browseSeq
+  loading.value = true
+  try {
+    const path = await pickNativeFolder()
+    if (seq === browseSeq && path) await browse(path)
+  } catch {
+    if (seq === browseSeq) nativePicker.value = false
+  } finally {
+    if (seq === browseSeq) loading.value = false
+  }
+}
 
 function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || 'ciaobot'
@@ -105,14 +126,20 @@ const target = computed(() => {
 })
 
 async function browse(path: string) {
+  const seq = ++browseSeq
   loading.value = true
   error.value = ''
   try {
-    listing.value = await api.get<DirectoryListing>(`/api/workspace-move/dirs?path=${encodeURIComponent(path)}`)
+    const result = await api.get<DirectoryListing>(`/api/workspace-move/dirs?path=${encodeURIComponent(path)}`)
+    if (seq === browseSeq) listing.value = result
   } catch (e) {
+    if (seq !== browseSeq) return
+    ++planSeq
+    plan.value = null
+    listing.value = null
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === browseSeq) loading.value = false
   }
 }
 
@@ -123,9 +150,9 @@ async function refreshPlan() {
   // previous destination cannot land after the name was cleared.
   const seq = ++planSeq
   plan.value = null
-  error.value = ''
   planning.value = false
   if (!dest) return
+  error.value = ''
   planning.value = true
   try {
     const result = await api.post<MovePlan>('/api/workspace-move/plan', { target: dest })
@@ -138,7 +165,7 @@ async function refreshPlan() {
 }
 
 async function startMove() {
-  if (!plan.value?.ok) return
+  if (!plan.value?.ok || loading.value || planning.value || starting.value || plan.value.target !== target.value) return
   starting.value = true
   error.value = ''
   try {
@@ -159,8 +186,11 @@ function onOpenAutoFocus(event: Event) {
 watch(target, () => { void refreshPlan() })
 
 watch(
-  () => props.open,
-  value => {
+  [() => props.open, () => props.workspaceRoot],
+  ([value]) => {
+    ++browseSeq
+    ++planSeq
+    listing.value = null
     if (!value) return
     name.value = basename(props.workspaceRoot)
     plan.value = null
@@ -172,6 +202,9 @@ watch(
 </script>
 
 <style scoped>
+.move-folder { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.move-folder code { min-width: 0; overflow-wrap: anywhere; }
+.move-folder button { flex-shrink: 0; }
 .move-backdrop {
   position: fixed;
   inset: 0;

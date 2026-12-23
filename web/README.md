@@ -921,6 +921,13 @@ file use. The tile has one occupant; the newest takes it.
 
 ### Folder browser
 
+The local Mac app exposes `ciaobotFolderPicker` for setup, separate notes,
+Shared brains, repository linking and workspace moves. A selection fills a
+draft or opens the normal server review. Cancellation keeps the previous
+value. Remote windows and browsers use the host's directory listings or path
+fields. Never upload a directory to infer its location. The browser fixture
+in `native-folder.spec.ts` simulates the bridge reply.
+
 `FolderBrowser.vue` is a read-only folder view on VueFinder 4.8.0, pinned exact.
 It sits behind the file viewer, which loads it with `defineAsyncComponent`.
 
