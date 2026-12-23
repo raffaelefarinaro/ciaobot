@@ -112,6 +112,8 @@ ciao/                          Python backend (Starlette).
   project_folder_move.py       Moving a project folder inside the vault and repointing every reference to it, all or nothing: `move_project_folder` is what closing a project (into `projects/completed/`) and reopening it use.
   proposal_files.py            The proposal-file validator behind `ciao proposal-check`: a `Workspace/Proposals/<slug>.md` file (type `skill-edit`, `upstream-issue`, `guide-edit` or `note-retire`, front matter `type, target, title, summary, rationale, evidence, proposed_change, created, status`, then a Markdown body) is checked for required fields, per-type target shape, evidence list, size and credential-shaped text; `check` returns every problem at once and never edits the file; `read_front_matter` is its YAML read, shared with `skill_proposals`.
   skill_proposals.py           Bounded no-follow reads of open proposals, credential withholding and confined attended decisions. Queue lists all supported kinds with byte revisions and file identities. Reject and undo validate and write through pinned directory descriptors, with the concurrency limitation described above.
+  task_learning.py             Read-only task signals from typed task records, updates, completions and decisions in one workspace. Groups procedures and dated titles locally. Emits counts and scoped references without prose.
+  learning_opportunities.py    Ranks weekly leads, folds proposal decisions into review guidance and projects aggregate counts into Memory → Changes. CLI: `ciao learning-digest`.
   decision_rules.py            Standing review rules distilled from the operator's decision logs (#1745): `build_digest` groups the last 180 days of operator task decisions (memory decisions are no longer recorded, so the memory section has no rows; agent-made ones are only counted, except an agent delete or complete that carries the user's reason, which is operator evidence) under closed-vocabulary keys with sanitised, capped excerpts and ready-made citations; `write_managed` lints model-written rule lines (known key, verbatim cite, no markup, 2500-char cap, no unapproved verdict flip) and splices them between `ciao:rules` markers in `Workspace/Memory-Review-Rules.md` / `Workspace/Task-Rules.md` without touching the operator's text; `load_for_prompt` returns the file fenced as evidence for the memory pass and task delegation. CLI: `ciao decisions-digest`, `ciao decision-rules-write`.
   task_decisions.py            The workspace-scoped, append-only log of operator task decisions (#1726): one JSON row per delete, reject (release of a `ready_for_review` attempt), approve and complete (an agent closing a task on the user's say-so), with a reason (optional except on the agent's delete and complete), in `Workspace/Task-Decisions.jsonl` in the vault. It outlives a deleted task file and is read by the weekly pass.
   memory_queue_capture.py      Private workspace-lifetime receipts and proposals. Source and event IDs retain their first evidence snapshot and provider/model route. The partition lock serializes writes. Browser staging and the standalone extraction worker can only write proposals; approval is recorded separately from application. No production extraction transport is registered.
@@ -732,11 +734,20 @@ Where reusable lessons and related facts go. An attended chat handles explicit
 memory instructions. Workspace Care maintains existing memory through its active
 checklist. New captured activity enters the Queue for attended drafting.
 
+Weekly opportunities combines the read-only task digest with current project
+objectives, schedule coverage and proposal decisions. No captured chat text or
+Queue store is passed to Care. A direct chat can offer one specific follow-up;
+consent to an inactive draft grants no execution authority. Weekly Care writes
+ordinary proposal files. Its rolling allowance counts skill and automation
+proposals created in the past seven UTC calendar days, including rejected ones.
+This is review guidance for the agent, not an access control on Markdown edits.
+
 | The lesson applies to… | Destination | What may happen |
 | --- | --- | --- |
 | A skill this workspace owns under `skills/` | a `skill-edit` proposal file under `Workspace/Proposals/` | a person, or an attended chat they ask, edits the skill from the file |
 | A packaged, mirrored or shared skill | an `upstream-issue` proposal file | a person files the issue from the file |
 | No skill at all | a `skill-edit` proposal file for a new skill | a person creates the skill |
+| A check, recurring review or retirement | an `automation` proposal file | an attended chat checks coverage and offers an inactive draft; live changes need separate approval |
 | A project this workspace owns | that project's canonical vault note | written directly |
 | A cross-project preference or identity | a bounded region when supported; Unsure only for an admitted decision or conflict | written directly or ticked by a person |
 | A one-off episode | the event log | kept as history rather than durable guidance |

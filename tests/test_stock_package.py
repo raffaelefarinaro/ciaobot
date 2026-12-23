@@ -373,7 +373,7 @@ def _step_files() -> dict[str, Path]:
 def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     prompt = _curation_prompt()
     steps = _step_files()
-    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules"}
+    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules", "opportunities"}
     for step, path in steps.items():
         assert f"{step} `{path.name}`" in prompt, f"the prompt does not pair {step} with {path.name}"
         text = path.read_text(encoding="utf-8")
@@ -623,5 +623,5 @@ def test_the_example_lists_steps_in_the_prompt_order() -> None:
     ids = re.findall(r"^- \[[x!]\] ([a-z-]+):", sample, re.M)
     weekly = prompt.split("- Weekly, when", 1)[1]
     order = [s for s in ("unsure", "regions", "stale") if f"- {s}:" in prompt]
-    order += sorted(("hygiene", "guide-review", "rules"), key=weekly.index)
+    order += sorted(("hygiene", "guide-review", "rules", "opportunities"), key=weekly.index)
     assert ids == [s for s in order if s in ids]

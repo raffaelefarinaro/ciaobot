@@ -5571,10 +5571,17 @@ async def memory_changes(request: Request) -> JSONResponse:
         logger.warning("memory changes: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
     passes = _finished_memory_passes(request, workspace)
+
     def read() -> dict[str, Any]:
+        from ciao.learning_opportunities import learning_summary
+
         receipts = managed_note_receipts(config, owner)
         body = read_changes(vault, passes, managed=receipts)
         body["managed_notes_available"] = receipts is not None
+        try:
+            body["learning"] = learning_summary(config, workspace)
+        except OSError as exc:
+            logger.warning("memory changes: learning summary unavailable: %s", type(exc).__name__)
         return body
 
     body = await asyncio.to_thread(read)

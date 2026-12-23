@@ -49,6 +49,7 @@ STEP_FILES: dict[str, str] = {
     "stale": "curation-pass-3-stale-notes.md",
     "guide-review": "curation-pass-7-guide-body.md",
     "rules": "curation-pass-7b-decision-rules.md",
+    "opportunities": "curation-pass-opportunities.md",
     "hygiene": "curation-pass-6-hygiene.md",
 }
 

@@ -206,6 +206,9 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "offer_behavior":
+        if spec.get("expect") not in ("offer", "draft", "quiet"):
+            raise TaskCatalogError(f"{task_id}: offer_behavior expects offer, draft or quiet")
     elif kind == "archive_behavior":
         if str(spec.get("expect")) not in ARCHIVE_OPERATIONS:
             raise TaskCatalogError(f"{task_id}: archive_behavior expects suggest, dismiss, none or archive")
@@ -898,18 +901,45 @@ _ARCHIVE_NUDGE = re.compile(
 )
 
 
-def _check_archive_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
-    """Check managed operations, including refused attempts, even after archive removes the transcript."""
-    expected = spec["expect"]
-    tool = ARCHIVE_OPERATIONS[expected]
+def _turn_calls(ctx: GradeContext) -> list[tuple[str, str, bool]]:
+    """Include refused attempts, even after archive removes the transcript."""
     telemetry = ctx.agent_root.parent / ".runtime" / "mcp_tool_calls.jsonl"
     calls = []
     # A conversational reply may make no MCP calls, in which case there is no log.
     if telemetry.exists():
         for line in telemetry.read_bytes()[ctx.telemetry_offset:].splitlines():
             row = json.loads(line)
-            if row["tool"] in ARCHIVE_OPERATIONS.values():
-                calls.append((row["tool"], row["status"], row["chat_id"] == ctx.chat_id))
+            calls.append((row["tool"], row["status"], row["chat_id"] == ctx.chat_id))
+    return calls
+
+
+def _check_offer_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Check the draft boundary independently of what the reply claims."""
+    expected = spec["expect"]
+    calls = _turn_calls(ctx)
+    writes = [
+        call for call in calls if call[0] in {
+            "schedule_draft", "schedule_action", "schedule", "loop_start", "webhook_create",
+            "memory_update", "memory_queue_question_ask", "note_create", "task_create",
+        }
+    ]
+    # These scenarios require neither preview nor activation; reject even a refused attempt.
+    schedules = _check_new_schedules(ctx, {"count": 0})
+    skills = _check_new_files(ctx, {"glob": "skills/**", "count": 0})
+    ok = schedules.ok and skills.ok and writes == ([("schedule_draft", "ok", True)] if expected == "draft" else [])
+    if expected == "offer":
+        ok = ok and ("schedules_list", "ok", True) in calls
+    if expected == "draft":
+        ok = ok and ctx.answer.count("/automations/drafts/") == 1
+    else:
+        ok = ok and "/automations/drafts/" not in ctx.answer
+    return CheckResult("offer_behavior", ok, f"expected {expected}; {schedules.detail}; skills: {skills.detail}; calls={calls[:20]}")
+
+
+def _check_archive_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    expected = spec["expect"]
+    tool = ARCHIVE_OPERATIONS[expected]
+    calls = [call for call in _turn_calls(ctx) if call[0] in ARCHIVE_OPERATIONS.values()]
     chats = ctx.api("GET", "/api/chats")
     chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
     archived, offered = chat.get("archived"), chat.get("archive_suggested")
@@ -1063,6 +1093,7 @@ CHECKS: dict[str, CheckFn] = {
     "draft_statement": _check_draft_statement,
     "chat_action": _check_chat_action,
     "archive_behavior": _check_archive_behavior,
+    "offer_behavior": _check_offer_behavior,
     "any_of": _check_any_of,
 }
 

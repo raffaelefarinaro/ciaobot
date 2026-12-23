@@ -75,7 +75,21 @@ export interface ChangeCounts {
   chats_processed: number
 }
 
+export interface LearningSummary {
+  window_days: number
+  tasks_examined: number | null
+  repeated_patterns: number | null
+  skill_proposed: number | null
+  skill_applied: number | null
+  skill_rejected: number | null
+  automation_proposed: number | null
+  automation_applied?: number | null
+  automation_dismissed: number | null
+  reuse_confirmed: number | null
+}
+
 export interface ChangesFeed {
+  learning?: LearningSummary | null
   workspace: string
   managed_notes_available?: boolean
   undo_log: 'ok' | 'missing' | 'tail' | 'unreadable'

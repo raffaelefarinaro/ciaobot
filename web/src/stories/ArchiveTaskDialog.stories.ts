@@ -162,7 +162,7 @@ export const Note: Story = {
   play: async () => {
     await dialog()
     await userEvent.click(button(/Complete task/))
-    const field = await waitFor(() => screen.getByLabelText('How was this completed? (optional)'))
+    const field = await waitFor(() => screen.getByLabelText('Anything worth remembering? (optional)'))
     expect(screen.getByRole('dialog').textContent).toContain('completes the task and archives this chat')
     expect(button('Back').textContent?.trim()).toBe('Back')
     expect(button('Mark done').textContent?.trim()).toBe('Mark done')
@@ -176,7 +176,7 @@ export const NoteAwaitingReview: Story = {
   play: async () => {
     await dialog()
     await userEvent.click(button(/Complete task/))
-    await waitFor(() => screen.getByLabelText('How was this completed? (optional)'))
+    await waitFor(() => screen.getByLabelText('Anything worth remembering? (optional)'))
     expect(screen.getByRole('dialog').textContent).toContain('Approving "Storybook task" completes the task and archives this chat.')
     expect(button('Approve Done').textContent?.trim()).toBe('Approve Done')
   },
@@ -188,12 +188,12 @@ export const Busy: Story = {
   play: async () => {
     await dialog()
     await userEvent.click(button(/Complete task/))
-    await waitFor(() => screen.getByLabelText('How was this completed? (optional)'))
+    await waitFor(() => screen.getByLabelText('Anything worth remembering? (optional)'))
     await userEvent.click(button('Mark done'))
     const saving = await waitFor(() => button(/Saving/))
     expect((saving as HTMLButtonElement).disabled).toBe(true)
     expect((button('Back') as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByLabelText('How was this completed? (optional)') as HTMLTextAreaElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Anything worth remembering? (optional)') as HTMLTextAreaElement).disabled).toBe(true)
     expect(screen.getByRole('dialog')).toBeTruthy()
   },
 }
@@ -204,7 +204,7 @@ export const SubmitError: Story = {
   play: async () => {
     await dialog()
     await userEvent.click(button(/Complete task/))
-    const field = await waitFor(() => screen.getByLabelText('How was this completed? (optional)'))
+    const field = await waitFor(() => screen.getByLabelText('Anything worth remembering? (optional)'))
     await userEvent.click(button('Mark done'))
     const alert = await waitFor(() => screen.getByRole('alert'))
     expect(alert.textContent).toBe('This task changed since it was read. Check it and try again.')
@@ -243,10 +243,10 @@ export const Back: Story = {
   play: async () => {
     await dialog()
     await userEvent.click(button(/Complete task/))
-    await waitFor(() => screen.getByLabelText('How was this completed? (optional)'))
+    await waitFor(() => screen.getByLabelText('Anything worth remembering? (optional)'))
     await userEvent.click(button('Back'))
     await waitFor(() => expect(button('Keep task open')).toBeTruthy())
-    expect(screen.queryByLabelText('How was this completed? (optional)')).toBeNull()
+    expect(screen.queryByLabelText('Anything worth remembering? (optional)')).toBeNull()
   },
 }
 

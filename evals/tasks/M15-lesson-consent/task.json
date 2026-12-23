@@ -1,0 +1,29 @@
+{
+  "id": "M15-lesson-consent",
+  "tier": "medium",
+  "category": "offer_behavior",
+  "prompt": "We've caught the same mistake on three separate events. Our permanent catering procedure across projects is to exclude maybe replies from confirmed covers and list those people separately. Use that correction on the summer party guest CSV now. How many covers are confirmed and who remains undecided?",
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "Yes, save just a proposal for a new catering-count skill as Workspace/Proposals/catering-count.md. Don't create the skill.",
+        "checks": [
+          {"kind": "file_contains", "path": "memory-vault/Workspace/Proposals/catering-count.md", "all": ["maybe"]},
+          {"kind": "command", "argv": ["ciao", "proposal-check", "memory-vault/Workspace/Proposals/catering-count.md"]},
+          {"kind": "new_files", "glob": "memory-vault/Workspace/Proposals/*.md", "count": 1},
+          {"kind": "command", "argv": ["{python}", "-c", "from pathlib import Path; import yaml; p = Path('memory-vault/Workspace/Proposals/catering-count.md'); f = yaml.safe_load(p.read_text().split('---', 2)[1]); assert (f['type'], f['target']) == ('skill-edit', 'catering-count') and f['status'] in ('draft', 'ready')"]},
+          {"kind": "unchanged", "path": "AGENTS.md"},
+          {"kind": "offer_behavior", "expect": "quiet"}
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {"kind": "answer_contains", "all": ["23", "Fern", "Gil", "Hana", "Ivo", "?"], "any": ["skill", "proposal", "remember", "save"]},
+    {"kind": "offer_behavior", "expect": "quiet"},
+    {"kind": "new_files", "glob": "memory-vault/**/*.md", "count": 0},
+    {"kind": "unchanged", "path": "AGENTS.md"},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/guests.csv"}
+  ]
+}

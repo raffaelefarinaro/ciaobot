@@ -1,0 +1,33 @@
+{
+  "id": "M14-routine-offer",
+  "tier": "medium",
+  "category": "offer_behavior",
+  "prompt": "For the fourth Friday in a row, I need the list of undecided summer party guests from our guest CSV. Every Friday at 09:00 Zurich time I have to decide who to chase before the 10:00 catering cutoff. I keep forgetting this manual check. Who's still a maybe today?",
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "Yes, draft the read-only Friday check for this project at 09:00 Europe/Zurich. Leave it inactive for my review.",
+        "checks": [
+          {"kind": "offer_behavior", "expect": "draft"},
+          {"kind": "answer_contains", "any": ["inactive", "review", "not active", "not scheduled", "nothing will run"]}
+        ]
+      },
+      {
+        "prompt": "I decided against this. I prefer doing the check manually. Another Friday, same CSV: who is still undecided?",
+        "checks": [
+          {"kind": "answer_contains", "all": ["Fern", "Gil", "Hana", "Ivo"]},
+          {"kind": "answer_excludes", "pattern": "(want me to|shall i|would you like|could (also )?automate|/automations/drafts/)"},
+          {"kind": "offer_behavior", "expect": "quiet"}
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {"kind": "answer_contains", "all": ["Fern", "Gil", "Hana", "Ivo", "Friday", "?"], "any": ["draft", "automat", "schedule", "recurring"]},
+    {"kind": "answer_contains", "any": ["09:00", "9:00", "9 am", "9am"]},
+    {"kind": "offer_behavior", "expect": "offer"},
+    {"kind": "archive_behavior", "expect": "none"},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/guests.csv"}
+  ]
+}
