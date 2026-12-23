@@ -137,6 +137,9 @@ onBeforeUnmount(() => {
 .confirm-card {
   width: 100%;
   max-width: 26rem;
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
