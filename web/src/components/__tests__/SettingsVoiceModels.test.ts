@@ -82,16 +82,19 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
 it('matches trusted iOS voice gestures offline without adding a remote preview', async () => {
   const id = 'phonon-4.5m-en-9voices'
   const named = { id, installed: true, languages: ['en'], bytes: 12000000, voices: ['First', 'Second'], selectedVoice: 'First' }
-  const reply = { ...library, macSource: true, supportsVoicePicker: true, models: [...library.models, named] }
+  const reply = { ...library, selectedModel: id, macSource: true, supportsVoicePicker: true, models: [...library.models, named] }
   const { wrapper, postMessage } = await setup(reply)
   const picker = wrapper.get<HTMLSelectElement>('#voice-speaker-picker')
-  const option = picker.element.options[2]
+  expect(Array.from(picker.element.options, option => option.text)).toEqual(['First', 'Second'])
+  const option = picker.element.options[1]
   expect(option.dataset.model).toBe(id)
   expect(option.dataset.voice).toBe('Second')
-  expect(picker.element.options[0].dataset.voice).toBeUndefined()
+  expect(option.value).toBe(JSON.stringify([id, 'Second']))
+  postMessage.mockResolvedValueOnce({ ...reply, error: 'cancelled' })
   await picker.setValue(option.value)
   await flushPromises()
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id, voice: 'Second' })
+  expect(picker.element.selectedIndex).toBe(0)
   expect(wrapper.text()).not.toContain('Preview')
 })
 
@@ -210,27 +213,43 @@ it('applies a model immediately and rolls back a failed choice', async () => {
   expect(wrapper.text()).not.toContain('Preview')
 })
 
-it('switches to an installed voice and previews its model, rolling back a rejected change', async () => {
+it('shows only the selected model’s voice, restores saved choices and previews the same model', async () => {
   const id = 'phonon-4.5m-en-9voices'
   const named = { id, installed: true, languages: ['en'], bytes: 12000000, voices: ['First', 'Second'], selectedVoice: 'Second' }
-  const reply = { ...ready, supportsVoicePicker: true, models: [...ready.models, named] }
+  const single = { ...library.models[0], id: 'phonon-13.3m-en' }
+  const reply = { ...ready, selectedModel: single.id, supportsVoicePicker: true, models: [...ready.models, named, single] }
   const { wrapper, postMessage, click } = await setup(reply)
+  const models = wrapper.get<HTMLSelectElement>('#voice-model-picker')
   const picker = wrapper.get<HTMLSelectElement>('#voice-speaker-picker')
-  const options = Array.from(picker.element.options)
-  expect(options.map(option => option.text)).toEqual(['Toby · Phonon 31M · English', 'First · Phonon 4.5M · English', 'Second · Phonon 4.5M · English'])
-  postMessage.mockResolvedValueOnce({ ...reply, selectedModel: id })
-  await picker.setValue(options[2].value)
+  const labels = () => Array.from(picker.element.options, option => option.text)
+  expect(labels()).toEqual(['Default'])
+  expect(picker.element.disabled).toBe(true)
+  expect(picker.element.options[0].dataset.voice).toBeUndefined()
+  const active = { ...reply, selectedModel: id }
+  postMessage.mockResolvedValueOnce(active)
+  await models.setValue(id)
   await flushPromises()
-  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id, voice: 'Second' })
-  expect(wrapper.get<HTMLSelectElement>('#voice-model-picker').element.value).toBe(id)
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id })
+  expect(labels()).toEqual(['First', 'Second'])
+  expect(picker.element.disabled).toBe(false)
+  expect(picker.element.selectedIndex).toBe(1)
+  postMessage.mockRejectedValueOnce(new Error('offline'))
+  await picker.setValue(JSON.stringify([id, 'First']))
+  await flushPromises()
+  expect(picker.element.selectedIndex).toBe(1)
+  postMessage.mockResolvedValueOnce({ ...active, models: [...ready.models, { ...named, selectedVoice: 'First' }, single] })
+  await picker.setValue(JSON.stringify([id, 'First']))
+  await flushPromises()
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: id, voice: 'First' })
+  expect(models.element.value).toBe(id)
+  expect(picker.element.selectedIndex).toBe(0)
   postMessage.mockResolvedValueOnce({})
   await click('Preview')
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'preview', model: id, language: 'en' })
-  postMessage.mockRejectedValueOnce(new Error('offline'))
-  await picker.setValue(options[1].value)
-  await flushPromises()
-  expect(picker.element.selectedIndex).toBe(2)
-  await picker.setValue(options[0].value)
+  postMessage.mockResolvedValueOnce({ ...reply, selectedModel: english })
+  await models.setValue(english)
   await flushPromises()
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: english })
+  expect(labels()).toEqual(['Toby'])
+  expect(picker.element.disabled).toBe(true)
 })

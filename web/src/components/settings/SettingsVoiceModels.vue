@@ -86,27 +86,27 @@ const chosen = ref(includedModel)
 const names = computed(() => new Intl.DisplayNames(formatLocale.value, { type: 'language' }))
 const name = (code: string) => names.value.of(code) ?? code
 const size = (bytes: number) => `${(bytes / 1e6).toLocaleString(formatLocale.value, { maximumFractionDigits: 1 })} MB`
-function title(id: string, showCount = true) {
+function title(id: string) {
   const [, count, language, variant] = id.split('-')
   const label = language === 'multilingual' ? t('Multilingual') : name(language)
-  return `Phonon ${count.toUpperCase()} · ${label}${showCount && variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
+  return `Phonon ${count.toUpperCase()} · ${label}${variant === '9voices' ? ` · ${t('9 voices')}` : ''}`
 }
 
 const model = computed(() => library.value?.models.find(item => item.id === chosen.value))
-// Each voice belongs to a checkpoint. Choosing it also activates that model.
-const voices = computed(() => (library.value?.models ?? []).filter(item => item.installed).flatMap(item => {
+const voices = computed(() => {
+  const item = model.value
+  if (!item?.installed) return []
   const names = item.voices?.length ? item.voices : [undefined]
   return names.map(voice => ({
+    // Both native gesture handlers verify this exact tuple against the option dataset.
     key: JSON.stringify([item.id, voice]),
     model: item.id,
     voice,
-    label: `${voice ?? (item.id === includedModel ? 'Toby' : t('Default'))} · ${title(item.id, false)}`,
+    label: voice ?? (item.id === includedModel ? 'Toby' : t('Default')),
   }))
-}))
-const selectedVoice = computed(() => {
-  const item = model.value
-  return JSON.stringify([item?.id, item?.selectedVoice ?? item?.voices?.[0]])
 })
+const selectedVoice = computed(() =>
+  voices.value.find(choice => choice.voice === model.value?.selectedVoice)?.key ?? voices.value[0]?.key ?? '')
 async function chooseVoice(event: Event) {
   const picker = event.target as HTMLSelectElement
   const choice = voices.value.find(item => item.key === picker.value)
