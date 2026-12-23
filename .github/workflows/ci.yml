@@ -273,7 +273,10 @@ jobs:
 
   linux-e2e:
     needs: web-scope
-    if: ${{ always() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    # `!cancelled()`, not `always()`: the job must still report when the scope
+    # detector fails, but `always()` also ignores cancellation, so a superseded
+    # run kept its browser suite going and held back the new push's checks.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
     runs-on: ubuntu-24.04
     # The official Playwright image ships Chromium, WebKit and every system library
     # they need, so the job never runs `apt-get`. The old `playwright install --with-deps`
