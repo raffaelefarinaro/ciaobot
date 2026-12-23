@@ -4457,12 +4457,21 @@ async def workspace_html(request: Request) -> Response:
     # a fragment without <head> still gets the bridge prepended. Injecting
     # model-authored text is not a concern: we append our own markup, never
     # user content.
-    from ciao.web.artifact_bridge import inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge, inject_managed_bridge
 
+    template_headers: dict[str, str] = {}
+    content: str | bytes = b""
+    if not head:
+        if store is None:
+            content = inject_bridge(source)
+        else:
+            content, template = await asyncio.to_thread(inject_managed_bridge, source)
+            template_headers["X-Artifact-Template"] = template
     response = Response(
-        content=b"" if head else inject_bridge(source),
+        content=content,
         media_type="text/html; charset=utf-8",
         headers={
+            **template_headers,
             "Content-Security-Policy": _ARTIFACT_CSP,
             # SecurityHeadersMiddleware sets X-Frame-Options: DENY through
             # setdefault, so an explicit value here wins and lets the PWA

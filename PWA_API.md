@@ -1818,6 +1818,28 @@ the same sandbox and comment bridge. Code shows the original HTML. A managed
 read conflict returns a frameable 409. Missing pins never search for another
 artifact with the same filename.
 
+Managed previews include `X-Artifact-Template`, the SHA-256 hex digest of
+the rendered document before bridge injection with only the embedded JSON
+contents removed. The viewer compares this to the subscribed template on
+refresh. A match lets it send the new JSON through the document's message
+port. A changed layout or image, missing header or failed read reloads the
+frame. This identifier is for change detection, never authorization.
+
+`window.ciao.send(message, context?)` and `window.ciao.setContext(context)`
+propose an editable message in the active chat's preview. The viewer checks
+the frame source, accepts bounded JSON and chooses the chat itself. Only
+the host's Send or Queue button dispatches the reviewed text through the
+normal chat socket. `onProgress` receives status strings, and `onUpdate`
+receives saved artifact data. No chat text or session access crosses back.
+
+The host offers the current chat or a new chat in the same project.
+`answer(actionId, revision, answers)` proposes field values for review;
+`choices(actionId, revision)` requests host-rendered buttons for an open
+single-choice question. Both use the existing chat action answer route.
+`saveState(value)` and `onState(callback)` opt into local selection storage;
+pass `null` to clear. Links require a separate click in the host preview.
+None of these messages authorizes an app action by itself.
+
 `.html` is in the `/api/workspace-file` text allowlist, so it already served as `text/plain` for the panel's Code view. `workspace-html` is the Preview side: the same file as `text/html`, under its own policy so the PWA can embed model-authored markup in a frame.
 
 - Query `?path=` (workspace-relative or absolute, fuzzy-resolved like its siblings), `.html`/`.htm` only (415 otherwise). Ordinary files preview through 10 MiB inclusive. HTML source, editing and snapshots retain their separate 2 MiB limit.

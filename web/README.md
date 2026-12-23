@@ -587,6 +587,16 @@ their separate 2 MiB limit.
 
 ### HTML artifact highlights
 
+`ArtifactLink` handles links in file, pinned and library detail previews.
+The injected bridge cancels non-fragment anchor navigation. A plain click
+or Enter offers a destination; Alt+click, selections and highlights retain
+their comment behaviour. The host checks the focused sandbox window, transient
+activation and URL. A frame can forge messages during any gesture, so the
+destination stays fixed until the reader opens or cancels it. Only a trusted
+click in the host follows it: `appLinks.ts` handles supported app routes and
+an isolated new tab handles external HTTP(S) through the usual shell policy.
+Thumbnail responses omit the bridge.
+
 Home’s **Pinned** uses the library’s workspace index and saved flag. Opening an artifact follows the revision-checked chat and pin flow. **Add** loads a searchable picker on demand. Completed tasks and archived artifacts stay out of Pinned and the Add picker; their stored keys remain so a reopened task or unarchived artifact returns. Chat and task membership, mixed order and preview expansion are browser preferences keyed by workspace. Only typed IDs are stored in the order. Missing IDs survive a partial read, and each item must resolve against its current workspace before display. The library keeps its independent grid/list preference.
 
 The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets the row or pane’s chat in the selected workspace. `useHomePinOrderStore` synchronizes those actions with Home’s mixed pin order. Pinning appends the chat after saved artifacts that have no local position yet. The store uses Home’s mounted artifact index when available; a direct chat reads the index on pin and rechecks the workspace and chat before writing. Unpinning removes only the chat’s typed ID. Neither action navigates or changes the draft.
@@ -1326,6 +1336,7 @@ establish:
 | `browser-zoom.spec.ts` | Reflow under page zoom and at the largest in-app font scale, and that the viewport meta never disables pinch zoom. |
 | `artifact-library.spec.ts` | Home shows update times and a project link only for linked artifacts. Desktop and phone check lazy Add, cancellation, retry, focus return and type filters and the all-saved state. Keyboard and touch open the dedicated chat with a pinned chart. Checks the desktop split, native viewer at 200% zoom and 360px, sideways overflow, 44px phone targets and weekly setup from artifact management. |
 | `home-artifact-picker.spec.ts` | Chromium and WebKit check independent keyboard folding, pin ordering, phone review links and draft focus. Only the pin controls move across the pane breakpoint: the native Add dialog stays modal with its search focused. Escape returns focus to Add, and a workspace change resets the search. A late save updates the gallery without closing a reopened picker, moving focus or reporting an earlier error in it. |
+| `artifact-actions.spec.ts` | Desktop pins and phone previews: edit or cancel a request, send in this chat or a new project chat, submit a live question, restore selections and refresh data without losing inputs. |
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |
 | `task-card-alignment.spec.ts` | That every text block under a task card's title (meta line, agent note, archived caption, the band's state word) starts at the title's text column, and the band's dot centres under the Done ring, at 1280px and under iPhone touch emulation where the checkbox box is 44px instead of 28px. The hanging indent leans on both netting 20px, which only layout can confirm. |
 | `webhook-actions.spec.ts` | Every trigger control and its delete menu stays within the viewport and passes corner hit-tests at desktop, 390px touch width and 200% page-zoom reflow, with History closed and open. Ancestor clipping can hide controls without causing document overflow. |

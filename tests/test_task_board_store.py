@@ -863,6 +863,25 @@ def test_delete_needs_the_current_revision_and_writes_nothing_when_stale(
     assert store.get(created.record.id).record.title == "changed since the delete was planned"
 
 
+def test_title_delete_rechecks_file_after_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    store = make_store(vault, tmp_path / "runtime", Clock())
+    task = store.create(title="Buy milk")
+    path = task_path(vault, task.record.id)
+    edited = path.read_bytes() + b"\nHand edit\n"
+    scan = store._scan
+
+    def scan_then_edit():
+        snapshot = scan()
+        path.write_bytes(edited)
+        return snapshot
+
+    monkeypatch.setattr(store, "_scan", scan_then_edit)
+    with pytest.raises(TaskBoardError, match="revision_conflict"):
+        store.delete(task.record.id, expected_revision=task.revision, expected_unique_title="Buy milk")
+    assert path.read_bytes() == edited
+
+
 def test_delete_refuses_an_unsafe_id_or_a_linked_file(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     store = make_store(vault, tmp_path / "runtime", Clock())

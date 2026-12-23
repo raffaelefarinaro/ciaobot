@@ -250,12 +250,24 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Workspace images can be pinned beside a chat. Opening one from a pinned
   folder keeps Back available. Images with only a temporary preview URL
   have no file path to pin.
+- An artifact can propose a message. Show the editable message and selection
+  together below the preview, outside the sandbox. Keep Cancel and Send
+  (Queue during a turn) in the app. Preserve the chat composer's draft and
+  attachments. Refresh subscribed data in place when the layout is unchanged.
+  Default to this chat. Offer a new chat in the same project and show a link
+  to it without interrupting the preview. Reuse only the exact request the
+  user chose to keep, and forget it when the preview closes. For structured
+  answers, show the original question in the app. A single-choice button
+  submits its own answer; multiple fields require review before submission.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.
 - Artifact detail keeps one interactive sandboxed preview mounted across
   title edits, Home pin changes and Manage toggles. The compact header groups
   the editable title, project, last update, pin, Open chat and Manage.
+  In interactive previews, show a requested web or app link above the frame
+  with its destination and Cancel. Only a separate click on that destination
+  opens it. Keep fragment navigation inside the artifact and thumbnails inert.
   Dock Manage on the right, or below a still-visible preview in narrow panes.
   Files and Activity expand in place above automatic updates and project
   settings. Separate Archive or permanent deletion in the panel footer;

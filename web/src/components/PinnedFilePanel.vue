@@ -151,6 +151,7 @@
         <HtmlArtifactViewer
           v-else-if="kind === 'html' && !isEditingText"
           ref="artifactViewerRef"
+          :chat-id="projectsStore.activeChatId || ''"
           :file-path="cleanPath"
           :display-title="headerTitle"
           :reload-token="imageTimestamp"
@@ -1362,7 +1363,8 @@ watch(
 // model turn finishing mid-sentence never throws the work away — and then run
 // once the panel is idle again, so the view never stays silently stale.
 const isBusyAuthoring = computed(
-  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null,
+  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null
+    || !!artifactViewerRef.value?.reviewing,
 )
 watch(isBusyAuthoring, (busy) => {
   if (busy || !deferredReload.value) return

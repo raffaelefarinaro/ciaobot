@@ -89,8 +89,10 @@ def test_import_preview_and_restore(library):
     source.unlink()
     view = client.get(url + "/preview" + WS)
     assert "First" in view.text
+    assert "data-ciao-artifact-bridge" in view.text
     assert "sandbox allow-scripts" in view.headers["content-security-policy"]
     card = client.get(url + "/preview" + WS + "&thumbnail=1")
+    assert "data-ciao-artifact-bridge" not in card.text
     assert "script-src 'none'" in card.headers["content-security-policy"]
     assert "allow-scripts" not in card.headers["content-security-policy"]
     assert client.get(url + "?workspace=other").status_code == 404
@@ -319,6 +321,9 @@ def test_regular_chat_pin_loads_managed_data_and_comments(library):
     assert response.is_success
     assert 'id="artifact-data"' in response.text and '"trials": 24' in response.text
     assert "data-ciao-artifact-bridge" in response.text
+    template = response.headers["X-Artifact-Template"]
+    assert len(template) == 64
+    assert f'data-template="{template}"' in response.text
     assert "connect-src 'none'" in response.headers["content-security-policy"]
     pcm._apply_pin(chat, "", manual=True)
     assert client.post(url + "/chat" + WS).json() == opened

@@ -390,8 +390,8 @@ def test_plan_mode_gates_every_task_write(tmp_path: Path) -> None:
         assert response.json()["error"]["code"] == "plan_mode_read_only"
 
 
-def test_task_delete_is_destructive_but_only_prepares_a_review(tmp_path: Path) -> None:
-    """Managed MCP never removes the record: it returns the app link where the user confirms."""
+def test_task_delete_is_destructive_but_defaults_to_review(tmp_path: Path) -> None:
+    """Without permanent, return the app link where the user confirms."""
     from ciao import mcp_server
 
     service = _task_service(tmp_path)

@@ -13,6 +13,7 @@ import { useProjectStore } from '../stores/projects'
 import { useFileViewerStore } from '../stores/fileViewer'
 import AppIcon from './AppIcon.vue'
 import ArtifactGallery from './ArtifactGallery.vue'
+import ArtifactLink from './ArtifactLink.vue'
 import ArtifactSkeleton from './ArtifactSkeleton.vue'
 import PaneHeader from './PaneHeader.vue'
 
@@ -35,6 +36,7 @@ const project = computed({
   set: value => { void router.replace({ query: { ...route.query, project_id: value || undefined } }) },
 })
 const item = ref<Artifact>()
+const preview = ref<HTMLIFrameElement>()
 const panel = ref<'files' | 'activity' | 'manage' | ''>('')
 const trigger = ref<HTMLButtonElement>()
 const closeButton = ref<HTMLButtonElement>()
@@ -277,8 +279,9 @@ async function restore(row: ArtifactRevision) {
                 </button>
               </div>
             </header>
+            <ArtifactLink :key="artifactPreview(workspace, item)" :frame="preview" />
             <div class="workbench">
-              <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" :title="item.title" :src="artifactPreview(workspace, item)" />
+              <iframe ref="preview" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="item.title" :src="artifactPreview(workspace, item)" />
               <aside v-if="panel" :aria-label="t('Manage')">
                 <div class="line panel-heading">
                   <h2>{{ t('Manage') }}</h2>

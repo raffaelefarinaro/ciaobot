@@ -1438,9 +1438,13 @@ the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a
 turn they typed, otherwise one more than the asking turn; at a depth above 0
-it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` delete nothing: like
-`task {action:'delete'}`, they return the item's address, where the user confirms deletion
-in the app. `request_action` raises a card on the calling chat from its
+it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` return a deletion review link.
+`task {action:'delete'}` also returns a review link by default. Test `permanent:true`
+with a disposable task and a direct message naming its unique exact title,
+ID or `/tasks/<id>` link. `test_task_delete_from_app_message` covers message
+admission, provider context injection, serialized MCP lookup and deletion.
+`test_permanent_task_delete_requires_the_current_users_exact_request` covers
+grant, turn, scope and revision checks. `request_action` raises a card on the calling chat from its
 current live turn; the card is the request, and only the user raises
 a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
