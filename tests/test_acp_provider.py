@@ -14,6 +14,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -1809,6 +1810,115 @@ async def test_turn_failure_names_the_adapter_reason_without_its_message(
     assert isinstance(events[0], ResultEvent)
     assert events[0].is_error is True
     assert events[0].result == expected
+
+
+def test_opencode_lock_evidence_bounds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+
+    from ciao.providers.acp.provider import _opencode_session_locked
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path.resolve()))
+    log = tmp_path / "opencode/log/opencode.log"
+    log.parent.mkdir(parents=True)
+    stamp = "2026-12-23T13:00:00.000Z"
+    t = datetime.fromisoformat(stamp).timestamp()
+    line = (
+        f'timestamp={stamp} level=ERROR run=abcd message="Failed to drain Session" '
+        'cause="effect/sql/SqlError: SQLiteError: database is locked" role=server sessionID=ses_test\n'
+    )
+    log.write_text(line)
+    assert _opencode_session_locked("ses_test", t - 10, t + 5)
+    assert not _opencode_session_locked("ses_test", t - 10, t + 5.01)
+    assert not _opencode_session_locked("ses_test", t + 1, t + 2)
+    assert not _opencode_session_locked("ses_test", t - 10, t - 1)
+
+    log.write_text(line + "x" * 65536)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.write_text(line)
+    target = log.rename(log.with_suffix(".old"))
+    log.symlink_to(target)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.unlink()
+    target.rename(log)
+
+    def denied(fd: int, count: int, offset: int) -> bytes:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "pread", denied)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("match", ["current", "dispatch", "other_session", "stale", "other_failure", "rate_limit"])
+async def test_opencode_lock_does_not_replay_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, match: str,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    log = tmp_path / "opencode/log/opencode.log"
+    log.parent.mkdir(parents=True)
+    run_prompt = AcpSession._run_prompt
+
+    async def locked(self, *args, **kwargs):
+        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if match == "stale":
+            stamp = "2020-01-01T00:00:00.000Z"
+        session = "ses_current2" if match == "other_session" else "ses_current"
+        cause = "SQLiteError: database is locked" if match != "other_failure" else "disk full"
+        message = "Failed to drain Session"
+        fields = f"role=server sessionID={session}"
+        if match == "dispatch":
+            message = "request failed"
+            fields = f'http.span=5005 role=server ref=err_abcd route="POST /api/session/{session}/prompt"'
+        log.write_text(
+            f'timestamp={stamp} level=ERROR run=abcd message="{message}" '
+            f'cause="effect/sql/SqlError: PRIVATE_LOCK_DETAIL LockTimeoutError: {cause}" {fields}\n'
+        )
+        return await run_prompt(self, *args, **kwargs)
+
+    monkeypatch.setattr(AcpSession, "_run_prompt", locked)
+    rpc = {
+        "code": -32603, "message": "Internal error: Failed to execute statement",
+        "data": {"service": "session", "errorName": "unknown"},
+    }
+    if match == "dispatch":
+        rpc.update(message="Internal error: Internal service failure", data={"errorName": "ClientError"})
+    elif match == "rate_limit":
+        rpc.update(message="API Error: 429")
+    config, calls = _install(
+        monkeypatch, tmp_path, sessions=["ses_current"],
+        initialize={"mcpCapabilities": {"http": True}},
+        prompts=[{"steps": [{"prompt_error": rpc}]}],
+    )
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="opencode"))
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="opencode")
+    request = replace(_request(), provider="opencode", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+    ))
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, request), timeout=10)
+    finally:
+        await provider.disconnect()
+    failure = events[-1]
+    assert isinstance(failure, ResultEvent) and failure.is_error
+    if match in {"current", "dispatch"}:
+        assert "session database was locked" in failure.result
+    elif match == "rate_limit":
+        assert "HTTP 429" in failure.result
+    else:
+        assert "unclassified error (ACP -32603)" in failure.result
+    assert not failure.prompt_not_sent and not failure.network_unavailable
+    assert len(_methods(calls, "session/prompt")) == 1
+    assert "PRIVATE_LOCK_DETAIL" not in failure.result + caplog.text
 
 
 @pytest.mark.asyncio

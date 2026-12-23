@@ -337,6 +337,7 @@ from ciao.schedules import (
     ScheduleEntry,
     ScheduleStore,
     ScheduleStoreCorrupt,
+    compute_next_run,
     is_care_schedule_id,
     is_system_schedule_id,
     loop_end_reason,
@@ -568,10 +569,12 @@ def _load_retry_provenance(raw: object) -> dict:
     origin = raw.get("origin")
     hops = raw.get("hops")
     ceiling = raw.get("mode_ceiling")
+    loop_id = raw.get("loop_id")
     return {
         "origin": origin if origin in TURN_ORIGINS and origin != "retry" else "agent_send",
         "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
         **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
+        **({"loop_id": loop_id} if isinstance(loop_id, str) and loop_id else {}),
     }
 
 
@@ -9730,6 +9733,57 @@ class ProjectChatManager:
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
+    def _live_loop_id(self, chat: ChatInfo, stream: ChatStream | None) -> str:
+        """The loop whose work the current turn does: its own run, or the network retry of one."""
+        if stream is None or stream.background:
+            return ""
+        origin = str(chat.user_turn_origin.get(str(chat.user_turn_count - 1)) or "")
+        # A person's queued message can continue a loop run's stream.
+        if stream.loop_dispatch is not None:
+            return stream.loop_dispatch[0] if origin == "loop" else ""
+        if chat.retry_status == "pending" and self._owns_retry(chat.chat_id, stream):
+            return str(chat.retry_provenance.get("loop_id") or "")
+        return ""
+
+    def loop_run_before_network_retry(self, chat_id: str, prompt: str = "") -> datetime | None:
+        """When this turn's loop runs again, if that is no later than a network retry would.
+
+        That run repeats the same check, so a retry would only duplicate it.
+        None when the turn is not a loop's, the retry is for another prompt, or
+        the loop ends first.
+        """
+        chat = self._chats.get(chat_id)
+        live = self._broker.get(chat_id)
+        if chat is None or live is None or self.schedule_store is None:
+            return None
+        text = (prompt or "").strip()
+        if text and text != (live.prompt_text or "").strip():
+            return None
+        loop_id = self._live_loop_id(chat, live)
+        entry = self.schedule_store.get(loop_id) if loop_id else None
+        if entry is None or entry.owner_chat_id != chat_id:
+            return None
+        due = compute_next_run(entry)
+        if due is None:
+            return None
+        now = datetime.now(UTC)
+        due = max(due.astimezone(UTC), now)
+        attempts = chat.retry_attempts if chat.retry_kind == _NETWORK_RETRY_KIND else 0
+        if due > now + timedelta(seconds=_network_retry_interval(attempts)) or loop_end_reason(entry, due):
+            return None
+        return due
+
+    def drop_retry_superseded_by_loop(self, chat_id: str, stream: ChatStream) -> None:
+        """A loop's later run succeeded: drop the network retry its earlier run left."""
+        chat = self._chats.get(chat_id)
+        if chat is None or stream.loop_dispatch is None or stream.network_retry_armed:
+            return
+        if (chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND
+                and chat.retry_recovery == ""
+                and chat.retry_provenance.get("loop_id") == self._live_loop_id(chat, stream)):
+            logger.info("chat %s: a later loop run succeeded; dropping the pending network retry", chat_id)
+            self._clear_chat_retry(chat)
+
     def arm_network_retry(
         self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
         image_refs: list[str] | None = None,
@@ -9754,6 +9808,10 @@ class ProjectChatManager:
             text = (live.prompt_text or "").strip()
         if not text:
             return "no_prompt"
+        # Remember the loop, so its next successful run can drop this retry.
+        if live is not None and text == (live.prompt_text or "").strip():
+            if loop_id := self._live_loop_id(chat, live):
+                provenance = {**(provenance or {}), "loop_id": loop_id}
         images = list(image_refs or [])
         if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
             images = list(chat.retry_image_refs)
