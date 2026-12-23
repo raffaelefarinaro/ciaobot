@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import Speech
 
 protocol RecordingInput {
@@ -228,15 +229,30 @@ final class AppleRecording: VoiceRecording {
         // A non-nil format attempts SetFormat on the already running playback
         // unit. Keep its native bus and isolate speech from the delivered PCM.
         let duplex = input.isVoiceProcessingEnabled
+        let failed = OSAllocatedUnfairLock(initialState: false)
         try input.install(format: nil) { captured in
+            guard captured.frameLength > 0, !failed.withLock({ $0 }) else { return }
             let buffer: AVAudioPCMBuffer
             if duplex && captured.format.channelCount > 1 {
-                // VoiceProcessingIO puts near-end speech first. Downmixing would
-                // feed the playback references into recognition and barge-in.
-                guard let source = captured.floatChannelData?[0], captured.frameLength > 0,
+                // Assume channel 0 is near-end speech. Apple doesn't specify the
+                // order; downmixing risks including playback in barge-in.
+                guard captured.format.commonFormat == .pcmFormatFloat32,
+                      let source = captured.floatChannelData?[0],
                       let mono = AVAudioFormat(standardFormatWithSampleRate: captured.format.sampleRate, channels: 1),
                       let speech = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: captured.frameLength),
-                      let destination = speech.floatChannelData?[0] else { return }
+                      let destination = speech.floatChannelData?[0] else {
+                    // More callbacks can arrive before the main actor removes the tap.
+                    let first = failed.withLock { failed in
+                        defer { failed = true }
+                        return !failed
+                    }
+                    if first {
+                        DispatchQueue.main.async {
+                            result(.error("Could not extract microphone audio for voice monitoring."))
+                        }
+                    }
+                    return
+                }
                 speech.frameLength = captured.frameLength
                 let stride = captured.stride
                 for i in 0..<Int(captured.frameLength) { destination[i] = source[i * stride] }

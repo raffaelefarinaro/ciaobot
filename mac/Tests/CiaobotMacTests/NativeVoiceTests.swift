@@ -88,6 +88,31 @@ final class NativeVoiceTests: XCTestCase {
         await fulfillment(of: [appended, meter], timeout: 1)
     }
 
+    func testDuplexExtractionFailureEndsTapWithOneError() async throws {
+        let input = DuplexInput()
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100,
+                                                 channels: 2, interleaved: false))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        let later = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: 1))
+        later.frameLength = 1
+        for channel in 0..<3 { later.floatChannelData?[channel][0] = 0 }
+        var errors: [String] = []
+        try AppleRecording.installTap(input, append: { _ in XCTFail("Unexpected audio") }, result: { event in
+            guard case .error(let message) = event else { return XCTFail("Unexpected meter event") }
+            errors.append(message)
+        })
+        let tap = try XCTUnwrap(input.tap)
+        tap(pcm)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(errors.isEmpty)
+        pcm.frameLength = 1
+        tap(pcm)
+        tap(pcm)
+        tap(later)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(errors, ["Could not extract microphone audio for voice monitoring."])
+    }
+
     func testCapturePropagatesTapRejection() {
         let input = DuplexInput()
         input.reject = true
