@@ -27,6 +27,7 @@ from ciao.config import (
     CLAUDE_MODELS,
     DEFAULT_WORKSPACE_COLOR,
     SHARED_BRAIN_NAME_PATTERN,
+    SHARED_BRAIN_SETTINGS,
     SharedBrainLink,
     WorkspaceConfig,
     coerce_provider_overrides,
@@ -500,13 +501,14 @@ def workspace_to_dict(workspace: WorkspaceConfig, config: Any) -> dict:
             {
                 "name": link.name, "path": link.path, "identity": link.identity,
                 "kind": link.kind, "enabled": link.enabled,
+                **link.settings(),
             }
             for link in getattr(workspace, "shared_brains", [])
         ],
     }
 
 
-_SHARED_BRAINS_SHAPE = "shared_brains must be a list of {path, name, kind, enabled, sync_approval}"
+_SHARED_BRAINS_SHAPE = "shared_brains must be a list of links with a path and optional settings"
 
 
 def _shared_brain_rows(raw: object) -> list[dict[str, Any]]:
@@ -526,6 +528,7 @@ def _shared_brain_rows(raw: object) -> list[dict[str, Any]]:
         if "enabled" in item and not isinstance(enabled, bool):
             raise ValueError(_SHARED_BRAINS_SHAPE)
         row: dict[str, Any] = {"path": item["path"]}
+        row.update({key: item[key] for key in SHARED_BRAIN_SETTINGS if key in item})
         if name is not None:
             row["name"] = name
         if "kind" in item:
@@ -566,6 +569,7 @@ def requested_brain_rows(raw: object) -> list[dict[str, Any]]:
 
 def check_requested_brain_kinds(
     owner: WorkspaceRegistryOwnership, requested: list[dict[str, Any]], existing: list[SharedBrainLink],
+    *, replacing: str,
 ) -> None:
     if any(os.path.realpath(row["path"]) != row["path"] for row in requested):
         raise WorkspaceRegistryConflict("shared brain path changed while acquiring checkout claims")
@@ -581,6 +585,8 @@ def check_requested_brain_kinds(
             if not isinstance(link, dict) or not isinstance(link.get("path"), str):
                 raise WorkspaceRegistryConflict("workspace shared brain path is unreadable")
             path = os.path.realpath(link["path"])
+            if workspace.get("name") != replacing and shared_brain.nested_brain_paths(link["path"], kinds):
+                raise ValueError("Shared brain folders cannot be nested")
             if path in kinds and kinds[path] != link.get("kind", "git"):
                 raise ValueError("shared brain kind changed; unlink and add it again to change kind")
 
@@ -693,7 +699,7 @@ def workspace_from_request(
     else:
         provider_overrides = {}
     if "shared_brains" in data:
-        # Whole-list replacement; git runs only for rows that are new.
+        # Whole-list replacement; retained links keep omitted settings.
         shared_brains = shared_brain.resolve_links(
             config,
             name,

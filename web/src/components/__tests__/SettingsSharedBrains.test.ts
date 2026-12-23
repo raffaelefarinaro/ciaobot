@@ -190,7 +190,7 @@ describe('SettingsSharedBrains linking', () => {
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder', project_ids: [] }],
       shared_brains_if: 'rev-1',
     })
     expect(apiGet).toHaveBeenCalledTimes(4)
@@ -203,7 +203,7 @@ describe('SettingsSharedBrains linking', () => {
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: '/x/y', name: 'y', kind: 'git', sync_approval: 'reviewed' }],
+      shared_brains: [{ path: '/x/y', name: 'y', kind: 'git', sync_approval: 'reviewed', project_ids: [] }],
       shared_brains_if: 'rev-1',
     })
   })
@@ -216,6 +216,154 @@ describe('SettingsSharedBrains linking', () => {
     await flushPromises()
     expect(view.find('[role="alert"]').text()).toContain('Folder changed')
     expect(view.text()).toContain('Name from folder: y')
+  })
+})
+
+describe('Shared brain setup drafts', () => {
+  const project = { name: 'General', project_id: 'g', workspace: 'personal', order: 1, created_at: '', context: '', vault_folder: '', is_auto: true }
+  const scoped = { ...TEAM, project_ids: ['a', 'b', 'outside'], purpose: 'private intent', audience: 'private audience', include_topics: 'private include', exclude_topics: 'private exclude' }
+  beforeEach(() => {
+    projectStore.workspaceRegistryStatus = 'ready'
+    projectStore.workspaces = [{ name: 'personal' }] as typeof projectStore.workspaces
+    projectStore.projects = [project, { ...project, name: 'A', project_id: 'a' }, { ...project, name: 'B', project_id: 'b' },
+      { ...project, name: 'Other', workspace: 'work', project_id: 'outside' }]
+    apiGet.mockResolvedValue({ revision: 'rev-1', shared_brains: [scoped] })
+  })
+
+  it('offers only eligible projects and opens a separate unsent draft with the name alone', async () => {
+    const create = vi.spyOn(projectStore, 'createChat').mockResolvedValue({} as never)
+    const view = await mountCard()
+    expect(view.findAll('option').map(o => o.text())).toEqual(['A', 'B'])
+    await view.get('select').setValue('b')
+    await button(view, 'Open setup draft')!.trigger('click')
+    await flushPromises()
+    const [id, title, draft, , options] = create.mock.calls[0]
+    expect(id).toBe('b')
+    expect(draft).toContain(TEAM.name)
+    expect(`${title} ${draft}`).not.toMatch(/private (intent|audience|include|exclude)|github\.com|\/Users|outside/)
+    expect(options).toMatchObject({ requireNew: true, manualApproval: true })
+    expect(options?.shouldOpen?.()).toBe(true)
+    expect(options?.shouldSeed?.({ project_id: 'g' } as never)).toBe(false)
+    expect(options?.shouldSeed?.({ project_id: 'b', discussion_reused: true } as never)).toBe(false)
+    projectStore.activeWorkspace = 'work'
+    expect(options?.shouldOpen?.()).toBe(false)
+    expect(options?.shouldSeed?.({ project_id: 'b' } as never)).toBe(false)
+  })
+
+  it('defaults to General for workspace scope and rechecks the revision before creation', async () => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-0', shared_brains: [TEAM] })
+    const view = await mountCard()
+    expect((view.get('select').element as HTMLSelectElement).value).toBe('g')
+    await button(view, 'Open setup draft')!.trigger('click')
+    await flushPromises()
+    expect(view.get('[role=alert]').text()).toContain('Shared brains changed')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it.each([{ enabled: false }, { missing: true }, { problem: 'inaccessible' }, { project_ids: ['outside'] }])('omits setup when unavailable: %o', async change => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, ...change }] })
+    expect(button(await mountCard(), 'Open setup draft')).toBeUndefined()
+  })
+})
+
+describe('Shared brain routing', () => {
+  it('only offers push with the verified case-preserving origin and never sends it back', async () => {
+    const push_origin = 'https://github.com/Acme/Team-Notes.git'
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, { ...OTHER, push_origin }] })
+    const view = await mountCard()
+    await button(view, 'Edit')!.trigger('click')
+    expect(view.find('.routing input[type=checkbox]').exists()).toBe(false)
+    await button(view, 'Cancel')!.trigger('click')
+    await view.get(`button[aria-label="Edit ${OTHER.name}"]`).trigger('click')
+    expect(view.get('.routing').text()).toContain(push_origin)
+    await view.get('.routing input[type=checkbox]').setValue(true)
+    await view.get('form').trigger('submit')
+    expect(updateWorkspace.mock.calls[0][1].shared_brains[1].git_push).toBe(true)
+    expect(updateWorkspace.mock.calls[0][1].shared_brains[1]).not.toHaveProperty('push_origin')
+  })
+
+  const guidance = { purpose: 'Plan', audience: 'Team', include_topics: 'Release', exclude_topics: 'Payroll' }
+  const scoped = { ...guidance, project_ids: ['p1'], git_push: true }
+
+  it('preserves private routing and consent when turning off a brain', async () => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, ...scoped }] })
+    const view = await mountCard()
+    await button(view, 'Turn off')!.trigger('click')
+    expect(updateWorkspace).toHaveBeenCalledWith('personal', {
+      shared_brains_if: 'rev-1',
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: false, ...scoped }],
+    })
+  })
+
+  it('limits selection to 100 and only clears the scope on explicit workspace selection', async () => {
+    const ids = Array.from({ length: 100 }, (_, index) => `p${index}`)
+    projectStore.projects = [{ name: 'New', project_id: 'new', workspace: 'personal', order: 1, created_at: '', context: '', vault_folder: '' }]
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, project_ids: ids }] })
+    const view = await mountCard()
+    await button(view, 'Edit')!.trigger('click')
+    expect(view.get('.projects input').attributes('disabled')).toBeDefined()
+    await view.findAll('.projects input')[1].setValue(false)
+    expect(view.get('.projects input').attributes('disabled')).toBeUndefined()
+    await view.get('input[type=radio]').setValue()
+    await view.get('form').trigger('submit')
+    expect(updateWorkspace).toHaveBeenCalledWith('personal', {
+      shared_brains_if: 'rev-1',
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true, project_ids: [] }],
+    })
+  })
+
+  it('requires a project when limited, includes guidance at link, and clears push consent with pull consent', async () => {
+    const project = { name: 'Design', project_id: 'p1', workspace: 'personal', order: 1, created_at: '', context: '', vault_folder: '' }
+    projectStore.projects = [project, { ...project, name: 'Other', workspace: 'other', project_id: 'p2' }]
+    const view = await mountCard()
+    await selectFolder(view)
+    await view.get('input[type=checkbox]').setValue(true)
+    await view.get('.routing input[type=checkbox]').setValue(true)
+    await view.get('.shared-brain-sync input').setValue(false)
+    expect(view.find('.routing input[type=checkbox]').exists()).toBe(false)
+    await view.get('.shared-brain-sync input').setValue(true)
+    expect((view.get('.routing input[type=checkbox]').element as HTMLInputElement).checked).toBe(false)
+    await view.get('.routing input[type=checkbox]').setValue(true)
+    await view.findAll('input[type=radio]')[1].setValue()
+    expect(view.get('.projects').text()).toBe('Design')
+    await view.get('form').trigger('submit')
+    expect(updateWorkspace).not.toHaveBeenCalled()
+    await view.get('.projects input').setValue(true)
+    for (const [i, text] of Object.values(guidance).entries()) await view.findAll('textarea')[i].setValue(text)
+    await view.get('form').trigger('submit')
+    expect(updateWorkspace).toHaveBeenCalledWith('personal', {
+      shared_brains_if: 'rev-1',
+      shared_brains: [{ path: '/x/y', name: 'y', kind: 'git', sync_approval: 'reviewed', ...scoped }],
+    })
+  })
+
+  it('keeps unknown projects, preserves other rows and retries a failed edit without losing the draft', async () => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, ...scoped }, { ...LOCAL, purpose: 'Study' }] })
+    const view = await mountCard()
+    await button(view, 'Edit')!.trigger('click')
+    expect(view.get('.projects').text()).toBe('p1')
+    await view.get('textarea').setValue('Design')
+    updateWorkspace.mockRejectedValueOnce(new Error('offline'))
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(view.get('form [role=alert]').text()).toContain('offline')
+    await view.get('form').trigger('submit')
+    expect(updateWorkspace).toHaveBeenLastCalledWith('personal', {
+      shared_brains_if: 'rev-1', shared_brains: [
+        { path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true, ...scoped, purpose: 'Design' },
+        { path: LOCAL.path, name: LOCAL.name, kind: 'folder', enabled: true, purpose: 'Study' },
+      ],
+    })
+  })
+
+  it('hides push for unapproved Git and discards the editor on a workspace switch', async () => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, problem: 'approval_needed' }] })
+    const view = await mountCard()
+    await button(view, 'Edit')!.trigger('click')
+    expect(view.find('input[type=checkbox]').exists()).toBe(false)
+    projectStore.activeWorkspace = 'other'
+    await flushPromises()
+    expect(view.find('form').exists()).toBe(false)
   })
 })
 
@@ -379,7 +527,7 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder', project_ids: [] }],
       shared_brains_if: 'rev-1',
     })
 

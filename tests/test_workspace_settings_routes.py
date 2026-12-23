@@ -1534,6 +1534,172 @@ def test_shared_brain_folder_paths_preserve_a_trailing_space(tmp_path):
     assert plain.is_dir() and spaced.is_dir()
 
 
+def test_nested_brains_block_both_orders_and_legacy_reads(tmp_path):
+    from ciao import shared_brain
+
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    parent = _away(tmp_path) / "notes"
+    child = parent / "private"
+    child.mkdir(parents=True)
+    alias = parent.parent / "alias"
+    alias.symlink_to(child)
+    outer, inner = {"path": str(parent)}, {"path": str(alias)}
+    for rows in ([outer, inner], [inner, outer]):
+        assert client.patch(url, json={"shared_brains": rows}).status_code == 400
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    other = "/api/workspaces/team"
+    for a, b in ((outer, inner), (inner, outer)):
+        assert client.patch(url, json={"shared_brains": [a]}).status_code == 200
+        assert client.patch(other, json={"shared_brains": [b]}).status_code == 400
+        revision = client.get(other + "/shared-brains").json()["revision"]
+        assert client.get(other + "/shared-brains/preview", params={
+            "revision": revision, "path": b["path"],
+        }).status_code == 400
+    # Simulate an older registry containing a paused, project-only child.
+    from dataclasses import replace
+    from ciao.config import SharedBrainLink
+
+    restricted = replace(config.workspace("personal").shared_brains[0], enabled=False, project_ids=("p1",))
+    config.workspace("personal").shared_brains = [restricted]
+    unrestricted = SharedBrainLink("notes", str(parent), f"folder:{parent}", kind="folder")
+    config.workspace("team").shared_brains = [unrestricted]
+    for link in (restricted, unrestricted):
+        assert shared_brain.link_problem(config, link) == "nested_brain"
+    assert client.get(other + "/shared-brains").json()["shared_brains"][0]["problem"] == "nested_brain"
+
+
+def test_brain_project_scope_revokes_care_receipts_even_after_scope_returns(tmp_path, monkeypatch):
+    from ciao.memory_queue_external_care import CaptureStore
+    from ciao.shared_brain_review import rotation_key
+
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "scope"
+    folder.mkdir(parents=True)
+    revoked = set()
+    monkeypatch.setattr(CaptureStore, "revoke_external_links", lambda self, keys: revoked.update(keys))
+
+    def change(ids):
+        revision = client.get(url + "/shared-brains").json()["revision"]
+        response = client.patch(url, json={
+            "shared_brains_if": revision, "shared_brains": [{"path": str(folder), "project_ids": ids}],
+        })
+        assert response.status_code == 200, response.text
+        return rotation_key("personal", config.workspace("personal").shared_brains[0])
+
+    original = change([])
+    scoped = change(["p1", "p2"])
+    assert original != scoped and original in revoked
+    assert change(["p2", "p1"]) == scoped
+    narrower = change(["p2"])
+    assert scoped != narrower and scoped in revoked
+    assert change([]) not in {original, scoped, narrower}
+    assert narrower in revoked
+
+
+def test_brain_settings_are_private_revisioned_and_preserved(tmp_path):
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "private-settings"
+    folder.mkdir(parents=True)
+
+    def read():
+        return client.get(url + "/shared-brains").json()
+
+    def save(revision, **fields):
+        return client.patch(url, json={
+            "shared_brains_if": revision, "shared_brains": [{"path": str(folder), **fields}],
+        })
+
+    settings = dict(project_ids=["p2", "p1"], purpose="Design\nreviews", audience="Team",
+                    include_topics="Decisions", exclude_topics="Drafts", git_push=False)
+    assert client.patch(url, json={"shared_brains": [{"path": str(folder), **settings}]}).status_code == 400
+    assert save(read()["revision"], **settings).status_code == 200
+    first = read()
+    original, = config.workspace("personal").shared_brains
+    assert original.settings() == settings
+    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].settings() == settings
+    assert save(first["revision"], audience="Developers").status_code == 200
+    assert save(first["revision"], project_ids=[]).status_code == 409
+    assert client.patch(url, json={"shared_brains": [{"path": str(folder), "enabled": False}]}).status_code == 200
+    current, = config.workspace("personal").shared_brains
+    assert current.lifetime_id == original.lifetime_id
+    assert current.directory_identity == original.directory_identity
+    assert current.settings() == {**settings, "audience": "Developers"}
+    row = read()["shared_brains"][0]
+    assert "push_origin" not in row
+    assert current.settings().items() <= row.items()
+    assert not {"directory_identity", "sync_approval", "lifetime_id"} & row.keys()
+    assert not list(folder.iterdir())
+    before = read()
+    for bad in ({"project_ids": "p1"}, {"project_ids": ["p1", "p1"]}, {"project_ids": ["foreign"]},
+                {"project_ids": [None]}, {"purpose": 1}, {"audience": "a\0b"}, {"include_topics": None},
+                {"exclude_topics": "x" * 1001}, {"git_push": 1}, {"git_push": True}):
+        assert save(before["revision"], **bad).status_code == 400
+        assert read() == before
+    assert save(before["revision"], project_ids=[], purpose="").status_code == 200
+    assert read()["shared_brains"][0]["project_ids"] == []
+
+
+def test_brain_push_requires_exact_approved_destination_and_pin(tmp_path, monkeypatch):
+    import subprocess
+    from ciao import shared_brain
+
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    origin = "https://user:opaque-password@github.com:8443/Acme/Notes"
+    path = _checkout(_away(tmp_path) / "opt-in", origin)
+
+    def read():
+        return client.get(url + "/shared-brains").json()
+
+    def save(**fields):
+        return client.patch(url, json={
+            "shared_brains_if": read()["revision"],
+            "shared_brains": [{"path": str(path), "kind": "git", **fields}],
+        })
+
+    preview = client.get(url + "/shared-brains/preview", params={"path": str(path), "revision": read()["revision"]})
+    assert save(git_push=True).status_code == 400
+    assert save(sync_approval=preview.json()["sync"]["approval"]).status_code == 200
+    state = read()["shared_brains"][0]
+    assert state["push_origin"] == "https://github.com:8443/Acme/Notes" and not state["git_push"]
+    assert "opaque-password" not in str(state)
+    assert "push_origin" not in client.get("/api/workspaces").text
+    assert save(git_push=True).status_code == 200
+    assert read()["shared_brains"][0]["git_push"]
+    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].git_push
+    from ciao.config import shared_brain_row, shared_brains_from_rows
+
+    saved = shared_brain_row(config.workspace("personal").shared_brains[0])
+    assert "git_push_binding" not in read()["shared_brains"][0]
+    for key, value in (("identity", "github.com/other/notes"), ("sync_approval", "a" * 64),
+                       ("directory_identity", [1, 2, 3]), ("lifetime_id", "replacement")):
+        assert not shared_brains_from_rows([{**saved, key: value}])[0].git_push
+    assert save(purpose="Shared notes").status_code == 200
+    assert config.workspace("personal").shared_brains[0].git_push
+    subprocess.run(["git", "-C", str(path), "config", "remote.origin.pushurl", origin + ".git"], check=True)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert not read()["shared_brains"][0]["git_push"]
+    assert save(git_push=True).status_code == 400
+    assert save(audience="Team").status_code == 200
+    assert not config.workspace("personal").shared_brains[0].git_push
+    subprocess.run(["git", "-C", str(path), "config", "--unset", "remote.origin.pushurl"], check=True)
+    assert save(git_push=True).status_code == 200
+    subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin", origin + ".git"], check=True)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert not read()["shared_brains"][0]["git_push"]
+    assert save(git_push=True).status_code == 400
+    path.rename(path.with_name("previous"))
+    _checkout(path, origin)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert save(git_push=True).status_code == 400
+    assert save(enabled=False).status_code == 200
+    assert not config.workspace("personal").shared_brains[0].git_push
+
+
 def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     from ciao import shared_brain
 

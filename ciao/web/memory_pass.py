@@ -57,6 +57,13 @@ def is_memory_pass_chat(chat: ChatInfo, project: ProjectInfo | None) -> bool:
     )
 
 
+def private_memory_chat(chat: ChatInfo, project: ProjectInfo | None) -> bool:
+    """Only the engine's read-only sampler may inspect linked folders during Care."""
+    from ciao.schedules import is_care_schedule_id
+
+    return is_memory_pass_chat(chat, project) or chat.queue_care or is_care_schedule_id(chat.schedule_id)
+
+
 def is_memory_pass_project(project: ProjectInfo | None) -> bool:
     """True for the app-owned Memory project, which holds the engine's passes.
 

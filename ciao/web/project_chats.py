@@ -297,6 +297,7 @@ from ciao import shared_brain
 from ciao.context.capsule import (
     build_context_capsule,
     render_linked_repo_block,
+    brain_routing,
     render_shared_brain_block,
 )
 from ciao.context.capsule import (
@@ -406,6 +407,7 @@ from ciao.web.memory_pass import (
     MEMORY_PROJECT_KIND,
     MemoryProjectRefused,
     is_memory_pass_chat,
+    private_memory_chat,
 )
 from ciao.web.schedule_dispatch import ScheduleDispatcher
 from ciao.web.heif_images import (
@@ -3063,16 +3065,18 @@ class ProjectChatManager:
                     note_exists = readme_exists or _regular_file_exists_at(folder_fd, note_name)
                     folder_only = adopted and not note_exists
                     if not adopted and not note_exists:
+                        from ciao.brain_templates import render_note
+
                         today = chat_service._now_iso()[:10]
-                        meta: dict[str, object] = {"type": "project", "title": project.name}
-                        if project.context.strip():
-                            meta["description"] = project.context.strip()
-                        meta.update({"status": "active", "created": today, "updated": today})
-                        front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=10_000)
+                        text = render_note(
+                            "project", project.name, project.context.strip(), ["project"],
+                            project_notes.section_skeleton(),
+                            today=today, aliases=[], related=[], active_project=True,
+                        )
                         note_exists = _write_file_exclusive_at(
                             folder_fd,
                             note_name,
-                            f"---\n{front}---\n\n# {project.name}\n\n{project_notes.section_skeleton()}",
+                            text,
                             self._config.state_path.parent,
                         ) or _regular_file_exists_at(folder_fd, note_name)
                         if note_exists and slug != "log":
@@ -7132,37 +7136,49 @@ class ProjectChatManager:
         return self._shared_brain_pairs(chat, self._projects.get(chat.project_id))
 
     def _shared_brain_pairs(self, chat: ChatInfo, project: ProjectInfo | None) -> list[tuple[str, str]]:
-        if project is None or is_memory_pass_chat(chat, project):
+        from ciao.brain_management import project_links
+
+        if project is None or private_memory_chat(chat, project):
             return []
         record = self._config.workspace(project.workspace)
-        links = getattr(record, "shared_brains", None) or []
-        return [(link.name, link.path) for link in links if link.enabled]
+        if not record:
+            return []
+        return [(link.name, link.path) for link in project_links(record, project.project_id)]
 
     def _shared_brain_context(self, chat: ChatInfo, project: ProjectInfo | None) -> tuple[str, str]:
-        """(stable ``[Shared brains]`` block, digest fingerprint), ("", "") when none.
+        """Stable shared context and fingerprint, with explicit revocation when empty.
 
-        Runs on every turn, so it touches the disk only with ``is_dir`` and
-        bounded fetch-stamp stats per brain: no git subprocess (see ``_linked_repo_context``).
-        The fingerprint is name, path and reachability, never the update date.
+        Re-check each root and approved origin without Git subprocesses.
+        The fingerprint includes routing and reachability, never the fetch date.
         """
+        from ciao.shared_brain_graph import chat_folder_available
+
         pairs = self._shared_brain_pairs(chat, project)
         if not pairs:
-            return "", ""
+            return "No shared brains in scope. Disregard earlier brain paths and permissions.", ""
         record = self._config.workspace(project.workspace) if project is not None else None
         links = {link.path: link for link in (getattr(record, "shared_brains", None) or [])}
         brains: list[tuple[str, str, bool, str]] = []
         fingerprint: list[str] = []
+        routing: dict[str, str] = {}
         for name, path in pairs:
             link = links.get(path)
-            unavailable = link is None or bool(shared_brain.link_problem(self._config, link))
+            unavailable = (link is None or bool(shared_brain.link_problem(self._config, link))
+                           or not chat_folder_available(link))
             fetched = (
                 (shared_brain.fetched_at(path) or "")[:10]
                 if not unavailable and link is not None and link.kind == "git"
                 else ""
             )
             brains.append((name, path, unavailable, fetched))
-            fingerprint.append(f"{name}\0{path}\0{'unavailable' if unavailable else 'ok'}")
-        return render_shared_brain_block(brains), "\n".join(fingerprint)
+            if link is not None and not unavailable:
+                routing[name] = brain_routing({
+                    "purpose": link.purpose, "audience": link.audience,
+                    "include_topics": link.include_topics, "exclude_topics": link.exclude_topics,
+                    "git_push": link.git_push and bool(link.sync_approval),
+                })
+            fingerprint.append(f"{name}\0{path}\0{'unavailable' if unavailable else 'ok'}\0{routing.get(name, '')}")
+        return render_shared_brain_block(brains, routing=routing), "\n".join(fingerprint)
 
     def _linked_repo_context(
         self,

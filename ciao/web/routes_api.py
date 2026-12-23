@@ -413,6 +413,7 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         renaming = bool(route_name and requested and requested != route_name)
         from ciao.workspaces import workspace_registry_lock  # noqa: PLC0415
 
+        from ciao.config import SHARED_BRAIN_SETTINGS
         from ciao.workspaces import check_requested_brain_kinds, requested_brain_rows
 
         requested_rows = []
@@ -421,8 +422,11 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 requested_rows = requested_brain_rows(body["shared_brains"])
             except (ValueError, OSError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
-            if not conditional and any("sync_approval" in row for row in requested_rows):
-                return JSONResponse({"error": "A picker approval requires a shared brain revision"}, status_code=400)
+            if not conditional and any(
+                "sync_approval" in row or any(key in row for key in SHARED_BRAIN_SETTINGS)
+                for row in requested_rows
+            ):
+                return JSONResponse({"error": "Shared brain settings require a shared brain revision"}, status_code=400)
             body = {**body, "shared_brains": requested_rows}
 
         while True:
@@ -452,10 +456,23 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
                 try:
                     if requested_rows:
-                        check_requested_brain_kinds(registry_owner, requested_rows, existing_links)
+                        check_requested_brain_kinds(
+                            registry_owner, requested_rows, existing_links, replacing=existing.name if existing else "",
+                        )
                     workspace = await _workspace_from_request_async(
                         {**body, "name": requested} if renaming else body, config=config, existing=editing
                     )
+                    if any("project_ids" in row for row in requested_rows):
+                        prior = {link.path: link.project_ids for link in existing_links}
+                        added = {
+                            pid for link in workspace.shared_brains for pid in link.project_ids
+                            if pid not in prior.get(link.path, ())
+                        }
+                        if added and not added.issubset(
+                            p.project_id for p in request.app.state.project_chat_manager.list_projects(workspace.name)
+                            if p.workspace == workspace.name
+                        ):
+                            raise ValueError("Select projects from this workspace")
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
                 if not renaming and existing is not None and "shared_brains" in body:
@@ -5226,7 +5243,7 @@ async def care_report(request: Request) -> JSONResponse:
         # The detail can name an absolute path: it goes to the log, not the client.
         logger.warning("care report: vault for %s unavailable: %s", workspace, exc)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
-    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
+    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault, config=config, workspace_name=workspace)
     pcm = getattr(request.app.state, "project_chat_manager", None)
     discussions = pcm.care_discussions(workspace) if pcm else {}
     scope = discussion_scope(config.workspace(workspace), vault)

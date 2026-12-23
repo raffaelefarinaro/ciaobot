@@ -3261,7 +3261,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; shouldSeed?: (chat: ChatInfo & { discussion_reused?: boolean }) => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -3328,6 +3328,11 @@ export const useProjectStore = defineStore('projects', () => {
             ...(options?.manualApproval ? { mode: 'normal' } : {}),
           },
         )
+        // A scoped draft may become invalid while the create request is in flight.
+        if (options?.shouldSeed && (!options.shouldSeed(c) || readChatDraft(c.chat_id)
+          || mountedChats.has(c.chat_id) || messages.value[c.chat_id]?.length || annotations.hasStagedAttachments(c.chat_id))) {
+          throw new Error('Could not open the chat draft.')
+        }
         if ('discussion_reused' in c && c.discussion_reused) {
           // Another tab or device opened it first. Preserve its draft and loaded history.
           replaceChat(c, readStart)

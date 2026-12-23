@@ -683,8 +683,15 @@ creation, approval and verified execution are separate signals.
 
 After a clean, still-current Workspace Care turn, the engine can sample a
 bounded page from enabled, pinned links in that workspace. Sampling runs
-outside the chat, without provider calls. It does not import a linked tree or
-replay historic reports. A page advances only when its exact revisions can
+outside the chat, without provider calls or edits to shared notes. Care matches
+literal topic phrases against paths and text, with exclusions taking priority.
+Findings such as duplicates or conflicting decisions describe the sample only.
+Project-scoped links return aggregate counts only: no Queue rows, note
+locators or persistent review cursors. Check both scopes with
+`tests/test_shared_brain_review.py` and `tests/test_managed_memory_queue.py`.
+
+For workspace-wide links, only flagged candidates can supply Queue evidence.
+A page advances only when its exact revisions can
 still be acknowledged and the corresponding reference-only Queue rows are
 durable. The Queue uses workspace lifetime, link identity and relative note
 locator for source identity, with a separate revision for the sampled bytes
@@ -1134,6 +1141,29 @@ receive the same compact Ciaobot core, while their native
 The `AGENTS.md` guide loaders remain the only source of bounded memory.
 `memory_tool.py` prunes valid expired entries before provider startup and
 exposes `memory` (status, add, replace, remove) without creating a second memory store.
+
+#### Shared-brain checks
+
+Follow the [shared brains guide](../ciao/stock/skills/ciao-capabilities/references/shared-brains.md)
+for the attended workflow. Check project selection and changes to private
+routing in `tests/test_chat_shared_brain.py`. Exercise `vault` actions through
+`tests/test_mcp_agent_transport.py`: `brain_find` ranks titles, paths and
+aliases and returns neighbours; `brain_template` renders without saving;
+`brain_setup` initializes only an empty registered folder; `brain_sync`
+requires explicit Git publishing opt-in. Check `aliases` and `related` paths
+in both `tests/test_note_create.py` and `tests/test_brain_templates.py`.
+
+Use `tests/test_brain_git.py` for publication with disposable repositories.
+Supply the lowercase SHA-256 of one authorized new or unstaged Markdown file
+before committing. Check that only its path changes upstream, unrelated
+local work stays intact and conflicting edits stop the push. Verify consecutive
+publishes on a clean checkout and explicit deferral of reconciliation after
+concurrent edits. Never test against a real team remote.
+
+The [cross-provider evaluation](BRAIN_EVAL.md) checks capture, privacy,
+archive, Care and recall with the link disabled and enabled. Run
+`tests/test_brain_eval.py` offline. The live run requires separate authorization
+and isolation; it does not cover Git or the access-denial matrix below.
 
 #### Shared-brain recall acceptance (opt-in)
 

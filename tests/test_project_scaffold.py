@@ -77,6 +77,9 @@ def test_scaffold_writes_parseable_note_with_colon_in_name_and_context(tmp_path:
     assert meta["description"] == "Q4: label tool"
     assert meta["type"] == "project"
     assert meta["status"] == "active"
+    assert meta["tags"] == ["project"]
+    assert meta["aliases"] == meta["related"] == []
+    assert "## Open" in doc.read_text(encoding="utf-8")
     assert pcm._read_project_metadata(doc, "x") == ("SLC: No-code configurator", "Q4: label tool")
 
 

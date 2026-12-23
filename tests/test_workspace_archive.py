@@ -1945,6 +1945,25 @@ def test_workspace_archive_restore_preserves_folder_shared_brain(tmp_path):
     assert restored.lifetime_id != "kept-lifetime"
 
 
+def test_workspace_archive_restore_refuses_nested_brains(tmp_path):
+    from ciao.config import SharedBrainLink
+
+    client, config, _pcm, _store = _app(tmp_path)
+    parent = (tmp_path.parent / f"{tmp_path.name}-team").resolve()
+    child = parent / "restricted"
+    child.mkdir(parents=True)
+    config.workspaces["work"].shared_brains = [
+        SharedBrainLink("team", str(parent), f"folder:{parent}", kind="folder"),
+    ]
+    archived = client.post("/api/workspaces/work/archive").json()["archived"]
+    config.workspaces["personal"].shared_brains = [
+        SharedBrainLink("child", str(child), f"folder:{child}", kind="folder", project_ids=("p1",)),
+    ]
+    response = client.post("/api/workspaces/archived/restore", json={"id": archived["id"]})
+    assert response.status_code == 409 and "nested" in response.text
+    assert "work" not in config.workspaces
+
+
 def test_workspace_archive_restore_does_not_restore_git_or_map_authority(tmp_path):
     from ciao.config import SharedBrainLink
 
@@ -1954,7 +1973,7 @@ def test_workspace_archive_restore_does_not_restore_git_or_map_authority(tmp_pat
     config.workspaces["work"].shared_brains = [
         SharedBrainLink(
             "team", str(folder), "github.com/example/team",
-            sync_approval="a" * 64, directory_identity=(1, 2, 3),
+            sync_approval="a" * 64, directory_identity=(1, 2, 3), git_push=True, project_ids=("p1",),
         ),
     ]
     response = client.post("/api/workspaces/work/archive")
@@ -1964,6 +1983,8 @@ def test_workspace_archive_restore_does_not_restore_git_or_map_authority(tmp_pat
     def add_untrusted_approval(metadata):
         row = metadata["workspace"]["shared_brains"][0]
         assert "sync_approval" not in row
+        assert "git_push" not in row
+        row["git_push"] = True
         assert "directory_identity" not in row
         row["sync_approval"] = "b" * 64
         row["directory_identity"] = [1, 2, 3]
@@ -1973,4 +1994,5 @@ def test_workspace_archive_restore_does_not_restore_git_or_map_authority(tmp_pat
     assert restored.status_code == 200, restored.text
     (link,) = config.workspaces["work"].shared_brains
     assert link.kind == "git" and link.sync_approval is None
+    assert not link.git_push and link.project_ids == ("p1",)
     assert link.directory_identity is None

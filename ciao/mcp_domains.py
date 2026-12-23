@@ -42,7 +42,11 @@ _DOMAINS = {
         "get_question": "memory_queue_question_get",
         **dict.fromkeys(("add", "replace", "remove"), "memory_update"),
     },
-    "vault": {"search": "vault_search", "create_note": "note_create", "related": "note_related"},
+    "vault": {
+        "search": "vault_search", "create_note": "note_create", "related": "note_related",
+        "brain_setup": "brain_setup", "brain_template": "brain_template", "brain_sync": "brain_sync",
+        "brain_find": "brain_find",
+    },
     "context": {
         "get": "context_get", "logs": "context_logs", "usage": "usage_stats", "workspaces": "workspaces_list",
     },
