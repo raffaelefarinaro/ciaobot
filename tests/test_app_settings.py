@@ -619,42 +619,75 @@ def test_body_font_roundtrip_and_rejects_unknown(tmp_path):
     assert AppSettingsStore(path).settings.body_font == ""
 
 
-def test_custom_colors_validation(tmp_path):
+_DEFAULT_DARK = {"bg": "#1a1a2e", "fg": "#e8e8f0"}
+_DEFAULT_LIGHT = {"bg": "#f4f4fa", "fg": "#1a1a2e"}
+_OWN_DARK = {"bg": "#101018", "fg": "#e8e8f0"}
+_OWN_LIGHT = {"bg": "#fdf6e3", "fg": "#2b2b2b"}
+
+
+@pytest.mark.parametrize(
+    ("stored", "dark", "light"),
+    [
+        ({"dark": {"bg": "#101018", "fg": "#E8E8F0"}}, _OWN_DARK, _DEFAULT_LIGHT),
+        ({"light": _OWN_LIGHT}, _DEFAULT_DARK, _OWN_LIGHT),
+        ({"dark": _OWN_DARK, "light": _OWN_LIGHT}, _OWN_DARK, _OWN_LIGHT),
+    ],
+)
+def test_custom_colors_become_a_selected_theme_once(tmp_path, stored, dark, light):
     path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({"custom_colors": stored, "theme": "dark", "text_contrast": "soft"}))
+    expected = {"custom-my-colours": {"label": "My colours", "dark": dark, "light": light}}
+
     store = AppSettingsStore(path)
-    assert store.appearance_payload()["custom_colors"] == {}
+    assert store.settings.custom_themes == expected
+    assert store.settings.color_theme == "custom-my-colours"
+    assert store.settings.theme == "dark"
+    assert store.settings.text_contrast == "soft"
+    on_disk = json.loads(path.read_text())
+    assert "custom_colors" not in on_disk
+    assert on_disk["custom_themes"] == expected
 
-    store.update({"custom_colors": {"dark": {"bg": "#1A1A2E", "fg": "#e8e8f0"}}})
-    assert AppSettingsStore(path).settings.custom_colors == {
-        "dark": {"bg": "#1a1a2e", "fg": "#e8e8f0"}
-    }
-    assert AppSettingsStore(path).appearance_payload()["custom_colors"] == {
-        "dark": {"bg": "#1a1a2e", "fg": "#e8e8f0"}
-    }
+    # Once migrated, deleting the theme is final: a restart does not bring it back.
+    store.update({"custom_themes": {}})
+    again = AppSettingsStore(path)
+    assert again.settings.custom_themes is None
+    assert again.appearance_payload()["color_theme"] == "default"
 
-    for bad in (
-        {"dark": {"bg": "red", "fg": "#e8e8f0"}},
-        {"dark": {"bg": "#12345", "fg": "#e8e8f0"}},
-        {"dark": {"bg": "#1a1a2e"}},
-        {"dark": {"bg": "#1a1a2e", "fg": "#e8e8f0", "x": "#000000"}},
-        {"sepia": {"bg": "#1a1a2e", "fg": "#e8e8f0"}},
-        {"dark": "#1a1a2e"},
-    ):
-        with pytest.raises(ValueError, match="custom_colors entries must be"):
-            store.update({"custom_colors": bad})
-    with pytest.raises(ValueError, match="custom_colors must be an object"):
-        store.update({"custom_colors": "red"})
 
-    store.update({"custom_colors": {}})
-    assert AppSettingsStore(path).settings.custom_colors is None
-    store.update({"custom_colors": {"light": {"bg": "#ffffff", "fg": "#000000"}}})
-    store.update({"custom_colors": None})
-    assert AppSettingsStore(path).settings.custom_colors is None
+def test_custom_colors_migration_keeps_existing_themes(tmp_path):
+    path = tmp_path / "app_settings.json"
+    mine = {"label": "Mine", "dark": _OWN_DARK, "light": _OWN_LIGHT}
+    path.write_text(json.dumps({
+        "custom_colors": {"dark": _OWN_DARK},
+        "custom_themes": {"custom-mine": mine},
+        "color_theme": "nord",
+    }))
+    settings = AppSettingsStore(path).settings
+    assert list(settings.custom_themes) == ["custom-mine", "custom-my-colours"]
+    assert settings.custom_themes["custom-mine"] == mine
+    # Custom colours were what the person saw, over any colour theme.
+    assert settings.color_theme == "custom-my-colours"
 
-    path.write_text(json.dumps({"custom_colors": {"dark": {"bg": "red", "fg": "#fff"}}}))
-    assert AppSettingsStore(path).settings.custom_colors is None
-    path.write_text(json.dumps({"custom_colors": "nope"}))
-    assert AppSettingsStore(path).settings.custom_colors is None
+
+@pytest.mark.parametrize("stored", ["nope", {}, {"dark": {"bg": "red", "fg": "#fff"}}])
+def test_malformed_custom_colors_are_dropped(tmp_path, stored):
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({"custom_colors": stored, "color_theme": "nord"}))
+    settings = AppSettingsStore(path).settings
+    assert settings.custom_themes is None
+    assert settings.color_theme == "nord"
+    assert "custom_colors" not in json.loads(path.read_text())
+
+
+def test_custom_colors_migration_matches_the_pwa_default_pair():
+    """The PWA paints exactly this pair as the stock palette."""
+    source = (
+        Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "colorThemes.ts"
+    ).read_text(encoding="utf-8")
+    default = source[source.index("id: DEFAULT_COLOR_THEME"):]
+    for mode, pair in (("dark", _DEFAULT_DARK), ("light", _DEFAULT_LIGHT)):
+        values = re.findall(r"#[0-9a-f]{6}", re.search(rf"{mode}: tokens\((.*)\)", default).group(1))
+        assert {"bg": values[0], "fg": values[4]} == pair
 
 
 def test_color_theme_persists_and_garbage_on_disk_loads_as_default(tmp_path):

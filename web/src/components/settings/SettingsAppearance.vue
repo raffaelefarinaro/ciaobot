@@ -53,35 +53,10 @@
       />
     </div>
   </div>
-  <div id="custom-colours" class="setting-row setting-row--inline">
-    <div class="routine-info">
-      <span class="routine-name">{{ t('Custom colours') }}</span>
-      <span class="routine-detail">{{ customColorsDetail }}</span>
-    </div>
-    <div class="settings-control custom-colors-actions">
-      <button class="btn-small" type="button" @click="customOpen = true">{{ t('Customise…') }}</button>
-      <button
-        v-if="hasCustomColors"
-        class="btn-small"
-        type="button"
-        :disabled="resetting"
-        @click="resetCustomColors"
-      >
-        {{ t('Reset') }}
-      </button>
-    </div>
-  </div>
-  <p v-if="themeHidden" class="hint">
-    {{ t('Your custom colours replace the colour theme while they are on.') }}
-  </p>
-  <p v-if="softIgnored" class="hint">
-    {{ t('Soft text contrast has no effect while custom colours are on for this theme.') }}
-  </p>
   <div class="type-sample">
     <span class="routine-detail">{{ t('Preview') }}</span>
     <p>{{ t('What should Ciaobot help with?') }}</p>
   </div>
-  <CustomColorsDialog v-model:open="customOpen" />
   <ThemeEditorDialog v-model:open="editorOpen" :theme-id="editorTheme" :base="settings.color_theme" />
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
@@ -90,11 +65,10 @@
 import { t } from '../../i18n'
 import { computed, onMounted, ref } from 'vue'
 import { useAppearanceSettings } from '../../composables/useAppearanceSettings'
-import CustomColorsDialog from './CustomColorsDialog.vue'
 import SettingsRadioGroup from './SettingsRadioGroup.vue'
 import { isLightTheme } from '../../lib/theme'
-import { checkCustomPair, type ColorPair } from '../../lib/contrast'
-import { COLOR_THEMES, DEFAULT_COLOR_THEME, USER_THEMES_MAX, colorThemePair } from '../../lib/colorThemes'
+import type { ColorPair } from '../../lib/contrast'
+import { COLOR_THEMES, USER_THEMES_MAX, colorThemePair } from '../../lib/colorThemes'
 import ThemeEditorDialog from './ThemeEditorDialog.vue'
 import type { AppearancePayload, BodyFont, TextContrast } from '../../lib/appearance'
 
@@ -131,38 +105,6 @@ function openEditor(id: string | null) {
   editorOpen.value = true
 }
 const error = ref('')
-
-const customOpen = ref(false)
-const resetting = ref(false)
-// Only a pair that passes the readability check is painted, so only that counts.
-function paintedPair(mode: 'dark' | 'light'): boolean {
-  const pair = settings.value.custom_colors?.[mode]
-  return !!pair && checkCustomPair(pair).ok
-}
-const customModes = computed(() => (['dark', 'light'] as const).filter(paintedPair))
-const hasCustomColors = computed(() => customModes.value.length > 0)
-const customColorsDetail = computed(() => {
-  if (customModes.value.length === 2) return t('Using your own colours for both themes.')
-  if (customModes.value[0] === 'dark') return t('Using your own colours for the dark theme.')
-  if (customModes.value[0] === 'light') return t('Using your own colours for the light theme.')
-  return t('Choose your own background and text colours.')
-})
-const themeHidden = computed(() => settings.value.color_theme !== DEFAULT_COLOR_THEME
-  && paintedPair(isLightTheme.value ? 'light' : 'dark'))
-const softIgnored = computed(() => settings.value.text_contrast === 'soft'
-  && paintedPair(isLightTheme.value ? 'light' : 'dark'))
-
-async function resetCustomColors() {
-  resetting.value = true
-  error.value = ''
-  try {
-    await save({ custom_colors: {} })
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
-  } finally {
-    resetting.value = false
-  }
-}
 
 onMounted(() => {
   void load().catch(() => { error.value = t('Could not load appearance settings.') })

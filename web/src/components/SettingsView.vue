@@ -1415,8 +1415,9 @@ function loadAppearanceSettings() {
 // engine so every device follows. A failed save reloads the engine value.
 // The previews wear the active colour theme, so each mode shows what it would paint.
 const THEME_OPTIONS = computed<{ value: Theme; label: string; preview: ColorPair[] }[]>(() => {
-  const dark = colorThemePair(appearance.settings.value.color_theme, 'dark')
-  const light = colorThemePair(appearance.settings.value.color_theme, 'light')
+  const { color_theme: id, custom_themes: own } = appearance.settings.value
+  const dark = colorThemePair(id, 'dark', own)
+  const light = colorThemePair(id, 'light', own)
   return [
     { value: 'dark', label: t('Dark'), preview: [dark] },
     { value: 'light', label: t('Light'), preview: [light] },

@@ -5,6 +5,7 @@ import ThemeEditorDialog from '../settings/ThemeEditorDialog.vue'
 import { api } from '../../lib/api'
 import { applyAppearanceSettings } from '../../composables/useAppearanceSettings'
 import { COLOR_THEMES } from '../../lib/colorThemes'
+import { AA_BODY, contrastRatio } from '../../lib/contrast'
 
 const mine = {
   label: 'Mine',
@@ -13,7 +14,7 @@ const mine = {
 }
 const engine = {
   text_contrast: 'normal' as const, body_font: 'system' as const, theme: 'dark' as const,
-  color_theme: 'synthwave', custom_themes: {}, font_scale: 1.2, custom_colors: {}, revision: 'r0',
+  color_theme: 'synthwave', custom_themes: {}, font_scale: 1.2, revision: 'r0',
 }
 
 beforeEach(() => applyAppearanceSettings(engine))
@@ -69,8 +70,8 @@ describe('ThemeEditorDialog', () => {
     expect(body.revision).toBe('r0')
     expect(body.custom_themes['custom-neon'].label).toBe('Neon')
     expect(body.custom_themes['custom-neon'].dark.heading).toBe('#ffcc00')
-    expect(Object.keys(body.custom_themes['custom-neon'].light).sort())
-      .toEqual(['bg', 'code', 'emphasis', 'fg', 'heading', 'link', 'project', 'workspace'])
+    // Inks nobody picked are not stored, so they stay automatic.
+    expect(body.custom_themes['custom-neon'].light).toEqual({ bg: '#f4f4fa', fg: '#1a1a2e' })
     expect(wrapper.emitted('update:open')).toEqual([[false]])
     wrapper.unmount()
   })
@@ -87,6 +88,36 @@ describe('ThemeEditorDialog', () => {
     await type(field('Light theme code hex'), '#006060')
     await type(document.querySelector<HTMLInputElement>('#theme-editor-name')!, '   ')
     expect(button('Save theme').disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows an unset ink as automatic and lets a set one be cleared', async () => {
+    const migrated = { label: 'My colours', dark: { bg: '#101018', fg: '#e8e8f0', heading: '#ffcc00' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' } }
+    const themes = { 'custom-my-colours': migrated }
+    applyAppearanceSettings({ ...engine, color_theme: 'custom-my-colours', custom_themes: themes, revision: 'r3' })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...engine, custom_themes: themes, color_theme: 'custom-my-colours', revision: 'r4' })
+    const wrapper = await open({ themeId: 'custom-my-colours', base: 'custom-my-colours' })
+    expect(field('Dark theme links hex').value).toBe('')
+    expect(field('Dark theme links hex').placeholder).toBe('Automatic')
+    expect(field('Dark theme links colour').value).toBe('#e8e8f0')
+    await type(field('Dark theme headings hex'), '')
+    expect(button('Save theme').disabled).toBe(false)
+    button('Save theme').click()
+    await flushPromises()
+    const body = patch.mock.calls[0][1] as { custom_themes: Record<string, unknown> }
+    expect(body.custom_themes['custom-my-colours']).toEqual({
+      label: 'My colours', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+    })
+    wrapper.unmount()
+  })
+
+  it('previews automatic links in an accent that reads on each side', async () => {
+    document.documentElement.style.setProperty('--accent', '#fb923c')
+    const wrapper = await open({ themeId: null, base: 'default' })
+    expect(field('Dark theme links colour').value).toBe('#fb923c')
+    const light = field('Light theme links colour').value
+    expect(contrastRatio(light, '#f4f4fa')).toBeGreaterThanOrEqual(AA_BODY)
+    expect(light).not.toBe('#1a1a2e')
     wrapper.unmount()
   })
 

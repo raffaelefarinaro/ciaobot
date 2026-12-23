@@ -1225,9 +1225,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 # `custom_themes` (the person's own themes, `{}` or `{"custom-my-theme":
 # {"label": "...", "dark": {...}, "light": {...}}}`), `font_scale` (0.8 to 1.5
 # in steps of 0.05; `null` means the PWA's shipped default, 1.15, and stays
-# `null` until someone changes the size), `custom_colors` (`{}` or
-# `{"dark": {"bg": "#rrggbb", "fg": "#rrggbb"}, "light": {...}}`, either mode
-# optional) and `revision`.
+# `null` until someone changes the size) and `revision`.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/appearance"
 
 # Include the revision returned by GET; a stale revision gets 409. Engine-shared,
@@ -1237,17 +1235,8 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
   -H 'content-type: application/json' \
   -d '{"revision":"<revision-from-GET>","text_contrast":"soft","theme":"dark","font_scale":1.25}'
 
-# Custom colours: the engine validates hex shape only (`#rrggbb`, stored
-# lowercase; a malformed entry or unknown mode is 400; `{}` or `null` resets).
-# The readability rule (WCAG AA 4.5:1 for body text) is enforced by the PWA, not
-# the server: a hand-sent unreadable pair is stored but the PWA never paints it,
-# and Settings › Appearance › Reset recovers.
-curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
-  -H 'content-type: application/json' \
-  -d '{"revision":"<revision-from-GET>","custom_colors":{"dark":{"bg":"#101018","fg":"#e8e8f0"}}}'
-
 # Colour theme: an unknown name is 400 and "default" returns to Ciaobot's own
-# palette. A custom pair still replaces the theme for its mode.
+# palette.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
   -H 'content-type: application/json' \
   -d '{"revision":"<revision-from-GET>","color_theme":"tokyo-night"}'
@@ -1258,8 +1247,8 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 # hyphens, 48 characters at most); `label` is 1 to 40 printable characters.
 # Each side needs `bg` and `fg` and may add one colour per kind of
 # information: `heading`, `emphasis`, `code`, `link`, `project`, `workspace`.
-# All colours are `#rrggbb`; anything else is 400. As with custom colours the
-# PWA owns readability: it derives the surfaces from `bg` and `fg`, paints
+# All colours are `#rrggbb`; anything else is 400. A kind left out
+# keeps the app's automatic colour. The PWA owns readability: it derives the surfaces from `bg` and `fg`, paints
 # nothing for a side whose text is below 4.5:1, and moves an unreadable ink
 # toward the text colour. The same request may name the new theme in
 # `color_theme`; deleting the theme in use returns `color_theme` to "default".

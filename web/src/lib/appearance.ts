@@ -6,7 +6,7 @@
  * fetch finishes. No read path prefers a cache over the engine once loaded.
  */
 
-import { checkCustomPair, type ColorPair, type CustomTokens, type ThemeMode } from './contrast'
+import type { ColorPair, ThemeMode } from './contrast'
 import {
   DEFAULT_COLOR_THEME,
   PAINTED_TOKEN_NAMES,
@@ -31,8 +31,6 @@ export interface AppearancePayload {
   custom_themes: UserThemes
   /** `null` until a browser first stores one on the engine. */
   font_scale: number | null
-  /** A background and text colour per theme; a mode without a pair is unset. */
-  custom_colors: Partial<Record<ThemeMode, ColorPair>>
   revision: string
 }
 
@@ -43,7 +41,6 @@ export const DEFAULT_APPEARANCE: AppearancePayload = {
   color_theme: DEFAULT_COLOR_THEME,
   custom_themes: {},
   font_scale: null,
-  custom_colors: {},
   revision: '',
 }
 
@@ -52,10 +49,6 @@ export const DEFAULT_PAIRS: Record<ThemeMode, ColorPair> = {
   dark: colorThemePair(DEFAULT_COLOR_THEME, 'dark'),
   light: colorThemePair(DEFAULT_COLOR_THEME, 'light'),
 }
-
-export const CUSTOM_TOKEN_NAMES: (keyof CustomTokens)[] = [
-  '--bg', '--bg2', '--bg3', '--bg-elev', '--fg', '--fg2', '--fg3', '--border', '--border-strong',
-]
 
 export const APPEARANCE_CACHE_KEY = 'ciao-appearance'
 /** Paint cache of the engine theme; main.ts restores it before mount. */
@@ -88,33 +81,19 @@ export function applyAppearanceToRoot(value: Partial<AppearancePayload>, root: H
     else root.dataset.colorTheme = value.color_theme
   }
   if (value.color_theme !== undefined || value.custom_themes !== undefined
-    || value.text_contrast !== undefined || value.custom_colors !== undefined) {
-    paintColors(value.custom_colors, root)
+    || value.text_contrast !== undefined) {
+    paintColors(root)
   }
 }
 
 /**
- * Writes the colour tokens of the showing mode inline on `root`: the user's
- * custom pair when it has one, else the named theme's palette, else nothing
- * (the stylesheet's default). A theme of the person's own that is deleted or
- * unreadable paints nothing either. A pair that does not pass the readability check
- * (a hand-edited file or request) is ignored rather than applied.
- *
- * `colors` is `undefined` when the caller did not say: a pair already painted
- * then stays, since it outranks the theme.
+ * Writes the colour tokens of the showing mode inline on `root`: the colour
+ * theme's palette, or nothing for the default (the stylesheet's own). A theme
+ * of the person's own that is deleted or unreadable paints nothing either.
  */
-function paintColors(colors: AppearancePayload['custom_colors'] | undefined, root: HTMLElement): void {
-  if (colors === undefined && root.dataset.customColors) return
+function paintColors(root: HTMLElement): void {
   for (const name of PAINTED_TOKEN_NAMES) root.style.removeProperty(name)
-  delete root.dataset.customColors
   const mode: ThemeMode = root.classList.contains('theme-light') ? 'light' : 'dark'
-  const pair = colors?.[mode]
-  const result = pair ? checkCustomPair(pair) : null
-  if (result?.ok) {
-    for (const name of CUSTOM_TOKEN_NAMES) root.style.setProperty(name, result.tokens[name])
-    root.dataset.customColors = mode
-    return
-  }
   const palette = colorThemeTokens(root.dataset.colorTheme, mode, root.dataset.textContrast === 'soft', userThemes)
   if (!palette) return
   for (const [name, value] of Object.entries(palette)) root.style.setProperty(name, value)

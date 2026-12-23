@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, screen, waitFor } from 'storybook/test'
 import { defineComponent, h, onBeforeUnmount, ref } from 'vue'
 import SettingsAppearance from '../components/settings/SettingsAppearance.vue'
-import { DEFAULT_PAIRS, type AppearancePayload } from '../lib/appearance'
+import type { AppearancePayload } from '../lib/appearance'
 import { activeFixtureBoundary, type FixtureRoute } from './fixtureBoundary'
 import { appearanceFixturePayload, seedAppearance } from './appearanceFixture'
 import { settingsScope } from './settingsScope'
@@ -18,7 +18,7 @@ function json(body: unknown, status = 200): Response {
 type AppearanceFixture = {
   get: 'ok' | 'error'
   seeded: AppearancePayload
-  /** What a successful PATCH (a choice or a Reset) answers with. */
+  /** What a successful PATCH (a choice) answers with. */
   patch?: AppearancePayload
   /** A failing PATCH instead. */
   patchError?: boolean
@@ -27,9 +27,6 @@ type AppearanceFixture = {
 function payload(overrides: Partial<AppearancePayload>, revision = 'storybook-1'): AppearancePayload {
   return appearanceFixturePayload({ revision, ...overrides })
 }
-
-const SEED_CUSTOM_BOTH = { custom_colors: { dark: { ...DEFAULT_PAIRS.dark }, light: { ...DEFAULT_PAIRS.light } } }
-const SEED_CUSTOM_DARK = { custom_colors: { dark: { ...DEFAULT_PAIRS.dark } } }
 
 function appearanceRoutes(fixture: AppearanceFixture): FixtureRoute[] {
   return [
@@ -101,9 +98,8 @@ export const Default: Story = {
     await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Text contrast' })).toBeTruthy())
     expect(canvas.getByRole('radio', { name: 'Normal' }).getAttribute('aria-checked')).toBe('true')
     expect(canvas.getByRole('radio', { name: 'System' }).getAttribute('aria-checked')).toBe('true')
-    expect(canvas.getByRole('button', { name: 'Customise…' })).toBeTruthy()
-    expect(canvas.queryByRole('button', { name: 'Reset' })).toBeNull()
-    expect(canvas.getByText('Choose your own background and text colours.')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'New theme…' })).toBeTruthy()
+    expect(canvas.queryByRole('button', { name: 'Edit theme…' })).toBeNull()
     expect(canvas.queryByRole('alert')).toBeNull()
     await fenceQuiet()
   },
@@ -117,7 +113,6 @@ export const ColourTheme: Story = {
     expect(canvas.getByRole('radio', { name: 'Nord' }).getAttribute('aria-checked')).toBe('true')
     expect(canvas.getByRole('radio', { name: 'Ciaobot' }).getAttribute('aria-checked')).toBe('false')
     expect(document.documentElement.dataset.colorTheme).toBe('nord')
-    expect(canvas.queryByText('Your custom colours replace the colour theme while they are on.')).toBeNull()
     await fenceQuiet()
   },
 }
@@ -146,67 +141,30 @@ export const OwnTheme: Story = {
   },
 }
 
-export const CustomColoursBoth: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText('Using your own colours for both themes.')).toBeTruthy())
-    const reset = canvas.getByRole('button', { name: 'Reset' })
-    expect((reset as HTMLButtonElement).disabled).toBe(false)
-    await fenceQuiet()
+/** What custom colours became: a pair for one side, no inks, the default pair for the other. */
+const MIGRATED_THEME = {
+  color_theme: 'custom-my-colours',
+  custom_themes: {
+    'custom-my-colours': {
+      label: 'My colours',
+      dark: { bg: '#101018', fg: '#e8e8f0' },
+      light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+    },
   },
 }
 
-export const CustomColoursOneTheme: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(SEED_CUSTOM_DARK) }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload(SEED_CUSTOM_DARK) }),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText('Using your own colours for the dark theme.')).toBeTruthy())
-    expect(canvas.getByRole('button', { name: 'Reset' })).toBeTruthy()
-    await fenceQuiet()
-  },
-}
-
-export const SoftIgnored: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({ text_contrast: 'soft', ...SEED_CUSTOM_DARK }) }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload({ text_contrast: 'soft', ...SEED_CUSTOM_DARK }) }),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText(
-      'Soft text contrast has no effect while custom colours are on for this theme.',
-    )).toBeTruthy())
-    expect(canvas.getByRole('radio', { name: 'Soft' }).getAttribute('aria-checked')).toBe('true')
-    expect(canvas.getByRole('button', { name: 'Reset' })).toBeTruthy()
-    await fenceQuiet()
-  },
-}
-
-export const Customise: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({}) }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload({}) }),
+export const MigratedCustomColours: Story = {
+  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(MIGRATED_THEME) }) } },
+  render: () => renderAppearance({ get: 'ok', seeded: payload(MIGRATED_THEME) }),
   play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Customise…' })).toBeTruthy())
-    await userEvent.click(canvas.getByRole('button', { name: 'Customise…' }))
-    const dialog = await waitFor(() => screen.getByRole('dialog', { name: 'Custom colours' }))
-    expect(dialog.textContent).toContain('Dark theme')
-    expect(dialog.textContent).toContain('Light theme')
+    await waitFor(() => expect(canvas.getByRole('radio', { name: 'My colours' })).toBeTruthy())
+    expect(document.documentElement.style.getPropertyValue('--ink-link')).toBe('')
+    await fenceQuiet()
+    await userEvent.click(canvas.getByRole('button', { name: 'Edit theme…' }))
+    const dialog = await waitFor(() => screen.getByRole('dialog', { name: 'Edit theme' }))
+    expect(dialog.querySelector<HTMLInputElement>('#theme-dark-link')!.placeholder).toBe('Automatic')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Custom colours' })).toBeNull())
-    // The row itself keeps its controls.
-    expect(canvas.getByRole('button', { name: 'Customise…' })).toBeTruthy()
-  },
-}
-
-export const ResetCustomColours: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH), patch: payload({}, 'storybook-2') }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH), patch: payload({}, 'storybook-2') }),
-  play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Reset' })).toBeTruthy())
-    await userEvent.click(canvas.getByRole('button', { name: 'Reset' }))
-    await waitFor(() => expect(canvas.queryByRole('button', { name: 'Reset' })).toBeNull())
-    expect(canvas.getByText('Choose your own background and text colours.')).toBeTruthy()
-    await waitFor(() => expect(screen.getByText(/Fixture requests: 2/)).toBeTruthy())
-    await new Promise(resolve => setTimeout(resolve, 500))
-    expect(screen.getByText(/Violations: 0\./)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit theme' })).toBeNull())
   },
 }
 
@@ -219,7 +177,6 @@ export const TextContrastSoft: Story = {
     await userEvent.click(soft)
     expect(document.activeElement).toBe(soft)
     await waitFor(() => expect(soft.getAttribute('aria-checked')).toBe('true'))
-    expect(canvas.queryByText(/Soft text contrast has no effect/)).toBeNull()
     expect(canvas.queryByRole('alert')).toBeNull()
     await waitFor(() => expect(screen.getByText(/Fixture requests: 2/)).toBeTruthy())
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -255,11 +212,11 @@ export const LoadFailure: Story = {
 }
 
 export const Narrow: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }, true),
+  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(OWN_THEME) }) } },
+  render: () => renderAppearance({ get: 'ok', seeded: payload(OWN_THEME) }, true),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Body font' })).toBeTruthy())
-    expect(canvas.getByRole('button', { name: 'Reset' })).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Edit theme…' })).toBeTruthy()
     expect((canvas.getByText(/Fixture requests:/).parentElement as HTMLElement).style.maxWidth).toBe('390px')
     await fenceQuiet()
   },

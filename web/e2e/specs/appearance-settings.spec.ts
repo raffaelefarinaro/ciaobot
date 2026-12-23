@@ -14,13 +14,6 @@ const fg = (page: Page) =>
 
 const token = (page: Page, name: string) =>
   page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name)
-const dialog = (page: Page) => page.getByRole('dialog', { name: 'Custom colours' })
-const hexInput = (page: Page, label: string) => dialog(page).getByRole('textbox', { name: label })
-const openCustomise = async (page: Page) => {
-  await page.getByRole('button', { name: 'Customise…' }).click()
-  await expect(dialog(page)).toBeVisible()
-}
-
 const contrastGroup = (page: Page) => page.getByRole('radiogroup', { name: 'Text contrast' })
 
 test.describe('Settings › Appearance', () => {
@@ -217,42 +210,29 @@ test.describe('Settings › Appearance', () => {
     await expect.poll(() => token(page, '--bg')).toBe('#1a1a2e')
   })
 
-  test('a refused custom pair keeps Apply disabled and says why, a passing one applies and Reset clears it', async ({ page }) => {
+  test('a theme without inks keeps the accent on links, previews its own colours and leaves an untouched side stock', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
+    // What the engine makes of custom colours stored for the dark theme only.
+    await page.request.patch('/api/settings/appearance', { data: {
+      color_theme: 'custom-my-colours',
+      custom_themes: { 'custom-my-colours': {
+        label: 'My colours', dark: { bg: '#301018', fg: '#f0e8e8' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+      } },
+    } })
     await boot(page, '/settings#appearance', SETTINGS)
-    await openCustomise(page)
-    await hexInput(page, 'Dark theme text hex').fill('#5a5a70')
-    await expect(dialog(page).getByRole('status').first()).toHaveText(/4\.5:1/)
-    await expect(dialog(page).getByRole('button', { name: 'Apply' })).toBeDisabled()
+    await expect.poll(() => token(page, '--bg')).toBe('#301018')
+    expect(await token(page, '--ink-link')).toBe('')
+    await expect(page.getByRole('radio', { name: 'Dark', exact: true }).locator('.theme-window'))
+      .toHaveCSS('background-color', 'rgb(48, 16, 24)')
 
-    await hexInput(page, 'Dark theme text hex').fill('#e8e8f0')
-    await hexInput(page, 'Dark theme background hex').fill('#101018')
-    await expect(dialog(page).getByRole('status').first()).toHaveText(/Readable/)
-    await expect(dialog(page).getByRole('button', { name: 'Apply' })).toBeEnabled()
-    await dialog(page).getByRole('button', { name: 'Apply' }).click()
-    await expect(dialog(page)).toBeHidden()
-    await expect(page.locator('html')).toHaveAttribute('data-custom-colors', 'dark')
-    expect(await token(page, '--bg')).toBe('#101018')
+    await page.getByRole('button', { name: 'Edit theme…' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit theme' })
+    await expect(edit.getByRole('textbox', { name: 'Dark theme links hex' })).toHaveAttribute('placeholder', 'Automatic')
+    await edit.getByRole('button', { name: 'Cancel' }).click()
 
-    // Light has no pair, so flipping Theme drops the dark tokens live.
     await page.getByRole('radio', { name: 'Light', exact: true }).click()
-    await expect(page.locator('html')).toHaveClass(/theme-light/)
     await expect.poll(() => token(page, '--bg')).toBe('#f4f4fa')
-    await page.getByRole('radio', { name: 'Dark', exact: true }).click()
-    await expect.poll(() => token(page, '--bg')).toBe('#101018')
-
-    await page.locator('.setting-row', { hasText: 'Custom colours' }).getByRole('button', { name: 'Reset' }).click()
-    await expect(page.locator('html')).not.toHaveAttribute('data-custom-colors', /.+/)
-    await expect.poll(() => token(page, '--bg')).toBe('#1a1a2e')
-  })
-
-  test('the dialog in the light theme', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('ciao-theme', 'light'))
-    await boot(page, '/settings#appearance', SETTINGS)
-    await openCustomise(page)
-    await expect(hexInput(page, 'Light theme background hex')).toHaveValue('#f4f4fa')
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click()
-    await expect(dialog(page)).toBeHidden()
+    expect(await token(page, '--bg2')).toBe('#ffffff')
   })
 
   test('theme is engine-wide: a browser with no local choice follows it', async ({ page }) => {
@@ -347,23 +327,6 @@ test('on a touch device every control is at least 44px and the page does not scr
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     await editor.getByRole('button', { name: 'Cancel' }).click()
     await expect(editor).toBeHidden()
-
-    await page.getByRole('button', { name: 'Customise…' }).click()
-    await expect(dialog(page)).toBeVisible()
-    const dialogSmall = await page.evaluate((min) => {
-      const bad: string[] = []
-      document.querySelectorAll('[role=dialog] button, [role=dialog] input').forEach((el) => {
-        const r = el.getBoundingClientRect()
-        if (r.width === 0 || r.height === 0) return
-        if (r.width < min - 0.5 || r.height < min - 0.5) {
-          bad.push(`${el.tagName} ${(el.textContent || '').trim().slice(0, 20)} ${Math.round(r.width)}x${Math.round(r.height)}`)
-        }
-      })
-      return bad
-    }, TOUCH_MIN)
-    expect(dialogSmall).toEqual([])
-    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
-    await hexInput(page, 'Dark theme text hex').fill('#5a5a70')
   } finally {
     await context.close()
   }

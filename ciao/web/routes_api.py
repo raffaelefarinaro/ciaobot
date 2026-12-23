@@ -7370,7 +7370,6 @@ _APPEARANCE_KEYS = frozenset(
         "color_theme",
         "custom_themes",
         "font_scale",
-        "custom_colors",
     }
 )
 

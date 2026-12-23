@@ -41,7 +41,7 @@ export interface ColorThemeDef {
   label: string
   modes: Record<ThemeMode, ThemeTokens>
   /** Absent for the default theme, which keeps the stylesheet's plain text. */
-  inks?: Record<ThemeMode, InkTokens>
+  inks?: Record<ThemeMode, Partial<InkTokens>>
 }
 
 function tokens(...values: string[]): ThemeTokens {
@@ -59,7 +59,7 @@ const SOFT_FADE = 0.1
 
 /**
  * `default` mirrors the stylesheet (a test locks it to app.css) and is never
- * written inline: it is here for previews and for seeding Custom colours.
+ * written inline: it is here for previews and for seeding a new theme.
  */
 export const COLOR_THEMES: ColorThemeDef[] = [
   {
@@ -273,14 +273,17 @@ export function readableOn(color: string, toward: string, surfaces: string[]): s
 
 /**
  * The full palette of one side of a person's theme, or `null` when its text
- * is not readable on its background (the same rule as Custom colours).
- * Surfaces and borders are derived from the pair; an ink that would be hard
+ * is not readable on its background. Surfaces and borders are derived from the
+ * pair, except that the default theme's own pair keeps its stock palette. An ink
+ * the person left out is not set, so the stylesheet's fallback shows; one that would be hard
  * to read is moved toward the text colour until it is not.
  */
-export function userPaletteTokens(palette: UserPalette, mode: ThemeMode): (ThemeTokens & InkTokens) | null {
+export function userPaletteTokens(palette: UserPalette, mode: ThemeMode): (ThemeTokens & Partial<InkTokens>) | null {
   const check = checkCustomPair(palette)
   if (!check.ok) return null
-  const base = check.tokens
+  const stock = COLOR_THEMES[0].modes[mode]
+  const isStock = check.tokens['--bg'] === stock['--bg'] && check.tokens['--fg'] === stock['--fg']
+  const base = isStock ? stock : check.tokens
   const surfaces = [base['--bg'], base['--bg2'], base['--bg-elev']]
   const result: Record<string, string> = {
     ...base,
@@ -288,15 +291,15 @@ export function userPaletteTokens(palette: UserPalette, mode: ThemeMode): (Theme
   }
   for (const role of INK_ROLES) {
     const rgb = parseHex(palette[role] ?? '')
-    result[`--ink-${role}`] = rgb ? readableOn(toHex(rgb), base['--fg'], surfaces) : base['--fg']
+    if (rgb) result[`--ink-${role}`] = readableOn(toHex(rgb), base['--fg'], surfaces)
   }
-  return result as ThemeTokens & InkTokens
+  return result as ThemeTokens & Partial<InkTokens>
 }
 
-function split(all: ThemeTokens & InkTokens): { modes: ThemeTokens; inks: InkTokens } {
+function split(all: ThemeTokens & Partial<InkTokens>): { modes: ThemeTokens; inks: Partial<InkTokens> } {
   return {
     modes: Object.fromEntries(THEME_TOKEN_NAMES.map((name) => [name, all[name]])) as ThemeTokens,
-    inks: Object.fromEntries(INK_TOKEN_NAMES.map((name) => [name, all[name]])) as InkTokens,
+    inks: Object.fromEntries(INK_TOKEN_NAMES.filter((name) => all[name]).map((name) => [name, all[name]])),
   }
 }
 
@@ -366,7 +369,10 @@ export function userThemeFrom(id: string, label: string, userThemes: UserThemes 
   const theme = BY_ID.get(id) ?? COLOR_THEMES[0]
   const side = (mode: ThemeMode): UserPalette => {
     const palette: UserPalette = { bg: theme.modes[mode]['--bg'], fg: theme.modes[mode]['--fg'] }
-    for (const role of INK_ROLES) palette[role] = theme.inks?.[mode][`--ink-${role}`] ?? palette.fg
+    for (const role of INK_ROLES) {
+      const ink = theme.inks?.[mode][`--ink-${role}`]
+      if (ink) palette[role] = ink
+    }
     return palette
   }
   return { label, dark: side('dark'), light: side('light') }

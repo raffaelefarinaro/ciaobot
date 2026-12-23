@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
   APPEARANCE_CACHE_KEY,
-  CUSTOM_TOKEN_NAMES,
   DEFAULT_PAIRS,
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
@@ -161,51 +160,7 @@ describe('appearance paint cache', () => {
   })
 })
 
-describe('applyAppearanceToRoot custom colours', () => {
-  const dark = { bg: '#101018', fg: '#e8e8f0' }
-  const light = { bg: '#fdf6e3', fg: '#2b2b2b' }
-
-  it('applies the active mode pair as inline tokens and marks the root', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
-    expect(root.style.getPropertyValue('--fg')).toBe('#e8e8f0')
-    expect(root.dataset.customColors).toBe('dark')
-  })
-
-  it('removes the tokens when the other mode has no pair, and applies it when it has', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    root.classList.add('theme-light')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    for (const name of CUSTOM_TOKEN_NAMES) expect(root.style.getPropertyValue(name)).toBe('')
-    expect(root.dataset.customColors).toBeUndefined()
-    applyAppearanceToRoot({ custom_colors: { dark, light } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#fdf6e3')
-    expect(root.dataset.customColors).toBe('light')
-  })
-
-  it('ignores a stored pair that fails the readability check', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark: { bg: '#1a1a2e', fg: '#5a5a70' } } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('')
-    expect(root.dataset.customColors).toBeUndefined()
-  })
-
-  it('clears the tokens when custom colours are reset, and restores them from the cache', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ custom_colors: { dark } }, root)
-    applyAppearanceToRoot({ custom_colors: {} }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('')
-    writeAppearanceCache({ ...DEFAULT_APPEARANCE, custom_colors: { dark }, revision: 'r' })
-    restoreAppearanceFromCache(root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
-  })
-})
-
 describe('applyAppearanceToRoot colour theme', () => {
-  const custom = { bg: '#101018', fg: '#e8e8f0' }
-
   it('paints the palette of the showing mode inline and marks the root', () => {
     const root = document.createElement('html')
     applyAppearanceToRoot({ color_theme: 'nord' }, root)
@@ -242,32 +197,12 @@ describe('applyAppearanceToRoot colour theme', () => {
     expect(root.style.getPropertyValue('--fg')).toBe('#eee8d5')
   })
 
-  it('yields to a custom pair for its mode and returns when the pair is reset', () => {
-    const root = document.createElement('html')
-    applyAppearanceToRoot({ color_theme: 'nord', custom_colors: { dark: custom } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
-    expect(root.style.getPropertyValue('--error-text')).toBe('')
-    expect(root.dataset.customColors).toBe('dark')
-    // A change that says nothing about custom colours leaves the painted pair.
-    applyAppearanceToRoot({ text_contrast: 'soft' }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
-    root.classList.add('theme-light')
-    applyAppearanceToRoot({ color_theme: 'nord', custom_colors: { dark: custom } }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#eceff4')
-    root.classList.remove('theme-light')
-    applyAppearanceToRoot({ text_contrast: 'normal', custom_colors: {} }, root)
-    expect(root.style.getPropertyValue('--bg')).toBe('#2e3440')
-    expect(root.dataset.customColors).toBeUndefined()
-  })
-
   it('paints the inks with the palette and clears them with it', () => {
     const root = document.createElement('html')
     applyAppearanceToRoot({ color_theme: 'synthwave' }, root)
     expect(root.style.getPropertyValue('--ink-heading')).toMatch(/^#[0-9a-f]{6}$/)
     expect(root.style.getPropertyValue('--ink-workspace')).not.toBe(root.style.getPropertyValue('--ink-project'))
-    applyAppearanceToRoot({ custom_colors: { dark: custom } }, root)
-    expect(root.style.getPropertyValue('--ink-heading')).toBe('')
-    applyAppearanceToRoot({ color_theme: 'default', custom_colors: {} }, root)
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
     expect(root.getAttribute('style') ?? '').toBe('')
   })
 
@@ -278,6 +213,8 @@ describe('applyAppearanceToRoot colour theme', () => {
     expect(root.dataset.colorTheme).toBe('custom-mine')
     expect(root.style.getPropertyValue('--bg')).toBe('#101018')
     expect(root.style.getPropertyValue('--ink-heading')).toBe('#ffcc00')
+    // An ink the person left out stays unset, so links keep the accent.
+    expect(root.style.getPropertyValue('--ink-link')).toBe('')
     // A later change that says nothing about the themes still resolves it.
     applyAppearanceToRoot({ text_contrast: 'soft' }, root)
     expect(root.style.getPropertyValue('--bg')).toBe('#101018')

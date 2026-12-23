@@ -181,9 +181,15 @@ describe('a person\'s own themes', () => {
     expect(dark['--bg']).toBe('#101018')
     expect(dark['--fg']).toBe('#e8e8f0')
     expect(dark['--ink-heading']).toBe('#ffcc00')
-    // A role the person left out reads as body text.
-    expect(dark['--ink-project']).toBe('#e8e8f0')
-    for (const name of [...THEME_TOKEN_NAMES, ...INK_TOKEN_NAMES]) expect(dark[name], name).toMatch(/^#[0-9a-f]{6}$/)
+    // A role the person left out is not set, so the stylesheet's fallback shows.
+    expect(Object.keys(dark)).not.toContain('--ink-project')
+    for (const name of THEME_TOKEN_NAMES) expect(dark[name], name).toMatch(/^#[0-9a-f]{6}$/)
+  })
+
+  it('paints the default pair as the stock palette, so an untouched side looks as before', () => {
+    for (const mode of ['dark', 'light'] as const) {
+      expect(userPaletteTokens(colorThemePair('default', mode), mode)).toEqual(COLOR_THEMES[0].modes[mode])
+    }
   })
 
   it('moves an unreadable ink toward the text colour until it reads at AA', () => {
@@ -192,8 +198,10 @@ describe('a person\'s own themes', () => {
     const light = userPaletteTokens(mine.light, 'light')!
     for (const palette of [dark, light]) {
       for (const name of [...INK_TOKEN_NAMES, '--error-text'] as const) {
+        const color = palette[name]
+        if (!color) continue
         for (const surface of [palette['--bg'], palette['--bg2'], palette['--bg-elev']]) {
-          expect(contrastRatio(palette[name], surface), `${name} on ${surface}`).toBeGreaterThanOrEqual(AA_BODY)
+          expect(contrastRatio(color, surface), `${name} on ${surface}`).toBeGreaterThanOrEqual(AA_BODY)
         }
       }
     }
@@ -224,8 +232,8 @@ describe('a person\'s own themes', () => {
     expect(copy.label).toBe('Copy')
     expect(copy.dark.bg).toBe(synthwave.modes.dark['--bg'])
     expect(copy.light.link).toBe(synthwave.inks!.light['--ink-link'])
-    // The default has no inks: every role starts as its text colour.
-    expect(userThemeFrom('default', 'Plain').dark.heading).toBe('#e8e8f0')
+    // The default has no inks, so neither does its copy.
+    expect(userThemeFrom('default', 'Plain').dark).toEqual({ bg: '#1a1a2e', fg: '#e8e8f0' })
     const again = userThemeFrom('custom-mine', 'Again', { 'custom-mine': mine })
     expect(again.dark).toEqual(mine.dark)
     expect(again.dark).not.toBe(mine.dark)

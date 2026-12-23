@@ -9,6 +9,7 @@
             <DialogTitle as="p" class="confirm-title">{{ themeId ? t('Edit theme') : t('New theme') }}</DialogTitle>
             <DialogDescription as="p" class="confirm-message">
               {{ t('Pick a background, a text colour and one colour for each kind of information. Surfaces and borders follow from them, and a colour that would be hard to read is adjusted.') }}
+              {{ t('Leave a kind of information empty to keep its automatic colour.') }}
             </DialogDescription>
             <div class="colors-name">
               <label class="colors-label" for="theme-editor-name">{{ t('Theme name') }}</label>
@@ -41,6 +42,7 @@
                     spellcheck="false"
                     autocomplete="off"
                     :aria-label="`${section.label} ${field.label.toLowerCase()} hex`"
+                    :placeholder="isInk(field.key) ? t('Automatic') : undefined"
                     :value="draft[section.mode][field.key]"
                     @input="setColor(section.mode, field.key, ($event.target as HTMLInputElement).value)"
                   >
@@ -116,6 +118,7 @@ import {
   INK_ROLES,
   USER_THEME_LABEL_MAX,
   newUserThemeId,
+  readableOn,
   userPaletteTokens,
   userThemeFrom,
   type InkRole,
@@ -160,9 +163,14 @@ function blank(): Draft {
   return { bg: '', fg: '', heading: '', emphasis: '', code: '', link: '', project: '', workspace: '' }
 }
 
+/** An ink may stay empty: the app then uses its own colour for that kind. */
+function isInk(key: FieldKey): boolean {
+  return key !== 'bg' && key !== 'fg'
+}
+
 function filled(palette: UserPalette): Draft {
   const side = blank()
-  for (const { key } of FIELDS) side[key] = palette[key] ?? palette.fg
+  for (const { key } of FIELDS) side[key] = palette[key] ?? ''
   return side
 }
 
@@ -180,10 +188,11 @@ watch(() => props.open, (open) => {
   }
 }, { immediate: true })
 
-/** The side as stored: every colour normalised to `#rrggbb`, or `null` while one is not a colour. */
+/** The side as stored: every colour given normalised to `#rrggbb`, or `null` while one is not a colour. */
 function normalised(mode: ThemeMode): UserPalette | null {
   const side: Partial<Record<FieldKey, string>> = {}
   for (const { key } of FIELDS) {
+    if (isInk(key) && !draft[mode][key]) continue
     const rgb = parseHex(draft[mode][key])
     if (!rgb) return null
     side[key] = toHex(rgb)
@@ -210,7 +219,20 @@ function setColor(mode: ThemeMode, key: FieldKey, value: string): void {
 
 function pickerValue(mode: ThemeMode, key: FieldKey): string {
   const rgb = parseHex(draft[mode][key])
-  return rgb ? toHex(rgb) : seed[mode][key]
+  if (rgb) return toHex(rgb)
+  return isInk(key) ? automaticInk(mode, key) : seed[mode][key]
+}
+
+/**
+ * What the app shows for a kind without its own colour: the workspace accent
+ * for links, body text for the rest. The accent on hand belongs to the showing
+ * mode, so for the other side it is moved until it reads on that background.
+ */
+function automaticInk(mode: ThemeMode, key: FieldKey): string {
+  const fg = pickerValue(mode, 'fg')
+  if (key !== 'link') return fg
+  const accent = parseHex(getComputedStyle(document.documentElement).getPropertyValue('--accent'))
+  return accent ? readableOn(toHex(accent), fg, [pickerValue(mode, 'bg')]) : fg
 }
 
 /** The preview wears what would be painted: inks already moved to a readable shade. */

@@ -203,15 +203,11 @@ class AppSettings:
     # key of custom_themes.
     color_theme: str = ""
     # custom_themes: the person's own themes as {id: {"label", "dark", "light"}},
-    # each side {"bg", "fg"} plus optional ink colours, all '#rrggbb'. As with
-    # custom_colors, the server checks shape only; the PWA derives the surfaces
-    # and keeps the result readable.
+    # each side {"bg", "fg"} plus optional ink colours, all '#rrggbb'. The
+    # server checks shape only; the PWA derives the surfaces and keeps the
+    # result readable (WCAG AA, lib/contrast.ts).
     custom_themes: dict[str, dict[str, object]] | None = None
     font_scale: float = 0.0
-    # custom_colors: {"dark": {"bg", "fg"}, "light": {...}} as '#rrggbb'; either
-    # mode may be absent. The server checks the hex shape only; the readability
-    # (WCAG AA) check lives in the PWA's lib/contrast.ts.
-    custom_colors: dict[str, dict[str, str]] | None = None
 
     # Absolute path of the Ciaobot source checkout that Restart redeploys from; "" = the checkout the running engine lives in, if any. Was
     # CIAO_APP_REPO.
@@ -364,7 +360,7 @@ def _parse_settings(raw: object) -> AppSettings:
         for field in fields(AppSettings)
         if field.name not in _NESTED_CLEANERS
         and field.name not in _BOOLEAN_FIELDS
-        and field.name not in {"font_scale", "custom_colors", "custom_themes", "disabled_providers"}
+        and field.name not in {"font_scale", "custom_themes", "disabled_providers"}
     }
     for key, value in raw.items():
         if key in string_fields and isinstance(value, str):
@@ -404,7 +400,6 @@ def _parse_settings(raw: object) -> AppSettings:
         settings.custom_themes = None
     if settings.color_theme == DEFAULT_COLOR_THEME or not _known_color_theme(settings):
         settings.color_theme = ""
-    settings.custom_colors = _clean_custom_colors(raw.get("custom_colors"))
     raw_scale = raw.get("font_scale")
     if _valid_font_scale(raw_scale):
         settings.font_scale = round(float(raw_scale), 2)
@@ -467,6 +462,40 @@ def _migrate_legacy_font_scale(settings: AppSettings) -> bool:
     return True
 
 
+_MIGRATED_THEME_ID = "custom-my-colours"
+_MIGRATED_THEME_LABEL = "My colours"
+# The default palette's own pair, for a mode the person never customised. The
+# PWA paints this exact pair as the stock palette, so that mode looks as before.
+_DEFAULT_PAIRS = {
+    "dark": {"bg": "#1a1a2e", "fg": "#e8e8f0"},
+    "light": {"bg": "#f4f4fa", "fg": "#1a1a2e"},
+}
+
+
+def _migrate_custom_colors(raw: dict, settings: AppSettings) -> bool:
+    """Turn the retired ``custom_colors`` pairs into a theme of the person's own.
+
+    Custom colours outranked the colour theme, so the new theme is selected. No
+    ink is set: links, code and names keep the colours they had. Returns
+    whether the file needs rewriting.
+    """
+    if "custom_colors" not in raw:
+        return False
+    colors = _clean_custom_colors(raw["custom_colors"])
+    if colors is None:
+        return True
+    themes = dict(settings.custom_themes or {})
+    if _MIGRATED_THEME_ID not in themes and len(themes) >= USER_THEMES_MAX:
+        return True
+    themes[_MIGRATED_THEME_ID] = {
+        "label": _MIGRATED_THEME_LABEL,
+        **{mode: dict(colors.get(mode, _DEFAULT_PAIRS[mode])) for mode in _COLOR_MODES},
+    }
+    settings.custom_themes = themes
+    settings.color_theme = _MIGRATED_THEME_ID
+    return True
+
+
 def needs_new_install_backup_seed(path: Path) -> bool:
     """Whether ``path`` still has no explicit backup decision.
 
@@ -512,6 +541,7 @@ class AppSettingsStore:
         settings = _parse_settings(raw)
         migrated = isinstance(raw, dict) and _migrate_global_insights_model(raw, settings)
         migrated = _migrate_legacy_font_scale(settings) or migrated
+        migrated = (isinstance(raw, dict) and _migrate_custom_colors(raw, settings)) or migrated
         if migrated:
             self.settings = settings
             try:
@@ -623,17 +653,6 @@ class AppSettingsStore:
             if key == "custom_themes":
                 updated.custom_themes = None if value is None else _clean_custom_themes(value)
                 continue
-            if key == "custom_colors":
-                if value is None:
-                    updated.custom_colors = None
-                    continue
-                if not isinstance(value, dict):
-                    raise ValueError("custom_colors must be an object")
-                cleaned_colors = _clean_custom_colors(value)
-                if value and cleaned_colors is None:
-                    raise ValueError("custom_colors entries must be {bg, fg} hex colours")
-                updated.custom_colors = cleaned_colors
-                continue
             if key == "font_scale":
                 if not _valid_font_scale(value):
                     raise ValueError(
@@ -696,7 +715,6 @@ class AppSettingsStore:
             "color_theme": self.settings.color_theme or DEFAULT_COLOR_THEME,
             "custom_themes": self.settings.custom_themes or {},
             "font_scale": self.settings.font_scale or None,
-            "custom_colors": self.settings.custom_colors or {},
         }
         digest = hashlib.sha256(
             json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
