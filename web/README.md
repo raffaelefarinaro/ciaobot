@@ -344,6 +344,8 @@ Settings navigation ships with the sidebar so it remains usable if the
 separate Settings view fails to download. That view offers a browser reload
 after warning that unsaved changes will be lost.
 
+`/settings/workspace?brainReview=<id>#settings-shared-brains` opens the signed-in shared-brain review in the active workspace. The opaque id selects an in-memory proposal. Only the confirmation button submits the separate browser confirmation value. The read-only preview and the ordinary picker are mutually exclusive.
+
 The expanded sidebar places primary navigation above one contextual scroller, with workspace selection in a fixed footer. Desktop Settings keeps Home and history controls above its index. The workspace menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
 
 Onboarding's Access stage chooses the runtime approval mode and states, with the agent CLI's permission-docs link, that bypass is full user access (`lib/permissionDocs.ts`). It writes only explicit changes through workspace settings; an unset permission mode remains unknown/engine default and is never presented as a known guarantee.

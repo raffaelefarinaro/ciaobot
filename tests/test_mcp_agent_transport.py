@@ -955,6 +955,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     assert set(properties["context"]["action"]["enum"]) == {"get", "logs", "usage", "workspaces"}
                     assert set(properties["vault"]["action"]["enum"]) == {
                         "search", "create_note", "related", "brain_setup", "brain_find", "brain_template", "brain_sync",
+                        "brain_list", "brain_create", "brain_link", "brain_scope", "brain_unlink",
                     }
                     assert set(properties["artifact"]["action"]["enum"]) == {"list", "get", "create", "publish"}
                     assert "artifact_id" in properties["schedule"]
@@ -1076,6 +1077,165 @@ def managed_question_turn(managed_memory_turn):
     stream.admitted_turn = current_chat.turn_reference(0)
     stream.start_execution(stream.admitted_turn)
     return service, current_chat, project, stream
+
+
+@pytest.mark.asyncio
+async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypatch) -> None:
+    from ciao.web.auth import SESSION_COOKIE
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    project.to_dict = lambda: {"project_id": chat.project_id}
+    service.control_plane.pcm.is_session_local = lambda _: True
+    service.control_plane.pcm.active_chat_ids = lambda: [chat.chat_id]
+    token = stream.managed_mcp.bearer
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(service.config, mcp_service=service)
+    project.project_id = chat.project_id
+    app.state.project_chat_manager = service.control_plane.pcm
+    app.state.project_chat_manager.list_projects = lambda _: [project]
+    folder = service.config.workspace_root.parent / "synthetic-sdk-brain"
+    folder.mkdir()
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        await session.list_tools()
+        await session.send_roots_list_changed()
+        context = await session.call_tool("context", {"action": "get"})
+        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+        assert service.registry.begin_execution(token, unattended=False)
+        review = await session.call_tool("vault", {"action": "brain_link", "brain": "example", "path": str(folder)})
+        assert review.structuredContent["data"]["project_ids"] == [chat.project_id]
+        result = await session.call_tool("vault", {"action": "brain_list"})
+        assert result.structuredContent["data"]["brains"] == []
+        key = review.structuredContent["data"]["href"].split("brainReview=")[1].split("#")[0]
+        endpoint = service.mcp_url.split("/agent/mcp")[0] + "/api/workspaces/personal"
+        url = endpoint + "/shared-brains?review=" + key
+        assert (await http.get(url)).status_code == 401
+        async with httpx.AsyncClient(transport=transport) as browser:
+            browser.cookies.set(SESSION_COOKIE, app.state.serializer.dumps({"user": "owner"}))
+            draft = (await browser.get(url)).json()
+            assert draft["path"] == str(folder)
+            body = {"brain_review": key, "confirmation": draft["confirmation"]}
+            assert (await http.patch(endpoint, json=body)).status_code == 401
+            assert (await browser.patch(endpoint, json=body)).status_code == 200
+        result = await session.call_tool("vault", {"action": "brain_list"})
+        assert result.structuredContent["data"]["brains"] == [{"name": "example", "scope": "selected"}]
+
+
+@pytest.mark.asyncio
+async def test_brain_registration_reviews_never_grant_access(managed_question_turn) -> None:
+    from ciao.config import SharedBrainLink
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    projects = {chat.project_id: project, "second": project, "foreign": SimpleNamespace(workspace="work")}
+    service.control_plane.pcm.get_project = projects.get
+    workspace = service.config.workspace("personal")
+    link = SharedBrainLink(name="team", path="/synthetic/team", identity="folder:/synthetic/team",
+                           kind="folder", project_ids=(chat.project_id, "second"))
+    workspace.shared_brains = [
+        link, replace(link, name="all", project_ids=()),
+        replace(link, name="hidden", project_ids=("second",)), replace(link, name="off", enabled=False),
+    ]
+    service.config.persist_workspace_registry()
+    before = service.config._workspace_registry_bytes
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **kwargs):
+        return (await dispatcher.dispatch(token, action, kwargs))[1]
+
+    visible = [{"name": "team", "scope": "selected"}, {"name": "all", "scope": "workspace"}]
+    assert (await call("brain_list"))["data"] == {"brains": visible}
+    for action in ("brain_create", "brain_link"):
+        draft = (await call(action, brain="example", path="/synthetic"))["data"]
+        assert draft.pop("href").startswith("/settings/workspace?brainReview=")
+        assert draft == {
+            "state": "review_required", "action": action, "workspace": "personal", "brain": "example",
+            "scope": "selected",
+            "project_ids": [chat.project_id], "enabled": True,
+        }
+        for args in ({"confirmed": True}, {"path": "/synthetic/../other"}, {"project_ids": []},
+                     {"project_ids": ["second", "second"]}, {"project_ids": ["foreign"]},
+                     {"scope": "workspace", "project_ids": []}, {"scope": "other"}):
+            assert not (await call(action, brain="example", **{"path": "/synthetic", **args}))["ok"]
+        disabled = (await call(action, brain="example", path="/synthetic", scope="disabled"))["data"]
+        assert not disabled["enabled"] and disabled["project_ids"] == [chat.project_id]
+    for brain in ("hidden", "off", "unknown"):
+        for action in ("brain_scope", "brain_unlink"):
+            assert (await call(action, brain=brain))["error"]["code"] == "brain_unavailable"
+    for args in ({"scope": "workspace"}, {"project_ids": [chat.project_id, "second"]}, {"scope": "disabled"}):
+        assert (await call("brain_scope", brain="team", **args))["data"]["state"] == "review_required"
+    assert (await call("brain_unlink", brain="team"))["data"]["state"] == "review_required"
+    assert service.config._workspace_registry_bytes == before
+    assert (await call("brain_list"))["data"] == {"brains": visible}
+    chat.mode = "plan"
+    assert (await call("brain_link", brain="team", path="/synthetic"))["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "bypass"
+    chat.user_turn_hops["0"] = 1
+    assert not (await call("brain_scope", brain="team", scope="workspace"))["ok"]
+    chat.user_turn_hops.clear()
+    chat.user_turn_unattended["0"] = True
+    assert not (await call("brain_unlink", brain="team"))["ok"]
+    chat.queue_care = True
+    assert not (await call("brain_list"))["ok"]
+    chat.queue_care = False
+    service.registry.stop_execution(token)
+    assert not (await call("brain_list"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_brain_setup_resumes_only_matching_unfinished_starters(managed_question_turn, monkeypatch):
+    from ciao import brain_management
+    from ciao.config import SharedBrainLink
+    from tests.test_shared_brain_graph import approved_identity
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "resume-setup"
+    root.mkdir()
+    config.workspace("personal").shared_brains = [
+        SharedBrainLink(name="team", path=str(root), identity=f"folder:{root}", kind="folder",
+                        directory_identity=approved_identity(root), project_ids=(chat.project_id,)),
+    ]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def setup(purpose="Delivery decisions"):
+        return (await dispatcher.dispatch(token, "brain_setup", {
+            "brain": "team", "public_purpose": purpose, "categories": ["decision"],
+        }))[1]
+
+    original = brain_management.publish_new_from_fd
+
+    def stop_at_template(fd, parent, name):
+        if name == "decision.md":
+            raise OSError("interrupted")
+        original(fd, parent, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_management, "publish_new_from_fd", stop_at_template)
+        assert (await setup())["error"]["code"] == "brain_setup_failed"
+    readme = root / "README.md"
+    before = (readme.stat().st_ino, readme.read_bytes())
+    assert (await setup("Different purpose"))["data"]["status"] == "existing"
+    assert not (root / "INDEX.md").exists()
+    assert (await setup())["data"]["created"] == ["Templates/decision.md", "INDEX.md"]
+    assert (readme.stat().st_ino, readme.read_bytes()) == before
+    assert (await setup())["data"]["status"] == "existing"
 
 
 @pytest.mark.asyncio

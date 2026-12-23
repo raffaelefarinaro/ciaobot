@@ -102,7 +102,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "artifact_archived": "Restore this artifact in the app before updating it or scheduling a refresh.",
         "invalid_artifact_data": "Provide valid non-null JSON in data_json.",
         "brain_unavailable": "Check the brain is enabled for this project and the linked folder is available.",
-        "brain_setup_failed": "Setup stopped. Inspect the folder for partial files before continuing.",
+        "brain_setup_failed": "Setup stopped. Inspect the folder, then retry with the same purpose and categories. Preserve changed files.",
         "brain_metadata_invalid": "Check the category and public metadata. Use short single lines without credentials.",
         "brain_sync_refused": "Check Git publishing approval, origin, working tree and exact note revision.",
         "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
@@ -691,6 +691,62 @@ async def _op_note_create(
         mutating=True,
         managed_write=True,
     )
+
+
+_BRAIN_REVIEWS = {"brain_create", "brain_link", "brain_scope", "brain_unlink"}
+_BrainScope = Literal["selected", "workspace", "disabled"]
+
+
+async def _op_brain_list(service: CiaoMcpService) -> dict[str, Any]:
+    """List enabled brains available here and their scope. Disabled and other projects' links stay private."""
+    from ciao.brain_management import project_links
+
+    def visible(cp: CiaoControlPlane, p: AgentPrincipal) -> dict[str, Any]:
+        workspace = cp.config.workspace(p.workspace)
+        if workspace is None:
+            raise ControlPlaneError("brain_unavailable", "Workspace unavailable.")
+        return {"ok": True, "data": {"brains": [
+            {"name": link.name, "scope": "selected" if link.project_ids else "workspace"}
+            for link in project_links(workspace, p.project_id)
+        ]}}
+
+    return await service._invoke("brain_list", visible, requires_input_execution=True)
+
+
+async def _brain_review(
+    service: CiaoMcpService, action: str, brain: str,
+    scope: _BrainScope = "selected", project_ids: list[str] | None = None, path: str = "",
+) -> dict[str, Any]:
+    return await service._invoke(
+        action, lambda cp, p: cp.brain_review(p, action, brain, scope, project_ids, path),
+        mutating=True, managed_write=True,
+    )
+
+
+async def _op_brain_create(
+    service: CiaoMcpService, brain: str, path: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Propose starter folders, README, index and templates at an absolute path. Use a new or empty folder, or resume unchanged starters after interruption. Show the new href for user confirmation. Defaults to this project."""
+    return await _brain_review(service, "brain_create", brain, scope, project_ids, path)
+
+
+async def _op_brain_link(
+    service: CiaoMcpService, brain: str, path: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Propose an existing local folder by absolute path. Show href for user confirmation. Selected defaults to this project. Git updates stay off."""
+    return await _brain_review(service, "brain_link", brain, scope, project_ids, path)
+
+
+async def _op_brain_scope(
+    service: CiaoMcpService, brain: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Propose selected projects (default: this project), workspace access or disabling a visible brain. Show the scope and href for the user to apply manually in Settings."""
+    return await _brain_review(service, "brain_scope", brain, scope, project_ids)
+
+
+async def _op_brain_unlink(service: CiaoMcpService, brain: str) -> dict[str, Any]:
+    """Show the href for the user to unlink a visible brain from the whole workspace in Settings. Leaves files intact."""
+    return await _brain_review(service, "brain_unlink", brain)
 
 
 async def _op_brain_find(
@@ -1939,6 +1995,11 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("vault_search", _READ, _op_vault_search.__doc__ or "", _op_vault_search),
     Operation("note_related", _READ, _op_note_related.__doc__ or "", _op_note_related),
     Operation("note_create", _WRITE, _op_note_create.__doc__ or "", _op_note_create),
+    Operation("brain_list", _READ, _op_brain_list.__doc__ or "", _op_brain_list),
+    Operation("brain_create", _WRITE, _op_brain_create.__doc__ or "", _op_brain_create),
+    Operation("brain_link", _WRITE, _op_brain_link.__doc__ or "", _op_brain_link),
+    Operation("brain_scope", _WRITE, _op_brain_scope.__doc__ or "", _op_brain_scope),
+    Operation("brain_unlink", _WRITE, _op_brain_unlink.__doc__ or "", _op_brain_unlink),
     Operation("brain_template", _READ, _op_brain_template.__doc__ or "", _op_brain_template),
     Operation("brain_find", _READ, _op_brain_find.__doc__ or "", _op_brain_find),
     Operation("brain_setup", _WRITE.model_copy(update={"openWorldHint": True}), _op_brain_setup.__doc__ or "", _op_brain_setup),
@@ -2236,13 +2297,13 @@ class CiaoMcpService:
                     raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
                 if chat.provider != principal.provider:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
-                if name in {"brain_find", "brain_setup", "brain_sync"}:
+                if name in {"brain_find", "brain_list", "brain_setup", "brain_sync"} or name in _BRAIN_REVIEWS:
                     from ciao.web.memory_pass import private_memory_chat
 
                     assert access is not None
                     if private_memory_chat(chat, project):
                         raise ControlPlaneError("brain_unavailable", "Memory helpers cannot access shared brains.")
-                    if name != "brain_find" and self.registry._current_unattended_execution(access.token, principal):
+                    if name not in {"brain_find", "brain_list"} and self.registry._current_unattended_execution(access.token, principal):
                         raise ControlPlaneError("managed_write_forbidden", "Shared changes require an attended turn.")
             # Depth, then creates, then turn starts: a refused call spends nothing.
             if starts_turn:
@@ -2253,7 +2314,8 @@ class CiaoMcpService:
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             queue_question = name in {"memory_queue_question_ask", "memory_queue_question_get"}
             deleting_task = name == "task_delete" and mutating
-            verify_turn = deleting_task or queue_question or name in {
+            verify_turn = deleting_task or queue_question or name in _BRAIN_REVIEWS or name in {
+                "brain_list",
                 "chat_suggest_archive", "chat_dismiss_archive_suggestion", "brain_setup", "brain_sync",
             }
             if verify_turn or name in {

@@ -100,6 +100,7 @@ export function isAppRouteHref(href: string): boolean {
     || /^\/artifacts\/[A-Za-z0-9_-]+$/.test(raw)
     || parseTaskHref(raw) !== null
     || TASK_DELETE_REVIEW_HREF.test(raw)
+    || /^\/settings\/workspace\?brainReview=[0-9a-f]{32}#settings-shared-brains$/.test(raw)
     || (raw.length <= 16384 && REPO_LINK_REVIEW_HREF.test(raw))
     || parseScheduleHref(raw) !== null
     || parseScheduleDraftHref(raw) !== null

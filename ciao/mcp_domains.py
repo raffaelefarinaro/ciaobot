@@ -46,6 +46,7 @@ _DOMAINS = {
         "search": "vault_search", "create_note": "note_create", "related": "note_related",
         "brain_setup": "brain_setup", "brain_template": "brain_template", "brain_sync": "brain_sync",
         "brain_find": "brain_find",
+        **{f"brain_{verb}": f"brain_{verb}" for verb in ("list", "create", "link", "scope", "unlink")},
     },
     "context": {
         "get": "context_get", "logs": "context_logs", "usage": "usage_stats", "workspaces": "workspaces_list",
