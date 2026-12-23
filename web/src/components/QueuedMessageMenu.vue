@@ -10,7 +10,6 @@
     <DropdownMenuPortal>
       <DropdownMenuContent as-child side="top" align="end" :side-offset="4" :collision-padding="8">
         <div class="queued-menu">
-          <DropdownMenuItem v-if="canSendNext" @select="choose('next')">{{ t('Send next') }}</DropdownMenuItem>
           <DropdownMenuItem @select="choose('edit')">{{ t('Edit message') }}</DropdownMenuItem>
           <DropdownMenuItem v-if="canMoveUp" @select="choose('up')">{{ t('Move up') }}</DropdownMenuItem>
           <DropdownMenuItem v-if="canMoveDown" @select="choose('down')">{{ t('Move down') }}</DropdownMenuItem>
@@ -28,8 +27,8 @@ import { t } from '../i18n'
 import { ref } from 'vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 
-defineProps<{ streaming: boolean; canSendNext: boolean; canMoveUp: boolean; canMoveDown: boolean }>()
-type Action = 'next' | 'edit' | 'up' | 'down' | 'interrupt' | 'remove'
+defineProps<{ streaming: boolean; canMoveUp: boolean; canMoveDown: boolean }>()
+type Action = 'edit' | 'up' | 'down' | 'interrupt' | 'remove'
 const emit = defineEmits<(event: Action) => void>()
 const trigger = ref<HTMLButtonElement>()
 function choose(action: Action) {

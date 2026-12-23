@@ -5,9 +5,9 @@ import { boot, COMPOSER, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 const CHAT_ID = 'alpha-chat-1'
 const LONG = 'As we queue a lot of messages, keep a page open with the questions to answer and the things to approve, and remove them as we go so we do not miss decisions. '.repeat(3) + 'End of message.'
 const QUEUE = [
-  { id: 'q1', text: LONG, waiting: true },
-  { id: 'q2', text: 'Yes, include it.', waiting: true },
-  { id: 'q3', text: LONG, waiting: true },
+  { id: 'q1', text: LONG, waiting: true, held: true },
+  { id: 'q2', text: 'Yes, include it.', waiting: true, held: true },
+  { id: 'q3', text: LONG, waiting: true, held: true },
   { id: 'q4', text: 'Please coordinate both merges from this chat.' },
   { id: 'q5', text: 'Merge the other one too.' },
   { id: 'q6', text: LONG },
