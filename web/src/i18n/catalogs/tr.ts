@@ -1159,8 +1159,6 @@ export default {
   "Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.": "Mevcut notlar bulundu. Ciaobot dosyaları yerinde tutar ve onlara uyum sağlar. Hiçbir şeyi yeniden düzenlemez veya yüklemez.",
   "Exit plan mode": "Plan modundan çık",
   "Expand": "Genişlet",
-  "Expand pinned previews": "Sabitlenmiş önizlemeleri genişlet",
-  "Collapse pinned previews": "Sabitlenmiş önizlemeleri daralt",
   "Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.": "Kısayolları görmek için grubu genişletin. Mac uygulaması Command tuşunu kullanır, tarayıcılar kendi tuşlarını korur.",
   "Expected to run but didn't": "Planlandığı gibi çalışmadı",
   "Explore": "Keşfet",

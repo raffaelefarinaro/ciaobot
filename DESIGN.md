@@ -238,19 +238,20 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   inside one Home sidebar card. Separate the two visible sections with one
   hairline. With no visible pins, show a single **＋ Pin something** action
   during loading and when empty. While the card is docked beside the chats,
-  neither section has a collapse control. Keep **Add** available and separate
-  preview expansion from folding. When the pane is 940px or less and the card
+  neither section has a collapse control. Pinned always uses a compact list,
+  with **Add** as its only header action. When the pane is 940px or less and the card
   stacks below the chats in one column, keep a collapse chevron on **At a
   glance** that starts collapsed by default, like the phone sidebar. On phones
-  hide Pinned and show pinned chats in ordinary recents instead. Only expanded
-  previews load inert artifact frames.
+  hide Pinned and show pinned chats in ordinary recents instead. On Home chat
+  rows, align Working to the right above the timestamp. Place other signals
+  to its left.
   **Add** searches unpinned items in this workspace with type filters.
   Anchor each pin’s ⋯ menu to its trigger without moving the list. Offer only
   possible moves alongside drag. **Remove from Home** keeps the item itself.
   Keep the picker modal, its search focused and the filter intact when the pane
   resizes. Escape closes it even with a query. Return focus to the visible
   Add button after saving or dismissing the picker.
-  The library shares this browser preference and separates archived work.
+  The Artifacts library has its own grid/list preference and separates archived work.
   Keep the last change summary and failed refresh warning together in either
   view. Project pages open the library with their project filter selected.
 - Label the timestamp **Last updated** and link the folder badge to the

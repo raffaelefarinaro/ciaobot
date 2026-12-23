@@ -3,7 +3,7 @@ import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenu
 import { t } from '@/i18n'
 import type { HomePin } from './HomePins.vue'
 
-defineProps<{ row: HomePin; index: number; count: number; busy: boolean; expanded: boolean }>()
+defineProps<{ row: HomePin; index: number; count: number; busy: boolean }>()
 defineEmits<{ move: [index: number]; remove: [] }>()
 
 let keyboardOpen = false
@@ -21,7 +21,7 @@ function onPinMenuOpen(event: Event) {
 
 <template>
   <DropdownMenuRoot :modal="false">
-    <DropdownMenuTrigger class="btn-icon dots" :class="{ compact: !expanded }"
+    <DropdownMenuTrigger class="btn-icon dots"
       :aria-label="t('More actions for {title}').replace('{title}', () => row.title)"
       @keydown.enter.space.down="keyboardOpen = true" @pointerdown="keyboardOpen = false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -50,8 +50,7 @@ function onPinMenuOpen(event: Event) {
 
 <style scoped>
 button { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
-.dots { align-self: start; }
-.dots.compact { align-self: center; }
+.dots { align-self: center; }
 .dots:hover { color: var(--accent); }
 .pin-menu { max-height: var(--reka-popper-available-height); overflow-wrap: anywhere; }
 .pin-menu a { display: flex; align-items: center; min-height: var(--touch); padding-inline: var(--space-4); color: var(--fg); text-decoration: none; }

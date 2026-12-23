@@ -7,6 +7,7 @@ import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import type { Task } from '../../lib/types'
 
@@ -73,6 +74,25 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(wrapper.find('.home-lane-name').exists()).toBe(false)
     expect(wrapper.find('[data-lane-key="personal"]').exists()).toBe(true)
     expect(wrapper.find('[data-lane-key="work"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps Working at the right edge above the time when a schedule is attached', async () => {
+    const wrapper = await mountHome()
+    useProjectStore().projectStreaming.quiet = true
+    const tasks = useTaskStore()
+    tasks.schedules = [{
+      schedule_id: 'daily', web_chat_id: 'quiet', enabled: true,
+    }] as typeof tasks.schedules
+    await nextTick()
+
+    const end = wrapper.get('.home-chat-item--working .list-row-end')
+    expect(end.get('.chat-signals + .home-chat-time').text()).toBeTruthy()
+    expect(end.find('.chat-signals > .chat-signal--schedule').exists()).toBe(true)
+    expect(end.find('.chat-signals > .chat-signal--working').exists()).toBe(true)
+    // jsdom does not lay out flex items; check the Home-only ordering rule.
+    const source = readFileSync(join(__dirname, '..', 'HomeRecentChats.vue'), 'utf8')
+    expect(source).toMatch(/\.home-chat-item :deep\(\.chat-signal--working\)\s*\{\s*order: 1;/)
     wrapper.unmount()
   })
 

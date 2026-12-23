@@ -1073,6 +1073,11 @@ defineExpose({ onArrow })
   }
 }
 
+/* Keep the pulse at the timestamp's right edge as other signals appear. */
+.home-chat-item :deep(.chat-signal--working) {
+  order: 1;
+}
+
 .home-chat-time {
   flex: 0 0 auto;
   min-width: 5ch;
