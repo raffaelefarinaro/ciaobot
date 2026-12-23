@@ -711,6 +711,30 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     expect(openFromFolder).toHaveBeenCalledWith('/ws/exports/a.md', 'chat-1')
   })
 
+  it.each(['trip.html', 'Artifacts/active/trip/index.html'])('defers %s refresh until review ends', async path => {
+    const projects = useProjectStore()
+    projects.activeChatId = 'chat-1'
+    projects.chats = [{ chat_id: 'chat-1', local: true } as typeof projects.chats[number]]
+    const store = openViewer()
+    store.path = path
+    store.kind = 'html'
+    projects.streaming['chat-1'] = true
+    await vi.waitFor(() => expect(wrapper!.find('.hav-frame').exists()).toBe(true))
+    const frame = wrapper!.get('.hav-frame').element as HTMLIFrameElement
+    const token = store.loadToken
+    window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'null',
+      data: { type: 'ciao:send', message: 'Find hotels' } }))
+    await nextTick()
+    await wrapper!.get('.hav-request textarea').setValue('Edited')
+    projects.streaming['chat-1'] = false
+    await settle()
+    expect(store.loadToken).toBe(token)
+    expect((wrapper!.get('.hav-request textarea').element as HTMLTextAreaElement).value).toBe('Edited')
+    await wrapper!.get('.hav-request .btn-small').trigger('click')
+    await settle()
+    expect(store.loadToken).toBe(token + 1)
+  })
+
   it('a stream ending does not reload a folder as a file', async () => {
     const store = openFolderViewer()
     await settle()

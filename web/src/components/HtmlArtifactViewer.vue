@@ -113,6 +113,7 @@ const available = computed(() => {
 const working = computed(() => available.value && !!projects.value?.isChatStreaming(props.chatId!))
 const modePending = computed(() => !!projects.value?.pendingChatModeWrites[props.chatId!])
 const draft = ref<string | null>(null)
+const answerPanel = ref<InstanceType<typeof ArtifactAnswer>>()
 const failed = ref(false)
 const target = ref<'current' | 'new'>('current')
 const editor = ref<HTMLTextAreaElement>()
@@ -253,7 +254,7 @@ function onMessage(e: MessageEvent): void {
     return
   }
   if (e.data?.type === 'ciao:send' || e.data?.type === 'ciao:context') {
-    if (!scope.value || pending.value || draft.value !== null) return progress('unavailable')
+    if (!scope.value || pending.value || reviewing.value) return progress('unavailable')
     const text = artifactRequest(e.data, props.filePath)
     if (!text) return progress('error')
     failed.value = false
@@ -360,7 +361,7 @@ function setBusy(value: boolean): void {
   postToFrame({ type: 'ciao:comments-busy', busy: value })
 }
 
-const reviewing = computed(() => draft.value !== null)
+const reviewing = computed(() => draft.value !== null || !!answerPanel.value?.reviewing)
 defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl, reviewing })
 </script>
 
@@ -415,7 +416,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
         class="hav-code-line"
       >{{ line || ' ' }}</span></code></pre>
     </template>
-    <ArtifactAnswer v-if="scope && chatId && draft === null" :key="scope" :chat-id="chatId" :frame="frameEl" @progress="progress" />
+    <ArtifactAnswer v-if="scope && chatId && draft === null" ref="answerPanel" :key="scope" :chat-id="chatId" :frame="frameEl" @progress="progress" />
     <div v-if="draft !== null" class="hav-request" @keydown.esc.stop="cancelRequest">
       <label>
         {{ t('Review message') }}

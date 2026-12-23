@@ -16,6 +16,7 @@ const review = ref<{
   values: (string | string[])[]
 }>()
 const pending = ref(false)
+defineExpose({ reviewing: computed(() => !!review.value || pending.value) })
 const failure = ref('')
 const submitted = new Set<string>()
 const modePending = computed(() => !!store.pendingChatModeWrites[props.chatId])
