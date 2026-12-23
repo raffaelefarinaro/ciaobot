@@ -68,6 +68,7 @@ type Details = RunResult & {
   output_path?: string;
   // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
   schedule?: ScheduleCardRef;
+  artifact?: { id: string; title: string; action: 'created' | 'edited' };
 }
 type Call = Details & { toolCallId: string; toolCallName: string; input: string }
 export type RunResult = Partial<{ text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number }>
@@ -270,14 +271,14 @@ export function conversationReducer({
 
   function _pushFileCard(
     chatId: string,
-    payload: { file_path: string; action: string; tool: string; tool_use_id?: string },
+    payload: { file_path: string; action: string; tool: string; tool_use_id?: string; title?: string },
   ) {
     // Ignore shell false positives ("There") that are not real paths.
     if (!isPlausibleFilePath(payload.file_path)) return
     if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
     streamingTimeline.value[chatId].push({
       kind: 'filecard',
-      content: payload.file_path,
+      content: payload.title || payload.file_path,
       file_path: payload.file_path,
       action: payload.action,
       tool: payload.tool,
@@ -401,7 +402,7 @@ export function conversationReducer({
       } else if (entry.kind === 'filecard') {
         msgs.push({
           role: 'system',
-          content: entry.file_path,
+          content: entry.content,
           timestamp: now,
           tool_name: '_filecard',
           file_path: entry.file_path,
@@ -687,6 +688,15 @@ export function conversationReducer({
       return
     }
     activity(chatId, event, false)
+    const saved = event.artifact
+    if (saved && !event.is_error && !event.parent_tool_use_id
+      && typeof saved.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(saved.id)
+      && typeof saved.title === 'string' && ['created', 'edited'].includes(saved.action)) {
+      _pushFileCard(chatId, {
+        file_path: `Artifacts/active/${saved.id}/index.html`, title: saved.title,
+        action: saved.action, tool: 'artifact', tool_use_id: event.toolCallId,
+      })
+    }
     const latest = streamingTimeline.value[chatId]?.at(-1)
     if (event.toolCallId && latest?.kind === 'filecard' && latest.tool_use_id === event.toolCallId) latest.latestCallDone = true
     // A saved schedule gets its own card after the call's trace line.

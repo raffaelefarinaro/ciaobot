@@ -2,12 +2,12 @@
   <button
     type="button"
     class="cd-row cd-row--link outputs-link"
-    :title="output.file_path"
+    :title="output.title || output.file_path"
     @click.stop="emit('open-file', output.file_path)"
   >
     <AppIcon class="cd-icon" :name="fileCardIcon(output.file_path)" :size="16" />
     <span class="cd-main">
-      <span class="cd-primary outputs-name">{{ fileCardBasename(output.file_path) }}</span>
+      <span class="cd-primary outputs-name">{{ output.title || fileCardBasename(output.file_path) }}</span>
       <span class="cd-detail">
         <span class="outputs-tag">{{ outputActionTag(output.action) }}</span>
         <template v-if="folder"> · {{ folder }}</template>
@@ -24,7 +24,7 @@ import './chatDetails.css'
 
 const props = defineProps<{ output: TraceOutput }>()
 const emit = defineEmits<{ 'open-file': [path: string] }>()
-const folder = computed(() => shortDirname(props.output.file_path))
+const folder = computed(() => props.output.artifactId ? 'HTML' : shortDirname(props.output.file_path))
 </script>
 
 <style scoped>

@@ -3281,7 +3281,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         elif kind == "TOOL_CALL_END" and (call in ordinary or call in nested):
             continue
         elif kind == "TOOL_CALL_RESULT":
-            if details.get("schedule"):
+            if details.get("schedule") or details.get("artifact"):
                 batch = None
             elif call in ordinary or call in nested:
                 continue

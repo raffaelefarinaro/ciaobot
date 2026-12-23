@@ -242,10 +242,10 @@ def _agy_tool_update(update: dict[str, Any]) -> str | None:
         update["kind"] = "other"
         if details:
             update["name"] = details.title
-        # Only the action is needed for a saved schedule. Keep private arguments off the trace.
+        # Only the action is needed for saved schedules and artifacts.
         args = raw.get("Arguments") if isinstance(raw, Mapping) else None
         action = args.get("action") if isinstance(args, Mapping) else None
-        update["rawInput"] = {"action": action} if action in ("create", "update") else {}
+        update["rawInput"] = {"action": action} if action in ("create", "update", "publish") else {}
     call_id = update.get("toolCallId")
     if isinstance(call_id, str) and ":call_" in call_id:
         return child_tool_id(call_id.partition(":call_")[0])
