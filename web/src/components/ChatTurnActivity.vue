@@ -145,9 +145,8 @@ import { t } from '../i18n'
  */
 import AppIcon from './AppIcon.vue'
 import ChatOutputRow from './ChatOutputRow.vue'
-import SubagentCard from './SubagentCard.vue'
+import { ScheduleCard, SubagentCard } from './asyncActivityCards'
 import ShellCard from './ShellCard.vue'
-import ScheduleCard from './ScheduleCard.vue'
 import { computed, shallowReactive, watch } from 'vue'
 import type { RunActivity } from '../lib/runActivity'
 import {

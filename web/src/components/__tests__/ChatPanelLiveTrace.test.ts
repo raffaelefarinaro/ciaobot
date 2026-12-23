@@ -126,6 +126,7 @@ async function mountPanel(): Promise<{
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
         ChatTurnActivity: false,
+        AsyncComponentWrapper: false,
         SubagentCard: false,
       },
     },
@@ -521,6 +522,7 @@ describe('ChatPanel live trace', () => {
 
     // Opening the trace shows the settled card working again, its steps inside, newest last.
     await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    await vi.dynamicImportSettled()
     const card = wrapper.get('.trace-step--subagent .subagent-card')
     expect(card.get('.subagent-card-state-label').text()).toBe('Running')
     expect(card.get('.subagent-card-toggle').attributes('aria-expanded')).toBe('true')
@@ -941,6 +943,7 @@ describe('ChatPanel live trace', () => {
       toolCall('Read', 'a.py', 'c1', { parent_tool_use_id: 'p1' }).forEach(part => send(part))
       await flushPromises()
       await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      await vi.dynamicImportSettled()
       const card = wrapper.get('.trace-step--subagent .subagent-card')
       expect(card.get('.subagent-card-title').text()).toBe('Subagent: Explore the repo')
       expect(card.get('.subagent-card-toggle').attributes('aria-expanded')).toBe('true')
