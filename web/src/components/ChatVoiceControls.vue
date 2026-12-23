@@ -3,7 +3,7 @@
     <button v-if="!embedded && (dictating || editing)" class="btn-icon" type="button" :aria-label="t('Cancel')" :title="t('Cancel dictation')" @click="emit('end')">
       <AppIcon name="close" :size="20" />
     </button>
-    <button v-if="phase === 'thinking'" class="btn-icon" type="button"
+    <button v-if="(phase === 'thinking' || (mac?.manual && phase === 'speaking')) && !(mac?.manual && muted)" class="btn-icon" type="button"
       :aria-label="t('Dictate follow-up')" :title="t('Dictate follow-up')" @click="emit('followUp')">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
@@ -14,7 +14,7 @@
         <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
       </svg>
     </button>
-    <button v-else-if="reviewing || (!embedded && capturing)" class="btn-icon edit-action" type="button"
+    <button v-else-if="reviewing || (!mac?.manual && !embedded && capturing)" class="btn-icon edit-action" type="button"
       :disabled="!reviewing && !caption.trim()" :aria-label="t('Edit transcript')" :title="t('Edit transcript')"
       @pointerdown="canExtend && emit('extend')" @click="emit('edit')">
       <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
@@ -34,6 +34,7 @@
     </button>
     <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
       :class="{ 'voice-send': embedded && phase === 'listening' }"
+      :disabled="mac?.preparing || mac?.finishing"
       :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
       <span v-if="phase === 'paused'">{{ t('Resume') }}</span>
       <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
@@ -55,7 +56,7 @@
               <DialogTitle>{{ t('Voice') }}</DialogTitle>
               <DialogClose class="btn-icon done">{{ t('Done') }}</DialogClose>
             </div>
-            <DialogDescription v-if="singlePicker">
+            <DialogDescription v-if="singlePicker || mac?.manual">
               {{ t('Settings') }} → {{ t('Voice') }}
             </DialogDescription>
             <DialogDescription v-else>
@@ -66,6 +67,9 @@
               <SettingsSwitch :aria-label="muteLabel" :checked="!muted" @toggle="emit('mute')" />
             </div>
             <DialogClose v-if="embedded && canExtend && !reviewing" class="btn-icon" :aria-label="t('Edit transcript')" @click="emit('edit')">{{ t('Edit transcript') }}</DialogClose>
+            <div v-if="mac" class="row">{{ t('Hands-free mode for future conversations') }}
+              <SettingsSwitch :aria-label="t('Hands-free mode for future conversations')" :checked="mac.handsFree" @toggle="emit('handsFree')" />
+            </div>
             <div v-if="!dictating" class="row">{{ t('Spoken replies') }}
               <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
             </div>
@@ -85,7 +89,7 @@
                 <option v-for="speed in rates" :key="speed" :value="speed">{{ speed }}×</option>
               </select>
             </label>
-            <div class="row">{{ t('Listen after replies') }}
+            <div v-if="!mac?.manual" class="row">{{ t('Listen after replies') }}
               <SettingsSwitch :aria-label="t('Listen after replies')" :checked="follow" @toggle="emit('update:follow', !follow)" />
             </div>
           </DialogContent>
@@ -120,13 +124,14 @@ import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
-import type { VoiceOutput } from '../composables/useChatVoice'
+import type { MacVoiceControls, VoiceOutput } from '../composables/useChatVoice'
 import AppIcon from './AppIcon.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 import { hasVoiceModels } from '../lib/voiceModels'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
 const props = defineProps<{
+  mac?: MacVoiceControls
   editing?: boolean
   reviewing?: boolean
   embedded?: boolean
@@ -140,6 +145,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
+  handsFree: []
   edit: []; resume: []; followUp: []
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
@@ -163,7 +169,7 @@ const emptyEdit = computed(() => props.editing && !props.caption.trim())
 const capturing = computed(() => dictating.value || (props.phase === 'listening' && !props.muted))
 const canExtend = computed(() => capturing.value && !props.editing && !!props.caption.trim())
 const preparing = computed(() => props.phase === 'speaking' && /^Preparing (Phonon|voice)\b/.test(props.caption))
-const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
+const micPaused = computed(() => props.muted && (props.mac?.manual || props.phase === 'listening' || props.phase === 'paused'))
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
 const soundLabel = computed(() => props.sound ? t('Mute replies') : t('Enable replies'))
 const muteLabel = computed(() => props.muted ? t('Unmute') : t('Mute'))

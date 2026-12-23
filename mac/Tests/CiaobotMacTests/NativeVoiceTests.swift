@@ -648,7 +648,7 @@ final class NativeVoiceTests: XCTestCase {
         voice.reset()
     }
 
-    func testOnlyStandaloneDictationSelectsFluidAndCancellationDropsPendingFinal() throws {
+    func testContinuousAndManualSelectFluidAndCancellationDropsPendingFinal() throws {
         var events = [[String: String]]()
         var fluidResults = [NativeVoice.RecognitionCallback]()
         var apple = [String]()
@@ -673,9 +673,12 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(recorder.finishes, 1)
         voice.receive(["op": "cancel", "id": "a"], activated: false)
         XCTAssertTrue(recorder.cancelled)
-        voice.receive(listen, activated: true)
+        voice.receive(["op": "listen", "id": "a", "language": "it-IT", "manual": true], activated: true)
         callback(.final("stale"))
         fluidResults.last?(.recording)
+        fluidResults.last?(.partial("private"))
+        fluidResults.last?(.limit)
+        XCTAssertEqual(recorder.finishes, 1)
         voice.receive(["op": "finish", "id": "a"], activated: false)
         fluidResults.last?(.final("Ciao"))
         fluidResults.last?(.final("duplicate"))

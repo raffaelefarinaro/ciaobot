@@ -29,6 +29,147 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
+function key(key: string, options: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })
+  document.activeElement!.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+test('Mac waits through silence and queues repeated confirmed takes while work continues', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane('manual')
+  p.voice.start()
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  const first = last().id
+  key('Enter')
+  expect(last().op).toBe('listen')
+  event('recording')
+  event('partial', 'private')
+  event('silence', '3350')
+  event('final', 'early')
+  expect(p.voice.caption).toBe('')
+  expect(send).not.toHaveBeenCalled()
+  expect(key(' ')).toBe(true)
+  key('Enter')
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(last()).toEqual({ op: 'finish', id: first })
+  event('final', 'first')
+  event('final', 'duplicate', first)
+  p.state.streaming = true
+  await nextTick()
+  for (const text of ['second', 'third']) {
+    expect(key('Enter')).toBe(true)
+    expect(last()).toMatchObject({ op: 'listen', manual: true })
+    event('recording')
+    p.state.liveText += 'More words. '
+    await nextTick()
+    expect(last().op).toBe('listen')
+    key(' ')
+    event('final', text)
+  }
+  expect(send.mock.calls).toEqual([['first'], ['second'], ['third']])
+  p.state.liveText = ''
+  p.state.queued = true
+  p.state.streaming = false
+  await nextTick()
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = p.state.queued = false
+  p.state.reply = { key: 'new', text: 'Answer' }
+  await nextTick()
+  expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('monitor')
+  event('interrupt', 'echo')
+  expect(p.voice.phase).toBe('speaking')
+  event('end')
+  expect(p.voice.idle).toBe(true)
+  key(' ')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('manual keys respect focus, composition, mute and activation loss', () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane('manual-focus')
+  p.voice.start()
+  event('recording')
+  for (const options of [{ repeat: true }, { isComposing: true }, { altKey: true }, { metaKey: true }, { shiftKey: true }]) {
+    expect(key('Enter', options)).toBe(false)
+  }
+  for (const tag of ['input', 'button', 'textarea']) {
+    const control = document.body.appendChild(document.createElement(tag))
+    control.focus()
+    expect(key(' ')).toBe(false)
+    control.remove()
+  }
+  expect(last().op).toBe('listen')
+  p.voice.mute()
+  expect(key(' ')).toBe(false)
+  expect(last().op).toBe('cancel')
+  p.voice.mute()
+  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: last().id, type: 'error', reason: 'activation' } }))
+  expect(p.voice.phase).toBe('paused')
+  expect(key('Enter')).toBe(false)
+  p.voice.end()
+  p.close()
+})
+
+test('manual recording stops narration, ignores stale output and requires Resume after switching chats', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane('manual-narration')
+  p.voice.start()
+  event('recording')
+  key('Enter')
+  event('final', 'hello')
+  p.state.streaming = true
+  p.state.liveText = 'An answer. '
+  await nextTick()
+  const playback = last()
+  expect(playback.op).toBe('speak')
+  key(' ')
+  expect(post.mock.calls.at(-2)?.[0]).toEqual({ op: 'stop', id: playback.id })
+  expect(last().op).toBe('listen')
+  event('end', '', playback.id)
+  event('recording')
+  p.state.reply = { key: 'new', text: 'An answer.' }
+  p.state.streaming = false
+  await nextTick()
+  expect(p.voice.phase).toBe('listening')
+  key('Enter')
+  event('final', 'more')
+  expect(send.mock.calls).toEqual([['hello'], ['more']])
+  p.state.streaming = true
+  p.state.active = false
+  await nextTick()
+  p.state.active = true
+  await nextTick()
+  expect(p.voice.phase).toBe('paused')
+  expect(key('Enter')).toBe(false)
+  p.voice.submit()
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('Mac hands-free preference applies next session and standalone remains continuous', () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane('manual-setting')
+  p.voice.start()
+  p.voice.handsFree = true
+  expect(p.voice.manual).toBe(true)
+  p.voice.end()
+  p.voice.start()
+  expect(last()).not.toHaveProperty('manual')
+  event('partial', 'caption')
+  expect(p.voice.caption).toBe('caption')
+  p.voice.end()
+  p.voice.start(true)
+  expect(last()).toMatchObject({ continuous: true })
+  expect(last()).not.toHaveProperty('manual')
+  p.close()
+})
+
 test('Listen cannot replace a field recording', async () => {
   const chat = pane('chat')
   const field = pane('field', true, true)

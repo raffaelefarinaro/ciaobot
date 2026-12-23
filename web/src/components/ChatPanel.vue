@@ -1167,7 +1167,7 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+          <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
           <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
@@ -1437,6 +1437,8 @@
         </ComposerSurface>
         <ChatVoiceDock
           v-if="voiceDockOpen"
+          :mac="voice.supportsManual ? voice : undefined"
+          @hands-free="voice.handsFree = !voice.handsFree"
           v-model:follow="voice.follow"
           v-model:language="voice.language"
           v-model:output="voice.output"

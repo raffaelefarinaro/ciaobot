@@ -116,6 +116,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
     private var activation = VoiceActivation()
+    private let manualKey = DocumentClickGesture()
     private var widgetActivation: ((Bool) -> (() -> Bool)?)?
     private let ownership: VoiceOwnership
     private let makeVoice: @MainActor (@escaping ([String: String]) -> Void) -> NativeVoice
@@ -130,7 +131,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true",
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
@@ -143,6 +144,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
               addEventListener('keydown', e => {
                 if (e.isTrusted && e.code === 'KeyV' && e.ctrlKey && e.altKey &&
                     !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
+                if (e.isTrusted && (e.key === 'Enter' || e.key === ' ') && !e.repeat &&
+                    !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+                    !e.target.isContentEditable && (e.target === document.body ||
+                      e.target.matches?.('.composer-bar--voice[role="group"][tabindex="-1"]')) &&
+                    document.querySelector('[data-manual-voice-ready]') &&
+                    !document.querySelector('[aria-modal="true"], dialog[open]')) send('manual');
               }, true);
               addEventListener('pagehide', () => send('hide'), true);
               document.addEventListener('visibilitychange', () => { if (document.hidden) send('hide'); });
@@ -165,6 +172,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         widgetActivation = nil
         if voice != nil { Self.log.notice("Voice session reset") }
         activation.clear()
+        manualKey.clear()
         voice?.reset()
         voice = nil
         ownership.release(self)
@@ -192,6 +200,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             !NSApp.isHidden && !view.isHiddenOrHasHiddenAncestor
         if message.name == "ciaoVoiceIntent" {
             if visible, message.body as? String == "activate" { activate() }
+            else if visible, message.body as? String == "manual" { activateManualKey() }
             else { reset() }
             return
         }
@@ -207,6 +216,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     /// intent). Internal so tests can stand in for the click.
     func activate() {
         activation.record()
+    }
+
+    func activateManualKey() {
+        if voice?.manualConversation == true { manualKey.record(generation: 0) }
     }
 
     /// Never grant a general document click. Only the first listen on the
@@ -225,7 +238,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     /// `ciao-voice` detail to that page; it is captured by the first request.
     func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
         guard let body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
-        if op == "conversation" { return }
+        if op == "conversation" {
+            if body["active"] as? Bool == false {
+                voice?.leaveConversation()
+                manualKey.clear()
+            }
+            return
+        }
         if op == "end" {
             reset()
             return
@@ -254,8 +273,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         if op == "speak" && !visible { return }
         if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
         let widgetListen = op == "listen" && visible ? widgetActivation?(body["continuous"] as? Bool == true) : nil
-        if op == "listen" { widgetActivation = nil }
-        let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil :
+        let manual = body["manual"] as? Bool == true && manualKey.isPending(generation: 0)
+        if op == "listen" {
+            manualKey.clear()
+            widgetActivation = nil
+        }
+        let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil || manual :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
         if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
