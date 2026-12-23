@@ -326,9 +326,7 @@ previous attempt, even while the displayed jobs are green.
   once the required checks pass, so no agent has to poll. Auto-merge does not
   look at `develop`'s health: check the rule above before queueing, and turn it off
   with `gh pr merge <n> --disable-auto` if a required check fails there.
-  It also ignores checks that are not required. `linux-install-smoke` is
-  declared required but not yet active on GitHub, so wait for it to pass
-  (about 2 minutes) before queueing.
+  It also ignores checks that are not required on `develop`.
 - Log a failure as a flake only after a whole-workflow rerun passes on the
   unchanged SHA. Accept a release candidate only after full-platform CI passes
   on its final combined SHA.
