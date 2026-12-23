@@ -36,9 +36,9 @@ function lookup(id: unknown, revision: unknown) {
 
 const input = computed(() => {
   const draft = review.value
-  if (!draft) return
+  if (!draft) return undefined
   const live = lookup(draft.id, draft.revision)
-  if (live && JSON.stringify(live) === draft.schema) return live
+  return live && JSON.stringify(live) === draft.schema ? live : undefined
 })
 const answers = computed(() => {
   if (!input.value || !review.value || review.value.direct) return null

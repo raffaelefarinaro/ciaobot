@@ -45,6 +45,7 @@ import { workspaceDownloadHref } from '../lib/filePaths'
 import { useProjectStore } from '../stores/projects'
 import { artifactRequest, MAX_ARTIFACT_REQUEST, refreshedData } from '../lib/artifactActions'
 import { managedArtifactId } from '../lib/artifacts'
+import { isPlainLeftClick } from '../lib/appLinks'
 import {
   isArtifactCommentEvent,
   MAX_ARTIFACT_TYPE_TEXT,
@@ -121,7 +122,7 @@ const scope = computed(() => available.value && props.view === 'preview'
   ? JSON.stringify([projects.value?.activeWorkspace, props.chatId, props.filePath]) : undefined)
 useArtifactState(frameEl, () => scope.value)
 const { dispatch, pending, destination, status } = useArtifactDispatch(
-  () => scope.value ? props.chatId : undefined, progress,
+  () => scope.value ? props.chatId : undefined, progress, () => frameEl.value,
 )
 const statusText = computed(() => {
   switch (status.value) {
@@ -131,6 +132,7 @@ const statusText = computed(() => {
     case 'waiting': return t('Waiting for you')
     case 'completed': return t('Completed')
     case 'error': return t('Failed')
+    case 'unconfirmed': return t('Send unconfirmed. Check the chat before trying again.')
     default: return ''
   }
 })
@@ -178,6 +180,14 @@ watch([requestedSrc, () => props.view, () => props.chatId, () => props.filePath]
 
 function progress(status: string) {
   postToFrame({ type: 'ciao:progress', status })
+}
+async function openDestination(event: MouseEvent) {
+  const id = destination.value
+  if (!id || !isPlainLeftClick(event)) return
+  event.preventDefault()
+  if (props.beforeNavigate && !(await props.beforeNavigate())) return
+  const { router } = await import('../router')
+  await router.push(`/chat/${encodeURIComponent(id)}`)
 }
 async function sendRequest(repeat = false) {
   const text = repeat ? shortcut.value : draft.value?.trim()
@@ -383,7 +393,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
          artifact's script running (timers, listeners) behind the Code view. -->
     <iframe
       v-else-if="view === 'preview'"
-      :key="JSON.stringify([filePath, chatId, frameSrc])"
+      :key="JSON.stringify([scope, filePath, chatId, frameSrc])"
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
@@ -421,7 +431,8 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
           <option value="new">{{ t('New chat') }}</option>
         </select>
         <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
-        <span v-else-if="failed" role="alert" class="hav-note-error">{{ t('Send failed. Try again.') }}</span>
+        <span v-else-if="failed" role="alert" class="hav-note-error">{{ status === 'unconfirmed' ? statusText : t('Send failed. Try again.') }}</span>
+        <a v-if="failed && destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
         <button type="button" class="btn-small" :disabled="pending" @click="cancelRequest">{{ t('Cancel') }}</button>
         <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending || pending" @click="sendRequest()">
           {{ pending ? t('Sending…') : working && target === 'current' ? t('Queue') : t('Send') }}
@@ -432,7 +443,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
       <div v-if="shortcut" class="hav-saved">{{ shortcut }}</div>
       <div class="hav-actions">
         <span role="status">{{ statusText }}</span>
-        <router-link v-if="destination && destination !== chatId" :to="`/chat/${encodeURIComponent(destination)}`">{{ t('Open chat') }}</router-link>
+        <a v-if="destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
         <template v-if="shortcut">
           <button class="btn-small" type="button" :disabled="pending" @click="shortcut = ''">{{ t('Dismiss') }}</button>
           <button class="btn-secondary" type="button" :disabled="pending || modePending || working" @click="sendRequest(true)">{{ t('Run again') }}</button>

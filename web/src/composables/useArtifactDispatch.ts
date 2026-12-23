@@ -6,7 +6,8 @@ const SEND_TIMEOUT_MS = 15_000
 const DOUBLE_CLICK_MS = 500
 
 /** One preview owns one progress channel. Mount a fresh scope for a replacement frame. */
-export function useArtifactDispatch(chatId: () => string | undefined, progress: (status: string) => void) {
+export function useArtifactDispatch(chatId: () => string | undefined, progress: (status: string) => void,
+  documentFrame?: () => HTMLIFrameElement | undefined) {
   const pending = ref(false)
   const destination = ref<string>()
   const status = ref('')
@@ -34,6 +35,7 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
     if (store.activeChatId === id && chat && !chat.archived && chat.local !== false
       && project?.workspace === store.activeWorkspace) return JSON.stringify([id, project.project_id, project.workspace])
   }, reset, { flush: 'sync' })
+  if (documentFrame) watch(documentFrame, reset, { flush: 'sync' })
   onScopeDispose(reset)
 
   async function dispatch(text: string, target: 'current' | 'new'): Promise<boolean> {
@@ -79,7 +81,7 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
         let sent = false
         let confirmed = false
         let closed = false
-        const timeout = setTimeout(() => finish('error'), SEND_TIMEOUT_MS)
+        const timeout = setTimeout(() => finish(sent ? 'unconfirmed' : 'error'), SEND_TIMEOUT_MS)
         const stop = store.observeChatEvents(id, (event, activeRun) => {
           if (closed || !sent || generation !== ticket) return
           const chat = store.chatById(id)
@@ -117,7 +119,7 @@ export function useArtifactDispatch(chatId: () => string | undefined, progress: 
         }
         function finish(next: string, known = false) {
           if (known) uncertain.delete(key)
-          if (next !== 'error') accept()
+          if (next !== 'error' && next !== 'unconfirmed') accept()
           release?.()
           report(next)
         }

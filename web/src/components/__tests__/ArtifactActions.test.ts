@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createPinia, setActivePinia } from 'pinia'
+import { EventType } from '@ag-ui/core'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useProjectStore } from '../../stores/projects'
-import type { ChatInfo } from '../../lib/types'
+import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import HtmlArtifactViewer from '../HtmlArtifactViewer.vue'
 
 const filePath = 'Artifacts/active/itinerary/index.html'
@@ -15,10 +16,23 @@ function setup() {
   setActivePinia(createPinia())
   const store = useProjectStore()
   store.activeChatId = 'trip'
-  store.chats = [{ chat_id: 'trip', local: true } as ChatInfo]
-  const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+  store.projects = [{ project_id: 'travel', workspace: store.activeWorkspace } as ProjectInfo]
+  store.chats = [{ chat_id: 'trip', project_id: 'travel', local: true } as ChatInfo]
+  vi.spyOn(store, 'connectWs').mockImplementation(() => {})
+  vi.spyOn(store, 'chatSocketReady').mockReturnValue(true)
+  let receive: Parameters<typeof store.observeChatEvents>[1]
+  vi.spyOn(store, 'observeChatEvents').mockImplementation((_, cb) => {
+    receive = cb
+    return () => {}
+  })
+  const send = vi.spyOn(store, 'sendMessage').mockImplementation((threadId, _, prepared) => {
+    const runId = prepared!.sendId!
+    receive({ type: EventType.RUN_STARTED, threadId, runId }, runId)
+    return true
+  })
   const viewer = mount(HtmlArtifactViewer, {
     props: { filePath, chatId: 'trip', view: 'preview', reloadToken: 1, source: '' },
+    global: { stubs: { RouterLink: true } },
   })
   const source = { postMessage: vi.fn() } as unknown as Window
   Object.defineProperty(viewer.get('iframe').element, 'contentWindow', { value: source })
@@ -62,8 +76,6 @@ describe('artifact actions', () => {
       composed: 'Edited request', fileComments: [], chatComments: [],
     })])
     expect(viewer.find('textarea').exists()).toBe(false)
-    store.streaming.trip = true
-    await nextTick()
     expect(source.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'ciao:progress', status: 'working' }), '*')
     store.activeChatId = 'other'
     await post(request)
@@ -101,6 +113,7 @@ describe('artifact actions', () => {
     expect(viewer.get('.hav-saved').text()).toBe('Review the budget')
     await post({ type: 'ciao:run', message: 'Replace the budget' })
     expect(send).toHaveBeenCalledTimes(1)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
     await viewer.get('.btn-secondary').trigger('click')
     await flushPromises()
     expect(send.mock.calls.map(call => call[1])).toEqual(['Review the budget', 'Review the budget'])

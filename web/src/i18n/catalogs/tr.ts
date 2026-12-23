@@ -1,4 +1,8 @@
 export default {
+  "Send unconfirmed. Check the chat before trying again.": "Gönderim doğrulanmadı. Yeniden denemeden önce sohbeti kontrol edin.",
+  "Send answers": "Yanıtları gönder",
+  "Send: {choice}": "Gönder: {choice}",
+  "Check the required fields and selection limits. Use up to 2,000 printable characters per text answer.": "Zorunlu alanları ve seçim sınırlarını kontrol edin. Her metin yanıtında en fazla 2.000 yazdırılabilir karakter kullanın.",
   "Send to": "Gönderilecek yer",
   "This chat": "Bu sohbet",
   "Request sent": "İstek gönderildi",

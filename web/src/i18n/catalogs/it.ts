@@ -1,4 +1,8 @@
 export default {
+  "Send unconfirmed. Check the chat before trying again.": "Invio non confermato. Controlla la chat prima di riprovare.",
+  "Send answers": "Invia risposte",
+  "Send: {choice}": "Invia: {choice}",
+  "Check the required fields and selection limits. Use up to 2,000 printable characters per text answer.": "Controlla i campi obbligatori e i limiti di selezione. Usa al massimo 2.000 caratteri stampabili per risposta.",
   "Send to": "Invia a",
   "This chat": "Questa chat",
   "Request sent": "Richiesta inviata",

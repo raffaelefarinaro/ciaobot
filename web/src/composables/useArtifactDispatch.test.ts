@@ -138,7 +138,7 @@ it('never resends an ambiguous write, including after a reconnect', async () => 
   await vi.advanceTimersByTimeAsync(16_000)
   expect(await result).toBe(false)
   expect(await dispatch('reviewed', 'current')).toBe(false)
-  expect(events).toEqual(['error'])
+  expect(events).toEqual(['unconfirmed'])
   expect(sockets[1].runs()).toEqual([])
 })
 
