@@ -69,6 +69,28 @@ describe('CommentComposePopover', () => {
     vi.unstubAllGlobals()
   })
 
+  it('follows the last painted line after the selection reflows', () => {
+    const scope = effectScope()
+    const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!
+    const pane = document.body.appendChild(document.createElement('div'))
+    try {
+      pane.textContent = 'selected'
+      const range = document.createRange()
+      range.selectNodeContents(pane)
+      followSelection({ top: 140, left: 60 }, range, pane)
+      pane.innerHTML = '<span class="comment-highlight" data-comment-id="__draft__">selected</span>'
+      Object.defineProperty(pane.firstChild, 'getClientRects', {
+        value: () => [new DOMRect(10, 150, 90, 20), new DOMRect(10, 170, 40, 20)],
+      })
+      pane.scrollTop = 25
+      pane.dispatchEvent(new Event('scroll'))
+      expect(draftAnchor.value).toEqual({ top: 192, left: 56 })
+    } finally {
+      scope.stop()
+      pane.remove()
+    }
+  })
+
   it('follows nested scrolling after highlighting, clamps and returns without moving the caret', async () => {
     const scope = effectScope()
     const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!

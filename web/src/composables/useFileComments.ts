@@ -460,7 +460,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
   function openCommentForSelection(initialText = ''): void {
     if (!selectionAnchor.value || !lastSelectionText) return
     closeReadPopover?.()
-    followSelection(toViewportAnchor(selectionAnchor.value), lastSelectionRange)
+    followSelection(toViewportAnchor(selectionAnchor.value), lastSelectionRange, mdEl.value)
     commentDraft.value = {
       selection: lastSelectionText,
       occurrenceIndex: lastOccurrence,

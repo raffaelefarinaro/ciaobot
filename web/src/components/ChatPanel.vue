@@ -1688,7 +1688,6 @@ import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ImageReferenceReview from './ImageReferenceReview.vue'
 import ComposerSurface from './ComposerSurface.vue'
-import ListenControls from './ListenControls.vue'
 // Native quick actions can start capture synchronously after this render.
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import './chatDetails.css'
@@ -1789,6 +1788,7 @@ const TaskHandoverCard = defineAsyncComponent({
 const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 // Keep the gear interactive while the compact-only menu downloads.
 const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
+const ListenControls = defineAsyncComponent(() => import('./ListenControls.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
@@ -3751,7 +3751,7 @@ function onChatSelectionChange(): void {
 function openCommentForSelection(initialText = ''): void {
   if (!selectionAnchor.value || !lastChatSelectionText) return
   closeChatCommentPopover()
-  followSelection({ ...selectionAnchor.value }, lastChatSelectionRange)
+  followSelection({ ...selectionAnchor.value }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
   commentDraft.value = {
