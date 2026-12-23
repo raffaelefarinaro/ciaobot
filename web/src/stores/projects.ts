@@ -470,7 +470,7 @@ export const useProjectStore = defineStore('projects', () => {
   // signal on the per-chat socket when a send is rejected mid-drain).
   const serverRestarting = ref(false)
   const serverRestartMessage = ref('')
-  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }
+  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; held?: boolean }
   function makeQueuedId(): string {
     if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
       return crypto.randomUUID()
@@ -489,6 +489,7 @@ export const useProjectStore = defineStore('projects', () => {
       text: trimPrompt(entry.text || ''),
       images: entry.images?.length ? [...entry.images] : undefined,
       waiting: Boolean(entry.waiting),
+      ...(entry.held ? { held: true } : {}),
     }
     if (!chip.waiting || !entry.settling) return chip
     // A lost release frame must not strand manual retry. Expire only this
@@ -2290,7 +2291,10 @@ export const useProjectStore = defineStore('projects', () => {
           const live = queuedMessages.value[chat.chat_id] || []
           const known = new Set(live.map(q => q.id))
           const parkedIds = new Set(waiting.map(q => q.id))
-          for (const q of live) if (parkedIds.has(q.id)) q.waiting = true
+          for (const q of live) if (parkedIds.has(q.id)) {
+            q.waiting = true
+            q.held = waiting.find(w => w.id === q.id)?.held
+          }
           queuedMessages.value[chat.chat_id] = [...waiting.filter(q => !known.has(q.id)), ...live]
         } else {
           replaceQueue(chat.chat_id, waiting)
