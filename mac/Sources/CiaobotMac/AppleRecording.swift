@@ -1,6 +1,25 @@
 import AVFoundation
 import Speech
 
+protocol RecordingInput {
+    var isVoiceProcessingEnabled: Bool { get }
+    func install(format: AVAudioFormat?, block: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+}
+
+extension AVAudioInputNode: RecordingInput {
+    func install(format: AVAudioFormat?, block: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) {
+            try installAudioTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                block(AVAudioPCMBuffer(copying: buffer))
+            }
+            return
+        }
+        #endif
+        installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in block(buffer) }
+    }
+}
+
 @MainActor
 protocol VoiceRecording {
     /// Called on the main actor just before opening a delayed input tap.
@@ -164,16 +183,18 @@ final class AppleRecording: VoiceRecording {
             result(.error("No microphone is available."))
             return
         }
-        self.engine = engine
-        rearm(after: nil)
-        if shared { input.isVoiceProcessingInputMuted = false }
-        Self.installTap(input, append: { [audio] in audio.append($0) }, result: result)
         do {
-            if !shared {
+            try Self.installTap(input, append: { [audio] in audio.append($0) }, result: result)
+            self.engine = engine
+            rearm(after: nil)
+            if shared {
+                input.isVoiceProcessingInputMuted = false
+            } else {
                 try engine.start()
                 result(.recording)
             }
         } catch {
+            cancel()
             result(.error("Could not start the microphone."))
             return
         }
@@ -201,15 +222,28 @@ final class AppleRecording: VoiceRecording {
     }
 
     // The audio thread must not inherit main-actor isolation.
-    nonisolated static func installTap(_ input: AVAudioInputNode,
+    nonisolated static func installTap(_ input: RecordingInput,
                                        append: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-                                       result: @escaping NativeVoice.RecognitionCallback) {
-        // VoiceProcessingIO can advertise the mic plus two playback reference
-        // channels. Ask the voice processor for just its near-end speech.
-        let format = input.outputFormat(forBus: 0)
-        let mono = input.isVoiceProcessingEnabled && format.channelCount > 1
-            ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) : nil
-        input.installTap(onBus: 0, bufferSize: 1024, format: mono) { buffer, _ in
+                                       result: @escaping NativeVoice.RecognitionCallback) throws {
+        // A non-nil format attempts SetFormat on the already running playback
+        // unit. Keep its native bus and isolate speech from the delivered PCM.
+        let duplex = input.isVoiceProcessingEnabled
+        try input.install(format: nil) { captured in
+            let buffer: AVAudioPCMBuffer
+            if duplex && captured.format.channelCount > 1 {
+                // VoiceProcessingIO puts near-end speech first. Downmixing would
+                // feed the playback references into recognition and barge-in.
+                guard let source = captured.floatChannelData?[0], captured.frameLength > 0,
+                      let mono = AVAudioFormat(standardFormatWithSampleRate: captured.format.sampleRate, channels: 1),
+                      let speech = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: captured.frameLength),
+                      let destination = speech.floatChannelData?[0] else { return }
+                speech.frameLength = captured.frameLength
+                let stride = captured.stride
+                for i in 0..<Int(captured.frameLength) { destination[i] = source[i * stride] }
+                buffer = speech
+            } else {
+                buffer = captured
+            }
             append(buffer)
             let level = VoiceMeter.level(buffer)
             let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
