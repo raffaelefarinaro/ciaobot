@@ -589,9 +589,9 @@
           @click="toggleLiveTrace"
         >
           <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          <ActivityGlyph kind="working" />
-          <span class="trace-label">{{ t('Working') }}</span>
-          <span class="live-preview" aria-live="polite" aria-atomic="true">
+          <ActivityGlyph :kind="store.chatStalled(chat.chat_id) ? 'alert' : 'working'" />
+          <span class="trace-label">{{ store.chatStalled(chat.chat_id) ? t('Not responding') : t('Working') }}</span>
+          <span v-if="!store.chatStalled(chat.chat_id)" class="live-preview" aria-live="polite" aria-atomic="true">
             <Transition name="live-step" mode="out-in">
               <span :key="liveStepIdentity" class="live-preview-text" :aria-hidden="liveStepPreview === LIVE_STEP_PLACEHOLDER ? 'true' : undefined">{{ liveStepPreview }}</span>
             </Transition>
@@ -757,6 +757,8 @@
           {{ runningShellsLabel(backgroundShells) }}
         </span>
       </div>
+
+      <ChatStalledTurn v-if="store.chatStalled(chat.chat_id) || restartingStalled" :key="`stalled-${chat.chat_id}`" :chat-id="chat.chat_id" @busy="restartingStalled = $event" />
 
       <ArchiveSuggestion
         v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
@@ -1138,6 +1140,8 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
+          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+            @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
             <!-- The memory pass this chat spawned, if one did. The pass lives in
@@ -1168,6 +1172,8 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
+          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+            @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
           <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
@@ -1693,7 +1699,6 @@ import ChatOutputRow from './ChatOutputRow.vue'
 import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
-import ChatVoiceDock from './ChatVoiceDock.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
@@ -1760,6 +1765,7 @@ import {
 } from '../lib/commentHighlight'
 import { questionAnswerError, questionAnswerIsValid, questionIsActive, type ActiveQuestion } from '../lib/chatQuestions'
 import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
+import { useCommentDraftAnchor } from '../composables/useCommentDraftAnchor'
 import { useMentionPicker,
   type MentionAgent,
   type MentionChat,
@@ -1776,6 +1782,9 @@ import { handleAppLinkClick } from '../lib/appLinks'
 
 // Only chats opened from a task need the handover disclosure. The original
 // message stays readable if the optional chunk is unavailable.
+const ChatStalledTurn = defineAsyncComponent(() => import('./ChatStalledTurn.vue'))
+// The stop clears the silent mark before the restart is over: the card stays until then.
+const restartingStalled = ref(false)
 const TaskHandoverCard = defineAsyncComponent({
   loader: () => import('./TaskHandoverCard.vue'),
   errorComponent: {
@@ -1788,6 +1797,8 @@ const TaskHandoverCard = defineAsyncComponent({
 const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 // Keep the gear interactive while the compact-only menu downloads.
 const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
+const ListenControls = defineAsyncComponent(() => import('./ListenControls.vue'))
+const ChatVoiceDock = defineAsyncComponent(() => import('./ChatVoiceDock.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
@@ -3620,7 +3631,7 @@ type ChatCommentDraft = ChatCommentAnchor & {
   text: string
 }
 const selectionAnchor = ref<{ top: number; left: number } | null>(null)
-const draftAnchor = ref<{ top: number; left: number } | null>(null)
+const { draftAnchor, followSelection } = useCommentDraftAnchor()
 
 const COMMENT_PILL_H = 44
 const commentDraft = ref<ChatCommentDraft | null>(null)
@@ -3789,7 +3800,7 @@ function onChatSelectionChange(): void {
 function openCommentForSelection(initialText = ''): void {
   if (!selectionAnchor.value || !lastChatSelectionText) return
   closeChatCommentPopover()
-  draftAnchor.value = { ...selectionAnchor.value }
+  followSelection({ ...selectionAnchor.value }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
   commentDraft.value = {
@@ -5431,9 +5442,13 @@ function handleInputFocus() {
     // so the latest content sits above the input. Use direct scrollTop
     // assignment instead of scrollIntoView, which can trigger unwanted
     // page-level scroll on iOS and conflict with visualViewport sizing.
+    const focusedAt = performance.now()
     setTimeout(() => {
-      const el = messagesEl.value
-      if (el) el.scrollTop = el.scrollHeight
+      // A reader who scrolled since the focus keeps their place.
+      if (readerPointerHeld || readerScrollUntil > focusedAt + READER_SCROLL_MS) return
+      // Following the tail: let a wheel WebKit has yet to deliver explain a drop.
+      if (isNearBottom.value) stickToBottomIfNeeded()
+      else if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight
     }, 300)
   }
 }
@@ -7771,6 +7786,7 @@ onMounted(() => {
 }
 
 /* Input bar */
+.archived-notice .listen-controls { flex: 1 1 100%; }
 .input-bar {
   display: flex;
   flex-shrink: 0;

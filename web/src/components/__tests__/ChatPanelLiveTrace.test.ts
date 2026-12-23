@@ -135,6 +135,8 @@ async function mountPanel(): Promise<{
   return { wrapper, store }
 }
 
+// Matches the constant of the same name in ChatPanel.vue.
+const LIVE_UPDATE_RENDER_MS = 100
 const MID = 'Mid-turn update that is long enough to once have been its own bubble. '.repeat(4)
 
 function livePreviewKey(wrapper: VueWrapper): string {
@@ -174,10 +176,11 @@ describe('ChatPanel live trace', () => {
   })
 
   afterEach(() => {
+    // Mocks first: a spy on a fake timer would otherwise put the fake back.
+    vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
     scrollProto.scrollTo = originalScrollTo
-    vi.restoreAllMocks()
     localStorage.clear()
   })
 
@@ -1233,14 +1236,19 @@ describe('ChatPanel live trace', () => {
 
   it('skips hidden thinking updates and reveals the latest words immediately at either disclosure', async () => {
     vi.useFakeTimers()
+    // Count only the panel's own render timer. The global timer count also moves
+    // with jsdom's tasks and timers left by earlier tests, which fire at any
+    // moment on a loaded runner.
+    const setTimer = vi.spyOn(globalThis, 'setTimeout')
+    const renderTimers = () => setTimer.mock.calls.filter(([, ms]) => ms === LIVE_UPDATE_RENDER_MS).length
     const { wrapper, store, messagesEl } = await streamingPanel(false)
     const summary = wrapper.get('.trace-block.live .trace-summary')
     store.streamingThinking['chat-1'] = 'Consider'
     await flushPromises()
-    const timers = vi.getTimerCount()
+    const timers = renderTimers()
     store.streamingThinking['chat-1'] += ' this'
     await flushPromises()
-    expect(vi.getTimerCount()).toBe(timers)
+    expect(renderTimers()).toBe(timers)
     await summary.trigger('click')
     const toggle = wrapper.get('.thinking-toggle')
     if (toggle.attributes('aria-expanded') === 'true') await toggle.trigger('click')
@@ -1250,10 +1258,10 @@ describe('ChatPanel live trace', () => {
     const body = wrapper.get('.trace-block.live .trace-body').element
     stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
     stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })
-    const collapsedTimers = vi.getTimerCount()
+    const collapsedTimers = renderTimers()
     store.streamingThinking['chat-1'] += ' option'
     await flushPromises()
-    expect(vi.getTimerCount()).toBe(collapsedTimers)
+    expect(renderTimers()).toBe(collapsedTimers)
     expect(body.scrollTop).toBe(400)
     expect(messagesEl.scrollTop).toBe(600)
     await toggle.trigger('click')

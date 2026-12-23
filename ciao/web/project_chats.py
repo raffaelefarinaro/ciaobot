@@ -19,7 +19,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -284,7 +284,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from ciao.os_support.media_types import guess_type as guess_media_type
-from ciao import cli_envelopes, project_folder_move, repo_link, repo_location
+from ciao import cli_envelopes, project_folder_move, project_notes, repo_link, repo_location
 from ciao.config import (
     CLAUDE_MODELS,
     DEFAULT_WORKSPACE_NAME,
@@ -297,6 +297,7 @@ from ciao import shared_brain
 from ciao.context.capsule import (
     build_context_capsule,
     render_linked_repo_block,
+    brain_routing,
     render_shared_brain_block,
 )
 from ciao.context.capsule import (
@@ -373,7 +374,7 @@ from ciao.transcripts import (
     _global_sessions_present,
     parse_archive_turns,
 )
-from ciao import loop_wake, shell_wake
+from ciao import loop_wake, shell_wake, turn_stall
 from ciao.web import chat_service, conversation_log
 from ciao.web.commands import RepoSkillScope
 from ciao.web import restart_resume
@@ -406,6 +407,7 @@ from ciao.web.memory_pass import (
     MEMORY_PROJECT_KIND,
     MemoryProjectRefused,
     is_memory_pass_chat,
+    private_memory_chat,
 )
 from ciao.web.schedule_dispatch import ScheduleDispatcher
 from ciao.web.heif_images import (
@@ -575,6 +577,16 @@ def _load_retry_provenance(raw: object) -> dict:
         "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
         **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
         **({"loop_id": loop_id} if isinstance(loop_id, str) and loop_id else {}),
+        **_retry_failure(raw),
+    }
+
+
+def _retry_failure(provenance: Mapping[str, Any]) -> dict[str, Any]:
+    """Which run left the retry, for its card: when it failed, and its number in a loop."""
+    failed_at, run = provenance.get("failed_at"), provenance.get("loop_run")
+    return {
+        **({"failed_at": failed_at} if isinstance(failed_at, str) and failed_at else {}),
+        **({"loop_run": run} if isinstance(run, int) and not isinstance(run, bool) and run > 0 else {}),
     }
 
 
@@ -1520,6 +1532,7 @@ class ChatInfo:
                 "mode": "continue_recovery" if isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" else "literal",
                 "recovery_state": _recovery_state(self.retry_recovery),
                 "schedule_id": self.retry_schedule_id if self.retry_recovery == "" else "",
+                **_retry_failure(self.retry_provenance),
             } if self.retry_status else None,
         }
         if self.archive_path:
@@ -1609,9 +1622,19 @@ _CLOSURE_OPEN = "<!-- ciao:project-closure -->"
 _CLOSURE_CLOSE = "<!-- /ciao:project-closure -->"
 
 
+def _flip_status(folder: Path, old: str, new: str) -> None:
+    """Change the front matter status of a moved project, in both files when an older layout has two."""
+    for name in project_notes.main_note_names(folder.name):
+        path = folder / name
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            changed = re.sub(rf"(?m)^(status:\s*){old}\s*$", rf"\g<1>{new}", text)
+            if changed != text:
+                path.write_text(changed, encoding="utf-8", newline="")
+
+
 def _append_project_closure(
     folder: Path,
-    vault_folder: str,
     *,
     outcome: str,
     note: str,
@@ -1619,12 +1642,10 @@ def _append_project_closure(
 ) -> None:
     """Append the closure section to the canonical project document.
 
-    The document is ``<folder>/<stem>.md``, or ``README.md`` when that is the
-    file that already exists. A folder with neither file is left untouched:
+    The document is :func:`ciao.project_notes.main_note`. A folder without one is left untouched:
     the closure note still travels with the memory pass.
     """
-    candidates = (folder / f"{vault_folder}.md", folder / "README.md")
-    target = next((path for path in candidates if path.is_file()), None)
+    target = project_notes.main_note(folder)
     if target is None:
         return
     text = target.read_text(encoding="utf-8")
@@ -1784,6 +1805,10 @@ class ProjectChatManager:
         self._claimed_shell_ids: dict[str, set[str]] = {}
         # A claimed card a superseded drain did not publish, by chat.
         self._unsent_echo: dict[str, str] = {}
+        # Running turns that went silent, by chat, as the clients were last told.
+        self._stalled_turns: dict[str, dict[str, Any]] = {}
+        self._stall_sweeper: asyncio.Task[None] | None = None
+        self._disk_low_seen_at: float | None = None
         self._provider_idle_timeout = _PROVIDER_IDLE_TIMEOUT_SECONDS
         self._provider_reap_interval = _PROVIDER_REAP_INTERVAL_SECONDS
         # Fold turn journals left behind by a crashed process into their
@@ -2959,17 +2984,19 @@ class ProjectChatManager:
                         p for p in self._projects.values()
                         if p.workspace == workspace and p.name == "General"
                     )
-                    doc_name = next(
-                        (name for name in ("README.md", "general.md")
-                         if _regular_file_exists_at(folder_fd, name)),
-                        None,
+                    doc = project_notes.main_note(vault_root / "projects/active/general")
+                    doc_name = (
+                        doc.name if doc is not None and _regular_file_exists_at(folder_fd, doc.name) else None
                     )
                     general.vault_folder_only = doc_name is None
                     general.vault_doc_path = (
                         self._display_path(vault_root / "projects/active/general" / doc_name)
                         if doc_name is not None else ""
                     )
-                elif not _regular_file_exists_at(folder_fd, "general.md"):
+                # A seed beside a README would outrank it as the main note.
+                elif not any(
+                    _regular_file_exists_at(folder_fd, name) for name in project_notes.main_note_names("general")
+                ):
                     _write_file_exclusive_at(
                         folder_fd, "general.md", body, self._config.state_path.parent
                     )
@@ -3035,23 +3062,31 @@ class ProjectChatManager:
                 try:
                     readme_exists = _regular_file_exists_at(folder_fd, "README.md")
                     note_name = f"{slug}.md"
-                    note_exists = _regular_file_exists_at(folder_fd, note_name)
-                    note_exists = readme_exists or note_exists
+                    note_exists = readme_exists or _regular_file_exists_at(folder_fd, note_name)
                     folder_only = adopted and not note_exists
                     if not adopted and not note_exists:
+                        from ciao.brain_templates import render_note
+
                         today = chat_service._now_iso()[:10]
-                        meta: dict[str, object] = {"type": "project", "title": project.name}
-                        if project.context.strip():
-                            meta["description"] = project.context.strip()
-                        meta.update({"status": "active", "created": today, "updated": today})
-                        front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=10_000)
+                        text = render_note(
+                            "project", project.name, project.context.strip(), ["project"],
+                            project_notes.section_skeleton(),
+                            today=today, aliases=[], related=[], active_project=True,
+                        )
                         note_exists = _write_file_exclusive_at(
                             folder_fd,
                             note_name,
-                            f"---\n{front}---\n\n# {project.name}\n",
+                            text,
                             self._config.state_path.parent,
                         ) or _regular_file_exists_at(folder_fd, note_name)
-                    selected_note = "README.md" if readme_exists else note_name
+                        if note_exists and slug != "log":
+                            _write_file_exclusive_at(
+                                folder_fd, project_notes.LOG_NAME,
+                                project_notes.log_text(project.name, today),
+                                self._config.state_path.parent,
+                            )
+                    chosen = project_notes.main_note(root / "projects" / "active" / slug)
+                    selected_note = chosen.name if chosen is not None else note_name
                     if not folder_only:
                         note_exists = note_exists and _regular_file_exists_at(folder_fd, selected_note)
                     same_project_folder = _same_child_directory(active_fd, slug, folder_fd)
@@ -3102,8 +3137,8 @@ class ProjectChatManager:
         """Yield ``(stem, entry_path, readme_path)`` for each project under ``root``.
 
         Both workspaces use the same convention: a project is a directory.
-        Readme is ``<entry>/README.md`` if present, else ``<entry>/<entry>.md``,
-        else ``None``. Personal single-file projects (``Projects/active/Foo.md``)
+        Readme is the project's main note, or ``None``
+        (:func:`ciao.project_notes.main_note`). Personal single-file projects (``Projects/active/Foo.md``)
         used to be supported; they're auto-promoted to ``Foo/Foo.md`` at startup
         so this discovery path stays uniform.
 
@@ -3126,17 +3161,12 @@ class ProjectChatManager:
             try:
                 if not stat.S_ISDIR(entry.stat().st_mode):
                     continue
-                readme = entry / "README.md"
-                try:
-                    readme.stat()
-                except FileNotFoundError:
-                    readme = entry / f"{entry.name}.md"
-                try:
-                    readme.stat()
-                except FileNotFoundError:
-                    readme_path: Path | None = None
-                else:
-                    readme_path = readme
+                for name in project_notes.main_note_names(entry.name):
+                    try:
+                        (entry / name).stat()  # an unreadable note raises: it is not a missing one
+                    except FileNotFoundError:
+                        pass
+                readme_path = project_notes.main_note(entry)
                 out.append((entry.name, entry, readme_path))
             except OSError:
                 if strict:
@@ -3316,7 +3346,7 @@ class ProjectChatManager:
         """Absolute path to *project*'s canonical doc, or ``None``.
 
         Re-derives the path from ``vault_folder`` using the same convention as
-        ``_iter_vault_entries`` (README.md first, then ``<stem>/<stem>.md``)
+        ``_iter_vault_entries`` (:func:`ciao.project_notes.main_note`)
         rather than resolving ``vault_doc_path``, which is a display string
         that may be absolute for vaults outside the workspace root.
         """
@@ -3331,10 +3361,7 @@ class ProjectChatManager:
         # A symlinked project folder could otherwise point the write anywhere.
         if not folder.is_relative_to(active_root) or not folder.is_dir():
             return None
-        for candidate in (folder / "README.md", folder / f"{folder_name}.md"):
-            if candidate.is_file():
-                return candidate
-        return None
+        return project_notes.main_note(folder)
 
     def _write_project_context(self, project: ProjectInfo) -> bool:
         """Push ``project.context`` into the canonical doc's ``description:``.
@@ -4311,7 +4338,6 @@ class ProjectChatManager:
                     raise ValueError(f"A completed project folder named {vault_folder!r} already exists.")
                 _append_project_closure(
                     src,
-                    vault_folder,
                     outcome=outcome,
                     note=note,
                     recorded_at=recorded_at,
@@ -4323,15 +4349,7 @@ class ProjectChatManager:
                     workspace=project.workspace,
                 )
 
-                # Update status frontmatter in the main project markdown
-                # (<dst>/<stem>.md). README.md is the other place the
-                # frontmatter lives.
-                for candidate in (dst / f"{vault_folder}.md", dst / "README.md"):
-                    if candidate.exists():
-                        text = candidate.read_text(encoding="utf-8")
-                        text = re.sub(r"(?m)^(status:\s*)active\s*$", r"\1completed", text)
-                        candidate.write_text(text, encoding="utf-8", newline="")
-                        break
+                _flip_status(dst, "active", "completed")
                 vault_moved = True
 
         # Snapshot the last active chat's model route before removing the chats.
@@ -4434,13 +4452,7 @@ class ProjectChatManager:
             workspace=workspace,
         )
 
-        # Flip status frontmatter back to active in the main markdown.
-        for candidate in (dst / f"{stem}.md", dst / "README.md"):
-            if candidate.exists():
-                text = candidate.read_text(encoding="utf-8")
-                text = re.sub(r"(?m)^(status:\s*)completed\s*$", r"\1active", text)
-                candidate.write_text(text, encoding="utf-8", newline="")
-                break
+        _flip_status(dst, "completed", "active")
 
         # Force auto-discovery so the PWA project is recreated and a
         # project_created event reaches subscribed WS clients.
@@ -6551,6 +6563,8 @@ class ProjectChatManager:
         # nothing about whether the chat is still in use.
         self._provider_last_used[chat_id] = time.monotonic()
         self._ensure_provider_reaper()
+        if _has_running_loop():
+            self._ensure_stall_sweeper()
         return self._providers[chat_id]
 
     def _pop_provider(self, chat_id: str) -> ProviderService | None:
@@ -6857,8 +6871,89 @@ class ProjectChatManager:
             )
         return reclaimed
 
+    # ── Silent turns ─────────────────────────────────────────────────────
+
+    def _ensure_stall_sweeper(self) -> None:
+        if self._stall_sweeper is None or self._stall_sweeper.done():
+            self._stall_sweeper = asyncio.get_running_loop().create_task(
+                self._stall_sweep_loop(), name="turn-stall-sweep"
+            )
+
+    async def _stall_sweep_loop(self) -> None:
+        while True:
+            await asyncio.sleep(turn_stall.STALL_SWEEP_SECONDS)
+            try:
+                if self._providers or self._stalled_turns:
+                    await self.sweep_stalled_turns()
+            except Exception:  # noqa: BLE001 — a sweep failure must not kill the loop
+                logger.exception("Silent turn sweep failed")
+
+    async def sweep_stalled_turns(self) -> None:
+        """Publish `chat_stalled` for each chat whose turn went silent or spoke again."""
+        try:
+            free = (await asyncio.to_thread(shutil.disk_usage, self._config.workspace_root)).free
+        except OSError:
+            free = None
+        if free is not None and free < turn_stall.DISK_LOW_BYTES:
+            self._disk_low_seen_at = time.monotonic()
+        for chat_id in {*self._providers, *self._stalled_turns}:
+            state = self._stalled_turn(chat_id)
+            told = self._stalled_turns.get(chat_id)
+            if state is None and told is None:
+                continue
+            if state is not None and told is not None:
+                if state["disk"] == told["disk"] and state["step_open"] == told["step_open"]:
+                    continue
+                state["since"] = told["since"]
+            chat = self._chats.get(chat_id)
+            if state is None:
+                self._stalled_turns.pop(chat_id, None)
+            else:
+                self._stalled_turns[chat_id] = state
+                logger.warning(
+                    "Turn for chat %s went silent: provider=%s since=%s step_open=%s disk=%s",
+                    chat_id, chat.provider if chat is not None else "",
+                    state["since"], state["step_open"], state["disk"] or "ok",
+                )
+            self._events.publish({
+                "type": "chat_stalled",
+                "chat_id": chat_id,
+                "project_id": chat.project_id if chat is not None else "",
+                "stalled": state,
+            })
+
+    def _stalled_turn(self, chat_id: str) -> dict[str, Any] | None:
+        chat = self._chats.get(chat_id)
+        stream = self._broker.get(chat_id)
+        # A turn waiting for the person is silent on purpose.
+        if (
+            chat is None or stream is None or stream.background or stream.user_stopped
+            or chat.pending_question or chat.pending_permission
+        ):
+            return None
+        turn: turn_stall.QuietTurn | None = getattr(self._providers.get(chat_id), "quiet_turn", None)
+        if turn is None or not turn_stall.is_stalled(turn):
+            return None
+        low_at = self._disk_low_seen_at
+        return {
+            "since": (datetime.now(UTC) - timedelta(seconds=turn.seconds)).isoformat(),
+            "step_open": turn.step_open,
+            "disk": turn_stall.disk_state(turn, None if low_at is None else time.monotonic() - low_at),
+        }
+
+    def stalled_turns_by_chat(self) -> dict[str, dict[str, Any]]:
+        """Chats told to clients as silent whose turn still runs (the `/ws/events` snapshot map)."""
+        return {
+            chat_id: state for chat_id, state in self._stalled_turns.items()
+            if self._stalled_turn(chat_id) is not None
+        }
+
     async def stop_provider_reaper(self) -> None:
-        """Cancel the sweep task. Called from the server's shutdown hook."""
+        """Cancel the sweep tasks. Called from the server's shutdown hook."""
+        sweeper, self._stall_sweeper = self._stall_sweeper, None
+        if sweeper is not None:
+            sweeper.cancel()
+            await asyncio.gather(sweeper, return_exceptions=True)
         task = self._provider_reaper
         self._provider_reaper = None
         if task is None or task.done():
@@ -7041,37 +7136,49 @@ class ProjectChatManager:
         return self._shared_brain_pairs(chat, self._projects.get(chat.project_id))
 
     def _shared_brain_pairs(self, chat: ChatInfo, project: ProjectInfo | None) -> list[tuple[str, str]]:
-        if project is None or is_memory_pass_chat(chat, project):
+        from ciao.brain_management import project_links
+
+        if project is None or private_memory_chat(chat, project):
             return []
         record = self._config.workspace(project.workspace)
-        links = getattr(record, "shared_brains", None) or []
-        return [(link.name, link.path) for link in links if link.enabled]
+        if not record:
+            return []
+        return [(link.name, link.path) for link in project_links(record, project.project_id)]
 
     def _shared_brain_context(self, chat: ChatInfo, project: ProjectInfo | None) -> tuple[str, str]:
-        """(stable ``[Shared brains]`` block, digest fingerprint), ("", "") when none.
+        """Stable shared context and fingerprint, with explicit revocation when empty.
 
-        Runs on every turn, so it touches the disk only with ``is_dir`` and
-        bounded fetch-stamp stats per brain: no git subprocess (see ``_linked_repo_context``).
-        The fingerprint is name, path and reachability, never the update date.
+        Re-check each root and approved origin without Git subprocesses.
+        The fingerprint includes routing and reachability, never the fetch date.
         """
+        from ciao.shared_brain_graph import chat_folder_available
+
         pairs = self._shared_brain_pairs(chat, project)
         if not pairs:
-            return "", ""
+            return "No shared brains in scope. Disregard earlier brain paths and permissions.", ""
         record = self._config.workspace(project.workspace) if project is not None else None
         links = {link.path: link for link in (getattr(record, "shared_brains", None) or [])}
         brains: list[tuple[str, str, bool, str]] = []
         fingerprint: list[str] = []
+        routing: dict[str, str] = {}
         for name, path in pairs:
             link = links.get(path)
-            unavailable = link is None or bool(shared_brain.link_problem(self._config, link))
+            unavailable = (link is None or bool(shared_brain.link_problem(self._config, link))
+                           or not chat_folder_available(link))
             fetched = (
                 (shared_brain.fetched_at(path) or "")[:10]
                 if not unavailable and link is not None and link.kind == "git"
                 else ""
             )
             brains.append((name, path, unavailable, fetched))
-            fingerprint.append(f"{name}\0{path}\0{'unavailable' if unavailable else 'ok'}")
-        return render_shared_brain_block(brains), "\n".join(fingerprint)
+            if link is not None and not unavailable:
+                routing[name] = brain_routing({
+                    "purpose": link.purpose, "audience": link.audience,
+                    "include_topics": link.include_topics, "exclude_topics": link.exclude_topics,
+                    "git_push": link.git_push and bool(link.sync_approval),
+                })
+            fingerprint.append(f"{name}\0{path}\0{'unavailable' if unavailable else 'ok'}\0{routing.get(name, '')}")
+        return render_shared_brain_block(brains, routing=routing), "\n".join(fingerprint)
 
     def _linked_repo_context(
         self,
@@ -9725,6 +9832,11 @@ class ProjectChatManager:
         if live is not None and text == (live.prompt_text or "").strip():
             if loop_id := self._live_loop_id(chat, live):
                 provenance = {**(provenance or {}), "loop_id": loop_id}
+                entry = self.schedule_store.get(loop_id) if self.schedule_store is not None else None
+                if entry is not None:
+                    provenance["loop_run"] = entry.run_count
+        if provenance:
+            provenance = {**provenance, "failed_at": chat_service._activity_iso()}
         images = list(image_refs or [])
         if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
             images = list(chat.retry_image_refs)
@@ -10175,6 +10287,7 @@ class ProjectChatManager:
             "mode": "continue_recovery" if isinstance(chat.retry_recovery, dict) and chat.retry_recovery.get("mode") == "continue" else "literal",
             "recovery_state": _recovery_state(chat.retry_recovery),
             "schedule_id": chat.retry_schedule_id if chat.retry_recovery == "" else "",
+            **_retry_failure(chat.retry_provenance),
         })
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None:

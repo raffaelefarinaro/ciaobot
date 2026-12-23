@@ -1,7 +1,9 @@
 """Real registry, transcript and replay lifecycle; no provider subprocess."""
 
 import asyncio
+import errno
 import json
+import os
 import threading
 import uuid
 from types import SimpleNamespace
@@ -175,3 +177,96 @@ async def test_handover_event_follows_registry_commit(admission_case, storage_fa
     assert (json.loads(registry.read_text())["chats"][chat.chat_id]["model"] == "haiku") == committed
     _, runs = await conversation_log.history(pcm, chat)
     assert sum(e.get("name") == "ciao.handover" for run in runs for e in run) == int(committed)
+
+
+def _texts(runs):
+    return [e["delta"] for run in runs for e in run if e["type"] == "TEXT_MESSAGE_CONTENT"]
+
+
+def _batch(chat_id, run, text):
+    return [
+        {"type": "RUN_STARTED", "threadId": chat_id, "runId": run},
+        {"type": "TEXT_MESSAGE_START", "messageId": f"m-{run}", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": f"m-{run}", "delta": text},
+        {"type": "TEXT_MESSAGE_END", "messageId": f"m-{run}"},
+        {"type": "RUN_FINISHED", "threadId": chat_id, "runId": run},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_history_refused_by_a_full_disk_is_written_once_there_is_space(admission_case, monkeypatch, partial):
+    pcm, chat, _ = admission_case
+    conversation_log.bind(pcm)
+    await conversation_log.history(pcm, chat)
+    real, full = os.pwrite, [True]
+
+    def pwrite(fd, data, offset):
+        if not full[0]:
+            return real(fd, data, offset)
+        if partial and len(data) > 40:
+            return real(fd, data[:40], offset)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(conversation_log.os, "pwrite", pwrite)
+    for run in ("one", "two"):
+        conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, run, run))
+        await conversation_log.flush()
+    with pytest.raises(OSError):
+        await conversation_log.prepare(pcm, chat)
+
+    full[0] = False
+    await conversation_log.prepare(pcm, chat)
+    conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, "three", "three"))
+    _, runs = await conversation_log.history(pcm, chat)
+    assert _texts(runs) == ["one", "two", "three"]
+    assert conversation_log._path(pcm, chat) not in conversation_log._failed
+
+
+@pytest.mark.asyncio
+async def test_a_page_read_right_after_a_retry_uses_the_written_file(admission_case, monkeypatch):
+    pcm, chat, _ = admission_case
+    conversation_log.bind(pcm)
+    conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, "zero", "zero"))
+
+    async def page(offset=0):
+        window = conversation_log.HistoryWindow(limit=2, offset=offset)
+        _, runs = await conversation_log.history(pcm, chat, window)
+        return _texts(runs), window.total_runs
+
+    assert await page() == (["zero"], 1)
+    real = os.pwrite
+
+    def refuse(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(conversation_log.os, "pwrite", refuse)
+    for run in ("one", "two"):
+        conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, run, run))
+        await conversation_log.flush()
+    monkeypatch.setattr(conversation_log.os, "pwrite", real)
+    # The read itself writes the backlog, then answers from the index it just extended.
+    assert await page() == (["one", "two"], 3)
+    assert await page(offset=1) == (["zero", "one"], 3)
+    conversation_log._indexes.clear()
+    assert await page() == (["one", "two"], 3)
+
+
+@pytest.mark.asyncio
+async def test_too_much_unsaved_history_is_reported_as_incomplete(admission_case, monkeypatch):
+    pcm, chat, _ = admission_case
+    conversation_log.bind(pcm)
+    await conversation_log.history(pcm, chat)
+    real = os.pwrite
+
+    def refuse(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(conversation_log, "_MAX_UNSAVED_EVENTS", 6)
+    monkeypatch.setattr(conversation_log.os, "pwrite", refuse)
+    for run in ("one", "two"):
+        conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, run, run))
+        await conversation_log.flush()
+    monkeypatch.setattr(conversation_log.os, "pwrite", real)
+    with pytest.raises(OSError, match="Incomplete conversation history"):
+        await conversation_log.prepare(pcm, chat)

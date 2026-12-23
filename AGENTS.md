@@ -48,7 +48,8 @@
   [CI and reruns](docs/DEVELOPMENT.md#branching-and-releases) and [ci.yml](.github/workflows/ci.yml).
   Backend work needs venv `mypy ciao` and full `pytest -n auto tests/` before
   it is complete. Use `cd web && npm test` to get the Node preflight before
-  Vitest, and `npm run build` for PWA changes. Avoid overlapping full suites.
+  Vitest, and `npm run build` for PWA changes. Run `npm run check:bundle` there
+  when a change adds code to Home or chat. Avoid overlapping full suites.
 - Archive tests: `_unlink_chat_images` resets `user_turn_count` to zero. Use
   the archived transcript for turn counts; setting `archived=True` alone
   misses that cleanup.

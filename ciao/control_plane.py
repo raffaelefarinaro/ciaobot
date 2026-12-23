@@ -62,6 +62,7 @@ from ciao.model_tiers import is_tier
 from ciao.note_paths import canonical_vault, resolve_note_path
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
+from ciao.pr_watch import normalize_pr_url
 from ciao.provider_service import supported_providers
 from ciao.schedules import (
     DEFAULT_INTERVAL_MINUTES,
@@ -1565,6 +1566,19 @@ class CiaoControlPlane:
                 raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
             raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
 
+    def attended_brain(self, principal: AgentPrincipal, brain: str):
+        """Scope shared writes to the current project and a person's live turn."""
+        from ciao.brain_management import select_link
+
+        workspace = self.config.workspace(self._workspace(principal))
+        if (workspace is None or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+                or self.chat_mode(principal) == "plan"):
+            raise ControlPlaneError("managed_write_forbidden", "An attended turn is required.")
+        try:
+            return workspace, select_link(workspace, principal.project_id, brain)
+        except ValueError as exc:
+            raise ControlPlaneError("brain_unavailable", "No matching brain in this project.") from exc
+
     async def note_create(
         self,
         principal: AgentPrincipal,
@@ -1573,6 +1587,8 @@ class CiaoControlPlane:
         title: str,
         description_file: str = "",
         tags: list[str] | None = None,
+        aliases: list[str] | None = None,
+        related: list[str] | None = None,
         body_file: str = "",
         path: str = "",
         effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
@@ -1624,6 +1640,8 @@ class CiaoControlPlane:
                     title=title,
                     description=description,
                     tags=tags,
+                    aliases=aliases,
+                    related=related,
                     body=body,
                     path=path,
                     today=today,
@@ -2016,7 +2034,10 @@ class CiaoControlPlane:
     def _chat_state_fields(self, chat: Any) -> dict[str, Any]:
         """The state cleanup routines read: turn in flight, waiting on the user, last outcome."""
         get_active_stream = getattr(self.pcm, "get_active_stream", None)
+        stalled_turns = getattr(self.pcm, "stalled_turns_by_chat", None)
+        stalled = stalled_turns().get(chat.chat_id) if stalled_turns is not None else None
         return {
+            **({"stalled": stalled} if stalled else {}),
             "active_turn": (
                 get_active_stream(chat.chat_id) is not None
                 if get_active_stream is not None
@@ -6538,6 +6559,7 @@ class CiaoControlPlane:
             "next_run": next_run.isoformat() if next_run else None,
             "last_status": entry.last_status,
             "prompt_head": " ".join(entry.prompt.split())[:80],
+            **({"watch": entry.watch, "last_checked": entry.watch_checked_at or None} if entry.watch else {}),
         }
 
     def loop_start(
@@ -6548,8 +6570,12 @@ class CiaoControlPlane:
         prompt: str,
         until: str | None = None,
         max_runs: int | None = None,
+        watch: str | None = None,
     ) -> dict[str, Any]:
         """Wake this chat every ``every`` until ``until``, or for ``max_runs`` runs.
+
+        With ``watch``, a GitHub pull request URL, the engine checks it on that
+        cadence and wakes the chat only when it changed.
 
         The chat is the token's and nothing the caller passes can aim it.
         Plan chats are refused by the same gate as schedule creation.
@@ -6566,6 +6592,11 @@ class CiaoControlPlane:
             raise ControlPlaneError("loop_invalid", "a loop needs --until or --max-runs")
         if until is not None and max_runs is not None:
             raise ControlPlaneError("loop_invalid", "give --until or --max-runs, not both")
+        watched = normalize_pr_url(watch) if watch else ""
+        if watch and not watched:
+            raise ControlPlaneError(
+                "invalid_watch", "watch takes a pull request URL: https://github.com/OWNER/REPO/pull/NUMBER."
+            )
         runs: int | None = None
         if until is not None:
             duration = loop_until_minutes(until, now)
@@ -6578,7 +6609,11 @@ class CiaoControlPlane:
             if isinstance(max_runs, bool) or not isinstance(max_runs, int) or not 1 <= max_runs <= LOOP_MAX_RUNS:
                 raise ControlPlaneError("loop_invalid", f"max_runs must be from 1 to {LOOP_MAX_RUNS}")
             # The run cap is the bound; the expiry leaves one interval of slack past the last run.
-            duration = min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            # A watching loop spends a run only when it wakes, so it gets the full day instead.
+            duration = (
+                LOOP_MAX_DURATION_MINUTES if watched
+                else min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            )
             runs = max_runs
         collapsed = " ".join(prompt.split())
         try:
@@ -6592,6 +6627,7 @@ class CiaoControlPlane:
                 workspace=principal.workspace,
                 now=now,
                 agent_hops=hops,
+                watch=watched,
             )
         except LoopRefused as exc:
             message = str(exc)

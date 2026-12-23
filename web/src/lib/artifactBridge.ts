@@ -65,6 +65,7 @@ export type ArtifactCommentEvent =
       rect: ArtifactRect
     })
   | (FromFrame & { action: 'selection-cleared' })
+  | (FromFrame & { action: 'draft-moved'; rect: ArtifactRect })
   // A printable key or a paste inside the frame while a selection is reported.
   // The page's type-to-comment listener cannot hear keys typed into the frame.
   // Text only: forwarded files would be uploaded with no user action.

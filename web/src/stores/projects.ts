@@ -59,6 +59,7 @@ import type {
   WorkspaceName,
   WorkspaceProviderOption,
   WorkspacesResponse,
+  StalledTurn,
 } from '../lib/types'
 import { isChatAction, normalizeChatActions } from '../lib/chatActions'
 import { checkingHealth, failedHealth, readyHealth, type SourceHealth } from '../lib/sourceHealth'
@@ -104,7 +105,7 @@ export { setListIndex } from '../lib/safeList'
 
 // Must match `_DEFAULT_CHAT_TITLE` on the server: `_is_empty_chat` uses it to
 // tell an abandoned draft from a chat the user deliberately named.
-const DEFAULT_CHAT_TITLE = 'New Chat'
+export const DEFAULT_CHAT_TITLE = 'New Chat'
 
 /**
  * The boot's draft candidates whose chat is gone for good.
@@ -1424,6 +1425,14 @@ export const useProjectStore = defineStore('projects', () => {
   // Keep this separate from streaming: a pending result never locks the composer.
   const pendingResults = ref(new Set<string>())
 
+  // Running turns the engine reports as silent: the snapshot (sparse and complete) and
+  // `chat_stalled`. The turn's end clears the mark here, ahead of the engine's next sweep.
+  const stalledTurns = ref<Record<string, StalledTurn>>({})
+
+  function chatStalled(chatId: string): StalledTurn | null {
+    return (isChatStreaming(chatId) && stalledTurns.value[chatId]) || null
+  }
+
   function resultOutstanding(chatId: string): boolean {
     return chatRunningAgents(chatId) > 0 || pendingResults.value.has(chatId)
   }
@@ -1503,8 +1512,10 @@ export const useProjectStore = defineStore('projects', () => {
   function projectIsStreaming(projectId: string): boolean {
     // Same visibility rules as projectChats: a chat hidden from the sidebar
     // (archived or remote) must never light the project header dot.
+    // A silent turn is not work either: its row asks for a decision instead.
     return chats.value.some(
-      c => c.project_id === projectId && !c.archived && c.local !== false && isChatStreaming(c.chat_id),
+      c => c.project_id === projectId && !c.archived && c.local !== false
+        && isChatStreaming(c.chat_id) && !chatStalled(c.chat_id),
     )
   }
 
@@ -1983,7 +1994,7 @@ export const useProjectStore = defineStore('projects', () => {
     // malformed-helper fallback stays reachable as a chat row but has no row to
     // announce and is intentionally not counted here.
     if (chatIsMemoryPass(chatId)) return false
-    if (chatNeedsInput(chatId)) return true
+    if (chatNeedsInput(chatId) || chatStalled(chatId)) return true
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat || chat.archived) return false
@@ -2671,6 +2682,7 @@ export const useProjectStore = defineStore('projects', () => {
   function markServerStreamEnded(chatId: string): void {
     delete projectStreaming.value[chatId]
     delete wakeStreaming.value[chatId]
+    delete stalledTurns.value[chatId]
   }
 
   /**
@@ -3249,7 +3261,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; shouldSeed?: (chat: ChatInfo & { discussion_reused?: boolean }) => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -3316,6 +3328,11 @@ export const useProjectStore = defineStore('projects', () => {
             ...(options?.manualApproval ? { mode: 'normal' } : {}),
           },
         )
+        // A scoped draft may become invalid while the create request is in flight.
+        if (options?.shouldSeed && (!options.shouldSeed(c) || readChatDraft(c.chat_id)
+          || mountedChats.has(c.chat_id) || messages.value[c.chat_id]?.length || annotations.hasStagedAttachments(c.chat_id))) {
+          throw new Error('Could not open the chat draft.')
+        }
         if ('discussion_reused' in c && c.discussion_reused) {
           // Another tab or device opened it first. Preserve its draft and loaded history.
           replaceChat(c, readStart)
@@ -5473,6 +5490,7 @@ export const useProjectStore = defineStore('projects', () => {
         for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
         runningAgents.value = {}
         for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
+        stalledTurns.value = { ...msg.stalled }
         pendingResults.value = new Set(msg.result_pending ?? [])
         awaitingActivitySnapshot.value = false
         if (msg.restarting) {
@@ -5518,6 +5536,10 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_agents':
         applyRunningAgents(msg.chat_id, msg.running_agents)
+        break
+      case 'chat_stalled':
+        if (msg.stalled) stalledTurns.value[msg.chat_id] = msg.stalled
+        else delete stalledTurns.value[msg.chat_id]
         break
       case 'chat_result_pending':
         if (msg.pending) pendingResults.value.add(msg.chat_id)
@@ -5704,6 +5726,8 @@ export const useProjectStore = defineStore('projects', () => {
             last_error: msg.last_error || '',
             attempts: msg.attempts || 0,
             interval_seconds: msg.interval_seconds || 3600,
+            failed_at: msg.failed_at,
+            loop_run: msg.loop_run,
             kind: msg.kind,
             mode: msg.mode,
             schedule_id: msg.schedule_id,
@@ -7197,6 +7221,8 @@ export const useProjectStore = defineStore('projects', () => {
                 last_error: event.last_error || '',
                 attempts: event.attempts || 0,
                 interval_seconds: event.interval_seconds || 3600,
+                failed_at: event.failed_at,
+                loop_run: event.loop_run,
                 kind: event.kind,
                 mode: event.mode,
                 schedule_id: event.schedule_id,
@@ -7359,7 +7385,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,

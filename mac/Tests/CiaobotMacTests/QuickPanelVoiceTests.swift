@@ -121,6 +121,8 @@ final class QuickPanelVoiceTests: XCTestCase {
             event(.ready)
         }
         func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? { nil }
+        var pauses = [Bool]()
+        func setPaused(_ paused: Bool) { pauses.append(paused) }
         func stop() { stopped = true }
     }
 
@@ -172,6 +174,21 @@ final class QuickPanelVoiceTests: XCTestCase {
     private func sides() -> (VoiceOwnership, Side, Side) {
         let ownership = VoiceOwnership()
         return (ownership, Side(ownership: ownership, origin: origin), Side(ownership: ownership, origin: origin))
+    }
+
+    func testPausedReadingCannotResumeWhileHiddenOrAfterHandoff() {
+        let (ownership, main, panel) = sides()
+        main.send(["op": "speak", "id": "r", "language": "auto", "text": "Hello"])
+        main.send(["op": "pause", "id": "r"])
+        let resume = ["op": "resume", "id": "r"]
+        main.bridge.handle(resume, visible: false) { _ in }
+        XCTAssertEqual(main.playback.pauses, [true])
+        XCTAssertTrue(ownership.current === main.bridge)
+        panel.listen("p1")
+        main.send(resume)
+        XCTAssertTrue(main.playback.stopped)
+        XCTAssertEqual(main.playback.pauses, [true])
+        XCTAssertTrue(ownership.current === panel.bridge)
     }
 
     func testAClickedListenTakesTheVoiceAndTellsTheOtherPageOnce() {

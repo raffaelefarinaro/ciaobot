@@ -226,6 +226,42 @@ test('Mac hands-free preference applies next session and standalone remains cont
   p.close()
 })
 
+test('Listen pauses and resumes the same request and Stop discards paused playback', async ({ onTestFinished }) => {
+  vi.stubGlobal('ciaoVoicePause', true)
+  const p = pane('transport')
+  onTestFinished(p.close)
+  await p.voice.read('first', 'Here is the answer.')
+  const { id } = last()
+  p.voice.toggleReading()
+  expect(last()).toEqual({ op: 'pause', id })
+  expect(p.voice.readingPaused).toBe(true)
+  p.voice.toggleReading()
+  expect(last()).toEqual({ op: 'resume', id })
+  expect(post.mock.calls.filter(([msg]) => msg.op === 'speak')).toHaveLength(1)
+  p.voice.toggleReading()
+  p.voice.interrupt()
+  expect(last()).toEqual({ op: 'stop', id })
+  expect(p.voice.playing).toBe('')
+  expect(p.voice.readingPaused).toBe(false)
+  await p.voice.read('second', 'Starting fresh.')
+  event('end', '', id)
+  expect(p.voice.playing).toBe('second')
+})
+
+test('a pause at the request boundary holds the unread tail until Play', async ({ onTestFinished }) => {
+  vi.stubGlobal('ciaoVoicePause', true)
+  const p = pane('boundary')
+  onTestFinished(p.close)
+  await p.voice.read('long', 'a'.repeat(2000) + ' tail')
+  p.voice.toggleReading()
+  event('end')
+  expect(last().op).toBe('pause')
+  p.voice.toggleReading()
+  expect(last()).toMatchObject({ op: 'speak', text: 'tail' })
+  event('end')
+  expect(p.voice.playing).toBe('')
+})
+
 test('Listen cannot replace a field recording', async () => {
   const chat = pane('chat')
   const field = pane('field', true, true)
@@ -1174,6 +1210,33 @@ test('standalone Listen uses the saved output and can stop while loading', async
   q.close()
 })
 
+test('Listen keeps prose together and marks the correct repeated table cell', async ({ onTestFinished }) => {
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  vi.stubGlobal('ciaoVoicePause', true)
+  const p = pane('table')
+  onTestFinished(p.close)
+  const body = document.createElement('div')
+  const sentence = 'The agent should consider whether the work has a useful future continuation before concluding a substantive conversation.'
+  body.innerHTML = `<p>${sentence}</p><table><tr><th>What happened</th><th>Action</th></tr>
+    <tr><td><strong>Sent</strong></td><td>Check tomorrow</td></tr><tr><td>Sent</td><td>Check tomorrow</td></tr></table>`
+  await p.voice.read('table', `${sentence}\n\n| What happened | Action |\n|---|---|\n| **Sent** | Check tomorrow |\n| Sent | Check tomorrow |`, body)
+  const { phrases, text } = last()
+  expect.soft(phrases[0]).toBe(sentence)
+  expect.soft(text).not.toContain('|')
+  event('phrase', '0')
+  p.voice.toggleReading()
+  event('phrase', '6')
+  expect([...(highlights.get('ciao-listen') ?? [])][0]?.toString()).toBe(sentence)
+  p.voice.toggleReading()
+  expect([...(highlights.get('ciao-listen') ?? [])][0]?.startContainer.parentElement).toBe(body.querySelector('tr:last-child td:last-child'))
+  event('end')
+})
+
 test('Listen tracks playback markers across inline markup, repeats and stale requests', async ({ onTestFinished }) => {
   const highlights = new Map<string, Set<Range>>()
   vi.stubGlobal('CSS', { highlights })
@@ -1191,14 +1254,14 @@ test('Listen tracks playback markers across inline markup, repeats and stale req
   const range = () => [...(highlights.get('ciao-listen') ?? [])][0]
   await p.voice.read('r', 'Take **the train**. Take the train.\n\nWalk home.', body)
   const { id, text, phrases } = last()
-  expect(phrases).toEqual(['Take the train.', 'Take the train.', 'Walk home.'])
+  expect(phrases).toEqual(['Take the train. Take the train.', 'Walk home.'])
   expect(phrases.join(' ')).toBe(text)
   event('ready')
   expect(range()).toBeUndefined()
   event('phrase', '0')
-  expect(range().toString()).toBe('Take the train.')
+  expect(range().toString()).toBe('Take the train. Take the train.')
   event('phrase', '1')
-  expect(range().startContainer).toBe(body.firstChild!.lastChild)
+  expect(range().startContainer).toBe(body.lastChild!.firstChild)
   event('end')
   expect(range()).toBeUndefined()
   body.innerHTML = '<p>Walk home.</p>'

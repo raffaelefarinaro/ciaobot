@@ -2,8 +2,8 @@
 
 The daily Workspace care run (the `system-memory-curation` schedule) writes
 one Markdown checklist per workspace and ticks it as each step finishes. This
-module reads that file for the PWA and never writes it: the agent owns the
-file, and the app only shows what the file says.
+module reads that file for the PWA and never writes it. The PWA also shows
+engine-owned aggregate health counts bound to the exact report revision.
 
 Reading is deterministic, bounded and never raises. A missing file is the
 "never run" state; an oversized or unreadable file is reported as such; a file
@@ -15,16 +15,22 @@ the reader at a file elsewhere on disk.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import stat as stat_module
 import sys
 import unicodedata
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 from ciao.proposal_files import PROPOSAL_STATUSES
+
+if TYPE_CHECKING:
+    from ciao.config import CiaoConfig, WorkspaceConfig
 
 REPORT_RELATIVE_PATH = Path("Workspace") / "Care-Report.md"
 UNSURE_RELATIVE_PATH = Path("Workspace") / "Unsure.md"
@@ -42,11 +48,145 @@ MAX_FIELD_CHARS = 600
 MAX_PATH_CHARS = 240
 MAX_SECTION_CHARS = 80
 
+# Host-only follow-up, separate from the agent's Markdown checklist. No text,
+# filenames, identifiers or Settings values from a brain enter the run report.
+_BRAIN_ACTIONS = {
+    "unavailable": "Check the folder and access in Shared brains.",
+    "conflict": "Confirm which owner, decision or status is current before updating either note.",
+    "duplicate": "Compare identical notes and choose a canonical copy before merging.",
+    "same_title": "Compare matching titles before combining notes.",
+    "empty": "No eligible notes found. Check exclusions and request initialization only for an empty folder.",
+    "starter": "Only the overview was found. Consider adding a first decision and linking it from the index.",
+    "blank": "Confirm the intended purpose before filling in empty notes.",
+    "stale": "Verify notes aged 30+ days with their owner before updating them.",
+    "link": "Check the shared title terms and link the pair only if one explains the other.",
+    "disconnected": "No connection seen in the sample. Check the map for a relevant parent note.",
+    "metadata": "Confirm the note type and last verified date before adding metadata.",
+    "setup": "Set the purpose and audience in Shared brains.",
+    "limited": "Coverage was partial. A later pass can check more eligible notes.",
+}
+
+
+def shared_care_report(extra: dict[str, object]) -> list[str]:
+    """Fixed vocabulary for the dispatch log and the single end-of-run notice."""
+    if extra.get("external_care") == "unavailable":
+        return ["Shared notes could not be checked. Check folder access and retry Workspace care."]
+    counts = extra.get("external_care_counts")
+    if not isinstance(counts, dict):
+        return []
+    lines = []
+    for reason, action in _BRAIN_ACTIONS.items():
+        count = counts.get(reason)
+        if type(count) is int and 0 < count <= 99:
+            lines.append(f"{reason.replace('_', ' ').capitalize()} ({count}): {action}")
+    return lines
+
+
+def _health_counts(raw: object) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: value for key in (*_BRAIN_ACTIONS, "checked", "sampled", "ready")
+        if type(value := raw.get(key)) is int and 0 <= value <= 99
+    }
+
+
+def _report_stamp(raw: bytes, mtime: float) -> str:
+    return hashlib.sha256(mtime.hex().encode() + b"\0" + raw).hexdigest()
+
+
+def fresh_report_stamp(config: CiaoConfig, workspace: WorkspaceConfig, started: datetime) -> str:
+    """Pin the agent's finished report before checking the linked folders."""
+    try:
+        status, raw, mtime = _read_bounded(Path(config.workspace_vault_root(workspace.name)))
+        if status == "ok" and mtime >= started.timestamp():
+            return _report_stamp(raw, mtime)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return ""
+
+
+def _health_scope(workspace: WorkspaceConfig, stamp: str) -> str:
+    links = [(link.lifetime_id, link.settings(), link.enabled) for link in workspace.shared_brains]
+    return hashlib.sha256(json.dumps([workspace.lifetime_id, workspace.name, links, stamp]).encode()).hexdigest()
+
+
+@contextmanager
+def _health_storage(config: CiaoConfig, workspace: WorkspaceConfig, *, create: bool) -> Iterator[tuple[int, str]]:
+    from ciao.os_support.folder_io import open_directory_nofollow, open_or_create_private_dir
+
+    with ExitStack() as files:
+        parent = open_directory_nofollow(str(Path(config.state_path).parent.resolve()))
+        files.callback(os.close, parent)
+        directory, _ = open_or_create_private_dir(parent, "care-health", create=create)
+        files.callback(os.close, directory)
+        yield directory, hashlib.sha256(workspace.lifetime_id.encode()).hexdigest() + ".json"
+
+
+def _health_bytes(directory: int, name: str) -> bytes:
+    from ciao.memory_queue_capture import _open_private_file
+
+    with os.fdopen(_open_private_file(directory, name, os.O_RDONLY), "rb") as stream:
+        data = stream.read(4097)
+        if len(data) > 4096:
+            raise ValueError("Oversized Care health record.")
+        return data
+
+
+def publish_shared_health(
+    config: CiaoConfig, workspace: WorkspaceConfig, started: datetime, stamp: str, extra: dict[str, object],
+) -> None:
+    """Keep one owner-private count record per lifetime; never write to either vault."""
+    from ciao.memory_queue_capture import _atomic_replace, _discard_staging
+    from ciao.workspaces import ensure_registry_current, workspace_registry_claim
+
+    counts = _health_counts(extra.get("external_care_counts"))
+    if extra.get("external_care") == "unavailable":
+        counts = {"unavailable": sum(link.enabled for link in workspace.shared_brains)}
+    if not stamp or not counts or not workspace._lifetime_persisted:
+        return
+    with workspace_registry_claim(config):
+        ensure_registry_current(config)
+        current = config.workspace(workspace.name)
+        scope = _health_scope(workspace, stamp)
+        if current is None or _health_scope(current, stamp) != scope or fresh_report_stamp(config, current, started) != stamp:
+            return
+        payload = json.dumps({"scope": scope, "counts": counts}, sort_keys=True).encode()
+        with _health_storage(config, current, create=True) as (directory, name):
+            try:
+                if _health_bytes(directory, name) == payload:
+                    return
+            except FileNotFoundError:
+                pass
+            _discard_staging(directory)
+            _atomic_replace(directory, name, payload)
+
+
+def _health_notes(config: CiaoConfig, workspace_name: str, stamp: str) -> list[str]:
+    workspace = config.workspace(workspace_name)
+    if not workspace or not workspace._lifetime_persisted or not any(link.enabled for link in workspace.shared_brains):
+        return []
+    try:
+        with _health_storage(config, workspace, create=False) as (directory, name):
+            record = json.loads(_health_bytes(directory, name))
+        if not isinstance(record, dict) or record.get("scope") != _health_scope(workspace, stamp):
+            return []
+        counts = _health_counts(record.get("counts"))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return []
+    if not counts:
+        return []
+    summary = f"Shared brains checked: {counts.get('checked', 0)}. Notes sampled: {counts.get('sampled', 0)}."
+    if counts.get("ready"):
+        summary += f" Available for review in Memory → Queue: {counts['ready']}."
+    return [summary, *shared_care_report({"external_care_counts": counts})]
+
 # The step files dispatched by the current Care prompt (stock/schedules.json).
 STEP_FILES: dict[str, str] = {
     "unsure": "curation-pass-1-unsure.md",
     "regions": "curation-pass-2-regions.md",
     "stale": "curation-pass-3-stale-notes.md",
+    "projects": "curation-pass-10-projects.md",
     "guide-review": "curation-pass-7-guide-body.md",
     "rules": "curation-pass-7b-decision-rules.md",
     "opportunities": "curation-pass-opportunities.md",
@@ -598,7 +738,9 @@ def read_proposal_status(vault_root: Path, path: str) -> str:
     return value if value in PROPOSAL_STATUSES else ""
 
 
-def read_care_report(vault_root: Path) -> dict[str, Any]:
+def read_care_report(
+    vault_root: Path, *, config: CiaoConfig | None = None, workspace_name: str = "",
+) -> dict[str, Any]:
     """Read `<vault_root>/Workspace/Care-Report.md`. Never raises.
 
     `status` is `missing` (no report yet: care never ran here), `too_large`,
@@ -619,6 +761,8 @@ def read_care_report(vault_root: Path) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="replace")
     modified = datetime.fromtimestamp(mtime, UTC).isoformat().replace("+00:00", "Z")
     body = parse_care_report(text)
+    if config is not None and workspace_name:
+        body["notes"].extend(_health_notes(config, workspace_name, _report_stamp(raw, mtime)))
     for item in body["needs_you"]:
         item["proposal_status"] = read_proposal_status(vault_root, item["path"]) if is_proposal_path(item["path"]) else ""
     return {"status": "ok", "modified_at": modified, **body}

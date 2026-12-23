@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { effectScope, nextTick } from 'vue'
+import { useCommentDraftAnchor } from '../../composables/useCommentDraftAnchor'
 import CommentComposePopover from '../CommentComposePopover.vue'
 import { useProjectStore } from '../../stores/projects'
 import type { WorkspaceInfo } from '../../lib/types'
@@ -66,6 +67,67 @@ describe('CommentComposePopover', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('follows the last painted line after the selection reflows', () => {
+    const scope = effectScope()
+    const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!
+    const pane = document.body.appendChild(document.createElement('div'))
+    try {
+      pane.textContent = 'selected'
+      const range = document.createRange()
+      range.selectNodeContents(pane)
+      followSelection({ top: 140, left: 60 }, range, pane)
+      pane.innerHTML = '<span class="comment-highlight" data-comment-id="__draft__">selected</span>'
+      Object.defineProperty(pane.firstChild, 'getClientRects', {
+        value: () => [new DOMRect(10, 150, 90, 20), new DOMRect(10, 170, 40, 20)],
+      })
+      pane.scrollTop = 25
+      pane.dispatchEvent(new Event('scroll'))
+      expect(draftAnchor.value).toEqual({ top: 192, left: 56 })
+    } finally {
+      scope.stop()
+      pane.remove()
+    }
+  })
+
+  it('follows nested scrolling after highlighting, clamps and returns without moving the caret', async () => {
+    const scope = effectScope()
+    const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!
+    const pane = document.body.appendChild(document.createElement('div'))
+    try {
+      const code = pane.appendChild(document.createElement('pre'))
+      code.textContent = 'selected'
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      followSelection({ top: 180, left: 60 }, range)
+      code.innerHTML = '<mark>selected</mark>'
+      mountCompose({ anchor: draftAnchor.value, modelValue: 'keep this' })
+      await nextTick()
+      const field = composeEl()!.querySelector('textarea')!
+      field.setSelectionRange(2, 4)
+      pane.scrollTop = 300
+      pane.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(composeTop()).toBe(8)
+      code.scrollLeft = 20
+      code.dispatchEvent(new Event('scroll'))
+      pane.scrollTop = 40
+      pane.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(composeTop()).toBe(140)
+      expect(composeEl()!.style.left).toBe('40px')
+      expect(document.activeElement).toBe(field)
+      expect(field.value).toBe('keep this')
+      expect([field.selectionStart, field.selectionEnd]).toEqual([2, 4])
+      scope.stop()
+      pane.scrollTop = 0
+      pane.dispatchEvent(new Event('scroll'))
+      expect(draftAnchor.value?.top).toBe(140)
+    } finally {
+      scope.stop()
+      pane.remove()
+    }
   })
 
   it('renders without a selection quote', async () => {

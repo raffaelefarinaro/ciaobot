@@ -45,7 +45,9 @@ Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the comp
 
 ## How it works
 
-Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript. You can also link a shared folder or Git checkout of Markdown notes as a reference alongside your private workspace.
+Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript.
+
+In **Settings → Shared brains**, link a team folder or dedicated Git checkout and choose which projects use it. Ask Ciaobot to set up an empty folder, find a decision with its source, or save an agreed outcome for the team. Your private vault stays separate. A shared folder may sync as soon as you save; Git publishing requires a separate opt-in and handles one authorized note at a time. See the [shared brains guide](ciao/stock/skills/ciao-capabilities/references/shared-brains.md).
 
 Ciaobot can suggest archiving when work is finished. Choose **Keep chatting** or say “Don’t ask me to archive this chat again” to stop future suggestions for that chat, including in the weekly review. You can still archive it manually.
 

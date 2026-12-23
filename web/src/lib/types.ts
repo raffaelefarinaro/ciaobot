@@ -85,11 +85,20 @@ export interface WorkspaceInfo {
   shared_brains?: SharedBrainLink[]
 }
 
+export interface SharedBrainRouting {
+  project_ids?: string[]
+  purpose?: string
+  audience?: string
+  include_topics?: string
+  exclude_topics?: string
+  git_push?: boolean
+}
+
 /**
  * A save row for one shared-brain folder. The name is optional and taken from the
  * repository when absent; it is set once, at link time.
  */
-export interface SharedBrainRow {
+export interface SharedBrainRow extends SharedBrainRouting {
   path: string
   name?: string
   /** Omitted keeps a retained row's kind; new rows default to local-only. */
@@ -135,7 +144,9 @@ export interface SharedBrainUpdate {
 }
 
 /** Live state of one linked brain, from `GET /api/workspaces/{name}/shared-brains`. */
-export interface SharedBrainState {
+export interface SharedBrainState extends SharedBrainRouting {
+  /** Exact verified Git destination for consent. Never sent back in a save row. */
+  push_origin?: string
   name: string
   kind: SharedBrainKind
   /** Off keeps the brain registered but out of chats and the memory pass. */
@@ -452,6 +463,9 @@ export interface ChatRetryInfo {
   mode?: 'continue_recovery' | 'literal'
   schedule_id?: string
   manual_only?: boolean
+  /** When the run that left this retry failed, and its number when a loop ran it. */
+  failed_at?: string
+  loop_run?: number
 }
 
 /** Who the engine wrote an injected user turn for (ChatInfo.user_turn_origin). */
@@ -608,15 +622,24 @@ export type ChatControl =
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
   | { name: 'ciao.server_restarting'; value: { message: string; send_id?: string } }
-  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
+  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
   | { name: 'ciao.keepalive'; value: Record<string, never> }
 
+/** A running turn the agent has sent nothing for in a long time. */
+export interface StalledTurn {
+  since: string
+  /** A tool or subagent is still open, so the silence may be a long step. */
+  step_open: boolean
+  /** `full` now, `was_full` around the moment it went silent. */
+  disk: '' | 'full' | 'was_full'
+}
+
 // Global awareness events from /ws/events
 export type EventsWsMessage =
   | { type: 'keepalive' }
-  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; result_pending?: string[]; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; stalled?: Record<string, StalledTurn>; result_pending?: string[]; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
   | { type: 'chat_result_pending'; chat_id: string; pending: boolean }
   | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; revision: string }
   | ({ type: 'appearance_settings_changed' } & AppearancePayload)
@@ -625,6 +648,8 @@ export type EventsWsMessage =
   // How many background shells the chat's live agent session runs now; 0 clears the mark.
   | { type: 'chat_shells'; chat_id: string; project_id: string; running_shells: number }
   | { type: 'chat_agents'; chat_id: string; project_id: string; running_agents: number }
+  // A running turn went silent; null once it speaks again.
+  | { type: 'chat_stalled'; chat_id: string; project_id: string; stalled: StalledTurn | null }
   | { type: 'chat_created'; chat: ChatInfo }
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
   | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }
@@ -637,7 +662,7 @@ export type EventsWsMessage =
   | { type: 'chat_archived'; chat_id: string; project_id: string; archive_path?: string }
   | { type: 'chat_postprocess'; chat_id: string; project_id: string; postprocess: ChatPostprocess | null }
   | { type: 'chat_deleted'; chat_id: string; project_id: string; reason?: string }
-  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
+  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   | { type: 'project_created'; project: ProjectInfo }
   | { type: 'project_updated'; project: ProjectInfo }
   | { type: 'project_deleted'; project_id: string }

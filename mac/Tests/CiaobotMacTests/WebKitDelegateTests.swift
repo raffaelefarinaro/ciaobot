@@ -318,6 +318,14 @@ final class WebKitDelegateTests: XCTestCase {
     private static var retainedCoordinators: [WebWindow.Coordinator] = []
     private var servers: [WebKitTestServer] = []
 
+    func testHarnessShowsTheWebViewWithoutWindowAnimations() throws {
+        let server = try makeServer()
+        let (_, view) = try makeHarness(origin: XCTUnwrap(Origin(server.origin)))
+        let window = try XCTUnwrap(view.window)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(window.animationBehavior, .none)
+    }
+
     func testHostChatNavigationAllowsInitialAndSameOriginRoutesButRejectsUnsafeBranches() throws {
         let origin = try XCTUnwrap(Origin("https://host.example"))
         let coordinator = WebWindow.Coordinator(
@@ -1526,6 +1534,9 @@ final class WebKitDelegateTests: XCTestCase {
         )
         webView.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        // In XCTest, AppKit's window animations can occupy every interactive
+        // dispatch worker, starving the loopback fixture late in the suite.
+        window.animationBehavior = .none
         window.contentView = webView
         NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

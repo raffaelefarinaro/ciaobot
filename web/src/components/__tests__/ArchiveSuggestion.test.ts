@@ -6,6 +6,9 @@ import { defineComponent, h, nextTick } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { api } from '../../lib/api'
 import { writeChatDraft } from '../../lib/chatDrafts'
+import { pendingConfirm } from '../../lib/confirm'
+import { readyHealth } from '../../lib/sourceHealth'
+import { useTaskSignalsStore } from '../../stores/taskSignals'
 import type { ChatInfo } from '../../lib/types'
 import { useHomePinOrderStore } from '../../stores/homePinOrder'
 import { useProjectStore } from '../../stores/projects'
@@ -44,6 +47,114 @@ function inline() {
     },
   }))
 }
+
+function emptyChats(...ages: number[]) {
+  const tasks = useTaskSignalsStore()
+  tasks.loadedWorkspace = 'personal'
+  tasks.health = readyHealth()
+  vi.spyOn(api, 'get').mockResolvedValue({ events: [], total: 0, limit: 1, offset: 0 })
+  const store = seed(...ages)
+  for (const chat of store.chats) {
+    Object.assign(chat, {
+      title: 'New Chat', created_at: chat.last_activity_at, last_activity_at: '',
+      session_id: '', user_turn_count: 0, archive_eligible: false,
+    })
+  }
+  return store
+}
+
+async function mountCleanup() {
+  const home = mount(HomeRecentChats)
+  await vi.dynamicImportSettled()
+  return home
+}
+
+it('requires current task data from the selected workspace before suggesting deletion', async () => {
+  emptyChats(2)
+  const tasks = useTaskSignalsStore()
+  tasks.loadedWorkspace = 'other'
+  const home = await mountCleanup()
+  expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
+  tasks.loadedWorkspace = 'personal'
+  tasks.health.status = 'stale'
+  await nextTick()
+  expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
+  tasks.health = readyHealth()
+  await nextTick()
+  expect(home.find('.empty-chat-suggestion').exists()).toBe(true)
+})
+
+it('offers one cleanup across all recents, excluding drafts, pins, activity and renamed chats', async () => {
+  const store = emptyChats(1, 0.99, 2, 2, 2, 2, 2, 2, 2, 2, 35)
+  store.chats[2].title = 'Fix error'
+  store.chats[3].session_id = 'used'
+  store.chats[4].user_turn_count = 1
+  store.chats[5].user_turn_count = undefined
+  writeChatDraft('c6', 'unfinished')
+  writeChatDraft('c7', '', localStorage, { reviewImages: true })
+  useHomePinOrderStore().setPinned('chat:c8', true)
+  store.projectStreaming.c9 = true
+  const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: true })
+  const home = await mountCleanup()
+  const button = home.get('.empty-chat-suggestion .btn-danger')
+  expect(button.text()).toBe('Delete 2 empty chats')
+  await button.trigger('click')
+  expect(pendingConfirm.value?.initialFocus).toBe('cancel')
+  pendingConfirm.value!.resolve(false)
+  await flushPromises()
+  expect(del).not.toHaveBeenCalled()
+  await button.trigger('click')
+  pendingConfirm.value!.resolve(true)
+  await flushPromises()
+  expect(del.mock.calls.map(([path]) => path).sort()).toEqual([
+    '/api/chats/c0?only_if_empty=1', '/api/chats/c10?only_if_empty=1',
+  ])
+  expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
+  expect(store.chats).toHaveLength(9)
+})
+
+it('keeps newly drafted chats, later additions and server refusals out of the deletion result', async () => {
+  const store = emptyChats(2, 3, 4)
+  const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: false })
+  const home = await mountCleanup()
+  await home.get('.empty-chat-suggestion .btn-danger').trigger('click')
+  writeChatDraft('c0', 'keep')
+  store.chats[1].user_turn_count = 1
+  store.chats.push({ ...store.chats[2], chat_id: 'later' })
+  pendingConfirm.value!.resolve(true)
+  await flushPromises()
+  expect(del.mock.calls).toEqual([['/api/chats/c2?only_if_empty=1']])
+  expect(store.chats).toHaveLength(4)
+  expect(store.toasts.at(-1)?.title).toContain('Some chats could not be deleted')
+})
+
+it('snoozes empty chat cleanup for a week without hiding archive review', async () => {
+  const store = emptyChats(2, 40)
+  Object.assign(store.chats[1], { archive_eligible: true, last_activity_at: store.chats[1].created_at })
+  const home = await mountCleanup()
+  await home.get('.empty-chat-suggestion button:last-child').trigger('click')
+  expect(home.find('.empty-chat-suggestion').exists()).toBe(false)
+  expect(home.find('.archive-suggestion').exists()).toBe(true)
+  vi.setSystemTime(Date.now() + 7 * day)
+  expect((await mountCleanup()).text()).toContain('Delete 1 empty chat')
+})
+
+it('skips unavailable and nonempty transcripts and rechecks drafts after the history read', async () => {
+  emptyChats(2, 3, 4, 5)
+  vi.mocked(api.get)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ total: 1 })
+    .mockImplementationOnce(async () => {
+      writeChatDraft('c2', 'just started')
+      return { events: [], total: 0, limit: 1, offset: 0 }
+    })
+  const del = vi.spyOn(api, 'del').mockResolvedValue({ deleted: true })
+  const home = await mountCleanup()
+  await home.get('.empty-chat-suggestion .btn-danger').trigger('click')
+  pendingConfirm.value!.resolve(true)
+  await flushPromises()
+  expect(del.mock.calls).toEqual([['/api/chats/c3?only_if_empty=1']])
+})
 
 it('shows one weekly review only for quiet eligible chats, with no default consent', async () => {
   const store = seed(30, 29, 42, 50, 60, 70, 90)

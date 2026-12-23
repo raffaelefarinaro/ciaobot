@@ -160,6 +160,8 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("category", re.compile(r"^category:\s*")),
     ("rule", re.compile(r"^rule flip\s+(\S+?):\s*")),
     ("repo", re.compile(r"^repo\s+(.+?):\s+")),
+    # Written and read back by ``ciao.project_notes`` only: a tick is a yes, a removal a no.
+    ("projects", re.compile(r"^project notes:\s*")),
 )
 # The tail every writer adds after the item: " — unsure because …" (" — removed
 # because …" on a restore line).
@@ -418,6 +420,8 @@ def actionable(item: dict[str, Any]) -> bool:
 
 def review_blocker(item: dict[str, Any]) -> str:
     """Give Care a specific next step without guessing missing consent."""
+    if item["kind"] == "projects" and not item["malformed"]:
+        return ""
     if item["kind"] not in ("", "observation", "drop", "restore"):
         return "attended_review"
     if item["malformed"]:

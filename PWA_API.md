@@ -276,6 +276,11 @@ rather than choosing a chat.
 
 ### Workspace care discussions
 
+The `notes` list in `GET /api/care-report` can include aggregate shared-brain
+health and follow-up suggestions for that exact report revision, even when the
+private checklist has nothing due. Project-scoped links contribute counts only.
+No shared titles, paths or excerpts are included in those summaries.
+
 `GET /api/care-report` includes an opaque `care_key` on findings and steps,
 and `chat_id` when an active discussion is linked. Pass the key on
 `POST /api/projects/{project_id}/chats` in that workspace's General project.
@@ -869,7 +874,8 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # timestamp is valid, future, and no more than 31 days away. Other recognized
 # quota errors use the existing hourly cadence, up to a week of attempts.
 # `retry` on chat responses and `chat_retry` events include `kind` alongside
-# `next_at`, `last_error`, `attempts`, and `interval_seconds`.
+# `next_at`, `last_error`, `attempts`, and `interval_seconds`. A network retry
+# left by an automated run adds `failed_at` and, for a loop, its `loop_run` number.
 # A failed turn carries `last_error` (one-line snippet, "" when the last turn
 # succeeded or a new turn started) on the chat object, and the
 # `chat_streaming_done` event repeats it as `last_error`.
@@ -997,7 +1003,8 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 ```bash
 # List — returns {workspaces, active, primary, provider_options,
 # claude_trim_options}. provider_options rows are {value, label, short_label}:
-# short_label is the CLI's short name ("Claude Code") that chips show. Each workspace also reports shared_brains ([{name, path, identity, kind, enabled}],
+# short_label is the CLI's short name ("Claude Code") that chips show. Each workspace also reports shared_brains
+# ([{name, path, identity, kind, enabled, project_ids, purpose, audience, include_topics, exclude_topics, git_push}],
 # always present, [] when none): the Git checkouts or ordinary folders it links as
 # shared brains. A save that omits kind keeps the linked row's kind; new rows
 # default to local-only `folder`. A new `kind: "git"` row explicitly opts into
@@ -1017,11 +1024,33 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
 # [] removes all. The Settings PATCH sends the opaque `revision` from
 # `GET /api/workspaces/{name}/shared-brains` as `shared_brains_if`.
+# That GET includes the same private settings on each state row. To edit any
+# of the following fields, PATCH /api/workspaces/{name} with that revision:
+# {"shared_brains_if":"<revision>","shared_brains":[{"path":"/absolute/team",
+#   "project_ids":["proj-12345678"],"purpose":"Release decisions","audience":"Engineering",
+#   "include_topics":"Compatibility","exclude_topics":"Customer details","git_push":false}]}
+# Include every link to keep. Omitted fields on retained links keep their values.
+# project_ids defaults to [] (whole workspace); supply at most 100 distinct IDs
+# (1–128 letters, digits, underscores or dashes). Newly selected projects must
+# belong to this workspace. Changing the set invalidates prior linked Care receipts,
+# even if a later edit restores the original set. The four text fields default to "", trim surrounding
+# whitespace and accept up to 1,000 characters each. These settings stay out of
+# the linked folder. git_push is a boolean, default false. A new Git link needs
+# the preview's sync_approval to opt in; a retained link needs its existing
+# approval. Only GET /api/workspaces/{name}/shared-brains returns `push_origin`,
+# the reviewed destination without credentials, for an eligible Git checkout
+# even before push is enabled. The live state reports git_push=false and omits
+# push_origin if the directory pin or exact origin
+# no longer matches, or a push URL differs. Saving that link clears the stale
+# opt-in; explicitly requesting true then returns 400. Relinking and restoring
+# do not carry push permission forward. Saving a preference never runs git push.
 # A stale workspace or link revision returns 409 without creating a workspace
 # or changing the registry. At most 5; Git paths must be checkouts with an origin remote;
 # folder paths must be accessible ordinary directories. Paths are used exactly:
 # leading and trailing spaces are not trimmed because they can name a different
-# folder. Duplicate roots are refused. A bad row is a 400 that
+# folder. Duplicate roots within a workspace and nested roots across all
+# workspaces are refused. Both sides of a legacy overlap report `nested_brain`.
+# A bad row is a 400 that
 # saves nothing. A save that omits the key keeps them. Removing one row deletes
 # only that link; the folder and the vault are untouched. Each newly added Git path
 # gets one update right away; then a background loop fast-forwards each clean
@@ -1631,6 +1660,7 @@ Global `/ws/events` payloads the PWA reacts to:
 - `chat_runs_reported`: emitted on a chat once a wake turn for finished background CLI tasks (the `cli_task_wake` origin) has been delivered into it. Fields: `{chat_id, project_id, count, delivery}`, where `delivery` is `"queued"` (the chat was mid-turn, so the wake was appended as a follow-up) or `"started"` (the chat was idle, so a new turn began). Completions inside a 5s window coalesce into one event.
 - `chat_pin_changed`: the chat's pinned file changed (a manual pin write or an agent `file_surface`), on this or another device. Fields: `{chat_id, path, dismissed_paths, revision}`, where `path` is the canonical POSIX path or `""` for closed and `revision` is the per-chat counter a later pin PATCH must quote. The connect `snapshot` carries the same payloads for every chat under `chat_pins`, so a client that missed this event still converges.
 - `chat_actions_changed`: a chat's needs-you cards changed. Fields: `{chat_id, actions}`, the complete list (`[]` clears it). The connect `snapshot` carries the same lists under `chat_actions`, a sparse and complete map that replaces the client's cache.
+- `chat_stalled`: a running turn went silent, or spoke again. Fields: `{chat_id, project_id, stalled}`; `stalled` is `{since, step_open, disk}` (`disk`: `full` now, `was_full` when the turn went quiet, or empty) or `null`. A turn is silent after 10 minutes with nothing from the agent, or 30 minutes while a tool or subagent is open; a turn waiting for the person never is. The `snapshot` frame carries the current ones as `stalled`, a sparse and complete map. Clients also drop the mark at `chat_streaming_done`. Nothing is stopped automatically.
 - `chat_shells`: the number of background shells the chat's live agent session runs changed. Fields: `{chat_id, project_id, running_shells}`; `0` means none. The count is read from the live session, never stored: it drops to 0 when a shell ends, Stop or a closed session drops the shells, the chat's provider is released, or the agent process exits (checked once a second). Ordering: `/ws/events` attaches the subscription before it reads the snapshot and publishes every change in order, so an event queued before the snapshot is always followed by the later value; the one gap is an agent process that died just before the snapshot, whose earlier count can be re-applied for up to about a second until its exit is published. The connect `snapshot` carries `running_shells`, a sparse and complete map of chat id to count that replaces the client's cache, so after an engine restart (no live sessions) it is empty.
 - `chat_agents`: the number of tracked native child rounds in a chat's live provider session changed. Fields: `{chat_id, project_id, running_agents}`; `0` means none. Nested children count individually and transcript tool calls do not increase the count. `snapshot.running_agents` is sparse and complete and replaces the client's cache on reconnect. A Claude subagent counts from its launch until its child session ends, and again for each resumed run. Background Stop, session close, and adapter exit clear the tracked count.
 - `chat_result_pending`: `{chat_id, pending}` keeps a chat in Working while the engine awaits a final answer, including the gap between a child finishing and its parent resuming. The connect `snapshot.result_pending` array replaces the client's set of pending chat IDs. Independent background shells alone do not hold a result.
@@ -2042,7 +2072,7 @@ moment it is exposed.
 - `ChatInfo.pending_permission` (string): the same durable acknowledgement boundary for a native permission, with `{request_id, session_id, tool_name, message, tool_input}`. It is cleared only by a successful/authoritatively stale response, not merely because the SSE turn ended or the browser disconnected. A permission with no provider and no running turn is dead: an allow or deny clears it and reports ok with `expired: true` (an allow is not applied), and an ordinary `message` supersedes it.
 - `ChatInfo.schedule_id` / `ChatInfo.schedule_title` (strings, in `to_dict()`): backlink to the schedule that created or drives the chat. Stamped in `prepare_schedule_chat` for both schedule branches (project-schedule new chat, fixed-chat reuse). Drives the automation banner in ChatPanel. Empty for interactive chats and for chats created before the field existed. See "Automation banner" above.
 - Schedule state: `.runtime/schedules.json`. Shape and field semantics in `ciao/schedules.py` (`ScheduleEntry`); the `schedule` MCP tool describes the fields for `create` and `update`.
-- Automation state: `.runtime/schedules.json` (`ciao/schedules.py`, `ScheduleEntry`), every cadence in one store. A legacy `.runtime/loops.json` is imported once on startup as `frequency: "interval"` entries — the `loop-…` id is kept as the `schedule_id` so deep links still resolve — and renamed `loops.json.migrated`. Interval entries additionally carry `interval_minutes`; their `missed` is always false, since relative cadence has no expected slot to have missed. `last_status` (`""` | `running` | `ok` | `error` | `busy` | `missing-chat` | `skipped`) is carried by every cadence: it is stamped `running` at dispatch and replaced by the run's outcome, which is what lets a wall-clock slot tell a completed run apart from one whose turn died mid-flight. A wall-clock entry whose run for the expected slot ended in `error` reports `missed: true` so it can be re-run from the UI (issue #486). `last_status` describes one dispatch, not the entry's whole history: `last_dispatch_id` (`<slot-day>#<token>`) names the dispatch it belongs to, so a run superseded by an overlapping one — a manual "Run now" started just before the cron slot — no longer writes its result over the current run's, while `last_completed_on` records the occurrence a completed run served so an already-done slot is never replayed because a later run for it failed (issue #490). A chat-owned loop also carries `owner_chat_id`, `expires_at`, `max_runs` and `run_count`: its lifetime is fixed at creation, and an ended loop is deleted, so it is never listed as ended. Its engine-internal failure streak (`fail_streak`, consecutive runs that ended `error`) is stored but not in the payload: no PWA surface reads it.
+- Automation state: `.runtime/schedules.json` (`ciao/schedules.py`, `ScheduleEntry`), every cadence in one store. A legacy `.runtime/loops.json` is imported once on startup as `frequency: "interval"` entries — the `loop-…` id is kept as the `schedule_id` so deep links still resolve — and renamed `loops.json.migrated`. Interval entries additionally carry `interval_minutes`; their `missed` is always false, since relative cadence has no expected slot to have missed. A chat-owned loop that watches a pull request also carries `watch` (its URL) and the scheduler's `watch_state`, `watch_checked_at`, `watch_errors` and `watch_note`; no route sets them. `last_status` (`""` | `running` | `ok` | `error` | `busy` | `missing-chat` | `skipped`) is carried by every cadence: it is stamped `running` at dispatch and replaced by the run's outcome, which is what lets a wall-clock slot tell a completed run apart from one whose turn died mid-flight. A wall-clock entry whose run for the expected slot ended in `error` reports `missed: true` so it can be re-run from the UI (issue #486). `last_status` describes one dispatch, not the entry's whole history: `last_dispatch_id` (`<slot-day>#<token>`) names the dispatch it belongs to, so a run superseded by an overlapping one — a manual "Run now" started just before the cron slot — no longer writes its result over the current run's, while `last_completed_on` records the occurrence a completed run served so an already-done slot is never replayed because a later run for it failed (issue #490). A chat-owned loop also carries `owner_chat_id`, `expires_at`, `max_runs` and `run_count`: its lifetime is fixed at creation, and an ended loop is deleted, so it is never listed as ended. Its engine-internal failure streak (`fail_streak`, consecutive runs that ended `error`) is stored but not in the payload: no PWA surface reads it.
 - Uploaded media: under the configured runtime/media directory
 
 ## Naming

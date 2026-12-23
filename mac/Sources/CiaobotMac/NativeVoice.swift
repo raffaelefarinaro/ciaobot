@@ -33,6 +33,7 @@ final class NativeVoice {
     private var generation = 0
     private let makePlayback: @MainActor () -> VoicePlayback
     private var playback: VoicePlayback?
+    private var standaloneReading = false
     private var pendingMonitor: Bool?
     private var conversation: (language: String, reply: String)?
     private var gate: BargeIn?
@@ -97,6 +98,7 @@ final class NativeVoice {
         retry = nil
         retries = 0
         pendingMonitor = nil
+        standaloneReading = false
         conversation = nil
         gate = nil
         let current = playback
@@ -114,6 +116,9 @@ final class NativeVoice {
               let op = payload["op"] as? String,
               let id = payload["id"] as? String, !id.isEmpty, id.utf8.count <= 128 else { return }
         switch op {
+        case "pause", "resume":
+            guard payload.count == 2, self.id == id, standaloneReading else { return }
+            playback?.setPaused(op == "pause")
         case "extend":
             guard payload.count == 2, self.id == id, recording != nil, playback == nil,
                   !finishing, silenceDeadline != nil else { return }
@@ -188,6 +193,7 @@ final class NativeVoice {
                 }
                 reset()
                 self.id = id
+                standaloneReading = monitored == nil
                 if monitored != nil && activated { conversation = (language, text) }
                 speak(speech, language: language, rate: rate.floatValue, monitor: monitored == true, output: output)
             }

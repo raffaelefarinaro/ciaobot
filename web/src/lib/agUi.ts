@@ -789,6 +789,7 @@ export function conversationReducer({
     delete streamingTextPhase.value[chatId]
   }
   let activityRevision: string | undefined
+  let previousWasCompaction = false
   function reduce(chatId: string, frame: ChatEvent) {
     if (frame.type === 'RUN_STARTED') currentRun = frame.runId
     // RUN_ERROR has no runId on the wire. Pair it with RUN_STARTED, except
@@ -810,6 +811,12 @@ export function conversationReducer({
     // the visible buffers until that run actually starts replaying.
     const resync = !rejection && !queueRejection && effects?.resync(chatId)
     if (resync || frame.type === 'RUN_STARTED') reset(chatId)
+    // The log retains completion ticks without a compaction ID. Fold only
+    // consecutive repeats: intervening work can lead to another compaction.
+    const replayCompaction = !effects && frame.type === 'CUSTOM'
+      && frame.name === 'ciao.status' && frame.value.message === 'Compacted context'
+    if (replayCompaction && previousWasCompaction) return
+    previousWasCompaction = replayCompaction
     const details = 'subagentRunId' in frame && frame.subagentRunId
       ? { ...frame.ciao, parent_tool_use_id: frame.subagentRunId }
       : frame.ciao ?? {}
@@ -930,7 +937,7 @@ export function conversationReducer({
           messages.value[chatId] = (messages.value[chatId] || []).filter(row =>
             row.role !== 'user' || row.turn_index !== frame.value.turn_index)
           effects?.changed()
-        } else if (!effects && frame.name === 'ciao.status' && frame.value.message === 'Compacted context') {
+        } else if (replayCompaction) {
           // Live status is handled by the store. Replay needs the boundary
           // even if the agent finished without producing a text reply.
           replayBoundary = {

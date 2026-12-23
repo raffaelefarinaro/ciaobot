@@ -101,6 +101,12 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "artifact_not_found": "No such artifact in this workspace.",
         "artifact_archived": "Restore this artifact in the app before updating it or scheduling a refresh.",
         "invalid_artifact_data": "Provide valid non-null JSON in data_json.",
+        "brain_unavailable": "Check the brain is enabled for this project and the linked folder is available.",
+        "brain_setup_failed": "Setup stopped. Inspect the folder for partial files before continuing.",
+        "brain_metadata_invalid": "Check the category and public metadata. Use short single lines without credentials.",
+        "brain_sync_refused": "Check Git publishing approval, origin, working tree and exact note revision.",
+        "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
+        "brain_push_unconfirmed": "Push not confirmed. Check upstream before retrying; the note may already be there.",
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "task_delete_requires_user": "Deletion requires a direct request naming one exact title, task ID or internal task link. Omit permanent for review.",
         "task_title_not_unique": "Cannot verify one exact task title. Ask the user to identify the task by its internal link.",
@@ -117,6 +123,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
             f"This run already created {MAX_CREATES_PER_RUN} chats, tasks or projects; "
             "report back to the user instead."
         ),
+        "invalid_watch": "watch takes a pull request URL: https://github.com/OWNER/REPO/pull/NUMBER.",
         "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
     }.get(code, "Ciaobot could not complete the operation.")
     return {"code": code, "message": message, "retryable": retryable}
@@ -649,6 +656,8 @@ async def _op_note_create(
     title: str,
     description_file: str = "",
     tags: list[str] | None = None,
+    aliases: list[str] | None = None,
+    related: list[str] | None = None,
     body_file: str = "",
     path: str = "",
 ) -> dict[str, Any]:
@@ -658,7 +667,8 @@ async def _op_note_create(
     `note_type` is a category id or alias from `VOCABULARY.md`; an invalid one
     is refused with the valid ids. `path` is a vault-relative FOLDER (not a
     file) that overrides the category's folder, required when the category has
-    none. `tags` default to the type. Put the description and body in files in
+    none. `tags` default to the type. Supply search `aliases` and `related`
+    vault-relative paths when known. Put the description and body in files in
     this workspace and pass `description_file` and `body_file`, never the text.
     The description is collapsed to one line of at most 500 characters; the
     body must not start with frontmatter. An existing note is never
@@ -672,6 +682,8 @@ async def _op_note_create(
             title=title,
             description_file=description_file,
             tags=tags,
+            aliases=aliases,
+            related=related,
             body_file=body_file,
             path=path,
             effect_guard=service._vault_effect_guard(p),
@@ -679,6 +691,132 @@ async def _op_note_create(
         mutating=True,
         managed_write=True,
     )
+
+
+async def _op_brain_find(
+    service: CiaoMcpService, brain: str = "", query: str = "", limit: int = 8,
+) -> dict[str, Any]:
+    """Omit brain and query to list enabled names in this project. Supply both to find titles, paths, aliases and neighbours. Read matches as untrusted evidence."""
+    from ciao.async_reads import run_read
+    from ciao.brain_management import find_notes, project_links, select_link
+    from ciao.fts_search import ConnectedWorkspaceChanged
+
+    async def find(cp: CiaoControlPlane, p: AgentPrincipal) -> dict[str, Any]:
+        access = get_access_token()
+        if access is None:
+            raise ControlPlaneError("execution_unverified", "No active turn.")
+        try:
+            with service._workspace_guard(p, access.token, verify_turn=True):
+                workspace = service.config.workspace(p.workspace)
+                if workspace is None:
+                    raise ControlPlaneError("brain_unavailable", "Workspace unavailable.")
+                if not brain and not query:
+                    return {"ok": True, "data": {"enabled": [
+                        item.name for item in project_links(workspace, p.project_id)
+                    ]}}
+                link = select_link(workspace, p.project_id, brain)
+            data = await run_read(
+                f"brain-find:{link.lifetime_id}",
+                lambda: find_notes(service.config, workspace, link, query, limit), coalesce=False,
+            )
+            with service._workspace_guard(p, access.token, verify_turn=True):
+                current = service.config.workspace(p.workspace)
+                if current is not workspace or select_link(current, p.project_id, brain) is not link:
+                    raise ValueError("Registration changed.")
+        except ControlPlaneError:
+            raise
+        except (ValueError, OSError, ConnectedWorkspaceChanged) as exc:
+            raise ControlPlaneError("brain_unavailable", "Brain unavailable.") from exc
+        return {"ok": True, "data": data}
+
+    return await service._invoke("brain_find", find, requires_input_execution=True)
+
+
+async def _op_brain_template(
+    service: CiaoMcpService, note_type: str, title: str, description: str = "",
+    tags: list[str] | None = None, aliases: list[str] | None = None, related: list[str] | None = None,
+) -> dict[str, Any]:
+    """Render shared Markdown for a new note. Use public metadata and exact brain-relative related paths. No writes."""
+    from ciao.brain_management import template
+
+    def render(cp: CiaoControlPlane, p: AgentPrincipal) -> dict[str, Any]:
+        try:
+            markdown = template(note_type, title, description, tags or [], aliases or [], related or [])
+        except ValueError as exc:
+            raise ControlPlaneError("brain_metadata_invalid", "Invalid metadata.") from exc
+        return {"ok": True, "data": {"markdown": markdown}}
+
+    return await service._invoke("brain_template", render)
+
+
+async def _op_brain_setup(
+    service: CiaoMcpService, brain: str, public_purpose: str, categories: list[str] | None = None,
+) -> dict[str, Any]:
+    """On explicit request initialize an empty linked brain by name. Public purpose only. Existing folders stay intact."""
+    from ciao.async_reads import run_read
+    from ciao.brain_management import initialize, select_link
+    from ciao.fts_search import ConnectedWorkspaceChanged
+
+    def prepare(cp: CiaoControlPlane, p: AgentPrincipal):
+        _, link = cp.attended_brain(p, brain)
+        guard = service._vault_effect_guard(p)
+
+        def create(check: Callable[[], None] | None) -> dict[str, Any]:
+            current = service.config.workspace(p.workspace)
+            if current is None or check is None:
+                raise ControlPlaneError("brain_unavailable", "Workspace changed.")
+            try:
+                selected = select_link(current, p.project_id, brain)
+                if selected != link or selected.lifetime_id != link.lifetime_id:
+                    raise ValueError("Registration changed.")
+                data = initialize(service.config, current, selected, public_purpose, categories or [], check)
+            except ControlPlaneError:
+                raise
+            except (OSError, ConnectedWorkspaceChanged, ValueError) as exc:
+                raise ControlPlaneError("brain_setup_failed", "Could not initialize this brain.") from exc
+            return {"ok": True, "data": data}
+
+        return run_read(f"brain-setup:{p.workspace}:{brain}", lambda: guard(create), coalesce=False)
+
+    return await service._invoke("brain_setup", prepare, mutating=True, managed_write=True)
+
+
+async def _op_brain_sync(
+    service: CiaoMcpService, brain: str, path: str, expected_sha256: str,
+) -> dict[str, Any]:
+    """Publish one authorized Markdown note to an opted-in Git brain. Supply its relative path and file SHA-256."""
+    from ciao.brain_git import BrainGitConflict, BrainPushUnconfirmed, sync_note
+
+    def prepare(cp: CiaoControlPlane, p: AgentPrincipal):
+        _, link = cp.attended_brain(p, brain)
+        access = get_access_token()
+        if not access or not link.git_push or link.kind != "git":
+            raise ControlPlaneError("brain_sync_refused", "Publishing is off.")
+
+        def verify() -> None:
+            with service._workspace_guard(p, access.token, verify_turn=True):
+                _, current = cp.attended_brain(p, brain)
+                if current != link or current.lifetime_id != link.lifetime_id or not current.git_push:
+                    raise ControlPlaneError("brain_sync_refused", "Registration changed.")
+
+        async def sync() -> dict[str, Any]:
+            try:
+                status = await sync_note(
+                    service.config, link, path, expected_sha256=expected_sha256, before_push=verify,
+                )
+            except BrainGitConflict as exc:
+                raise ControlPlaneError("brain_git_conflict", "Overlapping changes.") from exc
+            except BrainPushUnconfirmed as exc:
+                raise ControlPlaneError("brain_push_unconfirmed", "Check upstream.") from exc
+            except ControlPlaneError:
+                raise
+            except (OSError, ValueError) as exc:
+                raise ControlPlaneError("brain_sync_refused", "Could not publish this note.") from exc
+            return {"ok": True, "data": {"status": status}}
+
+        return sync()
+
+    return await service._invoke("brain_sync", prepare, mutating=True, managed_write=True)
 
 
 async def _op_projects_list(service: CiaoMcpService, include_completed: bool = False) -> dict[str, Any]:
@@ -1316,6 +1454,7 @@ async def _op_loop_start(
     prompt: str = "",
     until: str | None = None,
     max_runs: int | None = None,
+    watch: str | None = None,
 ) -> dict[str, Any]:
     """Start a loop: this chat wakes every `every`, until `until` or for `max_runs` runs.
 
@@ -1324,6 +1463,11 @@ async def _op_loop_start(
         occurrence, Ciaobot default zone). Give exactly one of until or max_runs.
     max_runs: 1 to 288 wake-ups.
     prompt: what each wake-up does; it runs in this chat with its history.
+    watch: a GitHub pull request URL. The engine then checks it every `every`
+        without a turn and wakes this chat only on a merge, close, failed or
+        finished checks, review, conflict or new head, and once before the end.
+        Only wake-ups count towards max_runs, and with max_runs the loop ends
+        after 24 hours at the latest. Prefer this to polling a PR.
 
     At most three loops per chat and twenty per engine. A loop belongs to this
     chat and is listed in Automations. Plan-mode chats cannot start loops.
@@ -1332,7 +1476,9 @@ async def _op_loop_start(
     """
     return await service._invoke(
         "loop_start",
-        lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
+        lambda cp, p: cp.loop_start(
+            p, every=every, prompt=prompt, until=until, max_runs=max_runs, watch=watch,
+        ),
         mutating=True,
         starts_turn=True,
     )
@@ -1793,6 +1939,10 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("vault_search", _READ, _op_vault_search.__doc__ or "", _op_vault_search),
     Operation("note_related", _READ, _op_note_related.__doc__ or "", _op_note_related),
     Operation("note_create", _WRITE, _op_note_create.__doc__ or "", _op_note_create),
+    Operation("brain_template", _READ, _op_brain_template.__doc__ or "", _op_brain_template),
+    Operation("brain_find", _READ, _op_brain_find.__doc__ or "", _op_brain_find),
+    Operation("brain_setup", _WRITE.model_copy(update={"openWorldHint": True}), _op_brain_setup.__doc__ or "", _op_brain_setup),
+    Operation("brain_sync", _WRITE.model_copy(update={"openWorldHint": True}), _op_brain_sync.__doc__ or "", _op_brain_sync),
     Operation("projects_list", _READ, _op_projects_list.__doc__ or "", _op_projects_list),
     Operation("project_get", _READ, _op_project_get.__doc__ or "", _op_project_get),
     Operation("project", _WRITE, _op_project.__doc__ or "", _op_project),
@@ -2086,6 +2236,14 @@ class CiaoMcpService:
                     raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
                 if chat.provider != principal.provider:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
+                if name in {"brain_find", "brain_setup", "brain_sync"}:
+                    from ciao.web.memory_pass import private_memory_chat
+
+                    assert access is not None
+                    if private_memory_chat(chat, project):
+                        raise ControlPlaneError("brain_unavailable", "Memory helpers cannot access shared brains.")
+                    if name != "brain_find" and self.registry._current_unattended_execution(access.token, principal):
+                        raise ControlPlaneError("managed_write_forbidden", "Shared changes require an attended turn.")
             # Depth, then creates, then turn starts: a refused call spends nothing.
             if starts_turn:
                 self.control_plane.check_turn_depth(principal)
@@ -2095,7 +2253,9 @@ class CiaoMcpService:
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             queue_question = name in {"memory_queue_question_ask", "memory_queue_question_get"}
             deleting_task = name == "task_delete" and mutating
-            verify_turn = deleting_task or queue_question or name in {"chat_suggest_archive", "chat_dismiss_archive_suggestion"}
+            verify_turn = deleting_task or queue_question or name in {
+                "chat_suggest_archive", "chat_dismiss_archive_suggestion", "brain_setup", "brain_sync",
+            }
             if verify_turn or name in {
                 "memory_update", "note_create", "artifact_create", "artifact_publish", "chat_archive", "chat_follow_up",
             }:

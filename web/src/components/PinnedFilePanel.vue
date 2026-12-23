@@ -164,6 +164,7 @@
           @open-comment="onArtifactOpenComment"
           @bridge-ready="onArtifactBridgeReady"
           @selection="artifactSelection.onSelection"
+          @draft-moved="artifactSelection.onDraftMoved"
           @selection-cleared="artifactSelection.clear"
           @type-comment="onArtifactTypeComment"
         >
@@ -975,11 +976,11 @@ function applyHighlights(): void {
     if (!root) return
     comments.clearHighlights(root)
     for (const c of commentsForFile.value) {
-      comments.highlightInMarkdown(root, c.selection, c.id)
+      comments.highlightInMarkdown(root, c.selection, c.id, c.occurrenceIndex)
     }
     const draft = comments.commentDraft.value
     if (draft?.selection) {
-      comments.highlightInMarkdown(root, draft.selection, comments.DRAFT_COMMENT_ID)
+      comments.highlightInMarkdown(root, draft.selection, comments.DRAFT_COMMENT_ID, draft.occurrenceIndex)
     }
   }
 }
@@ -1288,6 +1289,7 @@ useTypeToComment({
 // a pill of its own looked and behaved differently from the Markdown one), so
 // the button below is the Markdown trigger, placed from the reported box.
 const artifactSelection = useArtifactSelection({
+  draftAnchor, draftHighlight: artifactDraftHighlight,
   containerEl: mainEl,
   frameEl: () => artifactViewerRef.value?.frameEl,
 })

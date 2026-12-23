@@ -547,8 +547,9 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
 
   it('keeps the nested comment composer focusable and Escape-local', async () => {
     const store = openViewer()
+    store.content = 'Hello\n\n**Hello**'
     await settle()
-    const text = wrapper!.get<HTMLElement>('.fv-md p').element.firstChild
+    const text = wrapper!.get<HTMLElement>('.fv-md strong').element.firstChild
     const body = wrapper!.get<HTMLElement>('.fv-body').element
     const modal = wrapper!.get<HTMLElement>('.fv-modal').element
     const viewportRect = new DOMRect(0, 0, 800, 600)
@@ -580,6 +581,7 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     const input = document.body.querySelector<HTMLTextAreaElement>('.compose-input')
     expect(composer?.getAttribute('role')).toBe('dialog')
     expect(document.activeElement).toBe(input)
+    expect(wrapper!.find('.fv-md strong .comment-highlight').exists()).toBe(true)
 
     press(input!, 'Escape')
     await settle()

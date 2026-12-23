@@ -18,7 +18,7 @@ You are running inside Ciaobot. The app's feature surface is not otherwise visib
 
 ## The one-paragraph pitch
 
-Ciaobot is a local-first personal assistant and second brain: a persistent personal workspace for Claude Code, Codex, Antigravity CLI and OpenCode. Your agents do the work; Ciaobot keeps project context, chats, files, schedules, and reviewable memory together. Notes and remembered knowledge stay in plain Markdown you own and can use without Ciaobot. Technically, it is a meta-harness around existing agent execution loops, not a replacement for them. Changing models or harnesses keeps the workspace, but does not make provider sessions, tools, or permissions interchangeable.
+Ciaobot is a local-first personal assistant and second brain for Claude Code, Codex, Antigravity CLI and OpenCode. Projects, chats, files, schedules and reviewable memory stay together across models. Your notes are portable Markdown. Each provider keeps its own sessions, tools and permissions.
 
 ## Connecting providers
 
@@ -50,7 +50,8 @@ Each area has a reference file next to this one. Open only the file the question
 | Area | What it covers | Read |
 |---|---|---|
 | Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
-| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup, shared brains | `references/memory.md` |
+| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
+| Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |

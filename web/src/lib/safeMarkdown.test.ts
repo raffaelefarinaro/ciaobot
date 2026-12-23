@@ -440,6 +440,27 @@ describe('chat markdown images', () => {
     expect(links.map(a => a.textContent)).toEqual(['Chat details', 'a.png', 'b.png'])
   })
 
+  it('routes local deliverables to the chat viewer before the OS-open fallback', () => {
+    const text = '[**Preview**](file:///tmp/Q%26A%20%22v2%22.png) [Report](file:///tmp/report.pdf)'
+    const host = reply(text)
+    expect(host.querySelector('a.file-link strong')?.textContent).toBe('Preview')
+    expect([...host.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.dataset.filePath]))
+      .toEqual([['#', '/tmp/Q&A "v2".png'], ['#', '/tmp/report.pdf']])
+    for (const html of [renderMarkdown(text), renderUserMarkdown(text)]) {
+      expect(html).toContain('<span class="markdown-dead-link"><strong>Preview</strong>')
+    }
+  })
+
+  it('does not reinterpret remote authorities, invalid paths or other schemes as local files', () => {
+    for (const href of [
+      'file://server/share/a.png', 'file:////server/a.png', 'file:///%2Fserver/a.png',
+      'file:relative.png', 'file:///tmp/a%00.png', 'file:///tmp/a.exe',
+      'javascript:bad.png', 'data:text/plain,a.png',
+    ]) {
+      expect(reply(`[Preview](${href})`).querySelector('a'), href).toBeNull()
+    }
+  })
+
   it('preserves outer links and leaves blocked or non-image sources inert', () => {
     expect(reply('[![Preview](a.png)](report.md)').querySelector('a')?.getAttribute('data-file-path')).toBe('report.md')
     expect(reply('![a](https://example.com/a.png)').querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer')

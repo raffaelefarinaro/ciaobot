@@ -3,6 +3,7 @@
 import { toolCall, snapshot, sentRun } from '../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, test, vi, type Mock } from 'vitest'
 import { createPinia as newPinia, getActivePinia, setActivePinia } from 'pinia'
+import { continueStalledChat } from '../lib/continueStalledChat'
 import type { ProjectInfo, ChatInfo, ChatAction, ChatMessage } from '../lib/types'
 import { toChatMessage, type ServerRow } from '../lib/chatHistory'
 import {
@@ -9397,6 +9398,23 @@ describe('envelope history window', () => {
     expect(store.streaming.chat).toBe(false)
   })
 
+  test('refreshing an unfinished run keeps a single compaction notice before the answer', async () => {
+    const store = useProjectStore()
+    const status = { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }
+    const events: object[] = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'go', turn_index: 0 } },
+      status,
+    ]
+    apiGet.mockResolvedValue({ events, total: 1, offset: 0, limit: 50 })
+    await store.loadMessages('chat')
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(['go', 'Compacted context'])
+    events.push(status, { type: 'RUN_FINISHED', threadId: 'chat', runId: 'r', result: { text: 'answer' } })
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(['go', 'Compacted context', 'answer'])
+  })
+
   test('refresh inserts late workflow cards before the already indexed answer', async () => {
     const store = useProjectStore()
     const events: object[] = [
@@ -11865,6 +11883,43 @@ describe('running background shells from /ws/events', () => {
     expect(store.chatIsRunning('a')).toBe(false)
     send(sock, { ...snapshot(), running_agents: {} })
     expect(store.chatRunningAgents('other')).toBe(0)
+  })
+
+  it('marks a silent turn, counts it as attention, and drops it when the turn ends', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.chats = [{ chat_id: 'a', project_id: 'p1', title: 'A', archived: false }] as typeof store.chats
+    store.connectEventsWs()
+    const sock = fakeSockets.at(-1)!
+    const stalled = { since: '2026-12-23T10:52:00Z', step_open: false, disk: 'was_full' }
+    send(sock, { ...snapshot(), active_streams: [{ chat_id: 'a', project_id: 'p1' }], stalled: { a: stalled } })
+    expect(store.chatStalled('a')).toEqual(stalled)
+    expect(store.chatNeedsYou('a')).toBe(true)
+    send(sock, { type: 'chat_stalled', chat_id: 'a', project_id: 'p1', stalled: null })
+    expect(store.chatStalled('a')).toBeNull()
+    expect(store.chatNeedsYou('a')).toBe(false)
+    send(sock, { type: 'chat_stalled', chat_id: 'a', project_id: 'p1', stalled })
+    send(sock, { type: 'chat_streaming_done', chat_id: 'a', project_id: 'p1', is_error: false })
+    expect(store.stalledTurns).toEqual({})
+  })
+
+  it('continues a silent chat only after the engine confirms the stop', async () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.chats = [{ chat_id: 'a', project_id: 'p1', title: 'A', archived: false }] as typeof store.chats
+    store.connectEventsWs()
+    const sock = fakeSockets.at(-1)!
+    send(sock, { ...snapshot(), active_streams: [{ chat_id: 'a', project_id: 'p1' }] })
+    apiPost.mockResolvedValueOnce({ stopped: false })
+    const posts = () => apiPost.mock.calls.filter(([path]) => String(path).startsWith('/api/chats/a/')).map(([path]) => path)
+    expect(await continueStalledChat(store, 'a')).toBe(false)
+    expect(posts()).toEqual(['/api/chats/a/stop'])
+    expect(store.toasts.at(-1)?.title).toBe('Could not restart this chat')
+
+    apiPost.mockResolvedValueOnce({ stopped: true }).mockResolvedValueOnce({ ok: true })
+    expect(await continueStalledChat(store, 'a')).toBe(true)
+    expect(posts().slice(1)).toEqual(['/api/chats/a/stop', '/api/chats/a/prompt'])
+    expect(apiPost).toHaveBeenLastCalledWith('/api/chats/a/prompt', { prompt: expect.stringContaining('stopped responding') })
   })
 
   it('reads the snapshot map and chat_shells, and 0 clears a chat', () => {

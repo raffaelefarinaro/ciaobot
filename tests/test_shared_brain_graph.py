@@ -23,6 +23,16 @@ URL = "/api/vault/shared-brain-graph"
 SYNTHETIC_GIT_ORIGIN = "https://example.invalid/org/team.git"
 
 
+def test_shared_yaml_aliases_never_reach_construction(monkeypatch):
+    def refuse(*args):
+        pytest.fail("parser constructed aliased frontmatter")
+
+    monkeypatch.setattr(graph.vault_index, "_parse_frontmatter", refuse)
+    scan = graph.Scan()
+    graph._parse_note("---\nx: &x [1]\ny: [*x, *x]\n---\n# One", Path("A.md"), "id", False, scan)
+    assert scan.truncated
+
+
 def note(root: Path, relative: str, body: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,6 +85,26 @@ def setup(tmp_path):
     )
     config.persist_workspace_registry()
     return config, roots
+
+
+def test_nested_project_brain_is_never_scanned_from_parent(setup):
+    from ciao.brain_management import find_notes
+
+    config, roots = setup
+    restricted = roots["team"] / "restricted"
+    note(restricted, "Private.md", "# Scoped subject")
+    workspace = config.workspace("personal")
+    workspace.shared_brains.append(SharedBrainLink(
+        name="reserved", identity=f"folder:{restricted}", kind="folder", path=str(restricted),
+        project_ids=("special",), directory_identity=approved_identity(restricted),
+    ))
+    config.persist_workspace_registry()
+    with pytest.raises(ValueError):
+        find_notes(config, workspace, workspace.shared_brains[0], "Scoped", 5)
+    registration = graph.ConnectedRegistration.capture(config.state_path.parent)
+    data = graph.build_graph(config, workspace, registration)
+    assert data["brains"][0]["status"] == "unavailable"
+    assert "Scoped subject" not in str(data)
 
 
 def test_graph_auth_scope_notes_and_explicit_citations(setup):

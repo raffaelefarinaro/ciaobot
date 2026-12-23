@@ -176,7 +176,9 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
 
 - **`develop`** is the integration branch. Feature and fix PRs target `develop`.
 - **`main`** is release-only. Direct pushes and merges to `main` are blocked; only release PRs land there.
-- **CI** (`.github/workflows/ci.yml`) runs on pull requests into `develop` or `main` and manual dispatch.
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests into `develop` or `main`, on each merge into `develop` and on manual dispatch.
+  A merge into `develop` runs only `linux-server`, `linux-web` and `linux-install-smoke` on the
+  merged commit (about 7 minutes). Do not dispatch a full run after an ordinary merge: the nightly run covers macOS and Python 3.14.
   Every PR runs three Linux jobs in parallel: `linux-server` (`mypy ciao`,
   `pytest -n auto tests/`, about 4 minutes), `linux-web` (`npm test`,
   `npm run build` and a package smoke test of the built wheel, about 3
@@ -187,15 +189,17 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   planned service unit is only dry-run in the container and
   `systemd-analyze verify` re-checks it on the host, #3131). For a PR into
   `develop` whose three-dot diff from its base changes
-  `web/` or `.github/workflows/ci.yml`, `linux-e2e` runs alongside `linux-web`,
-  after the fast `web-scope` detector: it runs in the official Playwright
+  `web/` or `.github/workflows/ci.yml`, `linux-browser` runs alongside `linux-web`,
+  after the fast `web-scope` detector, as three parallel jobs: Storybook and
+  two halves of the Playwright suite. The required `linux-e2e` check reports
+  their combined result. Each runs in the official Playwright
   container image (`mcr.microsoft.com/playwright:v<playwright>-noble`), which
   already holds Chromium, WebKit and their system libraries, and runs
-  `npm run test:e2e` from the PR merge checkout. The image also supplies the
+  `npm run test:e2e -- --shard=<n>/2` from the PR merge checkout. The image also supplies the
   interpreter (Node 26.13.0 for the current tag, which `web/package.json`'s
   engines admits), so the job pins no `setup-node`. That command's npm
   prehook builds both the PWA and terminal harness from the tested checkout.
-  The job also builds Storybook and runs its Chromium interaction tests.
+  The Storybook job builds Storybook and runs its Chromium interaction tests.
   The image is used so the job never runs `apt-get`: on 2026-12-08 the
   `playwright install --with-deps` step spent the whole 30-minute bound on
   Ubuntu mirror retries across three runs without reaching a test, blocking
@@ -204,10 +208,10 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   if they drift, and `tests/test_ci_parallelism.py` also checks it. A PR that
   changes this workflow runs the job too, so a change to the browser gate is
   proven before merge rather than on the next web PR.
-  PRs changing neither run only the scope-validation step. A detector
+  PRs changing neither skip `linux-browser` and `linux-e2e` passes. A detector
   failure fails the stable `linux-e2e` check rather than silently skipping it.
   Failed Linux browser runs upload
-  `linux-playwright-traces` when Playwright produced traces.
+  `linux-playwright-traces-<suite>` when Playwright produced traces.
   `linux-server-latest-python` repeats the `linux-server` gates on
   Python 3.14, the newest interpreter `requires-python` admits, on release PRs
   and manual full runs. The checked-in `scripts/configure-github-branches.sh`
@@ -283,8 +287,8 @@ One-time GitHub setup for a fresh clone or repo admin:
 ./scripts/configure-github-branches.sh
 ```
 
-When run by an admin, the script sets `develop` as the default branch and
-applies protection to both branches. The checked-in declaration adds
+When run by an admin, the script sets `develop` as the default branch, allows
+auto-merge and applies protection to both branches. The checked-in declaration adds
 `linux-e2e` to develop's required contexts; without a `web/` change it still
 reports the scope check and skips the expensive steps. `mac-app` is required
 on both branches: on develop PRs without a change to `mac/`, `pyproject.toml`,
@@ -309,12 +313,25 @@ previous attempt, even while the displayed jobs are green.
 
 ### Integration and issue loop
 
-- A known failure of a required `develop` check stops all merges into `develop`,
-  even for green PRs and while a rerun is pending. Resume after the required
+- A known failure of a required `develop` check stops all merges into `develop`
+  except its fix, even for green PRs and while a rerun is pending. Judge it by
+  the newest completed result of each required check: the push run for the Linux
+  checks, the nightly run for `mac-app`. Resume after the required
   checks pass on a whole-workflow rerun or on the corrected integration head.
-  Log a failure as a flake only after a whole-workflow rerun passes on the
-  unchanged SHA. Merge reviewed PRs with passing applicable gates serially;
-  accept a batch only after full-platform CI passes on the final combined SHA.
+- A pending run does not stop merges, and neither does a job that GitHub never
+  started. Such a job is `cancelled` with no steps and the annotation "The job
+  was not acquired by Runner". It says nothing about the code: do not rerun
+  the whole workflow for it. A PR whose own `mac-app` job was not acquired still
+  needs those steps to pass on a Mac before it merges.
+- Queue a reviewed PR with
+  `gh pr merge <n> --auto --merge --match-head-commit <sha>`. GitHub merges it
+  once the required checks pass, so no agent has to poll. Auto-merge does not
+  look at `develop`'s health: check the rule above before queueing, and turn it off
+  with `gh pr merge <n> --disable-auto` if a required check fails there.
+  It also ignores checks that are not required on `develop`.
+- Log a failure as a flake only after a whole-workflow rerun passes on the
+  unchanged SHA. Accept a release candidate only after full-platform CI passes
+  on its final combined SHA.
 - Record the tree, commands, toolchain and dependency fingerprint for full
   gates. Reuse a pass only while its inputs match; rerun affected gates when
   they change. Deferral by the suite lock is not a test failure.
@@ -520,6 +537,7 @@ python scripts/package_smoke.py --skip-frontend # Wheel install smoke test
 ciao vault-index --workspace default --format json  # Query the vault index
 ciao vault-search "keyword" --limit 5 # FTS search over the configured vault
 ciao vault-lint --vault-root memory-vault # Vault hygiene lint
+ciao project-notes check # Which projects differ from the standard main note + log.md (read-only)
 ciao os-audit --json # Strict AI OS setup and context-hygiene audit
 ciao memory-audit --json # Bounded-memory rot only (regions; add --with-vault for note aging)
 cd web && npm test             # Frontend unit tests
@@ -667,8 +685,15 @@ creation, approval and verified execution are separate signals.
 
 After a clean, still-current Workspace Care turn, the engine can sample a
 bounded page from enabled, pinned links in that workspace. Sampling runs
-outside the chat, without provider calls. It does not import a linked tree or
-replay historic reports. A page advances only when its exact revisions can
+outside the chat, without provider calls or edits to shared notes. Care matches
+literal topic phrases against paths and text, with exclusions taking priority.
+Findings such as duplicates or conflicting decisions describe the sample only.
+Project-scoped links return aggregate counts only: no Queue rows, note
+locators or persistent review cursors. Check both scopes with
+`tests/test_shared_brain_review.py` and `tests/test_managed_memory_queue.py`.
+
+For workspace-wide links, only flagged candidates can supply Queue evidence.
+A page advances only when its exact revisions can
 still be acknowledged and the corresponding reference-only Queue rows are
 durable. The Queue uses workspace lifetime, link identity and relative note
 locator for source identity, with a separate revision for the sampled bytes
@@ -1118,6 +1143,29 @@ receive the same compact Ciaobot core, while their native
 The `AGENTS.md` guide loaders remain the only source of bounded memory.
 `memory_tool.py` prunes valid expired entries before provider startup and
 exposes `memory` (status, add, replace, remove) without creating a second memory store.
+
+#### Shared-brain checks
+
+Follow the [shared brains guide](../ciao/stock/skills/ciao-capabilities/references/shared-brains.md)
+for the attended workflow. Check project selection and changes to private
+routing in `tests/test_chat_shared_brain.py`. Exercise `vault` actions through
+`tests/test_mcp_agent_transport.py`: `brain_find` ranks titles, paths and
+aliases and returns neighbours; `brain_template` renders without saving;
+`brain_setup` initializes only an empty registered folder; `brain_sync`
+requires explicit Git publishing opt-in. Check `aliases` and `related` paths
+in both `tests/test_note_create.py` and `tests/test_brain_templates.py`.
+
+Use `tests/test_brain_git.py` for publication with disposable repositories.
+Supply the lowercase SHA-256 of one authorized new or unstaged Markdown file
+before committing. Check that only its path changes upstream, unrelated
+local work stays intact and conflicting edits stop the push. Verify consecutive
+publishes on a clean checkout and explicit deferral of reconciliation after
+concurrent edits. Never test against a real team remote.
+
+The [cross-provider evaluation](BRAIN_EVAL.md) checks capture, privacy,
+archive, Care and recall with the link disabled and enabled. Run
+`tests/test_brain_eval.py` offline. The live run requires separate authorization
+and isolation; it does not cover Git or the access-denial matrix below.
 
 #### Shared-brain recall acceptance (opt-in)
 

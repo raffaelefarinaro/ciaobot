@@ -302,6 +302,26 @@ describe('ChatPanel checked file mentions', () => {
     expect((resolveCalls(post)[0][1] as { paths: string[] }).paths).toEqual(['docs/after.md'])
   })
 
+  it('opens assistant file URL previews in the viewer with only the labels visible', async () => {
+    answerResolve({})
+    const { wrapper, store } = await mountPanel()
+    const openLink = vi.spyOn(useFileViewerStore(), 'openLink').mockResolvedValue(true)
+    const dir = '/private/var/folders/ab/cd/T/opencode/homeqa.X'
+    const desktop = `${dir}/desktop-dark-suggestion.png`
+    const phone = `${dir}/phone-light-suggestion.png`
+    store.messages['chat-1'] = turn(`[Desktop preview](file://${desktop}) · [Phone preview](file://${phone})`)
+    await flushPromises()
+
+    const reply = wrapper.get('.message.assistant .message-content')
+    expect(reply.text()).toBe('Desktop preview · Phone preview')
+    expect(reply.find('[href^="file:"]').exists()).toBe(false)
+    expect(openLink).not.toHaveBeenCalled()
+    for (const path of [desktop, phone]) {
+      await reply.get(`a.file-link[data-file-path="${path}"]`).trigger('click')
+      expect(openLink).toHaveBeenLastCalledWith(path, null, 'chat-1')
+    }
+  })
+
   it('keeps image delegation and existing docking ownership', async () => {
     answerResolve({ 'shot.png': '/r/shot.png' })
     const { wrapper, store } = await mountPanel()

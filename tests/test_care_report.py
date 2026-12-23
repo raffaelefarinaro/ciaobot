@@ -597,7 +597,7 @@ def test_the_prompt_retries_only_the_blocked_weekly_steps() -> None:
     retry_line = next(line for line in prompt.splitlines() if line.startswith("- Retry:"))
     weekly_ids = re.search(r"retry only (.+?) if named", retry_line)
     assert weekly_ids is not None
-    assert set(re.findall(r"[a-z-]+", weekly_ids[1])) - {"or"} == STEP_FILES.keys() - {"unsure", "regions", "stale"}
+    assert set(re.findall(r"[a-z-]+", weekly_ids[1])) - {"or"} == STEP_FILES.keys() - {"unsure", "regions", "stale", "projects"}
     assert "when the weekly batch is not due" in retry_line
     assert "never dispatch them from an earlier report" in retry_line
     assert "3 runs" in prompt
@@ -721,6 +721,54 @@ def test_linked_care_chat_rechecks_only_after_close(setup) -> None:
     assert report()["steps"][1]["chat_id"] == chat
     assert pcm.delete_chat(chat)
     assert checks == ["personal", "personal"]
+
+
+@pytest.mark.parametrize("case", ["corrupt", "huge", "symlink", "hardlink", "foreign", "disabled", "unknown"])
+def test_health_projection_fails_closed_without_mutating_report(tmp_path: Path, case: str) -> None:
+    from dataclasses import replace
+
+    from ciao.config import SharedBrainLink
+    from tests.test_workspace_archive import _config
+
+    config = _config(tmp_path.resolve())
+    workspace = config.workspace("personal")
+    link = SharedBrainLink("private", "/sample", "folder:/sample", kind="folder", project_ids=("p",))
+    workspace.shared_brains.append(link)
+    config.persist_workspace_registry()
+    vault = Path(config.workspace_vault_root("personal"))
+    report = vault / "Workspace" / "Care-Report.md"
+    report.parent.mkdir(parents=True)
+    original = b"Nothing due\n## Notes\n- Preserve this.\n"
+    report.write_bytes(original)
+    started = datetime(2001, 1, 1, tzinfo=UTC)
+    stamp = care_report.fresh_report_stamp(config, workspace, started)
+    extra = {"external_care_counts": {"checked": 1, "sampled": 1, "metadata": 1, "arbitrary": "sensitive"}}
+    care_report.publish_shared_health(config, workspace, started, stamp, extra)
+    record, = (config.state_path.parent / "care-health").glob("*.json")
+    assert "sensitive" not in record.read_text()
+    if case in ("symlink", "hardlink"):
+        outside = tmp_path / "outside"
+        record.rename(outside)
+        if case == "symlink":
+            record.symlink_to(outside)
+        else:
+            os.link(outside, record)
+        before = outside.read_bytes()
+        with pytest.raises(OSError):
+            care_report.publish_shared_health(config, workspace, started, stamp, extra)
+        assert outside.read_bytes() == before
+    elif case == "disabled":
+        workspace.shared_brains[0] = replace(link, enabled=False)
+    elif case == "foreign":
+        workspace.shared_brains[0] = replace(link, project_ids=("another-project",))
+    elif case == "unknown":
+        payload = json.loads(record.read_text())
+        payload["counts"] = {"checked": "injected", "sampled": -4, "unknown": 2, "ready": True}
+        record.write_text(json.dumps(payload))
+    else:
+        record.write_text("{" if case == "corrupt" else "x" * 4097)
+    assert care_report.read_care_report(vault, config=config, workspace_name="personal")["notes"] == ["Preserve this."]
+    assert report.read_bytes() == original
 
 
 def test_route_reads_the_active_workspace_report(setup) -> None:

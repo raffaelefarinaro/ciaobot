@@ -35,6 +35,7 @@ def _events_app() -> Starlette:
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        stalled_turns_by_chat=lambda: {},
         pending_result_chat_ids=lambda: [],
         events=SimpleNamespace(attach=_IdleSubscription),
     )
@@ -144,6 +145,7 @@ def test_event_published_while_the_snapshot_is_built_reaches_the_client() -> Non
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        stalled_turns_by_chat=lambda: {},
         pending_result_chat_ids=lambda: [],
         events=hub,
     )
@@ -170,6 +172,7 @@ def test_snapshot_failure_detaches_the_events_subscription() -> None:
         chat_action_states={},
         running_shells_by_chat=lambda: {},
         running_agents_by_chat=lambda: {},
+        stalled_turns_by_chat=lambda: {},
         pending_result_chat_ids=lambda: [],
         events=hub,
     )

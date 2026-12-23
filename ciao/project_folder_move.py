@@ -348,3 +348,56 @@ def move_project_folder(
         _prune_created(created)
         raise ValueError(f"could not move the project; it was put back: {exc}") from exc
     return edited
+
+
+def _put_dates_back(dates: dict[Path, int]) -> None:
+    """Restore modification times: repointing a link is not an edit, and a note's date ages it."""
+    for path, mtime_ns in dates.items():
+        try:
+            os.utime(path, ns=(path.stat().st_atime_ns, mtime_ns))
+        except OSError:
+            pass
+
+
+def move_note(root: Path, source: Path, destination: Path, *, workspace: str) -> list[str]:
+    """Repoint every reference to the note *source* at *destination*, then rename it.
+
+    When *destination* already exists, *source* was only a pointer to it: the
+    references move and *source* is removed, so the caller keeps a copy first.
+    All or nothing, as for a folder. Returns the edited notes.
+    """
+    root, source, destination = Path(root).resolve(), Path(source).resolve(), Path(destination).resolve()
+    if not source.is_relative_to(root) or not destination.is_relative_to(root):
+        raise ValueError("project note is outside the vault")
+    if not source.is_file():
+        raise ValueError(f"project note {source.name} does not exist")
+    replaces_pointer = destination.exists()
+    original = _read_exact(source)
+    entries = scan_vault(root, workspace=workspace, include_unheaded=True)
+    edited, rewrites = _plan_reference_rewrites(
+        root, entries, [(_vault_path(root, source), _vault_path(root, destination))]
+    )
+    if replaces_pointer:
+        rewrites = [r for r in rewrites if r.path_before != source]
+        edited = [_vault_path(root, r.path_after) for r in rewrites]
+    try:
+        dates = {r.path_before: r.path_before.stat().st_mtime_ns for r in rewrites}
+        _write_texts([(r.path_before, r.before, r.after) for r in rewrites])
+    except OSError as exc:
+        raise ValueError(f"could not rewrite the references to the note: {exc}") from exc
+    _put_dates_back(dates)
+    try:
+        # The vault scan above takes a while: a file written meanwhile must not be lost.
+        if replaces_pointer:
+            if _read_exact(source) != original:
+                raise OSError(f"{source.name} changed meanwhile")
+            source.unlink()
+        else:
+            if destination.exists():
+                raise OSError(f"{destination.name} was created meanwhile")
+            source.rename(destination)
+    except (OSError, UnicodeDecodeError) as exc:
+        _unwrite_texts([(r.path_before, r.before) for r in rewrites])
+        _put_dates_back(dates)
+        raise ValueError(f"could not rename the note; it was put back: {exc}") from exc
+    return edited

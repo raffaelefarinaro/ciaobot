@@ -445,6 +445,7 @@ enum VoicePlayback {
 /// Synthesis can be many phrases ahead. A boundary becomes audible when all
 /// preceding buffers have played, or immediately on starting an empty queue.
 struct PlaybackQueue {
+    var paused = false
     private var scheduled = 0
     private var drained = 0
     private var lastPhrase: Int?
@@ -455,13 +456,20 @@ struct PlaybackQueue {
         defer { scheduled += 1 }
         guard let phrase, phrase != lastPhrase else { return nil }
         lastPhrase = phrase
-        if isEmpty { return phrase }
+        if isEmpty && !paused { return phrase }
         boundaries[scheduled] = phrase
         return nil
     }
 
     mutating func played() -> Int? {
+        // A completion dispatched before pause can arrive after it.
+        boundaries[drained] = nil
         drained += 1
+        return takeBoundary()
+    }
+
+    mutating func takeBoundary() -> Int? {
+        guard !paused else { return nil }
         return boundaries.removeValue(forKey: drained)
     }
 }
@@ -756,7 +764,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var pendingMonitor: Bool?
     private let recovery = MonitorRecovery()
     private var player: AVAudioPlayerNode?
-    private var queue = PlaybackQueue()
+    private(set) var queue = PlaybackQueue()
+    private var standaloneReading = false
     private var rendered = false
     private var language = "auto"
     private var spoken = ""
@@ -845,6 +854,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         }
         guard let key = body["id"] as? String, !key.isEmpty else { return }
         switch op {
+        case "pause", "resume":
+            guard foreground, key == id, standaloneReading, speaker != nil else { return }
+            let pause = op == "pause"
+            guard pause != queue.paused else { return }
+            queue.paused = pause
+            if pause {
+                player?.pause()
+            } else if rendered && queue.isEmpty {
+                complete("end")
+            } else if !queue.isEmpty {
+                player?.play()
+                if let index = queue.takeBoundary() { emit("phrase", text: String(index)) }
+            }
         case "monitor" where key == id, "stop" where key == id:
             let phase = PlaybackPhase(speaking: speaker != nil, conversational: conversational)
             switch phase.control(op, enabled: body["enabled"] as? Bool) {
@@ -887,7 +909,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 }
             } else {
                 let text = body["text"] as? String ?? ""
-                let phrases = requestedMonitor == nil ? VoicePlayback.phrases(body["phrases"], text: text) : nil
+                // A denied monitor grant still belongs to a conversation.
+                standaloneReading = body["monitor"] == nil && !text.isEmpty
+                let phrases = standaloneReading ? VoicePlayback.phrases(body["phrases"], text: text) : nil
                 speak(text, phrases: phrases, language: language, rate: body["rate"] as? Float,
                       monitor: monitored ? requestedMonitor : nil, output: body["output"] as? String)
             }
@@ -1009,6 +1033,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             self.player = nil
         }
         spoken = ""
+        standaloneReading = false
         queue = PlaybackQueue()
         rendered = false
     }
@@ -1392,7 +1417,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         engine = AVAudioEngine()
         do { try configureSession(.playback, mode: .spokenAudio) }
         catch { complete("error", text: "Could not activate voice playback."); return }
-        // Omitted means standalone Listen. Explicit false allows a later unmute.
+        // An authorized explicit false allows a later unmute.
         conversational = monitor != nil
         let code = PhononPlayback.languageCode(tag)
         if PhononSpeech.isAvailable, let model = IOSVoiceModelLibrary.shared.selection(language: code, output: output) {
@@ -1469,7 +1494,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard let buffer, buffer.frameLength > 0 else {
             guard player != nil else { complete("error", text: "The voice produced no audio."); return }
             rendered = true
-            if queue.isEmpty { complete("end") }
+            if queue.isEmpty && !queue.paused { complete("end") }
             return
         }
         if player == nil {
@@ -1501,9 +1526,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         Self.schedule(buffer, on: player) { [weak self, token] in
             guard let self, self.token == token, self.player != nil else { return }
             if let index = self.queue.played() { self.emit("phrase", text: String(index)) }
-            if self.rendered && self.queue.isEmpty { self.complete("end") }
+            if self.rendered && self.queue.isEmpty && !self.queue.paused { self.complete("end") }
         }
-        if !player.isPlaying { player.play() }
+        if !queue.paused && !player.isPlaying { player.play() }
         if let starting { emit("phrase", text: String(starting)) }
     }
 

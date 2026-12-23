@@ -42,6 +42,19 @@ export const WithFix: Story = {
     expect(labels).toEqual(['Run scheduled prompt', 'Stop trying', 'Fix this error'])
   },
 }
+export const LoopRunFailed: Story = {
+  args: { retry: { ...retry, mode: 'literal', kind: 'network', schedule_id: 's1', attempts: 0, interval_seconds: 600, next_at: '2026-12-23T15:43:00Z', failed_at: '2026-12-23T15:33:00Z', loop_run: 10 } },
+  play: async ({ canvas }) => {
+    expect(canvas.getByText(/^Loop run 10 failed at /)).toBeTruthy()
+    expect(canvas.getByText(/^Next try /)).toBeTruthy()
+  },
+}
+export const RunFailed: Story = {
+  args: { retry: { ...LoopRunFailed.args!.retry!, loop_run: undefined } },
+  play: async ({ canvas }) => {
+    expect(canvas.getByText(/^Failed at /)).toBeTruthy()
+  },
+}
 export const Streaming: Story = {
   args: { streaming: true },
   play: async ({ canvas }) => {

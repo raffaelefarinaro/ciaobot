@@ -43,6 +43,7 @@ from zoneinfo import ZoneInfo
 from ciao.config import registered_workspace_name
 from ciao.jsonio import read_json_dict
 from ciao.os_support.locks import lock_exclusive, unlock
+from ciao.pr_watch import PrWatchError, after_run, carry_over, change_note, normalize_pr_url, read_pull_request
 from ciao.schedule_command import normalize_schedule_command
 from ciao.models import BridgeMode
 
@@ -124,7 +125,15 @@ LOOP_MAX_PROMPT_CHARS = 4000
 # Consecutive failed runs (an error, a denied permission included) that end a loop.
 LOOP_FAIL_LIMIT = 2
 # Fields that fix a loop's lifetime at creation. They never change afterwards.
-LOOP_LIFETIME_FIELDS = frozenset({"owner_chat_id", "expires_at", "max_runs"})
+LOOP_LIFETIME_FIELDS = frozenset({"owner_chat_id", "expires_at", "max_runs", "watch"})
+# A watching loop (``ScheduleEntry.watch``): how many reads in a row may fail before
+# it wakes the chat to say so, how old a finished read may be when it is used, and
+# how close to the end a check counts as the last one.
+WATCH_ERROR_LIMIT = 3
+WATCH_RESULT_MAX_AGE_S = 60.0
+WATCH_FINAL_SLACK = timedelta(seconds=90)
+WATCH_FINAL_NOTE = "Nothing changed. This is the last check before the loop ends."
+WATCH_FINAL_UNREAD_NOTE = "The pull request could not be read. This is the last check before the loop ends."
 
 # Routines an agent armed (``agent_hops > 0``) get the same kind of bounds as
 # loops. A person's routine (depth 0) has none of them. An agent schedule
@@ -823,9 +832,24 @@ def interval_anchor(entry: "ScheduleEntry") -> datetime | None:
     that turn ends, before the model has seen what it set up.
     """
     last = parse_dispatch_stamp(entry)
-    if last is None and is_owned_loop(entry):
-        return _parse_utc_stamp(entry.created_at)
+    if is_owned_loop(entry):
+        if entry.watch:
+            # A check that found nothing starts no run but still uses its slot.
+            checked = _parse_utc_stamp(entry.watch_checked_at)
+            if checked is not None and (last is None or checked > last):
+                return checked
+        if last is None:
+            return _parse_utc_stamp(entry.created_at)
     return last
+
+
+def _watch_snapshot(entry: "ScheduleEntry") -> dict[str, Any] | None:
+    """The last snapshot a watching loop stored, or None before its first look."""
+    try:
+        seen = json.loads(entry.watch_state)
+    except (TypeError, ValueError):
+        return None
+    return seen if isinstance(seen, dict) else None
 
 
 def _owned_loop_violation(entry: "ScheduleEntry") -> str:
@@ -844,6 +868,8 @@ def _owned_loop_violation(entry: "ScheduleEntry") -> str:
         return "a loop cannot be bound to a project"
     if entry.command:
         return "a loop cannot run a command"
+    if entry.watch and normalize_pr_url(entry.watch) != entry.watch:
+        return "a loop can only watch a GitHub pull request"
     if entry.fallback_project_id:
         return "a loop is never re-homed"
     if entry.archive_policy != "manual":
@@ -1529,6 +1555,15 @@ class ScheduleEntry:
     # Consecutive runs that ended ``error``. A clean run resets it; a busy skip or
     # a deferral leaves it alone. Reaching LOOP_FAIL_LIMIT ends the loop.
     fail_streak: int = 0
+    # A loop that watches a GitHub pull request (its URL, fixed at creation) runs
+    # only when that changed; see ciao/pr_watch.py. The rest is the scheduler's:
+    # the last snapshot as JSON, when it was checked, the failed reads in a row,
+    # and the sentence the current wake tells the model.
+    watch: str = ""
+    watch_state: str = ""
+    watch_checked_at: str = ""
+    watch_errors: int = 0
+    watch_note: str = ""
     # How many agent hops each run's turn is from a person's own message: 0 for
     # a row a person made (or asked for on a turn they typed), else one more
     # than the agent turn that created or last edited it. Runs start at this
@@ -1554,6 +1589,7 @@ _REV_KEY = "_rev"
 _UNREADABLE_AGENT_HOPS = 99
 # Fields the scheduler stamps while it runs. They are not editable content: a
 # dispatch must not invalidate the revision an editor is holding.
+WATCH_STATE_FIELDS = ("watch_state", "watch_checked_at", "watch_errors", "watch_note")
 RUN_STATE_FIELDS = frozenset({
     "last_triggered_on",
     "last_dispatched_at",
@@ -1565,6 +1601,7 @@ RUN_STATE_FIELDS = frozenset({
     "last_completed_on",
     "run_count",
     "fail_streak",
+    *WATCH_STATE_FIELDS,
 })
 
 
@@ -1582,6 +1619,9 @@ def _stored_row(entry: "ScheduleEntry") -> dict:
         row.pop("artifact_paused")
     if row.get("agent_hops") == 0:
         del row["agent_hops"]
+    if not entry.watch:
+        for name in ("watch", *WATCH_STATE_FIELDS):
+            row.pop(name)
     if not row.get("command_approval"):
         row.pop("command_approval", None)
     return row
@@ -2082,6 +2122,7 @@ class ScheduleStore:
         workspace: str = "",
         now: datetime | None = None,
         agent_hops: int = 0,
+        watch: str = "",
     ) -> ScheduleEntry:
         """Create a chat-owned loop: the only door that makes one.
 
@@ -2120,8 +2161,11 @@ class ScheduleStore:
         )
         if not _is_plain_int(runs) or not 1 <= runs <= LOOP_MAX_RUNS:
             raise LoopRefused("loop_invalid", f"max_runs must be from 1 to {LOOP_MAX_RUNS}")
+        if watch and normalize_pr_url(watch) != watch:
+            raise LoopRefused("loop_invalid", "a loop can only watch a GitHub pull request")
         start = now or _now_utc()
         entry = ScheduleEntry(
+            watch=watch,
             schedule_id=f"sched-{uuid.uuid4().hex[:8]}",
             daily_time_utc="",
             prompt=text,
@@ -2148,6 +2192,7 @@ class ScheduleStore:
                     item.get("owner_chat_id") == owner
                     and str(item.get("prompt") or "").strip() == text
                     and item.get("interval_minutes") == interval
+                    and str(item.get("watch") or "") == watch
                 ):
                     raise LoopRefused(
                         "loop_duplicate",
@@ -2226,6 +2271,9 @@ class ScheduleStore:
                     last_dispatch_id=before.last_dispatch_id,
                     last_run_chat_id=before.last_run_chat_id,
                 )
+                if before.watch:
+                    # The change was not delivered: the next check must see it again.
+                    row.update({name: getattr(before, name) for name in WATCH_STATE_FIELDS})
                 self._save(data)
                 return True
         return False
@@ -2822,6 +2870,8 @@ class ScheduleStore:
         # a streak of zero: old rows have none, and it only ever ends a loop early.
         if not _is_plain_int(entry.fail_streak):
             entry.fail_streak = 0
+        if not _is_plain_int(entry.watch_errors):
+            entry.watch_errors = 0
         # Old rows have no hop count: a person made them. A value that is not a
         # count reads as deep enough that its runs cannot start agent turns.
         if not _is_plain_int(entry.agent_hops) or entry.agent_hops < 0:
@@ -3302,6 +3352,7 @@ class ScheduleManager:
         provider_reachable: _ProviderReachable | None = None,
         catch_up_stagger_s: float = 0.0,
         catch_up_grace: Callable[[], bool] | None = None,
+        read_watch: Callable[[str], Awaitable[dict[str, Any]]] = read_pull_request,
     ) -> None:
         self._store = store
         # True within the post-setup grace window: a wake's catch-up then
@@ -3367,6 +3418,10 @@ class ScheduleManager:
         self.care_rechecking_since: dict[str, str] = {}
         self._care_rechecks: set[str] = set()
         self._loop_task: asyncio.Task[None] | None = None
+        # The read of each watching loop's pull request, kept until a tick has used
+        # it. Its result is the monotonic time it finished and what it saw.
+        self._read_watch = read_watch
+        self._watch_reads: dict[str, asyncio.Task[tuple[float, dict[str, Any] | None]]] = {}
         # Schedule ids this manager has dispatched. A `last_status` of
         # "running" on any other row was written by a previous process, which
         # is how `reconcile_interrupted_runs` tells a turn this process just
@@ -3393,7 +3448,10 @@ class ScheduleManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._loop_task
             self._loop_task = None
-        pending = [task for task in self._run_tasks if not task.done()]
+        pending = [
+            task for task in (*self._run_tasks, *self._watch_reads.values()) if not task.done()
+        ]
+        self._watch_reads.clear()
         for task in pending:
             task.cancel()
         unsettled = 0
@@ -3422,6 +3480,7 @@ class ScheduleManager:
         workspace: str = "",
         now: datetime | None = None,
         agent_hops: int = 0,
+        watch: str = "",
     ) -> ScheduleEntry:
         """See :meth:`ScheduleStore.create_owned_loop`."""
         return self._store.create_owned_loop(
@@ -3434,6 +3493,7 @@ class ScheduleManager:
             workspace=workspace,
             now=now,
             agent_hops=agent_hops,
+            watch=watch,
         )
 
     def create(
@@ -3923,6 +3983,7 @@ class ScheduleManager:
 
     async def _fire_interval(
         self, entry: ScheduleEntry, now: datetime, *, agent_routine: bool | None = None,
+        watch_update: dict[str, Any] | None = None,
     ) -> str | None:
         """Start one interval run. Returns the target chat id, or None.
 
@@ -3991,6 +4052,10 @@ class ScheduleManager:
             # Counted here, in the same write as the stamp above: a turn that
             # starts is a run, and a run that is refused, deferred or busy is not.
             entry.run_count += 1
+            # What a watching loop just saw is stored with the run that reports it.
+            # A run someone started by hand reports no change.
+            for name, value in (watch_update or {"watch_note": ""}).items():
+                setattr(entry, name, value)
         # Interval entries have no expected slot (compute_last_expected_run
         # returns None for them), so the id carries no occurrence — it is here
         # purely so a superseded run cannot write its status over a newer one.
@@ -4091,6 +4156,10 @@ class ScheduleManager:
                 if self._end_loop(latest, "repeated-failure") and self._on_loop_stopped is not None:
                     self._on_loop_stopped(latest, denied_tool)
                 return
+            if latest.watch and status == "ok":
+                seen = _watch_snapshot(latest)
+                if seen is not None:
+                    latest.watch_state = json.dumps(after_run(seen), sort_keys=True)
         # A chat-owned loop is never re-homed (see project_chats._rehome_interval_chat),
         # so there is nothing to carry over for it.
         rehomed = bool(entry.web_chat_id) and entry.web_chat_id != bound_before
@@ -4114,7 +4183,10 @@ class ScheduleManager:
         if entry.schedule_id in self._inflight:
             return
         last = interval_anchor(entry)
-        if last is not None and (now - last) < interval_delta(entry):
+        # A watching loop takes its first look at once: a change between the start
+        # and a first check one interval later would become its starting point.
+        first_look = bool(entry.watch) and not entry.watch_checked_at
+        if not first_look and last is not None and (now - last) < interval_delta(entry):
             return
         if not self._interval_dispatchable(entry):
             self._disable_interval(entry, "target chat and project are both gone")
@@ -4125,7 +4197,76 @@ class ScheduleManager:
             # deliberately left alone here.
             self._stamp_interval_status(entry, "busy")
             return
+        if entry.watch:
+            update = self._watch_update(entry, now)
+            if update is None:
+                return
+            if not update["watch_note"]:
+                base = dataclasses.replace(entry)
+                for name, value in update.items():
+                    setattr(entry, name, value)
+                self._persist(entry, base)
+                return
+            await self._fire_interval(entry, now, watch_update=update)
+            return
         await self._fire_interval(entry, now)
+
+    def _watch_update(self, entry: ScheduleEntry, now: datetime) -> dict[str, Any] | None:
+        """What a watching loop's due check found, or None while the read runs.
+
+        The read is its own task, so a slow GitHub never holds up another
+        schedule's tick. The returned fields carry a ``watch_note`` when the model
+        has to wake; the caller stores them, with the run or without one.
+        """
+        task = self._watch_reads.get(entry.schedule_id)
+        if task is not None and not task.done():
+            return None
+        if task is not None:
+            del self._watch_reads[entry.schedule_id]
+        finished, seen = task.result() if task is not None and not task.cancelled() else (0.0, None)
+        if not finished or time.monotonic() - finished > WATCH_RESULT_MAX_AGE_S:
+            # None yet, or one that waited out a busy chat and is stale by now.
+            self._watch_reads[entry.schedule_id] = asyncio.create_task(
+                self._read_watch_once(entry.watch), name=f"loop-watch-{entry.schedule_id}",
+            )
+            return None
+        note, state, errors = "", entry.watch_state, 0
+        if seen is None:
+            errors = entry.watch_errors + 1
+            if errors >= WATCH_ERROR_LIMIT:
+                note = f"The pull request could not be read {errors} times in a row."
+                errors = 0
+        else:
+            before = _watch_snapshot(entry)
+            note = change_note(before, seen)
+            state = json.dumps(carry_over(before, seen), sort_keys=True)
+        if not note and entry.fail_streak:
+            note = (
+                "The pull request could not be read, and the previous wake-up failed before it finished."
+                if seen is None else "Nothing new, but the previous wake-up failed before it finished."
+            )
+        expires = _parse_utc_stamp(entry.expires_at)
+        if not note and expires is not None:
+            # A loop must not end in silence: without a run in its last stretch,
+            # the last check that fits gives the chat one turn to report.
+            closing = expires - interval_delta(entry) - WATCH_FINAL_SLACK
+            last_run = parse_dispatch_stamp(entry)
+            if now >= closing and (last_run is None or last_run < closing):
+                note = WATCH_FINAL_UNREAD_NOTE if seen is None else WATCH_FINAL_NOTE
+        return {
+            "watch_state": state, "watch_checked_at": _utc_stamp(now),
+            "watch_errors": errors, "watch_note": note,
+        }
+
+    async def _read_watch_once(self, url: str) -> tuple[float, dict[str, Any] | None]:
+        seen = None
+        try:
+            seen = await self._read_watch(url)
+        except PrWatchError as exc:
+            logger.warning("A loop could not read its pull request: %s", exc)
+        except Exception:
+            logger.exception("A loop's pull request read failed")
+        return time.monotonic(), seen
 
     async def _dispatch_interval_now(
         self, entry: ScheduleEntry, now: datetime | None = None, *, agent_routine: bool | None = None,
@@ -4357,6 +4498,8 @@ class ScheduleManager:
         current = now or _now_utc()
         self._record_first_seen(current)
         entries = self._store.list_entries()
+        for ended in self._watch_reads.keys() - {row.schedule_id for row in entries}:
+            self._watch_reads.pop(ended).cancel()
         waiting = self._deferred_artifacts
         if waiting:
             # Give a waiting wall-clock run priority over another interval
@@ -4539,6 +4682,10 @@ class ScheduleManager:
             if entry.last_status != "running":
                 continue
             entry.last_status = "error"
+            if entry.watch:
+                # The change was stored with the run that was cut off. Look again
+                # from the start, so what needs attention wakes the chat once more.
+                entry.watch_state = ""
             self._persist(entry, base)
             repaired.append(entry.schedule_id)
             logger.info(

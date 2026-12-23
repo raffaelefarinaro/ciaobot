@@ -102,9 +102,12 @@ public actor PhononSpeech {
         #endif
     }
 
+    private static let maxPromptBytes = 320
+
     static func prompts(_ text: String, language: String = "en") -> [String] {
         // The C ABI uses NUL-terminated UTF-8. Don't truncate a pasted reply.
         let text = text.replacingOccurrences(of: "\0", with: " ")
+        if text.utf8.count <= maxPromptBytes { return bounded(text[...]) }
         let tokenizer = NLTokenizer(unit: .sentence)
         tokenizer.setLanguage(NLLanguage(rawValue: language))
         tokenizer.string = text
@@ -121,13 +124,13 @@ public actor PhononSpeech {
         var result = [String]()
         var chunk = ""
         for word in text.split(whereSeparator: \.isWhitespace) {
-            if !chunk.isEmpty && chunk.utf8.count + 1 + word.utf8.count > 320 {
+            if !chunk.isEmpty && chunk.utf8.count + 1 + word.utf8.count > maxPromptBytes {
                 result.append(chunk)
                 chunk = ""
             }
             if !chunk.isEmpty { chunk.append(" ") }
             for scalar in word.unicodeScalars {
-                if chunk.utf8.count + scalar.utf8.count > 320 {
+                if chunk.utf8.count + scalar.utf8.count > maxPromptBytes {
                     result.append(chunk)
                     chunk = ""
                 }

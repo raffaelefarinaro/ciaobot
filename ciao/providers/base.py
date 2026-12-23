@@ -17,6 +17,7 @@ from ciao.models import (
     ResultEvent,
     StreamEvent,
 )
+from ciao.turn_stall import QuietTurn
 
 
 # One cap for background work (agents, shells, monitors): a watcher keeps
@@ -377,6 +378,11 @@ class BaseProvider(ABC):
         Returns the partial result of a late turn the abort stopped, when it had text, so the
         caller can keep it in the transcript. Nothing is returned for a session with none.
         """
+        return None
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        """The running prompt's silence, or None when no prompt runs or the adapter cannot tell."""
         return None
 
     @property

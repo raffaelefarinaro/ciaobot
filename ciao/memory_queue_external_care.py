@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import secrets
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -119,14 +121,16 @@ def confirm_rename_destination_cleanup(
 def confirm_reenabled_link_cleanup(
     config: CiaoConfig, owner: WorkspaceRegistryOwnership, previous: WorkspaceConfig, updated: WorkspaceConfig,
 ) -> None:
-    """Require a durable scrub before a paused link can authorize reviews again."""
-    from ciao.shared_brain_review import enabled_links, registered_rotation_keys, rotation_key
+    """Scrub dormant destinations before resuming a link or returning to older topic rules."""
+    from ciao.shared_brain_review import enabled_links, rotation_key
 
     if not previous._lifetime_persisted:
         return
     enabled_before = {rotation_key(previous.name, link) for link in enabled_links(previous)}
-    enabled_after = {rotation_key(updated.name, link) for link in enabled_links(updated)}
-    reenabled = (registered_rotation_keys(previous) - enabled_before) & enabled_after
+    retained = {link.lifetime_id for link in previous.shared_brains}
+    reenabled = {
+        rotation_key(updated.name, link) for link in enabled_links(updated) if link.lifetime_id in retained
+    } - enabled_before
     if reenabled:
         with registry_owner_scope(owner):
             prune_care_checkpoint(config, previous, enabled_before)
@@ -162,7 +166,7 @@ def revoke_removed_links(
 def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: SourceRef) -> Iterator[str]:
     """Resolve an exact revision after the caller claims the workspace registry."""
     from ciao.shared_brain_graph import open_registered_brain
-    from ciao.shared_brain_review import enabled_links, read_note, review_registry_guard, rotation_key
+    from ciao.shared_brain_review import enabled_links, matches_topics, read_note, review_registry_guard, rotation_key
 
     locator = source.external
     if locator is None or locator.proof is None or source.workspace_lifetime_id != workspace.lifetime_id:
@@ -185,7 +189,7 @@ def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: S
             verify()
         except (OSError, ConnectedWorkspaceChanged, ValueError) as exc:
             raise ReviewConflict("The sampled linked note is no longer available.") from exc
-        if _revision(note) != source.event_id:
+        if _revision(note) != source.event_id or not matches_topics(link, note):
             raise ReviewConflict("The linked note changed since Workspace Care sampled it.")
         yield note.text
 
@@ -197,10 +201,11 @@ def capture_external_care(
     """Acknowledge a batch only after all exact source references are durable."""
     from ciao.shared_brain_graph import open_registered_brain
     from ciao.shared_brain_review import (
-        ReviewRotation, enabled_links, read_note, registered_rotation_keys, review_registry_guard, rotation_key,
+        ReviewRotation, eligible_page, inspect_page, project_health, read_note, registered_rotation_keys,
+        review_registry_guard, rotation_key,
     )
 
-    links = enabled_links(workspace)
+    links = [link for link in workspace.shared_brains if link.enabled][:MAX_BRAINS_PER_WORKSPACE]
     if not links or not still_current():
         return {}
     runtime = Path(config.state_path).parent
@@ -209,7 +214,9 @@ def capture_external_care(
     keys = registered_rotation_keys(workspace)
     roots: dict[str, RootOpener] = {}
     pages: list[str] = []
-    findings: list[SourceRef] = []
+    findings: list[tuple[SourceRef, bool]] = []
+    counts: Counter[str] = Counter()
+    started = datetime.now(UTC)
     unavailable = 0
 
     @contextmanager
@@ -223,10 +230,14 @@ def capture_external_care(
 
     signing_key: bytes | None = None
 
-    def collect(link: SharedBrainLink, key: str, collected: list[SourceRef], page: ReviewPage) -> None:
+    def collect(link: SharedBrainLink, key: str, page: ReviewPage) -> None:
         nonlocal signing_key
+        page = eligible_page(link, page)
+        review = inspect_page(page, started.date())
+        counts.update(review.counts)
+        counts["sampled"] += len(page.notes)
         for note in page.notes:
-            if note.text.strip():
+            if note.path in review.candidates:
                 if signing_key is None:
                     signing_key = _proof_key(runtime, create=True)
                 locator = ExternalCareSource(link_key=key, path=note.path)
@@ -234,43 +245,60 @@ def capture_external_care(
                 locator = locator.model_copy(update={
                     "proof": _source_proof(signing_key, workspace, link, locator, revision),
                 })
-                collected.append(SourceRef(
+                findings.append((SourceRef(
                     workspace_lifetime_id=workspace.lifetime_id, kind="external_care",
                     source_id=locator.source_id, event_id=revision, external=locator,
-                ))
+                ), note.path in review.conflicts))
 
     with review_registry_guard(config, registration) as verify:
-        if rotation.receipt(run_id) is not None:
+        if any(not link.project_ids for link in links) and rotation.receipt(run_id) is not None:
             return {"external_care": "completed"}
-        for link in links[:MAX_BRAINS_PER_WORKSPACE]:
+        for link in links:
             if not still_current():
                 return {}
-            key = rotation_key(workspace.name, link)
             open_root = partial(open_current_root, link)
-            collected: list[SourceRef] = []
             try:
+                if link.project_ids:
+                    with open_root() as directory:
+                        scoped = project_health(directory, link, run_id, started.date())
+                    verify()
+                    counts.update(scoped)
+                    counts["checked"] += 1
+                    if not link.purpose or not link.audience:
+                        counts["setup"] += 1
+                    continue
+                key = rotation_key(workspace.name, link)
                 page = rotation.sample(
-                    key, open_root, run_id, registered_keys=keys, deliver=partial(collect, link, key, collected),
+                    key, open_root, run_id, registered_keys=keys,
                 )
             except (OSError, ValueError):
                 unavailable += 1
                 continue
             if page.unresolved:
                 return {"external_care": "unavailable"}
+            collect(link, key, page)
+            counts["checked"] += 1
+            if not link.purpose or not link.audience:
+                counts["setup"] += 1
             roots[key] = open_root
             pages.append(page.page_id)
-            findings.extend(collected)
-        if not pages:
+        if not still_current():
+            return {}
+        if not counts["checked"]:
             return {"external_care": "unavailable"}
 
-        for source in findings:
+        for source, conflicting in findings:
             locator = source.external
             assert locator is not None
             with roots[locator.link_key]() as directory:
                 if _revision(read_note(directory, locator.path)) != source.event_id:
                     raise ReviewConflict("A linked note changed before capture.")
             verify()
-            store.capture(source, None, "", private=False)
+            row = store.capture(source, None, "", private=False, conflicting=conflicting)
+            if row.linked_evidence_available(datetime.now(UTC)):
+                counts["ready"] += 1
+                if row.evidence_observed_at and row.evidence_observed_at >= started:
+                    counts["new"] += 1
 
         @contextmanager
         def publish_ack() -> Iterator[None]:
@@ -279,5 +307,9 @@ def capture_external_care(
             verify()
             yield
 
-        rotation.acknowledge(run_id, roots, pages, publish_guard=publish_ack)
-    return {"external_care": "partial" if unavailable else "completed"}
+        if pages:
+            rotation.acknowledge(run_id, roots, pages, publish_guard=publish_ack)
+        verify()
+    if unavailable:
+        counts["unavailable"] = unavailable
+    return {"external_care": "partial" if unavailable else "completed", "external_care_counts": dict(counts)}

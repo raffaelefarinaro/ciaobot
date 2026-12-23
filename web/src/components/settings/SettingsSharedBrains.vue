@@ -3,6 +3,7 @@
     <div class="settings-card-header">
       <p class="section-title">{{ t('Shared brains') }}</p>
       <p class="hint">{{ t(SHARED_BRAIN_PRIVACY) }}</p>
+      <p class="hint">{{ t('Setup opens an unsent draft in a new chat. The agent writes shared notes only when you ask.') }}</p>
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
@@ -34,11 +35,15 @@
         <li v-for="brain in brains" :key="brain.name" class="shared-brain-row">
           <div class="shared-brain-head">
             <p class="shared-brain-name">{{ brain.name }}</p>
-            <div class="shared-brain-actions">
+            <div v-show="!editing && !picking" class="shared-brain-actions">
+              <button type="button" class="set-link" :disabled="busy"
+                :aria-label="`${t('Edit')} ${brain.name}`" @click="editBrain(brain, $event)">
+                {{ t('Edit') }}
+              </button>
               <button
                 type="button"
                 class="set-link"
-                :disabled="saving || listStale"
+                :disabled="busy"
                 :aria-pressed="brain.enabled ? 'true' : 'false'"
                 :aria-label="`${brain.enabled ? t('Turn off') : t('Turn on')} ${brain.name}`"
                 @click="toggleBrain(brain)"
@@ -46,7 +51,7 @@
               <button
                 type="button"
                 class="set-link"
-                :disabled="saving || listStale"
+                :disabled="busy"
                 :aria-label="t('Remove {name}').replace('{name}', () => brain.name)"
                 @click="removeBrain(brain)"
               >{{ t('Remove') }}</button>
@@ -57,7 +62,7 @@
           </p>
           <p v-if="brain.kind === 'git'" class="shared-brain-identity">{{ brain.identity }}</p>
           <p class="shared-brain-path">{{ brain.path }}</p>
-          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }}</p>
+          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }} · {{ scopeLabel(brain) }}</p>
           <p
             class="shared-brain-status"
             :class="`shared-brain-status--${statusOf(brain).tone}`"
@@ -72,11 +77,38 @@
             <span v-else>{{ t('Checked-out commit unknown') }}</span>
             <span v-if="brain.dirty"> · {{ t('Local changes') }}</span>
           </p>
+          <div v-if="!editing && !picking && setupProjects(brain).length" class="shared-brain-setup">
+            <label v-if="setupProjects(brain).length > 1">
+              {{ t('Project') }}
+              <select class="routine-select" :value="setupProject(brain)?.project_id" :disabled="busy"
+                :aria-label="`${t('Project')} · ${brain.name}`"
+                @change="selections[brain.path] = ($event.target as HTMLSelectElement).value">
+                <option v-for="project in setupProjects(brain)" :key="project.project_id" :value="project.project_id">
+                  {{ project.name }}
+                </option>
+              </select>
+            </label>
+            <span v-else>{{ t('Project') }} · {{ setupProject(brain)?.name }}</span>
+            <button type="button" class="btn-secondary btn-small" :disabled="busy"
+              :aria-label="`${t('Open setup draft')} · ${brain.name}`" @click="openSetup(brain)">
+              {{ opening === brain.path ? t('Opening…') : t('Open setup draft') }}
+            </button>
+          </div>
+          <form v-if="editing === brain.path" class="shared-brain-review" @submit.prevent="saveEdit">
+            <SharedBrainRoutingFields ref="editor" v-model="draft" v-model:limited="limited"
+              :disabled="saving || listStale"
+              :push-origin="brain.kind === 'git' && !brain.problem && !brain.origin_changed && !brain.missing ? brain.push_origin : undefined" />
+            <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
+            <div class="action-row settings-actions">
+              <button type="submit" class="btn-small" :disabled="cannotSubmit">{{ t('Save changes') }}</button>
+              <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="closeEdit">{{ t('Cancel') }}</button>
+            </div>
+          </form>
         </li>
       </ul>
       <p v-else class="hint">{{ t('No shared brains are linked to this workspace yet.') }}</p>
 
-      <p v-if="saveError" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ t(saveError) }}</p>
+      <p v-if="saveError && !editing && !candidate" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ t(saveError) }}</p>
 
       <div v-if="brains.length < MAX_SHARED_BRAINS" class="shared-brain-form">
         <form v-if="candidate" class="shared-brain-review" @submit.prevent="linkFolder">
@@ -98,8 +130,11 @@
             {{ candidate.kind === 'git' ? t('Git checkout') : candidate.kind === 'git_metadata' ? t('Git metadata found') : t('Folder') }} · {{ t('Local only.') }}
             {{ candidate.sync_unavailable }}
           </p>
+          <SharedBrainRoutingFields v-model="draft" v-model:limited="limited" :disabled="saving || listStale"
+            :push-origin="automaticUpdates ? candidate.sync?.origin : undefined" />
+          <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
           <div class="action-row settings-actions">
-            <button type="submit" class="btn-small" :disabled="saving || listStale">
+            <button type="submit" class="btn-small" :disabled="cannotSubmit">
               {{ saving ? t('Linking…') : t('Link folder') }}
             </button>
             <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="openPicker">
@@ -131,7 +166,7 @@
           </div>
         </template>
         <div v-else class="action-row settings-actions">
-          <button ref="choose" type="button" class="btn-small" :disabled="saving || listStale" @click="openPicker">{{ t('Choose folder') }}</button>
+          <button ref="choose" type="button" class="btn-small" :disabled="busy" @click="openPicker">{{ t('Choose folder') }}</button>
         </div>
       </div>
       <p v-else ref="atLimit" class="hint hint--compact" role="status" tabindex="-1">
@@ -152,7 +187,8 @@ import { apiErrorMessage } from '../../lib/errorMessage'
 import { MAX_SHARED_BRAINS, SHARED_BRAIN_PRIVACY, sharedBrainStatus } from '../../lib/sharedBrain'
 import { useProjectStore } from '../../stores/projects'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
-import type { SharedBrainPreview, SharedBrainRow, SharedBrainState, SharedBrainsResponse } from '../../lib/types'
+import SharedBrainRoutingFields from './SharedBrainRoutingFields.vue'
+import type { SharedBrainPreview, SharedBrainRouting, SharedBrainRow, SharedBrainState, SharedBrainsResponse } from '../../lib/types'
 
 // The card owns its data: it reads the linked brains on mount and whenever the
 // active workspace changes, and saves the whole list through the workspace
@@ -185,6 +221,18 @@ const inspecting = ref(false)
 const pickerError = ref('')
 const browseError = ref('')
 const automaticUpdates = ref(false)
+const editing = ref('')
+const editor = ref<InstanceType<typeof SharedBrainRoutingFields>[]>([])
+let editButton: HTMLButtonElement | null = null
+const limited = ref(false)
+const draft = ref<SharedBrainRouting>({ project_ids: [] })
+const opening = ref('')
+const selections = ref<Record<string, string>>({})
+const busy = computed(() => saving.value || listStale.value || picking.value || !!editing.value || !!opening.value)
+const cannotSubmit = computed(() => saving.value || listStale.value || (limited.value && !draft.value.project_ids?.length))
+watch(automaticUpdates, enabled => {
+  if (!enabled && candidate.value) draft.value.git_push = false
+})
 let ticket = 0
 let pickerTicket = 0
 let workspaceEpoch = 0
@@ -197,10 +245,97 @@ function statusOf(brain: SharedBrainState) {
   return { ...status, text }
 }
 
+function setupProjects(brain: SharedBrainState) {
+  if (!projectStore.workspaceScopeReady || !brain.enabled || brain.problem || brain.missing || brain.origin_changed) return []
+  return projectStore.workspaceProjects.filter(project =>
+    !brain.project_ids?.length || brain.project_ids.includes(project.project_id))
+}
+
+function setupProject(brain: SharedBrainState) {
+  const projects = setupProjects(brain)
+  const preferred = selections.value[brain.path] ?? projectStore.generalProject()?.project_id
+  return projects.find(project => project.project_id === preferred) ?? projects[0]
+}
+
+async function openSetup(brain: SharedBrainState) {
+  const project = setupProject(brain)
+  if (busy.value || !project) return
+  const epoch = workspaceEpoch
+  const ws = workspace.value
+  const expected = revision.value
+  const current = () => epoch === workspaceEpoch && ws === workspace.value && revision.value === expected
+    && setupProject(brain)?.project_id === project.project_id
+  opening.value = brain.path
+  saveError.value = ''
+  try {
+    const latest = await api.get<SharedBrainsResponse>(`/api/workspaces/${encodeURIComponent(ws)}/shared-brains`)
+    if (!current()) return
+    const linked = latest.shared_brains.find(row => row.path === brain.path && row.name === brain.name)
+    if (latest.revision !== expected || !linked || !setupProjects(linked).some(p => p.project_id === project.project_id)) {
+      await refreshConflict(new Error(t('Shared brains changed. Review the refreshed list and try again.')), epoch)
+      return
+    }
+    const seed = t('Inspect the shared brain “{name}”. If it is empty, propose a setup and ask me to confirm the public purpose. Otherwise, explain how to use its existing structure. Keep private settings private. Wait for my approval before writing or publishing anything.')
+      .replace('{name}', () => brain.name)
+    await projectStore.createChat(project.project_id, `${t('Shared brains')} · ${brain.name}`, seed, undefined, {
+      requireNew: true, manualApproval: true, shouldOpen: current,
+      shouldSeed: chat => current() && chat.project_id === project.project_id && !chat.archived && !chat.session_id
+        && !chat.user_turn_count && !chat.discussion_reused,
+    })
+  } catch (error) {
+    if (epoch === workspaceEpoch) saveError.value = apiErrorMessage(error, 'Could not open the chat draft.')
+  } finally {
+    if (epoch === workspaceEpoch) opening.value = ''
+  }
+}
+
+function scopeLabel(brain: SharedBrainState): string {
+  return brain.project_ids?.length
+    ? brain.project_ids.map(id => projectStore.workspaceProjects.find(p => p.project_id === id)?.name ?? id).join(', ')
+    : t('Entire workspace')
+}
+
+function routing({ project_ids, purpose, audience, include_topics, exclude_topics, git_push }: SharedBrainRouting): SharedBrainRouting {
+  return { project_ids, purpose, audience, include_topics, exclude_topics, git_push }
+}
+
+function draftRouting(): SharedBrainRouting {
+  return { ...draft.value, project_ids: limited.value ? draft.value.project_ids : [] }
+}
+
+async function editBrain(brain: SharedBrainState, event: MouseEvent) {
+  editButton = event.currentTarget as HTMLButtonElement
+  editing.value = brain.path
+  saveError.value = ''
+  draft.value = { ...routing(brain), project_ids: [...(brain.project_ids ?? [])] }
+  limited.value = !!brain.project_ids?.length
+  await nextTick()
+  editor.value[0]?.$el.querySelector('input:checked')?.focus()
+}
+
+async function closeEdit() {
+  resetPicker()
+  saveError.value = ''
+  await nextTick()
+  editButton?.focus()
+}
+
+async function saveEdit() {
+  if (!editing.value || cannotSubmit.value) return
+  const rows = currentRows().map(row => row.path === editing.value ? { ...row, ...draftRouting() } : row)
+  if (!await save(rows)) return
+  const epoch = workspaceEpoch
+  resetPicker()
+  await load()
+  await nextTick()
+  if (epoch === workspaceEpoch) editButton?.focus()
+}
+
 /** The rows a save sends, preserving the kind returned by the engine. */
 function currentRows(): SharedBrainRow[] {
   return (brains.value ?? []).map((brain) => ({
     path: brain.path, name: brain.name, kind: brain.kind ?? 'git', enabled: brain.enabled,
+    ...routing(brain),
   }))
 }
 
@@ -266,6 +401,9 @@ async function save(rows: SharedBrainRow[], expected = revision.value): Promise<
 
 function resetPicker(): void {
   ++pickerTicket
+  editing.value = ''
+  draft.value = { project_ids: [] }
+  limited.value = false
   picking.value = false
   folderListing.value = null
   directPath.value = ''
@@ -286,6 +424,8 @@ async function closePicker(): Promise<void> {
 }
 
 async function openPicker(): Promise<void> {
+  draft.value = { project_ids: [] }
+  limited.value = false
   if (hasNativeFolderPicker()) {
     const mine = ++pickerTicket
     let path: string | null | undefined
@@ -367,8 +507,8 @@ async function inspectFolder(path = folderListing.value?.path): Promise<void> {
 async function linkFolder(): Promise<void> {
   const selected = candidate.value
   const epoch = workspaceEpoch
-  if (!selected || saving.value || listStale.value) return
-  const row: SharedBrainRow = { path: selected.path, name: selected.name, kind: 'folder' }
+  if (!selected || cannotSubmit.value) return
+  const row: SharedBrainRow = { path: selected.path, name: selected.name, kind: 'folder', ...draftRouting() }
   if (automaticUpdates.value && selected.sync) {
     row.kind = 'git'
     row.sync_approval = selected.sync.approval
@@ -401,10 +541,12 @@ async function removeBrain(brain: SharedBrainState): Promise<void> {
 }
 
 onMounted(load)
-onBeforeUnmount(resetPicker)
+onBeforeUnmount(() => { ++workspaceEpoch; ++ticket; resetPicker() })
 watch(workspace, () => {
   // Another workspace's list must never stand in for this one's.
   ++workspaceEpoch
+  opening.value = ''
+  selections.value = {}
   resetPicker()
   brains.value = null
   loadError.value = ''
@@ -427,6 +569,10 @@ watch(workspace, () => {
 }
 .shared-brain-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .shared-brain-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.shared-brain-actions .set-link { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.shared-brain-setup { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.shared-brain-setup label { display: flex; flex: 1 1 14rem; min-width: 0; gap: var(--space-2); align-items: center; }
+.shared-brain-setup .routine-select { flex: 1; min-width: 0; }
 .shared-brain-name { margin: 0; color: var(--fg); font-size: var(--text-sm); font-weight: 600; overflow-wrap: anywhere; }
 .shared-brain-identity,
 .shared-brain-path {
@@ -436,7 +582,8 @@ watch(workspace, () => {
   overflow-wrap: anywhere;
 }
 .shared-brain-path { font-family: var(--font-mono); }
-.shared-brain-kind { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-xs); }
+.shared-brain-kind { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.shared-brain-row .shared-brain-review { margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-3); }
 .shared-brain-status { margin: var(--space-2) 0 0; font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .shared-brain-status--ok { color: var(--fg); }
 .shared-brain-status--warn { color: var(--warning); }
@@ -454,6 +601,8 @@ watch(workspace, () => {
   .shared-brain-direct input { min-height: var(--touch); font-size: 16px; }
   .shared-brain-sync { min-height: var(--touch); min-width: var(--touch); }
   .shared-brain-head .set-link,
+  #settings-shared-brains .shared-brain-setup .btn-small,
+  #settings-shared-brains .shared-brain-review .btn-small,
   .shared-brain-form .btn-small { min-height: var(--touch); min-width: var(--touch); }
 }
 </style>
