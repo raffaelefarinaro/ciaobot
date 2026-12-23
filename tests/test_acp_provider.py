@@ -578,6 +578,67 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["timeout", "disconnect", "persistent", "stop", "revoked", "refused", "stop_on_close"])
+async def test_claude_discovery_recovery_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             prompts=[_text_turn("ok")])
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="claude"))
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    ended: list[bool] = []
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+                                      on_turn_end=ended.append)
+    original = AcpSession.open.__func__
+    credentials: list[str] = []
+    service = ProviderService(config)  # type: ignore[arg-type]
+    if case == "stop_on_close":
+        close = AcpConnection.close
+
+        async def stop_on_close(connection: AcpConnection) -> None:
+            registry.stop_execution(token)
+            await close(connection)
+
+        monkeypatch.setattr(AcpConnection, "close", stop_on_close)
+
+    async def open_session(cls, connection, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, connection, *args, **kwargs)
+        credential = kwargs["managed_mcp"].bearer
+        credentials.append(credential)
+        if len(credentials) == 1:
+            if case == "disconnect":
+                await connection.close()
+            elif case == "stop":
+                registry.stop_execution(token)
+            elif case == "revoked":
+                registry.revoke(token)
+            elif case == "refused":
+                registry.note_rejected(credential)
+        else:
+            assert len(credentials) == 2 and credential != credentials[0]
+            assert not registry.mark_discovered(credentials[0], expected_token=token)
+            if case != "persistent":
+                assert registry.mark_discovered(credential, expected_token=token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(open_session))
+    try:
+        result = (await _turn(service, _request(managed_mcp=attachment)))[-1]
+        success = case in {"timeout", "disconnect"}
+        assert isinstance(result, ResultEvent) and result.is_error != success, result
+        assert len(credentials) == (2 if success or case == "persistent" else 1)
+        assert _count(calls, "session/prompt") == int(success)
+        assert ended == [success]
+        assert await registry.verify_token(token) is None
+        if not success:
+            assert result.prompt_not_sent
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_managed_candidate_missing_discovery_never_prompts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -815,7 +876,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "first_turn", "between_turn_call", "deferred", "dispatch_refused", "cancelled", "max_tokens",
-    "rediscovery", "unread_followups",
+    "rediscovery", "unread_followups", "claude_reconnect",
 ])
 async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
@@ -841,12 +902,23 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     config, calls = _install(
         monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
         discover_managed_mcp=True, sessions=[ROOT], spec_subagent_sessions=True, spec_quiet_period_s=0.05,
-        prompts=[_text_turn("done") if case == "first_turn" else {"steps": steps}, _text_turn("again")],
+        prompts=[_text_turn("done") if case in {"first_turn", "claude_reconnect"} else {"steps": steps}, _text_turn("again")],
         after_prompt=_steps(between) if case == "unread_followups" else [],
         after_prompt_release_file=str(release),
     )
     chat.provider = "fake"
     mcp = CiaoMcpService(manager._config)
+    if case == "claude_reconnect":
+        monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="claude"))
+        monkeypatch.setattr(acp_provider, "_MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.1)
+        mark = mcp.registry.mark_discovered
+        attempts: list[str] = []
+
+        def lose_first_list(presented: str, *, expected_token: str | None = None) -> bool:
+            attempts.append(presented)
+            return len(attempts) > 1 and mark(presented, expected_token=expected_token)
+
+        monkeypatch.setattr(mcp.registry, "mark_discovered", lose_first_list)
     control_plane = _FakeControlPlane()
     mcp.bind(control_plane)  # type: ignore[arg-type]
     listener = socket.socket()
@@ -872,6 +944,10 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
         assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
+        if case == "claude_reconnect":
+            assert len(set(attempts)) == 2
+            assert _count(calls, "session/prompt") == _count(calls, "mcp/context_get") == 1
+            return
         if case == "first_turn":
             return
 

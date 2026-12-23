@@ -1471,6 +1471,10 @@ The saved chat error distinguishes an adapter disconnect, a timeout with a
 live adapter, and a timeout after a refused request with work still pending.
 All three occur before dispatch. Keep these messages free of adapter output,
 session identifiers and credential details so a report can include them safely.
+For Claude's one pre-dispatch reconnect, run `tests/test_acp_provider.py`
+with `-k 'claude_discovery_recovery or claude_reconnect'`. The listener test
+drops the first discovery receipt and checks one prompt and one context call
+after fresh discovery. A second failure must leave the prompt unsent.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
 

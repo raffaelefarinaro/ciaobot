@@ -612,6 +612,8 @@ second control plane. A successful tools-list response marks only the live
 grant that admitted the request, after the response is sent. External MCP configuration and
 credentials remain provider-owned; Ciaobot neither reads nor edits them and keeps no MCP inventory or status.
 OpenCode's managed session open/load has a 90-second ceiling to allow its native project and MCP setup to finish. Other agents retain the 30-second ceiling. Managed discovery has its own deadline after session setup, and a prompt still requires successful discovery on the live grant.
+
+If Claude times out or disconnects during discovery, the provider can replace an idle adapter once before dispatch. It unlinks the old process credential before closing the transport. The replacement gets a new credential and must list tools against the same unstarted turn grant. Stop, revoked grants, rejected credentials and pending native work prevent this reconnect. Configuration and prompt delivery remain outside the retry loop.
 `chat {action:'follow_up'}` and conditional self-archive share one pending review per chat. The caller registers it while tracked work is outstanding. The engine delivers a fixed prompt with the final host notice or after the native reply drains, under a fresh grant. A provider-native late turn gets its own fresh grant while open, linked to the live process and revoked on close; between turns the credential still resolves to nothing usable. Archiving an idle sibling instead uses the caller's live grant through the target's metadata commit.
 
 `chat {action:'suggest_archive'}` attaches advice to the caller's verified
