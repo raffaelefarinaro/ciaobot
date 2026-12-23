@@ -413,11 +413,22 @@ def _finding_key(revision: str, identity: tuple[str, str]) -> str:
 
 def actionable(item: dict[str, Any]) -> bool:
     """Whether this parsed item specifies the operation shown by the review UI."""
-    if item["malformed"] or not item["proposal"].strip():
-        return False
+    return not review_blocker(item)
+
+
+def review_blocker(item: dict[str, Any]) -> str:
+    """Give Care a specific next step without guessing missing consent."""
+    if item["kind"] not in ("", "observation", "drop", "restore"):
+        return "attended_review"
+    if item["malformed"]:
+        return "malformed"
+    if not item["proposal"].strip():
+        return "missing_exact_text"
     if item["kind"] in ("drop", "restore"):
-        return item["qualifier"] in DESTINATION_REGIONS
-    return item["kind"] in ("", "observation") and bool(item["destination"]) and bool(item["destination_ok"])
+        return "" if item["qualifier"] in DESTINATION_REGIONS else "invalid_destination"
+    if not item["destination"]:
+        return "missing_destination"
+    return "" if item["destination_ok"] else "invalid_destination"
 
 
 def _is_link(info: os.stat_result) -> bool:

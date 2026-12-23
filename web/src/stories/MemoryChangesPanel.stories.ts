@@ -19,7 +19,7 @@ function page(narrow: boolean) {
       style: narrow
         ? 'display: flex; flex-direction: column; gap: 16px'
         : 'display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; align-items: start',
-    }, [h(MemoryChangesPanel), h(MemoryChangesRail)]),
+    }, [h(MemoryChangesPanel), h('aside', { style: 'display: grid; gap: var(--space-4)' }, [h(MemoryChangesRail)])]),
   })
 }
 
@@ -50,6 +50,7 @@ export const Loaded: Story = {
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByRole('heading', { name: /Workspace care, \d\d:\d\d$/ })).toBeTruthy())
     expect(canvas.getByRole('heading', { name: 'This week' })).toBeTruthy()
+    expect(canvas.getByRole('heading', { name: 'Learning & improvement' })).toBeTruthy()
     const undo = canvas.getAllByRole('button', { name: /^Undo in a chat: / })
     expect(undo).toHaveLength(3)
     for (const button of undo) expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)

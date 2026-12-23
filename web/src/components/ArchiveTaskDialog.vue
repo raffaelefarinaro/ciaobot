@@ -45,10 +45,12 @@
             </div>
           </template>
           <template v-else>
-            <label class="archive-task-label" for="archive-task-resolution">{{ t('How was this completed? (optional)') }}</label>
+            <label class="archive-task-label" for="archive-task-resolution">{{ t('Anything worth remembering?') }} {{ t('(optional)') }}</label>
+            <p id="archive-task-help" class="hint">{{ t('What worked, what you corrected, or what you’d like done differently next time.') }}</p>
             <DictationField @recording="recording = $event">
               <textarea
                 id="archive-task-resolution"
+                aria-describedby="archive-task-help"
                 ref="noteField"
                 v-model="draft"
                 class="archive-task-note"

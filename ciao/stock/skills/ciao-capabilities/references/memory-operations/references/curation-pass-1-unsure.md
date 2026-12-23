@@ -11,8 +11,13 @@ In Managed MCP Care, read region usage with ciaobot MCP `memory {action:'status'
 2. Delete a line only after its write succeeded and you re-read the destination. A line whose kind the table says to leave (`category:`, `repo <path>:`, `rule flip`) stays ticked: count it; the done line reports it, never as a new item.
 3. Leave every unticked line and discussion-only plain bullet alone, including legacy `observation:` lines. Do not scan archives for them.
 4. If a write fails or a destination is unclear, leave that line as it was and count it.
+   Group remaining lines by `blocker`. Explain the concrete reason in one review
+   item, e.g. "Seven checked suggestions lack the exact wording to save. Open
+   Unsure and choose Discuss to confirm the wording and destination." Use the
+   attended discussion to propose a precise replacement for fresh approval.
+   Do not keep retrying an unchanged ineligible write or carry a tick to new wording.
 
 ## Done when
-Every ticked line was applied and deleted, or left on purpose. Finish with `done: applied N, left M ticked (<kinds>)`, and, when M is above 0, one item for the lines left: `needs you: M previously checked suggestions need review before they can be applied. Choose Open Unsure to see them. (path: Workspace/Unsure.md)`. The open lines are the run's one Unsure item, not yours, and it carries no count (the app shows the live one).
+Every ticked line was applied and deleted, or left on purpose. Finish with `done: applied N, left M ticked (<kinds>)`, and, when M is above 0, one item for the lines left: `needs you: M checked suggestions <concrete reason>. Choose Open Unsure to review them. (path: Workspace/Unsure.md)`. The open lines are the run's one Unsure item, not yours, and it carries no count (the app shows the live one).
 
 Verify: count the remaining `- [x]` lines in `<vault>/Workspace/Unsure.md` (`grep -c '^- \[x\]'`); it must equal M, the lines left on purpose.

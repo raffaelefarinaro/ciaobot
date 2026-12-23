@@ -123,6 +123,18 @@ only the visible section handles review shortcuts. Old Unsure, Skills and propos
 bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
 proposal links have a separate read-only view.
 
+Memory → Changes shows **Learning & improvement** below **This week** in the
+rail. Use the workspace’s reported time window, retain measured zeros and omit
+unknown counts. Hide the section when no counts are available.
+
+Task completion and approval share one optional **Anything worth remembering?**
+field. Explain what to include: “What worked, what you corrected, or what
+you’d like done differently next time.” Save feedback as the resolution only.
+Keep historical resolution editing separate. When current progress notes
+identify one distinct procedure, offer an unchecked **Confirm reuse of {skill}**
+checkbox on approval. Only this confirmation supplies a decision reason.
+Clear it when the task revision, attempt or procedure changes.
+
 Home’s **At a glance** shows Memory Queue for waiting Unsure items, open
 questions, actionable proposals or a failed or incomplete read. Captures alone
 leave no row or divider. Keep capture counts out of mixed summaries and show

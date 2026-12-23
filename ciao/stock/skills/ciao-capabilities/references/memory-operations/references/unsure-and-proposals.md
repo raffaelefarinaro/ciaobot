@@ -83,7 +83,8 @@ status: draft
 Longer explanation in Markdown: context, alternatives, risks.
 ```
 
-- `type` is `skill-edit`, `upstream-issue`, `guide-edit` or `note-retire`. `target` is the skill's name, the repository as `owner/name`, a path relative to the workspace (for example `AGENTS.md`) or the note's vault path ending in `.md`.
+- `type` is `skill-edit`, `upstream-issue`, `guide-edit`, `note-retire` or `automation`. `target` is the skill's name, the repository as `owner/name`, a path relative to the workspace (for example `AGENTS.md`), the note's vault path ending in `.md`, or a stable lowercase project-and-purpose slug like `atlas-weekly-funnel` for an automation.
+- An automation proposal is a review request only. In an attended chat, verify the target and existing schedules, then use `schedule {action:'draft'}` for a new routine or prompt change. Share its review link. A draft is not activation. Changes to a live routine, including pause and retirement, require separate explicit authorization. Mark applied only after verifying the actual change.
 - `evidence` is a list of links, note paths or chat ids that a person can open. A claim with no evidence is not a proposal.
 - `status` is `draft`, `ready`, `applied` or `rejected`. Write `draft` or `ready`; a person (or you, when asked) sets the other two after acting.
 - No transcript excerpt, credential, private name or path outside the workspace belongs in an upstream-issue proposal: a stranger must be able to reproduce it from the file alone.

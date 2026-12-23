@@ -131,14 +131,9 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
    * Ticket for the newest read-by-id. A description read is dropped once the
    * board has been told something newer.
    *
-   * Separate from `requestSeq` on purpose: a list read and a description read are
-   * both things this board is told, and neither may cancel the other — a dialog
-   * opened while a refresh is in flight still has to get its prose. So `reload`
-   * takes a ticket here too (the whole board re-read is newer than one task read
-   * that started before it), and so does every write (its own answer is the
-   * newest record this board holds). Either way the late read is dropped rather
-   * than allowed to put a stale revision back on a row the newer answer replaced,
-   * or prose older than the last write into the dialog that write updated.
+   * A workspace switch, write or another detail read invalidates the ticket.
+   * A same-workspace list refresh carries no prose or progress notes, so `get`
+   * checks the task revision before accepting an overlapping response.
    */
   let descriptionSeq = 0
 
@@ -257,6 +252,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     const switched = workspace !== loadedWorkspace.value
     const before = boardSignature()
     if (switched) {
+      descriptionSeq++
       saving.value = false
       error.value = ''
       rows.value = []
@@ -272,7 +268,6 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     }
     const seq = ++requestSeq
     const ticket = ++orderSeq
-    descriptionSeq++
     loading.value = true
     loadError.value = ''
     try {
@@ -425,6 +420,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
   async function get(workspace: string, taskId: string): Promise<TaskDetail | null> {
     if (!workspace || !taskId) return null
     const seq = ++descriptionSeq
+    const listSeq = requestSeq
     /** Whether this answer is still one the board it was asked for can use. */
     const current = () => seq === descriptionSeq && drawingWorkspace(workspace)
     try {
@@ -433,6 +429,16 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       )
       if (!current()) return null
       const task = taskDetailFrom(data?.task)
+      if (task.id !== taskId) return null
+      const index = rows.value.findIndex(
+        (row) => !isTaskInvalidRow(row) && row.id === taskId,
+      )
+      // A refresh can overtake a deep link during startup. It must neither
+      // discard matching progress notes nor let a late read roll back a row.
+      if (listSeq !== requestSeq) {
+        const row = rows.value[index]
+        if (!row || isTaskInvalidRow(row) || !row.revision || row.revision !== task.revision) return null
+      }
       described.value = task
       // Only the revision is adopted onto the row. The list row is what the
       // dialog's fields were filled from, so replacing its other fields under an
@@ -444,9 +450,6 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       // of rows, and one that landed late onto a board that had just been cleared
       // would draw a task nobody listed — with an id and a revision the next write
       // would present.
-      const index = rows.value.findIndex(
-        (row) => !isTaskInvalidRow(row) && row.id === task.id,
-      )
       if (index >= 0) {
         rows.value.splice(index, 1, { ...rows.value[index]!, revision: task.revision })
       }
@@ -591,7 +594,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     taskId: string,
     expectedRevision: string,
     resolution?: string,
-    reason?: string,
+    confirmedSkill?: string,
     placement?: PlacementAnchors,
   ): Promise<TaskDetail | null> {
     if (!workspace || !taskId) return null
@@ -608,7 +611,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
           workspace,
           expected_revision: expectedRevision,
           ...(resolution === undefined ? {} : { resolution }),
-          ...reasonBody(reason),
+          ...(confirmedSkill ? { reason: `Reused: ${confirmedSkill}` } : {}),
           ...(placed ? { placement: { ...placed, expected_order_version: expectedOrderVersion } } : {}),
         })
         // Approving a reviewed result releases the linkage and closes the card, so
