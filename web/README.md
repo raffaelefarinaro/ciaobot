@@ -593,7 +593,9 @@ The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets
 
 When the pane is 940px or less, the single Home sidebar moves below the chats in one column and At a glance starts collapsed behind its chevron, like the phone sidebar; expanding it shows the review rows, Workspace care, Memory and Today. Pinned stays visible, and pinned chats stay out of ordinary recents. On phones (767px and less) hide the separate Pinned section and show pinned chats in ordinary recents instead. In the list and expanded previews, the ⋯ menu offers available moves and **Remove from Home** alongside drag ordering. Crossing the stacking breakpoint closes the menu and returns its focus to the same trigger, or to **Add** if the row is folded or compact. The Add picker stays open across the resize. Reordering keeps focus on the moved pin. Removal focuses the next pin, the previous one at the end, or **Add** when empty.
 
-Show **Nothing pinned yet** only after the current workspace’s artifacts and tasks have loaded successfully and no pins are visible. A single hairline above At a glance separates it from Pinned, even with the Add dialog between them in the DOM. Hide that line with Pinned on phones.
+With no visible pins, show **＋ Pin something** while loading and when empty. Announce loading to screen readers and keep errors and retries visible. A single hairline above At a glance separates it from Pinned, even with the Add dialog between them in the DOM. Hide that line with Pinned on phones.
+
+Home reuses each workspace’s in-memory artifact index for one minute (including empty lists) and Today counts for two minutes. On return, stale results stay visible during refresh. Artifact edits update and invalidate the index. Today counts expire at local midnight.
 
 **Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home offers an explicit answer for a connected, simple native question or an open structured input request. Other decisions open the owning chat. A choice alone never sends a message.
 

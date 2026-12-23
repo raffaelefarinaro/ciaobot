@@ -10,6 +10,7 @@ import { pendingConfirm } from '../../lib/confirm'
 import { pendingPrompt } from '../../lib/prompt'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
+import { useArtifactIndexes } from '../../composables/useArtifactIndex'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import ArtifactView from '../ArtifactView.vue'
 import HomePins from '../HomePins.vue'
@@ -141,38 +142,73 @@ describe('Artifact library', () => {
     expect(loaded.findAll('.drawer .rows .entry')).toHaveLength(3)
   })
 
-  it('waits for both pin sources, then replaces the empty hint when a pin appears', async () => {
+  it('keeps one action while loading and reuses empty results across Home visits', async () => {
     const tasks = useTaskSignalsStore()
     tasks.loadedWorkspace = 'work'
     let finish!: (result: unknown) => void
     vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [] })
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const wrapper = mount(HomePins, { props: { workspace }, global })
-    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    expect(wrapper.find('.home-pins h2, .sk-block').exists()).toBe(false)
+    expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Pin something')
     await flushPromises()
     expect(wrapper.get('[role=status]').attributes('aria-label')).toBe('Loading tasks')
-    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    expect(wrapper.find('.home-pins h2, .sk-block').exists()).toBe(false)
     tasks.loadedWorkspace = workspace
     await flushPromises()
-    expect(wrapper.get('.home-pins-empty').text()).toBe('Nothing pinned yet')
+    wrapper.unmount()
+    const returned = mount(HomePins, { props: { workspace }, global })
+    expect(returned.find('[role=status]').exists()).toBe(false)
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
-    expect(wrapper.get('.home-pins-empty').text()).toBe('Nothing pinned yet')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    window.dispatchEvent(new Event('focus'))
+    clock.mockRestore()
+    expect(returned.get('[aria-haspopup=dialog]').text()).toContain('Pin something')
     finish({ artifacts: [item] })
     await flushPromises()
-    expect(wrapper.text()).toContain(item.title)
-    expect(wrapper.find('.home-pins-empty').exists()).toBe(false)
+    expect(returned.text()).toContain(item.title)
+    expect(returned.get('h2').text()).toBe('Pinned')
   })
 
-  it('shows the empty hint only after a failed artifact read recovers', async () => {
+  it('shares pending reads, isolates workspaces and retains pins through a refresh failure', async () => {
+    const indexes = useArtifactIndexes()
+    const personal = indexes.forWorkspace(workspace)
+    const other = indexes.forWorkspace('work')
+    vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] })
+      .mockResolvedValueOnce({ artifacts: [] }).mockRejectedValueOnce(new Error('offline'))
+    await Promise.all([personal.load(true), personal.load(true), other.load(true)])
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(other.items.value).toEqual([])
+    await personal.load()
+    expect(personal.loadError.value).toContain('offline')
+    expect(personal.items.value).toEqual([item])
+  })
+
+  it('reconciles a late pin response after a detail deletion without restoring the deleted pin', async () => {
+    const index = useArtifactIndexes().forWorkspace(workspace)
+    vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] }).mockResolvedValueOnce({ artifacts: [] })
+    await index.load()
+    vi.mocked(api.patch).mockResolvedValueOnce({ ...item, saved: false })
+    const toggle = index.toggle(item)
+    index.update(item.id)
+    await toggle
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(index.items.value).toEqual([])
+  })
+
+  it('retries a failed artifact read without caching the failure', async () => {
     useTaskSignalsStore().loadedWorkspace = workspace
     vi.mocked(api.get).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ artifacts: [] })
     const wrapper = mount(HomePins, { props: { workspace }, global })
     await flushPromises()
-    expect(wrapper.text()).not.toContain('Nothing pinned yet')
+    expect(wrapper.text()).toContain('Pin something')
     await wrapper.get('[role=alert] button').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('Nothing pinned yet')
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    expect(api.get).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes Home on return and keeps the last summary visible alongside failures', async () => {
@@ -182,7 +218,9 @@ describe('Artifact library', () => {
     await flushPromises()
     await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
     expect(wrapper.text()).toContain('Added totals')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
     window.dispatchEvent(new Event('focus'))
+    clock.mockRestore()
     await flushPromises()
     expect(wrapper.text()).toContain('Last update failed')
     expect(wrapper.text()).toContain('Previous figures')
@@ -213,7 +251,7 @@ describe('Artifact library', () => {
     expect(wrapper.find('article').exists()).toBe(false)
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
-    expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Add')
+    expect(wrapper.get('[aria-haspopup=dialog]').text()).toContain('Pin something')
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Create an artifact')
   })
@@ -268,6 +306,7 @@ describe('Artifact library', () => {
     await flushPromises()
     const titles = () => wrapper.findAll('article strong').map(el => el.text())
     expect(titles()).toEqual(['Budget chat', 'Weekly budget'])
+    await vi.dynamicImportSettled()
     await wrapper.get('.dots').trigger('click')
     await flushPromises()
     const actions = document.querySelectorAll<HTMLElement>('.pin-menu [role="menuitem"]')
@@ -329,6 +368,7 @@ describe('Artifact library', () => {
     vi.mocked(api.patch).mockResolvedValue({ ...item, saved: false })
     const wrapper = mount(HomePins, { attachTo: document.body, props: { workspace, wide: true }, global })
     await flushPromises()
+    await vi.dynamicImportSettled()
     await wrapper.get('.dots').trigger('click')
     await flushPromises()
     const actions = document.querySelectorAll<HTMLElement>('.pin-menu [role="menuitem"]')

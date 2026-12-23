@@ -25,7 +25,7 @@ export default {
   "Could not archive chat": "Chat konnte nicht archiviert werden",
   "Answer not confirmed. Check the chat before trying again.": "Antwort nicht bestätigt. Prüfe vor einem erneuten Versuch den Chat.",
   "Pinned": "Angeheftet",
-  "Nothing pinned yet": "Noch nichts angeheftet",
+  "Pin something": "Etwas anheften",
   "Search items": "Einträge suchen",
   "No matching items.": "Keine passenden Einträge.",
   "Appearance & language": "Darstellung & Sprache",

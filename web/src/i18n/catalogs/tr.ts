@@ -25,7 +25,7 @@ export default {
   "Could not archive chat": "Sohbet arşivlenemedi",
   "Answer not confirmed. Check the chat before trying again.": "Yanıt onaylanmadı. Yeniden denemeden önce sohbeti kontrol edin.",
   "Pinned": "Sabitlenenler",
-  "Nothing pinned yet": "Henüz hiçbir şey sabitlenmedi",
+  "Pin something": "Bir şey sabitle",
   "Search items": "Öğe ara",
   "No matching items.": "Eşleşen öğe yok.",
   "Appearance & language": "Görünüm ve dil",
