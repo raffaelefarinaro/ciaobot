@@ -297,43 +297,35 @@ def voice(t):
     window("Voice mode" if t >= 1.45 else "Ciaobot")
     if t < 1.45:
         return composer(t, True)
-    paused = t < 2.45
-    speak = t >= 4.6
-    think = 4.05 <= t < 4.6
+    think = 3.25 <= t < 3.8
+    speak = 3.8 <= t < 5.2
+    idle = t >= 5.2
     c = violet if speak else gold
-    status = "Paused" if paused else "Listening…"
+    status = "Listening…"
     if think or speak:
         status = "Speaking…" if speak else "Thinking · Mic paused"
+    elif idle:
+        status = "Paused"
     txt(128, 213, status, 34, c)
     box(725, 184, 105, 57, 28, "#353859")
     mid(777, 213, "End", 30, paper, 1)
-    if paused:
-        mid(480, 303, "Select Resume to keep talking.", 38, paper, 0)
-        box(383, 365, 194, 68, 34, gold)
-        mid(480, 399, "Resume", 32, ink, 1)
-        u = ease((t - 1.6) / 0.6)
-        pointer(510 + 95 * (1 - u), 407 + 45 * (1 - u))
-        pulse(510, 407, t - 2.2)
-        return
     if speak:
         mid(655, 213, "Skip", 30, paper, 1)
-    elif not think:
-        send(653, 213)
-        if t >= 3.25:
-            u = ease((t - 3.25) / 0.54)
-            pointer(660 + 85 * (1 - u), 219 + 45 * (1 - u))
-            pulse(653, 213, t - 3.82)
-    for i in range(57):
-        h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
-            0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
-        ) * (0.63 + 0.37 * cos(i * 0.17 - t * 4) ** 2)
-        box(140 + i * 12, 310 - h / 2, 7, h, 3, c)
-    msg = (
-        "The train leaves at 10:15."
-        if speak
-        else "When is my train?"[: int((t - 2.45) * 16)]
-    )
-    mid(480, 413, msg, 43, paper, 1)
+    if not idle:
+        for i in range(57):
+            h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
+                0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
+            ) * (0.63 + 0.37 * cos(i * 0.17 - t * 4) ** 2)
+            box(140 + i * 12, 310 - h / 2, 7, h, 3, c)
+    if think:
+        mid(480, 413, "When is my train?", 43, paper, 1)
+    elif speak:
+        mid(480, 413, "The train leaves at 10:15.", 43, paper, 1)
+    else:
+        pressed = 2.95 <= t < 3.25
+        box(240, 376, 480, 74, 18, gold if pressed else "#353859")
+        hint = "Enter or Space to speak" if idle else "Enter or Space to send"
+        mid(480, 413, hint, 32, ink if pressed else paper, 1)
 
 
 def dictation(t):
@@ -536,9 +528,6 @@ def artifact_home(t):
     top = 120 + 59 * len(pins)
     box(657, 65, 273, top + 216 - 65, 13, panel, edge, 1)
     txt(674, 86, "Pinned", 18, faint)
-    for gx in (828, 838):
-        for gy in (78, 88):
-            box(gx, gy, 7, 7, 1, None, faint, 1)
     txt(860, 86, "+ Add", 18, gold if 0.8 <= t < 1.25 else faint)
     for i, (kind, title, meta) in enumerate(pins):
         y = 136 + 59 * i

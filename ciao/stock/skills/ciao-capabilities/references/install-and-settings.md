@@ -5,6 +5,7 @@
 - Use scoped `chat {action:'reload'}` after changing tools; report a refusal instead of claiming success. Operator and provider CLI utilities remain separate.
 - **Settings links:** Help & resources links to **Documentation**, **Tool pairing** and **Open source releases**. Open **About Ciaobot** for **What can Ciaobot do?**.
 - **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser.
+- **Colour themes:** **Settings → Appearance & language → Colour theme** offers 14 named themes beside the default, each with a light and a dark side. **New theme…** copies the selected one so you can change its colours, body font and text contrast. Settings changed before 2.3 are kept as **My theme**.
 - **Search Settings** by section or control name. On a phone, use Back to return to the filtered list.
   - **Preferences**: Appearance & language, Notifications, Keyboard shortcuts, Voice where supported and This Mac in the Mac app.
     - **This Mac → Keep this Mac awake** is off by default. Turn it on to prevent idle sleep while the Mac app runs, even on battery. The display can still turn off. Closing the lid or choosing Sleep can still put the Mac to sleep.

@@ -50,7 +50,7 @@
     </header>
 
     <section id="v2-3-0" data-release="v2.3.0">
-      <p class="eyebrow">v2.3.0 · 20 December 2026</p>
+      <p class="eyebrow">v2.3.0 · 24 December 2026</p>
       <h2>Start a chat from any Mac app and talk to Ciaobot</h2>
       <p><strong>Still on 1.x on Mac?</strong> Supported installations can <a href="migrate.html#mac">upgrade directly in the new app</a>. Ciaobot verifies a backup, moves your chats including transcripts ignored by Git, and checks that the new engine starts. If the upgrade fails, it tries to restore the previous installation.</p>
       <p>The shortcut, dictation and voice demos use Ciaobot for Mac 2.3.0. On iPhone and iPad, voice and the Quick Actions widget are in preview in TestFlight 1.2.0.</p>
@@ -107,10 +107,10 @@
       <article id="voice" class="demo">
         <div>
           <h3>Have a conversation out loud</h3>
-          <p>With the New Chat message box empty, choose <strong>Start voice mode</strong>. If the chat opens paused, select <strong>Resume</strong>. Ask a question and choose <strong>Send</strong> to hear the answer aloud.</p>
-          <p>Leave <strong>Listen after replies</strong> on in Voice settings to ask a follow-up without clicking again.</p>
+          <p>With the New Chat message box empty, choose <strong>Start voice mode</strong>. Speak, then press <kbd>Enter</kbd> or <kbd>Space</kbd> to send. Ciaobot reads the answer aloud.</p>
+          <p>Press the key again to ask a follow-up. To talk without keys, turn on <strong>Hands-free mode for future conversations</strong> in the voice settings.</p>
         </div>
-        <video controls muted playsinline preload="none" aria-label="Start voice mode, resume listening and send a question about a train" src="assets/demos/voice.mp4" poster="assets/demos/voice.jpg"></video>
+        <video controls muted playsinline preload="none" aria-label="Start voice mode, press Enter to send a question about a train and hear the answer" src="assets/demos/voice.mp4" poster="assets/demos/voice.jpg"></video>
       </article>
       <article id="mobile-voice" class="demo">
         <div>
@@ -124,7 +124,7 @@
       <p>After a reply, you may see <strong>Archive chat</strong>. Choose <strong>Keep chatting</strong> to stop future suggestions for that chat across devices. On Home, review chats quiet for at least 30 days or select <strong>Next week</strong>. Archiving keeps the transcript and removes chat images.</p>
       <p>When the reply controls don’t fit on one row, open the gear for model, attachment and voice options. Queued messages show attachments and comments above your text.</p>
       <p>On Mac, the connecting screen shows the server name and address while the first page loads. You can switch servers in the title bar while you wait. The buttons turn into a menu when space is tight. The current server stays selected until Ciaobot verifies the new connection. Choose the <strong>Manage servers</strong> gear to add or rename a server.</p>
-      <p>On Home, <strong>Today</strong> keeps its labels in place while the counts load. <strong>Nothing pinned yet</strong> confirms the list is empty. Memory Queue highlights items that need attention. You can still see captured activity in Memory.</p>
+      <p>Home keeps recent results when you return. Memory Queue highlights items that need attention. You can still see captured activity in Memory.</p>
       <p>Image thumbnails show <strong>Image 1</strong>, <strong>Image 2</strong> and so on in the order you selected them. Upload progress fills from left to right. A checkmark means the attachment is ready. If Ciaobot asks you to check the numbers, reattach any missing images and choose <strong>Confirm</strong> before sending.</p>
       <p>Open a workspace image in the viewer and pin it beside your chat. On a phone, tap the pin to reopen the image. Preview HTML up to 10 MB or choose <strong>Download Anyway</strong> for larger files.</p>
       <p>On Home, select a <strong>Needs you</strong> row marked <strong>Review command</strong> to read the suggestion in chat. <strong>Type it in a terminal</strong> opens the terminal beside the conversation on wide screens. Press <strong>Enter</strong> to run the command. Close the terminal to return to your pinned file.</p>
@@ -134,7 +134,9 @@
       <p>Reopening a long conversation takes you to the latest messages. Expand <strong>Activity</strong> to load the detailed steps behind a reply. Claude’s progress updates stay there, and queued background notices resume when the chat is ready.</p>
       <p>In Chat details, choose <strong>Context ⓘ</strong> to see what loads each turn and how summaries work. <strong>Compact</strong> asks for a summary now. The meter labels earlier readings and clears after compaction until new usage arrives.</p>
       <p>Find deliverables under <strong>Outputs</strong> for one reply or <strong>Files</strong> across loaded replies. When you open an artifact, <strong>Manage</strong> keeps the preview visible while you review files, activity and scheduled updates.</p>
-      <p>If a single message says <strong>Waiting for you</strong> during a reply, choose <strong>… → Send next</strong> to send it after that reply. Once the chat is idle, choose <strong>Send now</strong>.</p>
+      <p>Queued messages go out by themselves after the next reply, even after an error or a question. If you press <strong>Stop</strong>, they wait until your next message. From three messages, the queue folds so the conversation stays in view.</p>
+      <p>In <strong>Settings → Shared brains</strong>, link a team folder to selected projects or the whole workspace. In <strong>Appearance &amp; language</strong>, pick one of 14 colour themes or choose <strong>New theme…</strong> to make your own.</p>
+      <p>If a reply goes silent, the chat shows <strong>Not responding</strong>. Choose <strong>Stop and continue</strong> or <strong>Stop</strong>. You can also ask a chat to watch a GitHub pull request, and it wakes when something changes.</p>
       <p>Search Settings for a control to jump straight to it. Choose your interface language under <strong>Appearance &amp; language</strong>. When you connect to another computer, <strong>This Mac</strong> controls the local app and <strong>Server</strong> controls the connected engine.</p>
       <p>Enable <strong>Keep this Mac awake</strong> to keep your Mac available for remote chats and scheduled work. If a provider reports an error after finishing a reply, expand <strong>Reply kept</strong> to see the details.</p>
       <p><a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.3.0">Full v2.3.0 release notes and upgrade instructions →</a></p>
