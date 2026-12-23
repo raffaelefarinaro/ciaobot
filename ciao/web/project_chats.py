@@ -284,7 +284,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from ciao.os_support.media_types import guess_type as guess_media_type
-from ciao import cli_envelopes, project_folder_move, repo_link, repo_location
+from ciao import cli_envelopes, project_folder_move, project_notes, repo_link, repo_location
 from ciao.config import (
     CLAUDE_MODELS,
     DEFAULT_WORKSPACE_NAME,
@@ -2963,10 +2963,9 @@ class ProjectChatManager:
                         p for p in self._projects.values()
                         if p.workspace == workspace and p.name == "General"
                     )
-                    doc_name = next(
-                        (name for name in ("README.md", "general.md")
-                         if _regular_file_exists_at(folder_fd, name)),
-                        None,
+                    doc = project_notes.main_note(vault_root / "projects/active/general")
+                    doc_name = (
+                        doc.name if doc is not None and _regular_file_exists_at(folder_fd, doc.name) else None
                     )
                     general.vault_folder_only = doc_name is None
                     general.vault_doc_path = (
@@ -3039,8 +3038,7 @@ class ProjectChatManager:
                 try:
                     readme_exists = _regular_file_exists_at(folder_fd, "README.md")
                     note_name = f"{slug}.md"
-                    note_exists = _regular_file_exists_at(folder_fd, note_name)
-                    note_exists = readme_exists or note_exists
+                    note_exists = readme_exists or _regular_file_exists_at(folder_fd, note_name)
                     folder_only = adopted and not note_exists
                     if not adopted and not note_exists:
                         today = chat_service._now_iso()[:10]
@@ -3052,10 +3050,17 @@ class ProjectChatManager:
                         note_exists = _write_file_exclusive_at(
                             folder_fd,
                             note_name,
-                            f"---\n{front}---\n\n# {project.name}\n",
+                            f"---\n{front}---\n\n# {project.name}\n\n{project_notes.section_skeleton()}",
                             self._config.state_path.parent,
                         ) or _regular_file_exists_at(folder_fd, note_name)
-                    selected_note = "README.md" if readme_exists else note_name
+                        if note_exists and slug != "log":
+                            _write_file_exclusive_at(
+                                folder_fd, project_notes.LOG_NAME,
+                                project_notes.log_text(project.name, today),
+                                self._config.state_path.parent,
+                            )
+                    chosen = project_notes.main_note(root / "projects" / "active" / slug)
+                    selected_note = chosen.name if chosen is not None else note_name
                     if not folder_only:
                         note_exists = note_exists and _regular_file_exists_at(folder_fd, selected_note)
                     same_project_folder = _same_child_directory(active_fd, slug, folder_fd)
@@ -3106,8 +3111,8 @@ class ProjectChatManager:
         """Yield ``(stem, entry_path, readme_path)`` for each project under ``root``.
 
         Both workspaces use the same convention: a project is a directory.
-        Readme is ``<entry>/README.md`` if present, else ``<entry>/<entry>.md``,
-        else ``None``. Personal single-file projects (``Projects/active/Foo.md``)
+        Readme is the project's main note, or ``None``
+        (:func:`ciao.project_notes.main_note`). Personal single-file projects (``Projects/active/Foo.md``)
         used to be supported; they're auto-promoted to ``Foo/Foo.md`` at startup
         so this discovery path stays uniform.
 
@@ -3130,17 +3135,12 @@ class ProjectChatManager:
             try:
                 if not stat.S_ISDIR(entry.stat().st_mode):
                     continue
-                readme = entry / "README.md"
-                try:
-                    readme.stat()
-                except FileNotFoundError:
-                    readme = entry / f"{entry.name}.md"
-                try:
-                    readme.stat()
-                except FileNotFoundError:
-                    readme_path: Path | None = None
-                else:
-                    readme_path = readme
+                for name in project_notes.main_note_names(entry.name):
+                    try:
+                        (entry / name).stat()  # an unreadable note raises: it is not a missing one
+                    except FileNotFoundError:
+                        pass
+                readme_path = project_notes.main_note(entry)
                 out.append((entry.name, entry, readme_path))
             except OSError:
                 if strict:
@@ -3320,7 +3320,7 @@ class ProjectChatManager:
         """Absolute path to *project*'s canonical doc, or ``None``.
 
         Re-derives the path from ``vault_folder`` using the same convention as
-        ``_iter_vault_entries`` (README.md first, then ``<stem>/<stem>.md``)
+        ``_iter_vault_entries`` (:func:`ciao.project_notes.main_note`)
         rather than resolving ``vault_doc_path``, which is a display string
         that may be absolute for vaults outside the workspace root.
         """
@@ -3335,10 +3335,7 @@ class ProjectChatManager:
         # A symlinked project folder could otherwise point the write anywhere.
         if not folder.is_relative_to(active_root) or not folder.is_dir():
             return None
-        for candidate in (folder / "README.md", folder / f"{folder_name}.md"):
-            if candidate.is_file():
-                return candidate
-        return None
+        return project_notes.main_note(folder)
 
     def _write_project_context(self, project: ProjectInfo) -> bool:
         """Push ``project.context`` into the canonical doc's ``description:``.

@@ -1010,7 +1010,7 @@ def test_list_completed_projects_scans_both_workspaces(tmp_path: Path) -> None:
     assert by_stem["2026-q2-foo"]["workspace"] == "work"
     assert by_stem["2026-q2-foo"]["name"] == "Q2 Foo"
     assert by_stem["2026-q2-foo"]["vault_doc_path"] == (
-        "memory-vault/work/projects/completed/2026-q2-foo/README.md"
+        "memory-vault/work/projects/completed/2026-q2-foo/2026-q2-foo.md"
     )
     assert by_stem["Upwordo"]["workspace"] == "personal"
     assert by_stem["Upwordo"]["context"] == "App"

@@ -133,6 +133,7 @@ export const STEP_NAMES: Record<string, string> = {
   regions: 'Memory regions',
   learnings: 'Learnings',
   stale: 'Stale notes',
+  projects: 'Project notes',
   hygiene: 'Hygiene',
   'guide-review': 'Guide review',
   rules: 'Decision rules',
