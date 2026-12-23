@@ -261,6 +261,17 @@ def _node_dir() -> Path:
     return directory
 
 
+def _build_failure(proc: subprocess.CompletedProcess[bytes]) -> str:
+    # npm wraps the shell status. An abort or kill alone does not establish OOM.
+    if b"JavaScript heap out of memory" in proc.stderr:
+        return "V8 heap exhausted"
+    if any(re.search(rb"\berror TS[0-9]{4,5}:", stream) for stream in (proc.stdout, proc.stderr)):
+        return "TypeScript error"
+    if b"error during build:" in proc.stderr:
+        return "Vite build error"
+    return {134: "exit 134", 137: "exit 137"}.get(proc.returncode, "nonzero exit")
+
+
 def _run_tool(argv: list[str], cwd: Path, env: dict[str, str]) -> bytes:
     stage = {("--version",): "node version", NPM_ARGVS[0]: "npm ci",
              NPM_ARGVS[1]: "npm build"}.get(tuple(argv[1:]), "frontend")
@@ -282,6 +293,9 @@ def _run_tool(argv: list[str], cwd: Path, env: dict[str, str]) -> bytes:
             if f"npm error code {code}".encode() in lines:
                 reason = code
                 break
+        else:
+            if stage == "npm build" and proc.returncode > 0:
+                reason = _build_failure(proc)
         raise FrontendToolError(stage, reason)
     return proc.stdout
 
