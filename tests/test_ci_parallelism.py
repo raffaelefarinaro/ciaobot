@@ -20,7 +20,6 @@ def test_browser_waits_only_for_fast_scope_detection() -> None:
     assert "needs: linux-web" not in jobs["linux-e2e"]
     assert "Detect web changes" in jobs["web-scope"]
     assert "npm" not in jobs["web-scope"]
-    assert "always()" in jobs["linux-e2e"]
     assert 'test "$SCOPE_RESULT" = success' in jobs["linux-e2e"]
     # Bounded like mac-app below: a hung e2e run must not hold a PR open
     # indefinitely.
@@ -108,6 +107,15 @@ def test_only_superseded_pr_runs_are_cancelled() -> None:
     assert "concurrency:" in workflow
     assert "github.event.pull_request.number || github.sha" in workflow
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+
+
+def test_a_superseded_run_can_stop_every_job() -> None:
+    # A job-level `always()` ignores cancellation, so the old run keeps the
+    # concurrency group and the new push waits for it to finish.
+    jobs = _workflow_jobs()
+    assert not [name for name, job in jobs.items() if "always()" in str(job.get("if", ""))]
+    # Still runs, and fails, when the scope detector fails.
+    assert "!cancelled()" in jobs["linux-e2e"]["if"]
 
 
 def test_lean_develop_and_full_release_scopes() -> None:
