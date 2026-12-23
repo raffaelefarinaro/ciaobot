@@ -77,6 +77,10 @@ class ProjectWheelError(Exception):
     """A deliberately non-descriptive refusal suitable for CLI output."""
 
 
+class FrontendToolError(ProjectWheelError):
+    """Only fixed diagnostic labels may cross the export process boundary."""
+
+
 def _require(condition: bool) -> None:
     if not condition:
         raise ProjectWheelError()
@@ -258,11 +262,27 @@ def _node_dir() -> Path:
 
 
 def _run_tool(argv: list[str], cwd: Path, env: dict[str, str]) -> bytes:
-    proc = subprocess.run(
-        argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-        check=False, timeout=TOOL_TIMEOUT,
-    )
-    _require(proc.returncode == 0)
+    stage = {("--version",): "node version", NPM_ARGVS[0]: "npm ci",
+             NPM_ARGVS[1]: "npm build"}.get(tuple(argv[1:]), "frontend")
+    try:
+        proc = subprocess.run(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            check=False, timeout=TOOL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise FrontendToolError(stage, "timeout") from None
+    except OSError:
+        raise FrontendToolError(stage, "launch error") from None
+    if proc.returncode:
+        # Never forward npm output: it can contain URLs, paths and credentials.
+        reason = "signal" if proc.returncode < 0 else "nonzero exit"
+        lines = proc.stderr.splitlines()
+        for code in ("ENOSPC", "EINTEGRITY", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN",
+                     "ENOTFOUND", "E429", "E502", "E503", "E504", "EUSAGE"):
+            if f"npm error code {code}".encode() in lines:
+                reason = code
+                break
+        raise FrontendToolError(stage, reason)
     return proc.stdout
 
 
@@ -569,6 +589,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             receipt = build_project_wheel(Path(args.source), Path(args.backend_wheel), Path(args.destination))
         print(json.dumps(receipt, sort_keys=True, indent=2))
+    except FrontendToolError as exc:
+        stage, reason = exc.args
+        print(f"project wheel failed: {stage} ({reason})", file=sys.stderr)
+        return 1
     except Exception:
         print("project wheel failed", file=sys.stderr)
         return 1

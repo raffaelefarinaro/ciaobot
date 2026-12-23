@@ -762,6 +762,28 @@ def test_the_committed_pyproject_declares_what_the_helper_accepts() -> None:
 # --------------------------------------------------------------------- CLI
 
 
+@pytest.mark.parametrize(("args", "failure", "expected"), [
+    (["ci", "--no-audit", "--no-fund"], b"npm error code ECONNRESET\n", "npm ci (ECONNRESET)"),
+    (["run", "build"], b"npm error code ENOSPC private\n", "npm build (nonzero exit)"),
+    (["run", "build"], b"npm error code PRIVATE\n", "npm build (nonzero exit)"),
+    (["--version"], OSError("private"), "node version (launch error)"),
+    (["run", "build"], subprocess.TimeoutExpired("private", 1), "npm build (timeout)"),
+])
+def test_frontend_failure_only_reports_fixed_labels(tmp_path, monkeypatch, capsys, args, failure, expected):
+    def run(argv, **kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        return subprocess.CompletedProcess(argv, 1, b"private", b"private\n" + failure)
+
+    monkeypatch.setattr(mod.derived, "_platform_check", lambda: None)
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    monkeypatch.setattr(mod, "export_source", lambda *_: mod._run_tool(["/private/npm", *args], tmp_path, {}))
+    assert mod.main(["export", "--commit", "a" * 40, "--destination", "out"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"project wheel failed: {expected}\n"
+
+
 def test_cli_usage_errors_exit_2_with_one_fixed_line(capsys) -> None:
     for argv in ([], ["export"], ["build", "--source", "x"], ["export", "--comm", "x", "--destination", "y"],
                  ["bogus"], ["export", "--commit", "x", "--destination", "y", "--extra", "z"]):
