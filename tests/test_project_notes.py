@@ -315,3 +315,190 @@ def test_a_readme_that_alone_describes_the_project_stays_the_main_note(vault: Pa
     assert (folder / "README.md").is_file()
     named.write_text(named.read_text().replace("type:", "description: Better\ntype:"))
     assert pn.main_note(folder) == named
+
+
+def test_a_heading_moves_only_the_blocks_the_outline_showed(vault: Path) -> None:
+    items = "\n".join(f"- item {n}." for n in range(pn.OUTLINE_BLOCKS + 5))
+    main = _write(vault, "projects/active/atlas/atlas.md", FRONT + f"# Atlas\n\n## Work\n\n- still open.\n{items}\n")
+    notes = _approved(vault)
+    first = notes.outline("atlas")
+    ids = {b["text"]: b["id"] for b in first["blocks"]}
+    notes.apply("atlas", first["revision"], {ids["## Work"]: "log", ids["- still open."]: "keep"})
+    text = main.read_text()
+    assert "- still open." in text and "- item 0.\n" not in text
+    assert f"- item {pn.OUTLINE_BLOCKS + 4}." in text, "a block on a later page was never judged"
+    second = notes.outline("atlas")
+    assert "- still open." not in [b["text"] for b in second["blocks"]]
+    heading = next(b["id"] for b in second["blocks"] if b["text"] == "## Work")
+    assert notes.apply("atlas", second["revision"], {b["id"]: "log" for b in second["blocks"] if b["id"] == heading})
+    assert "- still open." in main.read_text(), "a block kept earlier stays"
+    assert "- item" not in main.read_text()
+
+
+@pytest.mark.parametrize("readme", [
+    "---\ndescription: The atlas\nstatus: active\n---\n\nSee [atlas](atlas.md).\n",
+    "# Atlas\n\n- Owner: Rae\n- [atlas](atlas.md)\n",
+    "# Atlas\n\nThe board is https://example.com, the note [atlas](atlas.md).\n",
+])
+def test_a_readme_with_anything_of_its_own_is_not_a_pointer(vault: Path, readme: str) -> None:
+    path = _write(vault, "projects/active/atlas/README.md", readme)
+    _write(vault, "projects/active/atlas/atlas.md", "# Atlas\n")
+    result = _notes(vault).fix()
+    assert "two_main_notes" in result["projects"][0]["ask"] and path.is_file()
+
+
+def test_text_without_a_heading_does_not_land_under_another_one() -> None:
+    text = "# T\n\n### Early\n\ntext\n\n## Updates\n\n- a\n\n## Status\n\n- b\n\n## Open\n\n### Sub\n\n- c\n"
+    ids = _ids(text)
+    main, _log = pn.sort_note(text, "", {ids["- a"]: "open", ids["- b"]: "open"}, "2026-12-23")
+    assert main == "# T\n\n### Early\n\ntext\n\n## Status\n\n## Open\n\n- b\n\n### Sub\n\n- c\n\n### Updates\n\n- a\n"
+
+
+@pytest.mark.parametrize("block", ["- ```sh\n  x\n  ```", "```npm i```"])
+def test_a_fence_on_an_item_line_or_inline_code_does_not_swallow_the_rest(block: str) -> None:
+    text = f"# T\n\n{block}\n\n## Open\n\n- must do\n"
+    main, log = pn.sort_note(text, "", {_ids(text)[block.split(chr(10))[0]]: "log"}, "2026-12-23")
+    assert main == "# T\n\n## Open\n\n- must do\n" and block in log
+
+
+def test_a_moved_heading_keeps_a_trailing_hash() -> None:
+    text = "# T\n\n## Notes on C#\n\n- a\n"
+    _main, log = pn.sort_note(text, "", {_ids(text)["## Notes on C#"]: "log"}, "2026-12-23")
+    assert "### Notes on C#\n" in log
+
+
+def test_one_unreadable_note_does_not_stop_the_others(vault: Path) -> None:
+    folder = vault / "projects/active/bad"
+    folder.mkdir(parents=True)
+    (folder / "bad.md").write_bytes(b"# B \xe9\n")
+    _write(vault, "projects/active/good/good.md", "# Good\n")
+    result = _notes(vault).fix()
+    assert [f["folder"] for f in result["fixed"]] == ["good"]
+    assert next(p for p in result["projects"] if p["folder"] == "bad")["ask"] == ["unreadable"]
+    assert (folder / "bad.md").read_bytes() == b"# B \xe9\n"
+
+
+def test_a_log_is_added_whole_or_not_at_all(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main = _write(vault, "projects/active/atlas/atlas.md", "---\ncreated: 2026-02-30\n---\n\n# Atlas\n")
+    log = main.with_name("log.md")
+    real = pn.write_queue_atomically
+
+    def failing(path: Path, text: str, **kwargs: object) -> object:
+        if path.name == "atlas.md":
+            raise OSError("disk full")
+        return real(path, text, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(pn, "write_queue_atomically", failing)
+        assert _notes(vault).fix()["waiting"][0]["action"] == "add_log"
+    assert not log.exists()
+    _notes(vault).fix()
+    assert "title: Atlas log" in log.read_text() and "(log.md)" in main.read_text()
+
+
+def test_next_skips_a_project_whose_rename_is_waiting(vault: Path) -> None:
+    _write(vault, "projects/active/atlas/atlas.md", MESSY)
+    notes = _approved(vault)
+    _write(vault, "projects/active/busy/README.md", FRONT + "# Busy\n\n" + "y" * pn.SOFT_LIMIT_BYTES + "\n")
+    result = _notes(vault, later=0).fix()
+    assert result["to_sort"][0] == "busy" and result["next"] == "atlas"
+    assert notes.outline("atlas")["blocks"]
+
+
+CLOSURE = "<!-- ciao:project-closure -->\n## Closure\n\n- 2026-11-01 · completed\n\n<!-- /ciao:project-closure -->"
+
+
+def test_a_closure_section_stays_in_one_piece(vault: Path) -> None:
+    from ciao.web.project_chats import _append_project_closure
+
+    main = _write(vault, "projects/active/atlas/atlas.md", f"# Atlas\n\n## Open\n\n- must do\n\n## Status\n\nBeta.\n\n{CLOSURE}\n")
+    notes = _approved(vault)
+    outline = notes.outline("atlas")
+    assert notes.apply("atlas", outline["revision"], {b["id"]: "keep" for b in outline["blocks"]})["done"]
+    assert CLOSURE in main.read_text()
+    _append_project_closure(main.parent, outcome="completed", note="", recorded_at="now")
+    text = main.read_text()
+    assert "- must do" in text and "[Project log](log.md)" in text and "2026-11-01" not in text
+
+
+def test_the_engine_moving_text_does_not_date_a_note(vault: Path) -> None:
+    old = 1_700_000_000
+    paths = [
+        _write(vault, "projects/active/a/README.md", FRONT + "# A\n\nx\n"),
+        _write(vault, "projects/active/b/README.md", FRONT + "# B\n\n[a](../a/README.md)\n"),
+        _write(vault, "projects/active/c/c.md", MESSY),
+    ]
+    for path in paths:
+        os.utime(path, (old, old))
+    result = _notes(vault, later=0).fix()
+    assert result["waiting"] == [], "a link repointed by the first rename is not the person's edit"
+    _tick(vault)
+    notes = _notes(vault)
+    outline = notes.outline("c")
+    notes.apply("c", outline["revision"], {b["id"]: "log" for b in outline["blocks"] if "Shipped" in b["text"]})
+    for name in "abc":
+        assert (vault / f"projects/active/{name}/{name}.md").stat().st_mtime == old
+
+
+def test_a_busy_note_does_not_stop_the_others(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ciao.file_kernel import QueueLockError
+
+    for name in "ab":
+        _write(vault, f"projects/active/{name}/{name}.md", f"# {name}\n")
+    real = pn.queue_lock
+
+    def busy(path: Path, **kwargs: float) -> object:
+        if path.name == "a.md":
+            raise QueueLockError("busy")
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(pn, "queue_lock", busy)
+    result = _notes(vault).fix()
+    assert [w["folder"] for w in result["waiting"]] == ["a"]
+    assert [f["folder"] for f in result["fixed"]] == ["b"]
+
+
+def test_a_question_put_back_after_a_no_can_be_answered(vault: Path) -> None:
+    _write(vault, "projects/active/atlas/atlas.md", MESSY)
+    _notes(vault).fix()
+    line = unsure_list.read_list(vault)["items"][0]
+    unsure_list.change_line(vault, "remove", line["id"])
+    assert _notes(vault).fix()["consent"] == "declined"
+    unsure_list.restore_line(vault, line["raw"])
+    _tick(vault)
+    assert _notes(vault).fix()["consent"] == "approved"
+    assert not unsure_list.read_list(vault)["items"]
+
+
+@pytest.mark.parametrize("pointer", [False, True])
+def test_a_file_written_during_a_rename_is_not_lost(vault: Path, monkeypatch: pytest.MonkeyPatch, pointer: bool) -> None:
+    from ciao import project_folder_move as move
+
+    readme = _write(vault, "projects/active/atlas/README.md", "# Atlas\n")
+    named = readme.with_name("atlas.md")
+    if pointer:
+        named.write_text("# Atlas\n")
+    written = readme if pointer else named
+    real = move.scan_vault
+
+    def scan(*args: object, **kwargs: object) -> object:
+        entries = real(*args, **kwargs)  # type: ignore[arg-type]
+        written.write_text("new work\n")
+        return entries
+
+    monkeypatch.setattr(move, "scan_vault", scan)
+    with pytest.raises(ValueError, match="meanwhile"):
+        move.move_note(vault, readme, named, workspace="personal")
+    assert written.read_text() == "new work\n" and readme.is_file()
+
+
+def test_the_first_copy_of_a_note_outlives_a_long_sort(vault: Path) -> None:
+    items = "\n".join(f"- item {n}." for n in range(6))
+    main = _write(vault, "projects/active/atlas/atlas.md", FRONT + f"# Atlas\n\n## Updates\n\n{items}\n")
+    notes = _approved(vault)
+    original = main.read_text()
+    for number in range(5):
+        outline = notes.outline("atlas")
+        notes.apply("atlas", outline["revision"], {b["id"]: "log" for b in outline["blocks"] if b["text"] == f"- item {number}."})
+    copies = [p.read_text() for p in (vault / pn.BACKUP_RELATIVE / "atlas").rglob("atlas.md.bak")]
+    assert original in copies and len(copies) == pn.BACKUPS_KEPT

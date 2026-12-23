@@ -1287,3 +1287,19 @@ def test_complete_repoints_backlinks_in_unheaded_notes(tmp_path: Path) -> None:
     assert "projects/completed/foo/foo.md" in text and "projects/active/foo" not in text
     completed_scratch = tmp_path / "memory-vault" / "work" / "projects" / "completed" / "foo" / "scratch.md"
     assert completed_scratch.read_text(encoding="utf-8") == "[o](../../active/other/other.md)\n"
+
+
+def test_complete_updates_the_readme_that_describes_an_older_project(tmp_path: Path) -> None:
+    """The care check reads the main note, so its status must not stay active."""
+    from ciao.project_notes import ProjectNotes
+
+    _make_work_project_folder(tmp_path, "older", name="Older", description="Described here")
+    pcm = _make_manager(tmp_path)
+    project = next(p for p in pcm.list_projects("work") if p.vault_folder == "older")
+    pcm.complete_project(project.project_id, note="All done.")
+    vault = tmp_path / "memory-vault" / "work"
+    text = (vault / "projects/completed/older/README.md").read_text(encoding="utf-8")
+    assert "status: completed" in text and "All done." in text
+    assert ProjectNotes(vault, "work").check()["completed_marked_active"] == []
+    pcm.restore_project("work", "older")
+    assert "status: active" in (vault / "projects/active/older/README.md").read_text(encoding="utf-8")

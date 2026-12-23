@@ -21,7 +21,7 @@ Dispatched on any daily run that finds something due. The engine moves files and
 | `log` | finished, merged, released, superseded or answered: true once, not needed to act now |
 | `keep` | anything you are unsure about; it stays exactly where it is |
 
-   A heading's id covers everything under it that has no destination of its own. "Pending", "planned" or "in progress" with an old date is not proof of an end: use `log` only when the note itself, a newer block, the project's log or a linked record you read says it ended, otherwise `open` or `keep`. A decision goes to `log` only when a later one replaced it.
+   A heading's id covers every block shown under it that has no destination of its own; blocks not shown stay. "Pending", "planned" or "in progress" with an old date is not proof of an end: use `log` only when the note itself, a newer block, the project's log or a linked record you read says it ended, otherwise `open` or `keep`. A decision goes to `log` only when a later one replaced it.
 4. Apply with the `revision` the outline printed and the plan on standard input, one entry for every block shown:
 
 ```
@@ -37,6 +37,7 @@ PLAN
    - `no_main_note`, `empty_folder`: an active project has no note. Ask whether it is still needed.
    - `marked_completed`, and a name in `completed_marked_active`: the note's status and its folder disagree. Ask which is right.
    - `linked_file`: a project file is a link to somewhere else, so it was left alone. A `note:`, not an item.
+   - `unreadable`: the main note could not be read as text, so it was left alone. A `note:`, not an item.
 
 ## Done when
 Finish with `done: fixed F, sorted <project> (<bytes before> to <bytes after>), W waiting`, then the items above. When the note is still over the limit after `done: true`, add `note: <project> is still long because everything left in it is current`. When the question is waiting on the Unsure list, add nothing: the run already lists open Unsure lines once.

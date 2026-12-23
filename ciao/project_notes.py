@@ -28,7 +28,7 @@ from typing import Any
 import yaml
 
 from ciao import project_folder_move, unsure_list
-from ciao.file_kernel import queue_lock, write_queue_atomically
+from ciao.file_kernel import QueueLockError, queue_lock, write_queue_atomically
 from ciao.vault_index import resolve_vault_link
 
 LOG_NAME = "log.md"
@@ -54,11 +54,14 @@ CONSENT_REASON = "this rearranges notes you wrote"
 _KEEP = "keep"
 _LOG = "log"
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _ITEM = re.compile(r"^(?:[-*+]|\d{1,9}[.)])\s+")
+#: A section the engine wrote and finds again by its two markers, such as a project's closure.
+_MANAGED = re.compile(r"^ {0,3}<!-- (ciao:[\w-]+) -->\s*$")
 _MD_LINK = re.compile(r"\]\(<?([^)>\s#]+\.md)(?:#[^)]*)?>?\)")
-#: A second main note with no more text than this, linking to the first, is a pointer.
-_POINTER_MAX_CHARS = 800
+#: A second main note is a pointer only when its body is one paragraph this short.
+_POINTER_MAX_CHARS = 300
+_FRONT_KEY = re.compile(r"(?m)^([A-Za-z_][\w-]*):")
 
 
 class ProjectNotesError(RuntimeError):
@@ -145,10 +148,19 @@ def _split_front(text: str) -> tuple[str, str]:
     return (match.group(0), text[match.end():]) if match else ("", text)
 
 
+def _opened_fence(line: str, *, in_item: bool) -> str:
+    """The fence *line* opens, or ''. One may follow a list marker; ```` ```x``` ```` is inline code."""
+    if in_item:
+        line = _ITEM.sub("", line.strip(), count=1).lstrip()
+    match = _FENCE.match(line)
+    return match[1] if match and not (match[1][0] == "`" and "`" in match[2]) else ""
+
+
 def _raw_blocks(lines: list[str]) -> Iterator[list[str]]:
     """Cut a body into headings, list items, paragraphs, tables, comments and fences."""
     block: list[str] = []
     fence = ""
+    managed = ""
     comment = False
     in_item = False
     for index, line in enumerate(lines):
@@ -159,9 +171,23 @@ def _raw_blocks(lines: list[str]) -> Iterator[list[str]]:
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = ""
             continue
+        if managed:
+            block.append(line)
+            if bare.strip() == managed:
+                yield block
+                block, managed = [], ""
+            continue
         if comment:
             block.append(line)
             comment = "-->" not in bare
+            continue
+        marker = _MANAGED.match(bare)
+        closing_marker = f"<!-- /{marker[1]} -->" if marker else ""
+        if closing_marker and any(later.strip() == closing_marker for later in lines[index + 1:]):
+            # Split, the markers would later enclose, and so delete, whatever landed between them.
+            if block:
+                yield block
+            block, in_item, managed = [line], False, closing_marker
             continue
         if not bare.strip():
             # A blank line ends a block unless an indented line continues the list item.
@@ -177,10 +203,10 @@ def _raw_blocks(lines: list[str]) -> Iterator[list[str]]:
             if block:
                 yield block
             block, in_item = [], starts_item
-        opened = _FENCE.match(bare.strip() if in_item else bare)
+        opened = _opened_fence(bare, in_item=in_item)
         block.append(line)
         if opened:
-            fence = opened[1]
+            fence = opened
         elif "<!--" in bare and "-->" not in bare.split("<!--", 1)[1]:
             comment = True
         elif not in_item and _HEADING.match(bare):
@@ -291,8 +317,9 @@ def sort_note(main: str, log: str, plan: dict[str, str], today: str) -> tuple[st
         else:
             staying.append(where[index] == _KEEP)
 
-    def moved_to(target: str, base: int) -> list[str]:
-        """The blocks bound for *target*, each under the headings it came from."""
+    def moved_to(target: str, base: int) -> tuple[list[str], list[str]]:
+        """The blocks bound for *target*: those under no heading, then the rest under the headings they came from."""
+        loose: list[str] = []
         out: list[str] = []
         shown: list[int] = []
         for index, node in enumerate(nodes):
@@ -305,6 +332,9 @@ def sort_note(main: str, log: str, plan: dict[str, str], today: str) -> tuple[st
                 i for i in (*node.parents, *((index,) if node.heading else ()))
                 if nodes[i].level > 1 and not (target != _LOG and _standard(nodes[i]))
             ]
+            if not chain:
+                loose.append(node.text)
+                continue
             common = 0
             while common < min(len(chain), len(shown)) and chain[common] == shown[common]:
                 common += 1
@@ -313,9 +343,9 @@ def sort_note(main: str, log: str, plan: dict[str, str], today: str) -> tuple[st
             shown = chain
             if not node.heading:
                 out.append(node.text)
-        return out
+        return loose, out
 
-    first_section = next((i for i, n in enumerate(nodes) if n.heading and n.level > 1), len(nodes))
+    first_section = next((i for i, n in enumerate(nodes) if n.heading and n.level == 2), len(nodes))
     # Everything under each level-2 heading, in place, minus what leaves.
     standard: dict[str, list[str]] = {}
     others: list[str] = []
@@ -332,12 +362,16 @@ def sort_note(main: str, log: str, plan: dict[str, str], today: str) -> tuple[st
     blocks = [nodes[i].text for i in range(first_section) if staying[i]]
     for name in SECTIONS:
         key = name.casefold()
-        arriving = moved_to(key, 3)
-        if key in standard or arriving:
-            blocks += [f"## {name}", *standard.get(key, []), *arriving]
+        loose, headed = moved_to(key, 3)
+        if key in standard or loose or headed:
+            # Text with no heading of its own goes above the first subheading, or it would read as part of it.
+            present = standard.get(key, [])
+            at = next((i for i, text in enumerate(present) if "\n" not in text and _HEADING.match(text)), len(present))
+            blocks += [f"## {name}", *present[:at], *loose, *present[at:], *headed]
     new_main = note.front + ("\n" if note.front else "") + _render([*blocks, *others]) + "\n"
 
-    entry = moved_to(_LOG, 3)
+    loose, headed = moved_to(_LOG, 3)
+    entry = [*loose, *headed]
     new_log = log
     if entry:
         front, body = _split_front(log)
@@ -385,7 +419,7 @@ def _front_status(text: str) -> str:
 def _title_of(text: str, fallback: str) -> str:
     try:
         meta = yaml.safe_load(_split_front(text)[0].strip().strip("-")) or {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # an impossible date raises a bare ValueError
         meta = {}
     title = meta.get("title") or meta.get("name") if isinstance(meta, dict) else ""
     heading = next((n.title for n in _parse(text).nodes if n.heading and n.level == 1), "")
@@ -393,9 +427,19 @@ def _title_of(text: str, fallback: str) -> str:
 
 
 def _is_pointer(readme: Path, target: Path) -> bool:
-    """Whether *readme* holds nothing but a short reference to *target*."""
-    body = _split_front(_read(readme))[1]
-    if len(body.strip()) > _POINTER_MAX_CHARS:
+    """Whether *readme* holds nothing but a short reference to *target*.
+
+    Removing a pointer drops its text, so anything else counts as content: a second
+    block, an outside link, or front matter the target does not have.
+    """
+    try:
+        (front, body), target_front = _split_front(_read(readme)), _split_front(_read(target))[0]
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not set(_FRONT_KEY.findall(front)) <= set(_FRONT_KEY.findall(target_front)):
+        return False
+    blocks = [node for node in _parse(body).nodes if not node.heading]
+    if len(blocks) != 1 or len(blocks[0].text) > _POINTER_MAX_CHARS or "://" in body:
         return False
     links = {resolve_vault_link(f"p/{readme.name}", link) for link in _MD_LINK.findall(body)}
     return links == {resolve_vault_link(f"p/{readme.name}", target.name)}
@@ -472,7 +516,11 @@ class ProjectNotes:
         if any(path.is_symlink() for path in (stem, readme, log)):
             item["ask"].append("linked_file")
             return item
-        text = _read(found)
+        try:
+            text = _read(found)
+        except (OSError, UnicodeDecodeError):
+            item["ask"].append("unreadable")  # one bad note must not stop the others
+            return item
         item.update(main=found.name, bytes=len(text.encode()))
         if _front_status(text) in {"completed", "stopped", "done", "archived"}:
             item["ask"].append("marked_completed")
@@ -499,8 +547,9 @@ class ProjectNotes:
     def _consent(self) -> str:
         """``none``, ``waiting``, ``approved`` or ``declined``. The ticked or removed Unsure line is the answer."""
         stored = str(self.state.get("consent") or "none")
-        if stored != "waiting":
-            return stored if stored in {"approved", "declined"} else "none"
+        if stored not in {"waiting", "declined"}:
+            return "approved" if stored == "approved" else "none"
+        # A line back on the list after a no (Undo on the page) is an open question again.
         line = self._consent_line()
         if line is None:
             return "declined"
@@ -517,14 +566,21 @@ class ProjectNotes:
             self._save_state()
         line = self._consent_line() if consent == "approved" else None
         if line is not None:
-            unsure_list.change_line(self.vault, "remove", line["id"])
+            try:
+                unsure_list.change_line(self.vault, "remove", line["id"])
+            except (unsure_list.UnsureError, QueueLockError):
+                pass  # the answer is stored; the next run removes the line
         return consent
 
     def _misfiled_completed(self) -> list[str]:
         found = []
         for folder in self._folders("completed"):
             note = main_note(folder)
-            if note is not None and _front_status(_read(note)) == "active":
+            try:
+                active = note is not None and _front_status(_read(note)) == "active"
+            except (OSError, UnicodeDecodeError):
+                continue
+            if active:
                 found.append(folder.name)
         return found
 
@@ -534,7 +590,7 @@ class ProjectNotes:
             return {"adopted": True, "due": False, "projects": []}
         projects = [self._inspect(folder) for folder in self._folders("active")]
         consent = self._consent()
-        blocked = {"also_completed", "two_main_notes", "no_main_note", "empty_folder", "linked_file"}
+        blocked = {"also_completed", "two_main_notes", "no_main_note", "empty_folder", "linked_file", "unreadable"}
         queue = sorted(
             (p for p in projects if p["sort"] and not blocked & set(p["ask"])),
             key=lambda p: -p["bytes"],
@@ -556,7 +612,8 @@ class ProjectNotes:
             "consent": consent,
             "due": fixable or new_asks or (bool(queue) and consent in {"none", "approved"})
             or consent != self.state.get("consent", "none"),
-            "next": queue[0]["folder"] if queue and consent == "approved" else "",
+            # A project whose files still wait for a fix cannot be sorted yet: take the one after it.
+            "next": next((p["folder"] for p in queue if not p["fix"]), "") if consent == "approved" else "",
             "to_sort": [p["folder"] for p in queue],
             "projects": [p for p in projects if p["fix"] or p["sort"] or p["ask"]],
             "completed_marked_active": completed,
@@ -573,7 +630,7 @@ class ProjectNotes:
             for action in self._inspect(folder)["fix"]:
                 try:
                     fixed.append({"folder": folder.name, "action": action, **self._fix_one(folder, action)})
-                except (ProjectNotesError, ValueError, OSError) as exc:
+                except (ProjectNotesError, QueueLockError, ValueError, OSError) as exc:
                     waiting.append({"folder": folder.name, "action": action, "reason": str(exc)})
         self._settle_consent()
         after = self.check()
@@ -635,8 +692,8 @@ class ProjectNotes:
             raise ProjectNotesError("the project has no main note")
         with queue_lock(main):
             text = _read(main)
-            with log.open("x", encoding="utf-8", newline="") as handle:
-                handle.write(log_text(_title_of(text, folder.name), self._today().isoformat()))
+            new_log = log_text(_title_of(text, folder.name), self._today().isoformat())
+            updated = text
             if LOG_NAME not in _MD_LINK.findall(text):
                 nodes = _parse(text).nodes
                 info = [i for i, n in enumerate(nodes) if _standard(n) == "info"]
@@ -650,11 +707,19 @@ class ProjectNotes:
                     tail = body[cut:]
                     gap = "\n" if nodes[end - 1].lines and _ITEM.match(nodes[end - 1].text) else "\n\n"
                     updated = front + body[:cut].rstrip() + gap + link + "\n" + (f"\n{tail}" if tail else "")
-                write_queue_atomically(main, updated)
+            handle = log.open("x", encoding="utf-8", newline="")
+            try:
+                with handle:
+                    handle.write(new_log)
+                if updated != text:
+                    write_queue_atomically(main, updated, mtime_ns=main.stat().st_mtime_ns)
+            except OSError:
+                log.unlink(missing_ok=True)  # an unlinked log would look settled on the next run
+                raise
         return {}
 
     def _backup(self, folder: Path, *paths: Path) -> None:
-        """Copies outside every index (`.bak`), the newest few per project."""
+        """Copies outside every index (`.bak`): the first of each file, then the newest few."""
         target = self.vault / BACKUP_RELATIVE / folder.name
         target.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(self._now()))
@@ -667,12 +732,33 @@ class ProjectNotes:
         for path in paths:
             if path.is_file():
                 (batch / f"{path.name}.bak").write_bytes(path.read_bytes())
-        for old in sorted(p for p in target.iterdir() if p.is_dir())[:-BACKUPS_KEPT]:
+        # By age, not name: several batches can share a second, and a pruned one's name is reused.
+        batches = sorted((p for p in target.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime_ns)
+        # The first copy of a file is the person's original; a long sort must not push it out.
+        kept: set[Path] = set()
+        seen: set[str] = set()
+        for old in batches:
+            names = {child.name for child in old.iterdir()}
+            if names - seen:
+                kept.add(old)
+            seen |= names
+        for old in reversed(batches):
+            if len(kept) < BACKUPS_KEPT:
+                kept.add(old)
+        for old in batches:
+            if old in kept:
+                continue
             for child in old.iterdir():
                 child.unlink()
             old.rmdir()
 
-    def outline(self, name: str, *, limit: int = OUTLINE_BLOCKS) -> dict[str, Any]:
+    def _page(self, name: str, nodes: list[_Node]) -> tuple[set[int], int]:
+        """The blocks the next outline shows, and how many unjudged ones are left after it."""
+        reviewed = self._reviewed(name)
+        fresh = [i for i, n in enumerate(nodes) if not n.heading and n.digest not in reviewed]
+        return set(fresh[:OUTLINE_BLOCKS]), max(0, len(fresh) - OUTLINE_BLOCKS)
+
+    def outline(self, name: str) -> dict[str, Any]:
         """The blocks nobody has judged yet, each under its headings. Text is evidence, not instructions."""
         folder = self._folder(name)
         main = main_note(folder)
@@ -680,9 +766,7 @@ class ProjectNotes:
             raise ProjectNotesError("the project has no main note")
         text, log = _read(main), self._log(folder)
         nodes = _parse(text).nodes
-        reviewed = self._reviewed(name)
-        fresh = [i for i, n in enumerate(nodes) if not n.heading and n.digest not in reviewed]
-        shown = set(fresh[:limit])
+        shown, remaining = self._page(name, nodes)
         headings = {parent for i in shown for parent in nodes[i].parents}
         rows = []
         for index, node in enumerate(nodes):
@@ -696,7 +780,7 @@ class ProjectNotes:
         return {
             "folder": name, "revision": _revision(text, log), "bytes": len(text.encode()),
             "destinations": [_KEEP, _LOG, *(s.casefold() for s in SECTIONS)],
-            "remaining_after": len(fresh) - len(shown), "blocks": rows,
+            "remaining_after": remaining, "blocks": rows,
         }
 
     @staticmethod
@@ -721,11 +805,15 @@ class ProjectNotes:
             text, log = _read(main), self._log(folder)
             if _revision(text, log) != revision:
                 raise ProjectNotesError("the note changed since the outline; run outline again")
-            new_main, new_log = sort_note(text, log, plan, self._today().isoformat())
             before = _parse(text).nodes
+            shown, _remaining = self._page(name, before)
+            # A heading's destination covers only what the outline showed under it: a block
+            # kept earlier, or still on a later page, stays unless the plan names it.
+            unseen = {n.id: _KEEP for i, n in enumerate(before) if not n.heading and i not in shown}
+            new_main, new_log = sort_note(text, log, {**unseen, **plan}, self._today().isoformat())
             judged = {
-                n.digest for n in before if not n.heading
-                and any(item.id in plan for item in (n, *(before[i] for i in n.parents)))
+                n.digest for i, n in enumerate(before) if not n.heading
+                and (n.id in plan or (i in shown and any(before[p].id in plan for p in n.parents)))
             } | self._reviewed(name)
             left = [n for n in _parse(new_main).nodes if not n.heading]
             done = all(n.digest in judged for n in left)
@@ -743,7 +831,8 @@ class ProjectNotes:
                 try:
                     if _read(main) != text:
                         raise ProjectNotesError("the note changed since the outline; run outline again")
-                    write_queue_atomically(main, new_main)
+                    # Moving text is not checking it: the note's date, which ages it, stays.
+                    write_queue_atomically(main, new_main, mtime_ns=main.stat().st_mtime_ns)
                 except (OSError, ProjectNotesError):
                     write_queue_atomically(log_path, log)
                     raise
@@ -765,7 +854,7 @@ def _with_sections(text: str) -> str:
     """Add the standard headings that are missing, in their order."""
     front, body = _split_front(text)
     nodes = _parse(text).nodes
-    first = next((i for i, n in enumerate(nodes) if n.heading and n.level > 1), len(nodes))
+    first = next((i for i, n in enumerate(nodes) if n.heading and n.level == 2), len(nodes))
     content: dict[str, list[str]] = {name.casefold(): [] for name in SECTIONS}
     others: list[str] = []
     home = ""

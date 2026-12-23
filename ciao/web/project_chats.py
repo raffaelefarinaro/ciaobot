@@ -1609,9 +1609,19 @@ _CLOSURE_OPEN = "<!-- ciao:project-closure -->"
 _CLOSURE_CLOSE = "<!-- /ciao:project-closure -->"
 
 
+def _flip_status(folder: Path, old: str, new: str) -> None:
+    """Change the front matter status of a moved project, in both files when an older layout has two."""
+    for name in project_notes.main_note_names(folder.name):
+        path = folder / name
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            changed = re.sub(rf"(?m)^(status:\s*){old}\s*$", rf"\g<1>{new}", text)
+            if changed != text:
+                path.write_text(changed, encoding="utf-8", newline="")
+
+
 def _append_project_closure(
     folder: Path,
-    vault_folder: str,
     *,
     outcome: str,
     note: str,
@@ -1619,12 +1629,10 @@ def _append_project_closure(
 ) -> None:
     """Append the closure section to the canonical project document.
 
-    The document is ``<folder>/<stem>.md``, or ``README.md`` when that is the
-    file that already exists. A folder with neither file is left untouched:
+    The document is :func:`ciao.project_notes.main_note`. A folder without one is left untouched:
     the closure note still travels with the memory pass.
     """
-    candidates = (folder / f"{vault_folder}.md", folder / "README.md")
-    target = next((path for path in candidates if path.is_file()), None)
+    target = project_notes.main_note(folder)
     if target is None:
         return
     text = target.read_text(encoding="utf-8")
@@ -2972,7 +2980,10 @@ class ProjectChatManager:
                         self._display_path(vault_root / "projects/active/general" / doc_name)
                         if doc_name is not None else ""
                     )
-                elif not _regular_file_exists_at(folder_fd, "general.md"):
+                # A seed beside a README would outrank it as the main note.
+                elif not any(
+                    _regular_file_exists_at(folder_fd, name) for name in project_notes.main_note_names("general")
+                ):
                     _write_file_exclusive_at(
                         folder_fd, "general.md", body, self._config.state_path.parent
                     )
@@ -4312,7 +4323,6 @@ class ProjectChatManager:
                     raise ValueError(f"A completed project folder named {vault_folder!r} already exists.")
                 _append_project_closure(
                     src,
-                    vault_folder,
                     outcome=outcome,
                     note=note,
                     recorded_at=recorded_at,
@@ -4324,15 +4334,7 @@ class ProjectChatManager:
                     workspace=project.workspace,
                 )
 
-                # Update status frontmatter in the main project markdown
-                # (<dst>/<stem>.md). README.md is the other place the
-                # frontmatter lives.
-                for candidate in (dst / f"{vault_folder}.md", dst / "README.md"):
-                    if candidate.exists():
-                        text = candidate.read_text(encoding="utf-8")
-                        text = re.sub(r"(?m)^(status:\s*)active\s*$", r"\1completed", text)
-                        candidate.write_text(text, encoding="utf-8", newline="")
-                        break
+                _flip_status(dst, "active", "completed")
                 vault_moved = True
 
         # Snapshot the last active chat's model route before removing the chats.
@@ -4435,13 +4437,7 @@ class ProjectChatManager:
             workspace=workspace,
         )
 
-        # Flip status frontmatter back to active in the main markdown.
-        for candidate in (dst / f"{stem}.md", dst / "README.md"):
-            if candidate.exists():
-                text = candidate.read_text(encoding="utf-8")
-                text = re.sub(r"(?m)^(status:\s*)completed\s*$", r"\1active", text)
-                candidate.write_text(text, encoding="utf-8", newline="")
-                break
+        _flip_status(dst, "completed", "active")
 
         # Force auto-discovery so the PWA project is recreated and a
         # project_created event reaches subscribed WS clients.

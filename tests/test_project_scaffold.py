@@ -458,3 +458,13 @@ def test_the_named_note_wins_over_a_readme_beside_it(tmp_path: Path) -> None:
     listed = next(p for p in pcm.list_projects(WS) if p.project_id == project.project_id)
     assert listed.vault_doc_path.endswith("q4-launch/q4-launch.md")
     assert pcm._project_doc_file(listed) == folder / "q4-launch.md"
+
+
+def test_general_is_not_seeded_beside_a_readme(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    general = pcm._vault_active_root(WS) / "general"
+    (general / "general.md").unlink(missing_ok=True)
+    general.mkdir(parents=True, exist_ok=True)
+    (general / "README.md").write_text("# General\n\nMine.\n", encoding="utf-8")
+    pcm._ensure_general_vault_folder(WS)
+    assert sorted(p.name for p in general.iterdir()) == ["README.md"]
