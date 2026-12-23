@@ -42,7 +42,11 @@ test('Listen stays reachable above a draft while reading earlier paragraphs', as
   await page.getByRole('button', { name: 'Listen to message' }).click()
   const controls = page.locator('.listen-controls')
   await page.locator(COMPOSER).fill('Keep this note')
-  await page.getByText('Read paragraph 4.', { exact: true }).scrollIntoViewIfNeeded()
+  // Only reader input leaves the tail, so scroll with a real wheel. WebKit
+  // drops one that lands while the loading placeholder is removed.
+  await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
+  await page.locator('.messages').hover()
+  await page.mouse.wheel(0, -1200)
   await expect(page.locator('.message-row .voice-playing')).not.toBeInViewport()
   const pause = controls.getByRole('button', { name: 'Pause', exact: true })
   await expect(pause).toBeInViewport({ ratio: 1 })

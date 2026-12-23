@@ -5401,9 +5401,13 @@ function handleInputFocus() {
     // so the latest content sits above the input. Use direct scrollTop
     // assignment instead of scrollIntoView, which can trigger unwanted
     // page-level scroll on iOS and conflict with visualViewport sizing.
+    const focusedAt = performance.now()
     setTimeout(() => {
-      const el = messagesEl.value
-      if (el) el.scrollTop = el.scrollHeight
+      // A reader who scrolled since the focus keeps their place.
+      if (readerPointerHeld || readerScrollUntil > focusedAt + READER_SCROLL_MS) return
+      // Following the tail: let a wheel WebKit has yet to deliver explain a drop.
+      if (isNearBottom.value) stickToBottomIfNeeded()
+      else if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight
     }, 300)
   }
 }

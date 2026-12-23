@@ -826,4 +826,30 @@ describe('composer focus on opening a chat', () => {
     expect(document.activeElement).not.toBe(wrapper.find('textarea.chat-input').element)
     wrapper.unmount()
   })
+
+  test.each(['none', 'before', 'late'])('focusing the phone composer shows the latest message unless the reader then scrolls (wheel: %s)', async wheel => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 420 })
+    const { wrapper } = await mountLayout()
+    const messages = wrapper.get('.messages')
+    const el = messages.element
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 300 })
+    vi.useFakeTimers()
+    try {
+      el.scrollTop = 700
+      await messages.trigger('scroll')
+      await wrapper.get('textarea.chat-input').trigger('focus')
+      await vi.advanceTimersByTimeAsync(100)
+      el.scrollTop = 200
+      if (wheel === 'before') await messages.trigger('wheel', { deltaY: -500 })
+      await vi.advanceTimersByTimeAsync(200)
+      // WebKit can deliver the wheel after the scroll it caused.
+      if (wheel === 'late') await messages.trigger('wheel', { deltaY: -500 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(el.scrollTop).toBe(wheel === 'none' ? 1000 : 200)
+    } finally {
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
 })
