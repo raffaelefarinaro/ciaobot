@@ -193,17 +193,14 @@ class AppSettings:
     # 0.0 mean "never stored": the first browser to load seeds theme from its
     # own local value, after which the engine wins. An unset font_scale is the
     # PWA's shipped default and is never seeded.
-    # text_contrast: "" = normal, "soft" = dimmer body text.
-    text_contrast: str = ""
-    # body_font: "" = system sans, "serif" or "mono".
-    body_font: str = ""
     # "dark", "light" or "system" (resolved per device from its OS).
     theme: str = ""
     # color_theme: "" = the default palette, else an id from COLOR_THEMES or a
     # key of custom_themes.
     color_theme: str = ""
     # custom_themes: the person's own themes as {id: {"label", "dark", "light"}},
-    # each side {"bg", "fg"} plus optional ink colours, all '#rrggbb'. The
+    # each side {"bg", "fg"} plus optional ink colours, all '#rrggbb', and
+    # optionally "font" (serif or mono) and "contrast" (soft). The
     # server checks shape only; the PWA derives the surfaces and keeps the
     # result readable (WCAG AA, lib/contrast.ts).
     custom_themes: dict[str, dict[str, object]] | None = None
@@ -294,6 +291,7 @@ _USER_THEME_ID = re.compile(r"custom-[a-z0-9]+(?:-[a-z0-9]+)*")
 USER_THEME_ID_MAX = 48
 USER_THEME_LABEL_MAX = 40
 USER_THEMES_MAX = 24
+_USER_THEME_KEYS = {"label", "dark", "light", "font", "contrast"}
 _INK_ROLES = ("heading", "emphasis", "code", "link", "project", "workspace")
 
 
@@ -327,8 +325,8 @@ def _clean_custom_themes(value: object) -> dict[str, dict[str, object]] | None:
             or not _USER_THEME_ID.fullmatch(theme_id)
         ):
             raise ValueError("custom_themes ids must look like custom-my-theme")
-        if not isinstance(theme, dict) or set(theme) != {"label", "dark", "light"}:
-            raise ValueError("custom_themes entries must be {label, dark, light}")
+        if not isinstance(theme, dict) or not {"label", "dark", "light"} <= set(theme) <= _USER_THEME_KEYS:
+            raise ValueError("custom_themes entries must be {label, dark, light} plus optional font, contrast")
         label = theme["label"].strip() if isinstance(theme["label"], str) else ""
         if not label or len(label) > USER_THEME_LABEL_MAX or not label.isprintable():
             raise ValueError(
@@ -341,7 +339,17 @@ def _clean_custom_themes(value: object) -> dict[str, dict[str, object]] | None:
                 "custom_themes sides must be {bg, fg} hex colours plus optional "
                 f"{', '.join(_INK_ROLES)}"
             )
-        cleaned[theme_id] = {"label": label, "dark": dark, "light": light}
+        entry: dict[str, object] = {"label": label, "dark": dark, "light": light}
+        # The defaults are not stored, so a theme without them reads the same.
+        if theme.get("font", "system") != "system":
+            if theme["font"] not in _BODY_FONTS:
+                raise ValueError("custom_themes font must be system, serif or mono")
+            entry["font"] = theme["font"]
+        if theme.get("contrast", "normal") != "normal":
+            if theme["contrast"] != "soft":
+                raise ValueError("custom_themes contrast must be normal or soft")
+            entry["contrast"] = "soft"
+        cleaned[theme_id] = entry
     return cleaned or None
 
 
@@ -387,10 +395,6 @@ def _parse_settings(raw: object) -> AppSettings:
         "", "modifier", "enter"
     }:
         settings.keyboard_send_mode = ""
-    if settings.text_contrast != "soft":
-        settings.text_contrast = ""
-    if settings.body_font not in _BODY_FONTS:
-        settings.body_font = ""
     if settings.theme not in THEMES:
         settings.theme = ""
     # A hand-edited file with one bad theme loads with none of its own themes.
@@ -462,8 +466,9 @@ def _migrate_legacy_font_scale(settings: AppSettings) -> bool:
     return True
 
 
-_MIGRATED_THEME_ID = "custom-my-colours"
-_MIGRATED_THEME_LABEL = "My colours"
+_MIGRATED_THEME_ID = "custom-my-theme"
+_MIGRATED_THEME_LABEL = "My theme"
+_RETIRED_APPEARANCE_KEYS = ("custom_colors", "text_contrast", "body_font")
 # The default palette's own pair, for a mode the person never customised. The
 # PWA paints this exact pair as the stock palette, so that mode looks as before.
 _DEFAULT_PAIRS = {
@@ -472,24 +477,40 @@ _DEFAULT_PAIRS = {
 }
 
 
-def _migrate_custom_colors(raw: dict, settings: AppSettings) -> bool:
-    """Turn the retired ``custom_colors`` pairs into a theme of the person's own.
+def _migrate_appearance_into_theme(raw: dict, settings: AppSettings) -> bool:
+    """Move the retired global colours, text contrast and body font into a theme.
 
-    Custom colours outranked the colour theme, so the new theme is selected. No
-    ink is set: links, code and names keep the colours they had. Returns
-    whether the file needs rewriting.
+    They become one selected theme of the person's own, made from the default
+    palette. Soft contrast never dimmed custom colours, so it is dropped when
+    there are any and the chosen text colour stays exact. No ink is set: links,
+    code and names keep the colours they had. Returns whether the file needs
+    rewriting.
     """
-    if "custom_colors" not in raw:
+    if not any(key in raw for key in _RETIRED_APPEARANCE_KEYS):
         return False
-    colors = _clean_custom_colors(raw["custom_colors"])
-    if colors is None:
+    colors = _clean_custom_colors(raw.get("custom_colors"))
+    extras: dict[str, object] = {}
+    if raw.get("body_font") in _BODY_FONTS:
+        extras["font"] = raw["body_font"]
+    if raw.get("text_contrast") == "soft" and colors is None:
+        extras["contrast"] = "soft"
+    if colors is None and not extras:
         return True
     themes = dict(settings.custom_themes or {})
+    if colors is None and settings.color_theme:
+        # Only pre-release builds stored a colour theme next to these settings.
+        # Its own theme takes them over; a built-in one has no place for them.
+        if settings.color_theme in themes:
+            themes[settings.color_theme] = {**themes[settings.color_theme], **extras}
+            settings.custom_themes = themes
+        return True
     if _MIGRATED_THEME_ID not in themes and len(themes) >= USER_THEMES_MAX:
         return True
+    pairs = colors or {}
     themes[_MIGRATED_THEME_ID] = {
         "label": _MIGRATED_THEME_LABEL,
-        **{mode: dict(colors.get(mode, _DEFAULT_PAIRS[mode])) for mode in _COLOR_MODES},
+        **{mode: dict(pairs.get(mode, _DEFAULT_PAIRS[mode])) for mode in _COLOR_MODES},
+        **extras,
     }
     settings.custom_themes = themes
     settings.color_theme = _MIGRATED_THEME_ID
@@ -541,7 +562,7 @@ class AppSettingsStore:
         settings = _parse_settings(raw)
         migrated = isinstance(raw, dict) and _migrate_global_insights_model(raw, settings)
         migrated = _migrate_legacy_font_scale(settings) or migrated
-        migrated = (isinstance(raw, dict) and _migrate_custom_colors(raw, settings)) or migrated
+        migrated = (isinstance(raw, dict) and _migrate_appearance_into_theme(raw, settings)) or migrated
         if migrated:
             self.settings = settings
             try:
@@ -629,16 +650,6 @@ class AppSettingsStore:
                     raise ValueError("keyboard_send_mode must be modifier or enter")
                 updated.keyboard_send_mode = "enter" if value == "enter" else ""
                 continue
-            if key == "text_contrast":
-                if not isinstance(value, str) or value not in {"normal", "soft"}:
-                    raise ValueError("text_contrast must be normal or soft")
-                updated.text_contrast = "soft" if value == "soft" else ""
-                continue
-            if key == "body_font":
-                if not isinstance(value, str) or value not in {"system", *_BODY_FONTS}:
-                    raise ValueError("body_font must be system, serif or mono")
-                updated.body_font = "" if value == "system" else value
-                continue
             if key == "theme":
                 if not isinstance(value, str) or value not in THEMES:
                     raise ValueError("theme must be dark, light or system")
@@ -709,8 +720,6 @@ class AppSettingsStore:
         is the PWA's shipped default; a browser never seeds it.
         """
         body: dict[str, object] = {
-            "text_contrast": self.settings.text_contrast or "normal",
-            "body_font": self.settings.body_font or "system",
             "theme": self.settings.theme or None,
             "color_theme": self.settings.color_theme or DEFAULT_COLOR_THEME,
             "custom_themes": self.settings.custom_themes or {},

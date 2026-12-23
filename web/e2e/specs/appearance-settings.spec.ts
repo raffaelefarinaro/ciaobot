@@ -14,30 +14,36 @@ const fg = (page: Page) =>
 
 const token = (page: Page, name: string) =>
   page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name)
-const contrastGroup = (page: Page) => page.getByRole('radiogroup', { name: 'Text contrast' })
+const themeGroup = (page: Page) => page.getByRole('radiogroup', { name: 'Colour theme' })
+const editor = (page: Page) => page.getByRole('dialog', { name: /^(New|Edit) theme$/ })
+/** Opens the editor for the worn theme (or a new one), picks one option and saves. */
+const setInTheme = async (page: Page, group: string, option: string) => {
+  const edit = page.getByRole('button', { name: 'Edit theme…' })
+  await (await edit.count() ? edit : page.getByRole('button', { name: 'New theme…' })).click()
+  await editor(page).getByRole('radiogroup', { name: group }).getByRole('radio', { name: option }).click()
+  await editor(page).getByRole('button', { name: 'Save theme' }).click()
+  await expect(editor(page)).toBeHidden()
+}
 
 test.describe('Settings › Appearance', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `appearance-${testInfo.workerIndex}-${testInfo.title.length}`)
   })
 
-  test('soft text contrast changes the body colour in both themes', async ({ page }) => {
+  test('Soft text contrast of a theme dims the body colour in both modes', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     await boot(page, '/settings#appearance', SETTINGS)
     expect(await fg(page)).toBe('#e8e8f0')
+    await expect(page.getByRole('radiogroup', { name: 'Text contrast' })).toHaveCount(0)
 
-    await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
-    await expect(page.locator('html')).toHaveAttribute('data-text-contrast', 'soft')
-    await expect.poll(() => fg(page)).toBe('#d2d2de')
-
+    await setInTheme(page, 'Text contrast', 'Soft')
+    await expect.poll(() => fg(page)).toBe('#d3d3dd')
     await page.getByRole('radio', { name: 'Light', exact: true }).click()
     await expect(page.locator('html')).toHaveClass(/theme-light/)
-    await expect.poll(() => fg(page)).toBe('#2e2f46')
+    await expect.poll(() => fg(page)).toBe('#303042')
 
-    await contrastGroup(page).getByRole('radio', { name: 'Normal' }).click()
+    await setInTheme(page, 'Text contrast', 'Normal')
     await expect.poll(() => fg(page)).toBe('#1a1a2e')
-    await page.getByRole('radio', { name: 'Dark', exact: true }).click()
-    await expect.poll(() => fg(page)).toBe('#e8e8f0')
   })
 
   test('shows the vector brand mark with theme ink and accent dots', async ({ page }) => {
@@ -56,13 +62,12 @@ test.describe('Settings › Appearance', () => {
     }
   })
 
-  test('body font follows the choice and code stays monospace', async ({ page }) => {
+  test('the body font follows the theme and code stays monospace', async ({ page }) => {
     await boot(page, '/settings#appearance', SETTINGS)
     const family = (selector: string) =>
       page.evaluate((sel) => getComputedStyle(document.querySelector(sel) as Element).fontFamily, selector)
     const token = (name: string) =>
       page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name)
-    const group = page.getByRole('radiogroup', { name: 'Body font' })
     // Code-like surfaces keep --font-mono whatever the body font is. A probe
     // with the token gives the browser-normalised mono stack to compare with;
     // no .badge renders on this page, so one is attached to measure its rule.
@@ -86,28 +91,28 @@ test.describe('Settings › Appearance', () => {
       expect(found.badge).toBe(found.probe)
     }
 
-    await group.getByRole('radio', { name: 'Serif' }).click()
+    await setInTheme(page, 'Body font', 'Serif')
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'serif')
     await expect.poll(() => family('body')).toMatch(/Charter|Georgia/)
     expect(await family('.settings-main .routine-name')).toBe(await family('body'))
     expect(await family('.settings-main .routine-detail')).toBe(await family('body'))
     await expectMonoSurfaces()
 
-    await group.getByRole('radio', { name: 'Mono' }).click()
+    await setInTheme(page, 'Body font', 'Mono')
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'mono')
     await expect.poll(() => family('body')).toBe(await token('--font-mono'))
     await expectMonoSurfaces()
 
-    await group.getByRole('radio', { name: 'System' }).click()
+    await setInTheme(page, 'Body font', 'System')
     await expect(page.locator('html')).not.toHaveAttribute('data-body-font', /.+/)
     // Chromium rewrites BlinkMacSystemFont, so compare the face, not the string.
     expect(await family('body')).toMatch(/sans-serif$/)
     expect(await family('body')).not.toMatch(/Charter|Georgia/)
   })
 
-  test('body font survives a reload from the engine', async ({ page }) => {
+  test('the theme\'s body font survives a reload from the engine', async ({ page }) => {
     await boot(page, '/settings#appearance', SETTINGS)
-    await page.getByRole('radiogroup', { name: 'Body font' }).getByRole('radio', { name: 'Serif' }).click()
+    await setInTheme(page, 'Body font', 'Serif')
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'serif')
     await page.evaluate(() => localStorage.removeItem('ciao-appearance'))
     await page.reload()
@@ -115,20 +120,7 @@ test.describe('Settings › Appearance', () => {
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'serif')
   })
 
-  test('settings persist across reload from the engine', async ({ page }) => {
-    await boot(page, '/settings#appearance', SETTINGS)
-    await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
-    await expect(page.locator('html')).toHaveAttribute('data-text-contrast', 'soft')
-
-    // The paint cache is gone, so only the engine can restore it.
-    await page.evaluate(() => localStorage.removeItem('ciao-appearance'))
-    await page.reload()
-    await expect(page.locator(SETTINGS)).toBeVisible()
-    await expect(page.locator('html')).toHaveAttribute('data-text-contrast', 'soft')
-    await expect(contrastGroup(page).getByRole('radio', { name: 'Soft' })).toHaveAttribute('aria-checked', 'true')
-  })
-
-  test('a colour theme repaints both modes, follows Soft, and survives a reload from the engine', async ({ page }) => {
+  test('a colour theme repaints both modes and survives a reload from the engine', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     await boot(page, '/settings#appearance', SETTINGS)
     const themes = page.getByRole('radiogroup', { name: 'Colour theme' })
@@ -139,11 +131,6 @@ test.describe('Settings › Appearance', () => {
     await expect.poll(() => token(page, '--bg')).toBe('#002b36')
     await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 43, 54)')
     expect(await fg(page)).toBe('#eee8d5')
-
-    await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
-    await expect.poll(() => fg(page)).not.toBe('#eee8d5')
-    await contrastGroup(page).getByRole('radio', { name: 'Normal' }).click()
-    await expect.poll(() => fg(page)).toBe('#eee8d5')
 
     await page.getByRole('radio', { name: 'Light', exact: true }).click()
     await expect.poll(() => token(page, '--bg')).toBe('#fdf6e3')
@@ -214,9 +201,9 @@ test.describe('Settings › Appearance', () => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     // What the engine makes of custom colours stored for the dark theme only.
     await page.request.patch('/api/settings/appearance', { data: {
-      color_theme: 'custom-my-colours',
-      custom_themes: { 'custom-my-colours': {
-        label: 'My colours', dark: { bg: '#301018', fg: '#f0e8e8' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+      color_theme: 'custom-my-theme',
+      custom_themes: { 'custom-my-theme': {
+        label: 'My theme', dark: { bg: '#301018', fg: '#f0e8e8' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
       } },
     } })
     await boot(page, '/settings#appearance', SETTINGS)
@@ -289,7 +276,7 @@ test('on a touch device every control is at least 44px and the page does not scr
   try {
     await isolate(page, `appearance-touch-${testInfo.workerIndex}`)
     await boot(page, '/settings#appearance', SETTINGS)
-    await expect(contrastGroup(page)).toBeVisible()
+    await expect(themeGroup(page)).toBeVisible()
     const small = await page.evaluate((min) => {
       const card = document.querySelector('.settings-main .card')
       const bad: string[] = []
@@ -305,13 +292,12 @@ test('on a touch device every control is at least 44px and the page does not scr
     expect(small).toEqual([])
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 
-    await page.getByRole('radiogroup', { name: 'Body font' }).getByRole('radio', { name: 'Mono' }).click()
+    await setInTheme(page, 'Body font', 'Mono')
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'mono')
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 
     await page.getByRole('button', { name: 'New theme…' }).click()
-    const editor = page.getByRole('dialog', { name: 'New theme' })
-    await expect(editor).toBeVisible()
+    await expect(editor(page)).toBeVisible()
     const editorSmall = await page.evaluate((min) => {
       const bad: string[] = []
       document.querySelectorAll('[role=dialog] button, [role=dialog] input').forEach((el) => {
@@ -325,8 +311,8 @@ test('on a touch device every control is at least 44px and the page does not scr
     }, TOUCH_MIN)
     expect(editorSmall).toEqual([])
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
-    await editor.getByRole('button', { name: 'Cancel' }).click()
-    await expect(editor).toBeHidden()
+    await editor(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect(editor(page)).toBeHidden()
   } finally {
     await context.close()
   }

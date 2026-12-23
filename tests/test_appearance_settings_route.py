@@ -35,13 +35,11 @@ def _client(tmp_path) -> tuple[TestClient, _Manager]:
 def test_get_defaults(tmp_path):
     client, _ = _client(tmp_path)
     body = client.get("/api/settings/appearance").json()
-    assert body["text_contrast"] == "normal"
-    assert body["body_font"] == "system"
     assert body["theme"] is None
     assert body["color_theme"] == "default"
     assert body["custom_themes"] == {}
     assert body["font_scale"] is None
-    assert "custom_colors" not in body
+    assert not {"custom_colors", "text_contrast", "body_font"} & set(body)
     assert re.fullmatch(r"[0-9a-f]{64}", body["revision"])
 
 
@@ -50,11 +48,10 @@ def test_patch_publishes_event_and_persists(tmp_path):
     revision = client.get("/api/settings/appearance").json()["revision"]
     response = client.patch(
         "/api/settings/appearance",
-        json={"text_contrast": "soft", "body_font": "serif", "theme": "dark", "font_scale": 1.3, "revision": revision},
+        json={"color_theme": "nord", "theme": "dark", "font_scale": 1.3, "revision": revision},
     )
     assert response.status_code == 200
-    assert response.json()["text_contrast"] == "soft"
-    assert response.json()["body_font"] == "serif"
+    assert response.json()["color_theme"] == "nord"
     assert response.json()["theme"] == "dark"
     assert response.json()["font_scale"] == 1.3
     assert client.get("/api/settings/appearance").json() == response.json()
@@ -64,22 +61,23 @@ def test_patch_publishes_event_and_persists(tmp_path):
 def test_stale_revision_is_409(tmp_path):
     client, _ = _client(tmp_path)
     stale = client.get("/api/settings/appearance").json()["revision"]
-    client.patch("/api/settings/appearance", json={"text_contrast": "soft", "revision": stale})
-    response = client.patch("/api/settings/appearance", json={"text_contrast": "normal", "revision": stale})
+    client.patch("/api/settings/appearance", json={"theme": "dark", "revision": stale})
+    response = client.patch("/api/settings/appearance", json={"theme": "light", "revision": stale})
     assert response.status_code == 409
     assert "another device" in response.json()["error"]
-    assert client.get("/api/settings/appearance").json()["text_contrast"] == "soft"
+    assert client.get("/api/settings/appearance").json()["theme"] == "dark"
 
 
 def test_missing_revision_is_400(tmp_path):
     client, _ = _client(tmp_path)
-    response = client.patch("/api/settings/appearance", json={"text_contrast": "soft"})
+    response = client.patch("/api/settings/appearance", json={"theme": "dark"})
     assert response.status_code == 400
 
 
 @pytest.mark.parametrize("patch", [
-    {"text_contrast": "loud"},
-    {"body_font": "comic"},
+    # Retired: a theme carries these now.
+    {"text_contrast": "soft"},
+    {"body_font": "serif"},
     {"theme": "blue"},
     {"color_theme": "no-such-theme"},
     {"color_theme": ["nord"]},
@@ -167,6 +165,8 @@ def test_deleting_the_worn_custom_theme_returns_to_the_default(tmp_path):
     {"custom-mine": {**_MINE, "label": "bad\u0000name"}},
     {"custom-mine": {**_MINE, "label": 7}},
     {"custom-mine": {**_MINE, "extra": 1}},
+    {"custom-mine": {**_MINE, "font": "comic"}},
+    {"custom-mine": {**_MINE, "contrast": "loud"}},
     {"custom-mine": {"label": "Mine", "dark": _MINE["dark"]}},
     {"custom-mine": {**_MINE, "dark": {"bg": "#101018"}}},
     {"custom-mine": {**_MINE, "dark": {"bg": "#101018", "fg": "red"}}},
@@ -211,8 +211,8 @@ def test_unrelated_settings_keys_are_refused(tmp_path):
     revision = client.get("/api/settings/appearance").json()["revision"]
     response = client.patch(
         "/api/settings/appearance",
-        json={"text_contrast": "soft", "log_level": "debug", "app_repo": "/src", "revision": revision},
+        json={"theme": "dark", "log_level": "debug", "app_repo": "/src", "revision": revision},
     )
     assert response.status_code == 400
     assert "app_repo" in response.json()["error"]
-    assert store.settings.text_contrast == ""
+    assert store.settings.theme == ""

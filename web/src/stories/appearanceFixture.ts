@@ -35,7 +35,6 @@ export function seedAppearance(payload: Partial<AppearancePayload> = {}): () => 
   const priorClass = root.getAttribute('class')
   const priorStyle = root.getAttribute('style')
   const priorDataset = {
-    textContrast: root.dataset.textContrast,
     bodyFont: root.dataset.bodyFont,
     colorTheme: root.dataset.colorTheme,
   }
@@ -51,10 +50,8 @@ export function seedAppearance(payload: Partial<AppearancePayload> = {}): () => 
     else root.setAttribute('class', priorClass)
     if (priorStyle === null) root.removeAttribute('style')
     else root.setAttribute('style', priorStyle)
-    delete root.dataset.textContrast
     delete root.dataset.bodyFont
     delete root.dataset.colorTheme
-    if (priorDataset.textContrast !== undefined) root.dataset.textContrast = priorDataset.textContrast
     if (priorDataset.bodyFont !== undefined) root.dataset.bodyFont = priorDataset.bodyFont
     if (priorDataset.colorTheme !== undefined) root.dataset.colorTheme = priorDataset.colorTheme
     PAINTED_TOKEN_NAMES.forEach((name, index) => {

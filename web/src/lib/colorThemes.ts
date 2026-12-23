@@ -35,6 +35,9 @@ export type InkTokens = Record<`--ink-${InkRole}`, string>
 /** Every token a theme may write inline, so a repaint can clear them all. */
 export const PAINTED_TOKEN_NAMES: string[] = [...THEME_TOKEN_NAMES, ...INK_TOKEN_NAMES]
 
+export type TextContrast = 'normal' | 'soft'
+export type BodyFont = 'system' | 'serif' | 'mono'
+
 export interface ColorThemeDef {
   id: string
   /** A proper name, shown untranslated. */
@@ -42,6 +45,10 @@ export interface ColorThemeDef {
   modes: Record<ThemeMode, ThemeTokens>
   /** Absent for the default theme, which keeps the stylesheet's plain text. */
   inks?: Record<ThemeMode, Partial<InkTokens>>
+  /** Absent for the system face. */
+  font?: BodyFont
+  /** Absent for normal contrast. */
+  contrast?: TextContrast
 }
 
 function tokens(...values: string[]): ThemeTokens {
@@ -54,7 +61,7 @@ function inks(...values: string[]): InkTokens {
 
 export const DEFAULT_COLOR_THEME = 'default'
 
-/** How far Soft text contrast moves `--fg` toward the page, as in the stylesheet. */
+/** How far Soft text contrast moves `--fg` toward the page. */
 const SOFT_FADE = 0.1
 
 /**
@@ -248,6 +255,10 @@ export interface UserTheme {
   label: string
   dark: UserPalette
   light: UserPalette
+  /** Body font of the whole app; code stays monospace. Absent is the system face. */
+  font?: BodyFont
+  /** `soft` dims body text a little. Absent is normal. */
+  contrast?: TextContrast
 }
 export type UserThemes = Record<string, UserTheme>
 
@@ -314,7 +325,16 @@ export function userThemeDef(id: string, theme: UserTheme): ColorThemeDef | null
     label: theme.label,
     modes: { dark: sides.dark.modes, light: sides.light.modes },
     inks: { dark: sides.dark.inks, light: sides.light.inks },
+    font: theme.font,
+    contrast: theme.contrast,
   }
+}
+
+/** The body text of a theme, dimmed when its contrast is Soft, unless that would leave it hard to read. */
+export function bodyText(pair: ColorPair, contrast: TextContrast | undefined): string {
+  if (contrast !== 'soft') return pair.fg
+  const dimmed = mix(pair.fg, pair.bg, SOFT_FADE)
+  return checkCustomPair({ bg: pair.bg, fg: dimmed }).ok ? dimmed : pair.fg
 }
 
 /** The theme with this id: a built-in one, else one of the person's own. */
@@ -346,7 +366,6 @@ export function colorThemePair(id: string, mode: ThemeMode, userThemes: UserThem
 export function colorThemeTokens(
   id: string | undefined,
   mode: ThemeMode,
-  soft: boolean,
   userThemes: UserThemes = {},
 ): Record<string, string> | null {
   if (!id || id === DEFAULT_COLOR_THEME) return null
@@ -356,15 +375,15 @@ export function colorThemeTokens(
   return {
     ...palette,
     ...theme.inks?.[mode],
-    ...(soft ? { '--fg': mix(palette['--fg'], palette['--bg'], SOFT_FADE) } : {}),
+    '--fg': bodyText({ bg: palette['--bg'], fg: palette['--fg'] }, theme.contrast),
   }
 }
 
-/** A starting point for a person's own theme: the colours of an existing one. */
+/** A starting point for a person's own theme: a copy of an existing one. */
 export function userThemeFrom(id: string, label: string, userThemes: UserThemes = {}): UserTheme {
   if (Object.hasOwn(userThemes, id)) {
     const own = userThemes[id]
-    return { label, dark: { ...own.dark }, light: { ...own.light } }
+    return { ...own, label, dark: { ...own.dark }, light: { ...own.light } }
   }
   const theme = BY_ID.get(id) ?? COLOR_THEMES[0]
   const side = (mode: ThemeMode): UserPalette => {

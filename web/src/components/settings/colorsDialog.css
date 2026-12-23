@@ -145,6 +145,43 @@
 /* In the stacked name row the label and field keep their own height. */
 .colors-name .colors-label,
 .colors-name .colors-hex { flex: none; }
+/* The radio groups' own look lives under .settings-pane, which a portalled
+   dialog is outside of. */
+.colors-type {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.colors-type > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.colors-type .colors-label { flex: none; }
+.colors-type :deep([role="radiogroup"]) {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.colors-type :deep([role="radio"]) {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.colors-type :deep([role="radio"][aria-checked="true"]) {
+  background: var(--bg3);
+  color: var(--fg);
+}
 .colors-sides {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));

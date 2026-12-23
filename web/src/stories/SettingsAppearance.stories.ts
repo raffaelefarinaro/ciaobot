@@ -95,9 +95,9 @@ export const Default: Story = {
   parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({}) }) } },
   render: () => renderAppearance({ get: 'ok', seeded: payload({}) }),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Text contrast' })).toBeTruthy())
-    expect(canvas.getByRole('radio', { name: 'Normal' }).getAttribute('aria-checked')).toBe('true')
-    expect(canvas.getByRole('radio', { name: 'System' }).getAttribute('aria-checked')).toBe('true')
+    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Colour theme' })).toBeTruthy())
+    expect(canvas.getByRole('radio', { name: 'Ciaobot' }).getAttribute('aria-checked')).toBe('true')
+    expect(canvas.queryByRole('radiogroup', { name: 'Body font' })).toBeNull()
     expect(canvas.getByRole('button', { name: 'New theme…' })).toBeTruthy()
     expect(canvas.queryByRole('button', { name: 'Edit theme…' })).toBeNull()
     expect(canvas.queryByRole('alert')).toBeNull()
@@ -141,24 +141,26 @@ export const OwnTheme: Story = {
   },
 }
 
-/** What custom colours became: a pair for one side, no inks, the default pair for the other. */
+/** What the retired global settings became: a pair for one side, no inks, the default pair for the other. */
 const MIGRATED_THEME = {
-  color_theme: 'custom-my-colours',
+  color_theme: 'custom-my-theme',
   custom_themes: {
-    'custom-my-colours': {
-      label: 'My colours',
+    'custom-my-theme': {
+      label: 'My theme',
       dark: { bg: '#101018', fg: '#e8e8f0' },
       light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+      font: 'serif' as const,
     },
   },
 }
 
-export const MigratedCustomColours: Story = {
+export const MigratedTheme: Story = {
   parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(MIGRATED_THEME) }) } },
   render: () => renderAppearance({ get: 'ok', seeded: payload(MIGRATED_THEME) }),
   play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('radio', { name: 'My colours' })).toBeTruthy())
+    await waitFor(() => expect(canvas.getByRole('radio', { name: 'My theme' })).toBeTruthy())
     expect(document.documentElement.style.getPropertyValue('--ink-link')).toBe('')
+    expect(document.documentElement.dataset.bodyFont).toBe('serif')
     await fenceQuiet()
     await userEvent.click(canvas.getByRole('button', { name: 'Edit theme…' }))
     const dialog = await waitFor(() => screen.getByRole('dialog', { name: 'Edit theme' }))
@@ -168,15 +170,15 @@ export const MigratedCustomColours: Story = {
   },
 }
 
-export const TextContrastSoft: Story = {
-  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({}), patch: payload({ text_contrast: 'soft' }, 'storybook-2') }) } },
-  render: () => renderAppearance({ get: 'ok', seeded: payload({}), patch: payload({ text_contrast: 'soft' }, 'storybook-2') }),
+export const ChooseTheme: Story = {
+  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({}), patch: payload({ color_theme: 'nord' }, 'storybook-2') }) } },
+  render: () => renderAppearance({ get: 'ok', seeded: payload({}), patch: payload({ color_theme: 'nord' }, 'storybook-2') }),
   play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Text contrast' })).toBeTruthy())
-    const soft = canvas.getByRole('radio', { name: 'Soft' })
-    await userEvent.click(soft)
-    expect(document.activeElement).toBe(soft)
-    await waitFor(() => expect(soft.getAttribute('aria-checked')).toBe('true'))
+    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Colour theme' })).toBeTruthy())
+    const nord = canvas.getByRole('radio', { name: 'Nord' })
+    await userEvent.click(nord)
+    expect(document.activeElement).toBe(nord)
+    await waitFor(() => expect(nord.getAttribute('aria-checked')).toBe('true'))
     expect(canvas.queryByRole('alert')).toBeNull()
     await waitFor(() => expect(screen.getByText(/Fixture requests: 2/)).toBeTruthy())
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -188,13 +190,13 @@ export const SaveFailure: Story = {
   parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({}), patchError: true }) } },
   render: () => renderAppearance({ get: 'ok', seeded: payload({}), patchError: true }),
   play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Text contrast' })).toBeTruthy())
-    await userEvent.click(canvas.getByRole('radio', { name: 'Soft' }))
+    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Colour theme' })).toBeTruthy())
+    await userEvent.click(canvas.getByRole('radio', { name: 'Nord' }))
     const alert = await waitFor(() => screen.getByRole('alert'))
     expect(alert.textContent).toBe('Synthetic appearance refusal')
     // The rejected choice stays on the engine's value.
-    expect(canvas.getByRole('radio', { name: 'Normal' }).getAttribute('aria-checked')).toBe('true')
-    expect(canvas.getByRole('radio', { name: 'Soft' }).getAttribute('aria-checked')).toBe('false')
+    expect(canvas.getByRole('radio', { name: 'Ciaobot' }).getAttribute('aria-checked')).toBe('true')
+    expect(canvas.getByRole('radio', { name: 'Nord' }).getAttribute('aria-checked')).toBe('false')
     await waitFor(() => expect(screen.getByText(/Fixture requests: 2/)).toBeTruthy())
   },
 }
@@ -206,7 +208,7 @@ export const LoadFailure: Story = {
     const alert = await waitFor(() => screen.getByRole('alert'))
     expect(alert.textContent).toBe('Could not load appearance settings.')
     // Before the first engine answer the groups show the shipped defaults.
-    expect(canvas.getByRole('radio', { name: 'Normal' }).getAttribute('aria-checked')).toBe('true')
+    expect(canvas.getByRole('radio', { name: 'Ciaobot' }).getAttribute('aria-checked')).toBe('true')
     await fenceQuiet()
   },
 }
@@ -215,7 +217,7 @@ export const Narrow: Story = {
   parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(OWN_THEME) }) } },
   render: () => renderAppearance({ get: 'ok', seeded: payload(OWN_THEME) }, true),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Body font' })).toBeTruthy())
+    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Colour theme' })).toBeTruthy())
     expect(canvas.getByRole('button', { name: 'Edit theme…' })).toBeTruthy()
     expect((canvas.getByText(/Fixture requests:/).parentElement as HTMLElement).style.maxWidth).toBe('390px')
     await fenceQuiet()

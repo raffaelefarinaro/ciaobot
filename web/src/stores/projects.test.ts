@@ -11066,11 +11066,11 @@ describe('queue entries and settings events', () => {
     apiGet.mockResolvedValue([])
     store.connectEventsWs()
     const sock = fakeSockets[fakeSockets.length - 1]
-    document.documentElement.removeAttribute('data-text-contrast')
-    sock.onmessage?.({ data: JSON.stringify({ type: 'appearance_settings_changed', text_contrast: 'soft', theme: 'dark', font_scale: 1.2, revision: 'r' }) })
-    expect(document.documentElement.dataset.textContrast).toBe('soft')
-    sock.onmessage?.({ data: JSON.stringify({ type: 'appearance_settings_changed', text_contrast: 'normal', theme: 'dark', font_scale: 1.2, revision: 'r2' }) })
-    expect(document.documentElement.dataset.textContrast).toBeUndefined()
+    document.documentElement.removeAttribute('data-color-theme')
+    sock.onmessage?.({ data: JSON.stringify({ type: 'appearance_settings_changed', color_theme: 'nord', theme: 'dark', font_scale: 1.2, revision: 'r' }) })
+    expect(document.documentElement.dataset.colorTheme).toBe('nord')
+    sock.onmessage?.({ data: JSON.stringify({ type: 'appearance_settings_changed', color_theme: 'default', theme: 'dark', font_scale: 1.2, revision: 'r2' }) })
+    expect(document.documentElement.dataset.colorTheme).toBeUndefined()
   })
 
   it('a snapshot carrying appearance applies the value', async () => {
@@ -11078,13 +11078,13 @@ describe('queue entries and settings events', () => {
     apiGet.mockResolvedValue([])
     store.connectEventsWs()
     const sock = fakeSockets[fakeSockets.length - 1]
-    document.documentElement.removeAttribute('data-text-contrast')
+    document.documentElement.removeAttribute('data-color-theme')
     sock.onmessage?.({ data: JSON.stringify({
       type: 'snapshot', active_streams: [], chat_pins: {},
-      appearance: { text_contrast: 'soft', theme: 'dark', font_scale: 1.2, revision: 'r' },
+      appearance: { color_theme: 'nord', theme: 'dark', font_scale: 1.2, revision: 'r' },
     }) })
-    expect(document.documentElement.dataset.textContrast).toBe('soft')
-    document.documentElement.removeAttribute('data-text-contrast')
+    expect(document.documentElement.dataset.colorTheme).toBe('nord')
+    document.documentElement.removeAttribute('data-color-theme')
   })
 })
 

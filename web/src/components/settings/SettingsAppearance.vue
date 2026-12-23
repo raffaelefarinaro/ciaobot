@@ -2,15 +2,15 @@
   <div id="colour-theme" class="setting-row setting-row--flush">
     <div class="routine-info">
       <span class="routine-name">{{ t('Colour theme') }}</span>
-      <span class="routine-detail">{{ t('A named palette for the whole app, with its own colour for headings, links, code, projects and workspaces. Each one has a dark and a light side.') }}</span>
+      <span class="routine-detail">{{ t('A named palette for the whole app, with its own colour for headings, links, code, projects and workspaces. Each one has a dark and a light side. Your own themes can also set the body font and text contrast.') }}</span>
     </div>
     <div class="settings-control colour-theme-control">
       <SettingsRadioGroup
         variant="palette"
         :label="t('Colour theme')"
         :options="COLOR_THEME_OPTIONS"
-        :model-value="colorTheme.desired.value ?? settings.color_theme"
-        @update:model-value="colorTheme.choose"
+        :model-value="desired ?? settings.color_theme"
+        @update:model-value="chooseTheme"
       />
       <div class="colour-theme-actions">
         <button class="btn-small" type="button" :disabled="atThemeLimit" @click="openEditor(null)">{{ t('New theme…') }}</button>
@@ -23,34 +23,6 @@
             : t('A new theme starts as a copy of the selected one.') }}
         </span>
       </div>
-    </div>
-  </div>
-  <div id="text-contrast" class="setting-row setting-row--inline">
-    <div class="routine-info">
-      <span class="routine-name">{{ t('Text contrast') }}</span>
-      <span class="routine-detail">{{ t('Soft makes body text a little dimmer so it glows less on dark backgrounds.') }}</span>
-    </div>
-    <div class="settings-control">
-      <SettingsRadioGroup
-        :label="t('Text contrast')"
-        :options="TEXT_CONTRAST_OPTIONS"
-        :model-value="textContrast.desired.value ?? settings.text_contrast"
-        @update:model-value="textContrast.choose"
-      />
-    </div>
-  </div>
-  <div id="body-font" class="setting-row setting-row--inline">
-    <div class="routine-info">
-      <span class="routine-name">{{ t('Body font') }}</span>
-      <span class="routine-detail">{{ t('Applies to chat text and menus. Code stays monospace.') }}</span>
-    </div>
-    <div class="settings-control">
-      <SettingsRadioGroup
-        :label="t('Body font')"
-        :options="BODY_FONT_OPTIONS"
-        :model-value="bodyFont.desired.value ?? settings.body_font"
-        @update:model-value="bodyFont.choose"
-      />
     </div>
   </div>
   <div class="type-sample">
@@ -70,18 +42,6 @@ import { isLightTheme } from '../../lib/theme'
 import type { ColorPair } from '../../lib/contrast'
 import { COLOR_THEMES, USER_THEMES_MAX, colorThemePair } from '../../lib/colorThemes'
 import ThemeEditorDialog from './ThemeEditorDialog.vue'
-import type { AppearancePayload, BodyFont, TextContrast } from '../../lib/appearance'
-
-const TEXT_CONTRAST_OPTIONS = computed<{ value: TextContrast; label: string }[]>(() => [
-  { value: 'normal', label: t('Normal') },
-  { value: 'soft', label: t('Soft') },
-])
-// Each option is drawn in its own face so the choice is visible before it is made.
-const BODY_FONT_OPTIONS = computed<{ value: BodyFont; label: string; fontFamily: string }[]>(() => [
-  { value: 'system', label: t('System'), fontFamily: 'var(--font-sans)' },
-  { value: 'serif', label: t('Serif'), fontFamily: 'var(--font-serif)' },
-  { value: 'mono', label: t('Mono'), fontFamily: 'var(--font-mono)' },
-])
 
 const { settings, load, save } = useAppearanceSettings()
 
@@ -111,36 +71,27 @@ onMounted(() => {
 })
 
 /**
- * One choice of the page. The latest pick is shown at once and saved when no
- * save of this control is in flight, so the user's last choice wins over one
- * made while an earlier save was pending.
+ * The latest pick is shown at once and saved when no save is in flight, so the
+ * user's last choice wins over one made while an earlier save was pending.
  */
-function useChoice<K extends 'text_contrast' | 'body_font' | 'color_theme'>(key: K) {
-  const pending = ref(false)
-  const desired = ref<AppearancePayload[K] | null>(null)
-
-  async function choose(value: AppearancePayload[K]) {
-    desired.value = value
-    if (pending.value) return
-    pending.value = true
-    error.value = ''
-    try {
-      while (desired.value !== null && desired.value !== settings.value[key]) {
-        await save({ [key]: desired.value } as Partial<AppearancePayload>)
-      }
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
-    } finally {
-      desired.value = null
-      pending.value = false
+const pending = ref(false)
+const desired = ref<string | null>(null)
+async function chooseTheme(id: string) {
+  desired.value = id
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    while (desired.value !== null && desired.value !== settings.value.color_theme) {
+      await save({ color_theme: desired.value })
     }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
+  } finally {
+    desired.value = null
+    pending.value = false
   }
-  return { desired, choose }
 }
-
-const textContrast = useChoice('text_contrast')
-const bodyFont = useChoice('body_font')
-const colorTheme = useChoice('color_theme')
 </script>
 
 <style scoped>

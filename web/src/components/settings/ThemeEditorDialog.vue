@@ -22,6 +22,16 @@
                 :maxlength="USER_THEME_LABEL_MAX"
               >
             </div>
+            <div class="colors-type">
+              <div>
+                <span class="colors-label">{{ t('Body font') }}</span>
+                <SettingsRadioGroup v-model="font" :label="t('Body font')" :options="BODY_FONT_OPTIONS" />
+              </div>
+              <div>
+                <span class="colors-label">{{ t('Text contrast') }}</span>
+                <SettingsRadioGroup v-model="contrast" :label="t('Text contrast')" :options="TEXT_CONTRAST_OPTIONS" />
+              </div>
+            </div>
             <div class="colors-sides">
               <section v-for="section in sections" :key="section.mode" class="colors-section">
                 <h3 class="colors-heading">{{ section.label }}</h3>
@@ -114,14 +124,18 @@ import {
 } from 'reka-ui'
 import { computed, reactive, ref, watch } from 'vue'
 import { useAppearanceSettings } from '../../composables/useAppearanceSettings'
+import SettingsRadioGroup from './SettingsRadioGroup.vue'
 import {
   INK_ROLES,
   USER_THEME_LABEL_MAX,
+  bodyText,
   newUserThemeId,
   readableOn,
   userPaletteTokens,
   userThemeFrom,
+  type BodyFont,
   type InkRole,
+  type TextContrast,
   type UserPalette,
   type UserTheme,
 } from '../../lib/colorThemes'
@@ -152,7 +166,20 @@ const MODES: { mode: ThemeMode; label: string }[] = [
   { mode: 'light', get label() { return t('Light theme') } },
 ]
 
+// Each option is drawn in its own face so the choice is visible before it is made.
+const BODY_FONT_OPTIONS = computed<{ value: BodyFont; label: string; fontFamily: string }[]>(() => [
+  { value: 'system', label: t('System'), fontFamily: 'var(--font-sans)' },
+  { value: 'serif', label: t('Serif'), fontFamily: 'var(--font-serif)' },
+  { value: 'mono', label: t('Mono'), fontFamily: 'var(--font-mono)' },
+])
+const TEXT_CONTRAST_OPTIONS = computed<{ value: TextContrast; label: string }[]>(() => [
+  { value: 'normal', label: t('Normal') },
+  { value: 'soft', label: t('Soft') },
+])
+
 const { settings, save } = useAppearanceSettings()
+const font = ref<BodyFont>('system')
+const contrast = ref<TextContrast>('normal')
 const label = ref('')
 const draft = reactive<Record<ThemeMode, Draft>>({ dark: blank(), light: blank() })
 const seed = reactive<Record<ThemeMode, Draft>>({ dark: blank(), light: blank() })
@@ -182,6 +209,8 @@ watch(() => props.open, (open) => {
     ? themes[props.themeId]
     : userThemeFrom(props.base, t('My theme'), themes)
   label.value = source.label
+  font.value = source.font ?? 'system'
+  contrast.value = source.contrast ?? 'normal'
   for (const { mode } of MODES) {
     seed[mode] = filled(source[mode])
     draft[mode] = { ...seed[mode] }
@@ -241,7 +270,8 @@ function previewStyle(mode: ThemeMode): Record<string, string> {
   const painted = side ? userPaletteTokens(side, mode) : null
   const style: Record<string, string> = {
     '--preview-bg': painted?.['--bg'] ?? pickerValue(mode, 'bg'),
-    '--preview-fg': painted?.['--fg'] ?? pickerValue(mode, 'fg'),
+    '--preview-fg': bodyText({ bg: pickerValue(mode, 'bg'), fg: pickerValue(mode, 'fg') }, contrast.value),
+    fontFamily: BODY_FONT_OPTIONS.value.find((option) => option.value === font.value)!.fontFamily,
   }
   for (const role of INK_ROLES) style[`--preview-${role}`] = painted?.[`--ink-${role}`] ?? pickerValue(mode, role)
   return style
@@ -270,7 +300,13 @@ function apply(): void {
   const light = normalised('light')
   if (!canSave.value || !dark || !light) return
   const themes = settings.value.custom_themes
-  const theme: UserTheme = { label: label.value.trim(), dark, light }
+  const theme: UserTheme = {
+    label: label.value.trim(),
+    dark,
+    light,
+    ...(font.value === 'system' ? {} : { font: font.value }),
+    ...(contrast.value === 'normal' ? {} : { contrast: contrast.value }),
+  }
   const id = props.themeId ?? newUserThemeId(theme.label, themes)
   // Saving a theme also wears it: the person sees what they made.
   void persist({ custom_themes: { ...themes, [id]: theme }, color_theme: id })

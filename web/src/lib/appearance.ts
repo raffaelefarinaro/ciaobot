@@ -12,17 +12,14 @@ import {
   PAINTED_TOKEN_NAMES,
   colorThemePair,
   colorThemeTokens,
+  findColorTheme,
   isColorTheme,
   type UserThemes,
 } from './colorThemes'
 
-export type TextContrast = 'normal' | 'soft'
-export type BodyFont = 'system' | 'serif' | 'mono'
 export type Theme = 'dark' | 'light' | 'system'
 
 export interface AppearancePayload {
-  text_contrast: TextContrast
-  body_font: BodyFont
   /** `null` until a browser first stores one on the engine. */
   theme: Theme | null
   /** A built-in palette from `lib/colorThemes.ts` or a key of `custom_themes`; `default` is the stylesheet's own. */
@@ -35,8 +32,6 @@ export interface AppearancePayload {
 }
 
 export const DEFAULT_APPEARANCE: AppearancePayload = {
-  text_contrast: 'normal',
-  body_font: 'system',
   theme: null,
   color_theme: DEFAULT_COLOR_THEME,
   custom_themes: {},
@@ -58,43 +53,33 @@ export function isTheme(value: unknown): value is Theme {
   return value === 'dark' || value === 'light' || value === 'system'
 }
 
-export function isTextContrast(value: unknown): value is TextContrast {
-  return value === 'normal' || value === 'soft'
-}
-
-export function isBodyFont(value: unknown): value is BodyFont {
-  return value === 'system' || value === 'serif' || value === 'mono'
-}
-
 /** The person's own themes as last applied, so a partial change can still resolve one. */
 let userThemes: UserThemes = {}
 
 /** Sets the data attributes and inline properties the engine value drives. */
 export function applyAppearanceToRoot(value: Partial<AppearancePayload>, root: HTMLElement): void {
-  if (value.text_contrast === 'soft') root.dataset.textContrast = 'soft'
-  else if (value.text_contrast === 'normal') delete root.dataset.textContrast
-  if (value.body_font === 'serif' || value.body_font === 'mono') root.dataset.bodyFont = value.body_font
-  else if (value.body_font === 'system') delete root.dataset.bodyFont
   if (value.custom_themes !== undefined) userThemes = value.custom_themes ?? {}
   if (isColorTheme(value.color_theme, userThemes)) {
     if (value.color_theme === DEFAULT_COLOR_THEME) delete root.dataset.colorTheme
     else root.dataset.colorTheme = value.color_theme
   }
-  if (value.color_theme !== undefined || value.custom_themes !== undefined
-    || value.text_contrast !== undefined) {
-    paintColors(root)
+  if (value.color_theme !== undefined || value.custom_themes !== undefined) {
+    paintColorTheme(root)
   }
 }
 
 /**
- * Writes the colour tokens of the showing mode inline on `root`: the colour
- * theme's palette, or nothing for the default (the stylesheet's own). A theme
+ * Sets the theme's body font on `root` and writes the colour tokens of the
+ * showing mode inline: the theme's palette, or nothing for the default (the stylesheet's own). A theme
  * of the person's own that is deleted or unreadable paints nothing either.
  */
-function paintColors(root: HTMLElement): void {
+function paintColorTheme(root: HTMLElement): void {
   for (const name of PAINTED_TOKEN_NAMES) root.style.removeProperty(name)
   const mode: ThemeMode = root.classList.contains('theme-light') ? 'light' : 'dark'
-  const palette = colorThemeTokens(root.dataset.colorTheme, mode, root.dataset.textContrast === 'soft', userThemes)
+  const font = findColorTheme(root.dataset.colorTheme, userThemes)?.font
+  if (font === 'serif' || font === 'mono') root.dataset.bodyFont = font
+  else delete root.dataset.bodyFont
+  const palette = colorThemeTokens(root.dataset.colorTheme, mode, userThemes)
   if (!palette) return
   for (const [name, value] of Object.entries(palette)) root.style.setProperty(name, value)
 }

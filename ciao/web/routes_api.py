@@ -7364,8 +7364,6 @@ async def settings_keyboard(request: Request) -> JSONResponse:
 
 _APPEARANCE_KEYS = frozenset(
     {
-        "text_contrast",
-        "body_font",
         "theme",
         "color_theme",
         "custom_themes",

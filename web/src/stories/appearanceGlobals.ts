@@ -8,14 +8,13 @@
  * preference behind for the app on the same origin.
  */
 
-import { applyAppearanceToRoot, type BodyFont, type TextContrast } from '../lib/appearance'
+import type { BodyFont } from '../lib/colorThemes'
 
 export type StoryTheme = 'dark' | 'light'
 
 export interface StoryAppearanceGlobals {
   /** Toolbar global; anything but `light` reads as the app's dark default. */
   theme?: StoryTheme
-  contrast?: TextContrast
   font?: BodyFont
 }
 
@@ -35,13 +34,12 @@ export function applyStoryAppearance(globals: StoryAppearanceGlobals, root: HTML
 }
 
 /**
- * The engine's own mapping: the light class is a class, contrast and body font
- * are `data-*` attributes that the stylesheet reads. `applyAppearanceToRoot`
- * removes the attributes for the defaults, so re-applying is idempotent.
+ * The app's own hooks: the light class is a class, a theme's body font is a
+ * `data-*` attribute that the stylesheet reads. The default removes it, so
+ * re-applying is idempotent.
  */
 function apply(globals: StoryAppearanceGlobals, root: HTMLElement): void {
   root.classList.toggle(LIGHT_CLASS, globals.theme === 'light')
-  const contrast: TextContrast = globals.contrast === 'soft' ? 'soft' : 'normal'
-  const font: BodyFont = globals.font === 'serif' || globals.font === 'mono' ? globals.font : 'system'
-  applyAppearanceToRoot({ text_contrast: contrast, body_font: font }, root)
+  if (globals.font === 'serif' || globals.font === 'mono') root.dataset.bodyFont = globals.font
+  else delete root.dataset.bodyFont
 }

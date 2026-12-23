@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import { applyAppearanceSettings, useAppearanceSettings } from './useAppearanceSettings'
 import { useFontScale } from './useFontScale'
 
-const base = { text_contrast: 'normal' as const, body_font: 'system' as const, theme: 'dark' as const, font_scale: 1.2, revision: 'r0' }
+const base = { color_theme: 'default', custom_themes: {}, theme: 'dark' as const, font_scale: 1.2, revision: 'r0' }
 
 beforeEach(() => {
   applyAppearanceSettings(base)
@@ -15,34 +15,32 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   localStorage.clear()
-  document.documentElement.removeAttribute('data-text-contrast')
+  document.documentElement.removeAttribute('data-color-theme')
   document.documentElement.removeAttribute('data-body-font')
   document.documentElement.classList.remove('theme-light')
 })
 
 describe('applyAppearanceSettings', () => {
   it('applies to <html> and writes the paint cache', () => {
-    applyAppearanceSettings({ ...base, text_contrast: 'soft', revision: 'r1' })
-    expect(document.documentElement.dataset.textContrast).toBe('soft')
-    expect(JSON.parse(localStorage.getItem('ciao-appearance') || '{}').text_contrast).toBe('soft')
+    applyAppearanceSettings({ ...base, color_theme: 'nord', revision: 'r1' })
+    expect(document.documentElement.dataset.colorTheme).toBe('nord')
+    expect(JSON.parse(localStorage.getItem('ciao-appearance') || '{}').color_theme).toBe('nord')
     expect(useAppearanceSettings().settings.value.revision).toBe('r1')
   })
 
-  it('applies the body font to <html> and the cache, and ignores a bogus one', () => {
-    applyAppearanceSettings({ ...base, body_font: 'serif', revision: 'r1' })
+  it('applies the body font of a theme to <html>', () => {
+    const theme = { label: 'Mine', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' }, font: 'serif' as const }
+    applyAppearanceSettings({ ...base, custom_themes: { 'custom-mine': theme }, color_theme: 'custom-mine', revision: 'r1' })
     expect(document.documentElement.dataset.bodyFont).toBe('serif')
-    expect(JSON.parse(localStorage.getItem('ciao-appearance') || '{}').body_font).toBe('serif')
-    applyAppearanceSettings({ body_font: 'comic' as never })
-    expect(useAppearanceSettings().settings.value.body_font).toBe('serif')
-    applyAppearanceSettings({ body_font: 'system' })
+    applyAppearanceSettings({ ...base, revision: 'r2' })
     expect(document.documentElement.dataset.bodyFont).toBeUndefined()
   })
 
   it('ignores bogus values', () => {
-    applyAppearanceSettings({ ...base, text_contrast: 'soft', revision: 'r1' })
-    applyAppearanceSettings({ text_contrast: 'loud' as never, theme: 'blue' as never, font_scale: 9 })
+    applyAppearanceSettings({ ...base, color_theme: 'nord', revision: 'r1' })
+    applyAppearanceSettings({ color_theme: 'loud', theme: 'blue' as never, font_scale: 9 })
     const { settings } = useAppearanceSettings()
-    expect(settings.value.text_contrast).toBe('soft')
+    expect(settings.value.color_theme).toBe('nord')
     expect(settings.value.theme).toBe('dark')
     expect(settings.value.font_scale).toBe(1.2)
   })
@@ -58,10 +56,10 @@ describe('applyAppearanceSettings', () => {
   it('seeds an engine that never stored a theme, once, and not the font scale', async () => {
     localStorage.setItem('ciao-theme', 'light')
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...base, theme: 'light', revision: 'r3' })
-    applyAppearanceSettings({ text_contrast: 'normal', theme: null, font_scale: null, revision: 'r2' })
+    applyAppearanceSettings({ color_theme: 'default', theme: null, font_scale: null, revision: 'r2' })
     await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
     expect(patch).toHaveBeenCalledWith('/api/settings/appearance', { theme: 'light', revision: 'r2' })
-    applyAppearanceSettings({ text_contrast: 'normal', theme: null, font_scale: null, revision: 'r2' })
+    applyAppearanceSettings({ color_theme: 'default', theme: null, font_scale: null, revision: 'r2' })
     await nextTick()
     expect(patch).toHaveBeenCalledTimes(1)
   })
@@ -75,19 +73,19 @@ describe('applyAppearanceSettings', () => {
 
 describe('save', () => {
   it('PATCHes with the current revision and applies the result', async () => {
-    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...base, text_contrast: 'soft', revision: 'r9' })
-    await useAppearanceSettings().save({ text_contrast: 'soft' })
-    expect(patch).toHaveBeenCalledWith('/api/settings/appearance', { text_contrast: 'soft', revision: 'r0' })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...base, color_theme: 'nord', revision: 'r9' })
+    await useAppearanceSettings().save({ color_theme: 'nord' })
+    expect(patch).toHaveBeenCalledWith('/api/settings/appearance', { color_theme: 'nord', revision: 'r0' })
     expect(useAppearanceSettings().settings.value.revision).toBe('r9')
   })
 
   it('reloads and rethrows on a 409', async () => {
     const conflict = Object.assign(new Error('changed on another device'), { status: 409 })
     vi.spyOn(api, 'patch').mockRejectedValue(conflict)
-    const get = vi.spyOn(api, 'get').mockResolvedValue({ ...base, text_contrast: 'soft', revision: 'r7' })
-    await expect(useAppearanceSettings().save({ text_contrast: 'normal' })).rejects.toBe(conflict)
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ ...base, color_theme: 'nord', revision: 'r7' })
+    await expect(useAppearanceSettings().save({ color_theme: 'default' })).rejects.toBe(conflict)
     expect(get).toHaveBeenCalledWith('/api/settings/appearance')
-    expect(useAppearanceSettings().settings.value.text_contrast).toBe('soft')
+    expect(useAppearanceSettings().settings.value.color_theme).toBe('nord')
   })
 })
 
@@ -192,7 +190,7 @@ describe('font scale persistence', () => {
     const fresh = await import('./useAppearanceSettings')
     const freshScale = (await import('./useFontScale')).useFontScale()
     const patch = vi.spyOn(freshApi, 'patch').mockResolvedValue({ ...base, revision: 'r8' })
-    fresh.applyAppearanceSettings({ text_contrast: 'normal', theme: 'dark', font_scale: null, revision: 'r0' })
+    fresh.applyAppearanceSettings({ color_theme: 'default', theme: 'dark', font_scale: null, revision: 'r0' })
     await vi.advanceTimersByTimeAsync(1000)
     expect(patch).not.toHaveBeenCalled()
     expect(freshScale.fontScale.value).toBe(1.15)
@@ -204,10 +202,8 @@ describe('boot before the engine value loads', () => {
   it('keeps the restored paint cache when the theme class flips', async () => {
     vi.resetModules()
     localStorage.setItem('ciao-appearance', JSON.stringify({
-      text_contrast: 'soft',
-      body_font: 'serif',
       color_theme: 'custom-mine',
-      custom_themes: { 'custom-mine': { label: 'Mine', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' } } },
+      custom_themes: { 'custom-mine': { label: 'Mine', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' }, font: 'serif' } },
     }))
     const root = document.documentElement
     root.classList.remove('theme-light')
@@ -220,14 +216,12 @@ describe('boot before the engine value loads', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(root.style.getPropertyValue('--bg')).toBe('#fdf6e3')
-      expect(root.dataset.textContrast).toBe('soft')
       expect(root.dataset.bodyFont).toBe('serif')
     } finally {
       root.classList.remove('theme-light')
       root.removeAttribute('style')
-      root.removeAttribute('data-text-contrast')
-      root.removeAttribute('data-body-font')
       root.removeAttribute('data-color-theme')
+      root.removeAttribute('data-body-font')
     }
   })
 })

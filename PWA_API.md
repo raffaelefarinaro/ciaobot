@@ -1214,16 +1214,14 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 **Appearance settings (Settings → General → Appearance)**
 
 ```bash
-# Read the engine-shared appearance: `text_contrast` ("normal" or "soft"),
-# `body_font` ("system", "serif" or "mono"),
-# `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
+# Read the engine-shared appearance: `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
 # and "system" still resolves per device from its OS), `color_theme` (a named
 # palette: "default", "solarized", "gruvbox", "dracula", "nord", "catppuccin",
 # "tokyo-night", "rose-pine", "one", "matrix", "amber", "synthwave",
 # "cyberpunk", "hot-dog-stand" or "eight-bit"; each has a dark and a light
 # side, so it combines with `theme`; or the id of one of `custom_themes`),
 # `custom_themes` (the person's own themes, `{}` or `{"custom-my-theme":
-# {"label": "...", "dark": {...}, "light": {...}}}`), `font_scale` (0.8 to 1.5
+# {"label": "...", "dark": {...}, "light": {...}, "font": "serif", "contrast": "soft"}}`), `font_scale` (0.8 to 1.5
 # in steps of 0.05; `null` means the PWA's shipped default, 1.15, and stays
 # `null` until someone changes the size) and `revision`.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/appearance"
@@ -1233,7 +1231,7 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/appea
 # `appearance_settings_changed`.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
   -H 'content-type: application/json' \
-  -d '{"revision":"<revision-from-GET>","text_contrast":"soft","theme":"dark","font_scale":1.25}'
+  -d '{"revision":"<revision-from-GET>","theme":"dark","font_scale":1.25}'
 
 # Colour theme: an unknown name is 400 and "default" returns to Ciaobot's own
 # palette.
@@ -1247,6 +1245,8 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 # hyphens, 48 characters at most); `label` is 1 to 40 printable characters.
 # Each side needs `bg` and `fg` and may add one colour per kind of
 # information: `heading`, `emphasis`, `code`, `link`, `project`, `workspace`.
+# A theme may also set `font` ("serif" or "mono", the body font; code stays
+# monospace) and `contrast` ("soft" dims body text a little).
 # All colours are `#rrggbb`; anything else is 400. A kind left out
 # keeps the app's automatic colour. The PWA owns readability: it derives the surfaces from `bg` and `fg`, paints
 # nothing for a side whose text is below 4.5:1, and moves an unreadable ink

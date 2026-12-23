@@ -24,7 +24,6 @@ const preview: Preview = {
   parameters: { layout: 'fullscreen', viewport: { options: viewports } },
   initialGlobals: {
     theme: 'dark',
-    contrast: 'normal',
     font: 'system',
     accent: DEFAULT_WORKSPACE_COLOR,
   },
@@ -37,18 +36,6 @@ const preview: Preview = {
         items: [
           { value: 'dark', title: 'Dark' },
           { value: 'light', title: 'Light' },
-        ],
-        dynamicTitle: true,
-      },
-    },
-    contrast: {
-      description: 'The `data-text-contrast` attribute on <html> (`lib/appearance.ts`).',
-      toolbar: {
-        title: 'Text contrast',
-        icon: 'contrast',
-        items: [
-          { value: 'normal', title: 'Normal' },
-          { value: 'soft', title: 'Soft' },
         ],
         dynamicTitle: true,
       },
@@ -98,7 +85,7 @@ const preview: Preview = {
         // appearance; a toolbar change re-applies it through the same reset.
         let restore = applyStoryAppearance(globals, root)
         watch(
-          () => [globals.theme, globals.contrast, globals.font],
+          () => [globals.theme, globals.font],
           () => {
             restore()
             restore = applyStoryAppearance(globals, root)

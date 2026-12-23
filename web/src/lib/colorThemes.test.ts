@@ -7,6 +7,7 @@ import {
   DEFAULT_COLOR_THEME,
   INK_TOKEN_NAMES,
   THEME_TOKEN_NAMES,
+  bodyText,
   USER_THEME_ID,
   colorThemePair,
   colorThemeTokens,
@@ -115,11 +116,17 @@ describe('colour theme readability', () => {
     }
   })
 
-  it.each(cases)('$theme.id $mode keeps Soft text at AA, hover included', ({ theme, mode }) => {
-    const p = (colorThemeTokens(theme.id, mode, true) ?? theme.modes[mode]) as Record<string, string>
+  it.each(cases)('a Soft copy of $theme.id $mode keeps text at AA, hover included', ({ theme, mode }) => {
+    const soft = { 'custom-soft': { ...userThemeFrom(theme.id, 'Soft'), contrast: 'soft' as const } }
+    const p = colorThemeTokens('custom-soft', mode, soft)!
     for (const surface of [p['--bg'], p['--bg2'], p['--bg3'], p['--bg-elev']]) {
       expect(contrastRatio(p['--fg'], surface), `soft --fg on ${surface}`).toBeGreaterThanOrEqual(AA_BODY)
     }
+  })
+
+  it('does not dim text that Soft would make hard to read', () => {
+    expect(bodyText({ bg: '#1a1a2e', fg: '#e8e8f0' }, 'soft')).toBe('#d3d3dd')
+    expect(bodyText({ bg: '#ffffff', fg: '#666666' }, 'soft')).toBe('#666666')
   })
 
   it.each(cases)('$theme.id $mode keeps every workspace accent distinguishable on the page', ({ theme, mode }) => {
@@ -148,19 +155,22 @@ describe('colour theme lookups', () => {
   })
 
   it('paints nothing inline for the default or an unknown id', () => {
-    expect(colorThemeTokens('default', 'dark', false)).toBeNull()
-    expect(colorThemeTokens(undefined, 'dark', false)).toBeNull()
-    expect(colorThemeTokens('no-such-theme', 'light', true)).toBeNull()
+    expect(colorThemeTokens('default', 'dark')).toBeNull()
+    expect(colorThemeTokens(undefined, 'dark')).toBeNull()
+    expect(colorThemeTokens('no-such-theme', 'light')).toBeNull()
   })
 
-  it('returns the palette of the mode, with only --fg moved by Soft', () => {
-    const normal = colorThemeTokens('gruvbox', 'dark', false)!
-    const soft = colorThemeTokens('gruvbox', 'dark', true)!
+  it('returns the palette of the mode, with only --fg moved by a Soft theme', () => {
+    const normal = colorThemeTokens('gruvbox', 'dark')!
     expect(normal['--bg']).toBe('#282828')
-    expect(colorThemeTokens('gruvbox', 'light', false)!['--bg']).toBe('#fbf1c7')
-    expect(soft['--fg']).not.toBe(normal['--fg'])
-    expect({ ...soft, '--fg': normal['--fg'] }).toEqual(normal)
+    expect(colorThemeTokens('gruvbox', 'light')!['--bg']).toBe('#fbf1c7')
     expect(normal['--ink-link']).toBe(COLOR_THEMES.find((theme) => theme.id === 'gruvbox')!.inks!.dark['--ink-link'])
+    const plain = userThemeFrom('gruvbox', 'Copy')
+    const themes = { 'custom-plain': plain, 'custom-soft': { ...plain, contrast: 'soft' as const } }
+    const own = colorThemeTokens('custom-plain', 'dark', themes)!
+    const soft = colorThemeTokens('custom-soft', 'dark', themes)!
+    expect(soft['--fg']).not.toBe(own['--fg'])
+    expect({ ...soft, '--fg': own['--fg'] }).toEqual(own)
   })
 
   it('falls back to the default pair for an unknown id', () => {
@@ -211,7 +221,7 @@ describe('a person\'s own themes', () => {
     const unreadable = { ...mine, light: { bg: '#ffffff', fg: '#eeeeee' } }
     expect(userPaletteTokens(unreadable.light, 'light')).toBeNull()
     expect(userThemeDef('custom-bad', unreadable)).toBeNull()
-    expect(colorThemeTokens('custom-bad', 'dark', false, { 'custom-bad': unreadable })).toBeNull()
+    expect(colorThemeTokens('custom-bad', 'dark', { 'custom-bad': unreadable })).toBeNull()
   })
 
   it('resolves by id next to the built-in themes, which win a clash', () => {
@@ -222,7 +232,7 @@ describe('a person\'s own themes', () => {
     expect(isColorTheme('custom-mine', themes)).toBe(true)
     expect(isColorTheme('custom-mine')).toBe(false)
     expect(isColorTheme('toString', themes)).toBe(false)
-    expect(colorThemeTokens('custom-mine', 'light', false, themes)!['--bg']).toBe('#fdf6e3')
+    expect(colorThemeTokens('custom-mine', 'light', themes)!['--bg']).toBe('#fdf6e3')
     expect(colorThemePair('custom-mine', 'dark', themes)).toEqual({ bg: '#101018', fg: '#e8e8f0' })
   })
 
@@ -237,6 +247,8 @@ describe('a person\'s own themes', () => {
     const again = userThemeFrom('custom-mine', 'Again', { 'custom-mine': mine })
     expect(again.dark).toEqual(mine.dark)
     expect(again.dark).not.toBe(mine.dark)
+    const styled = { ...mine, font: 'serif' as const, contrast: 'soft' as const }
+    expect(userThemeFrom('custom-mine', 'Again', { 'custom-mine': styled })).toEqual({ ...styled, label: 'Again' })
   })
 
   it('makes ids the engine accepts and never reuses one', () => {

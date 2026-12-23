@@ -6,8 +6,6 @@ import {
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
   applyTheme,
-  isBodyFont,
-  isTextContrast,
   isTheme,
   readLocalTheme,
   restoreAppearanceFromCache,
@@ -54,8 +52,6 @@ function validUserThemes(value: unknown): value is UserThemes {
 
 /** Applies an engine value (GET, PATCH result, snapshot or change event). */
 export function applyAppearanceSettings(value: Partial<AppearancePayload>): void {
-  if (isTextContrast(value.text_contrast)) settings.value.text_contrast = value.text_contrast
-  if (isBodyFont(value.body_font)) settings.value.body_font = value.body_font
   if (validUserThemes(value.custom_themes)) settings.value.custom_themes = value.custom_themes
   if (isColorTheme(value.color_theme, settings.value.custom_themes)) settings.value.color_theme = value.color_theme
   // A theme deleted on another device leaves nothing to wear.

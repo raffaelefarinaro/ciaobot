@@ -13,7 +13,7 @@ const mine = {
   light: { bg: '#fdf6e3', fg: '#2b2b2b', heading: '#2b2b2b', emphasis: '#2b2b2b', code: '#2b2b2b', link: '#2b2b2b', project: '#2b2b2b', workspace: '#2b2b2b' },
 }
 const engine = {
-  text_contrast: 'normal' as const, body_font: 'system' as const, theme: 'dark' as const,
+  theme: 'dark' as const,
   color_theme: 'synthwave', custom_themes: {}, font_scale: 1.2, revision: 'r0',
 }
 
@@ -92,11 +92,11 @@ describe('ThemeEditorDialog', () => {
   })
 
   it('shows an unset ink as automatic and lets a set one be cleared', async () => {
-    const migrated = { label: 'My colours', dark: { bg: '#101018', fg: '#e8e8f0', heading: '#ffcc00' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' } }
-    const themes = { 'custom-my-colours': migrated }
-    applyAppearanceSettings({ ...engine, color_theme: 'custom-my-colours', custom_themes: themes, revision: 'r3' })
-    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...engine, custom_themes: themes, color_theme: 'custom-my-colours', revision: 'r4' })
-    const wrapper = await open({ themeId: 'custom-my-colours', base: 'custom-my-colours' })
+    const migrated = { label: 'My theme', dark: { bg: '#101018', fg: '#e8e8f0', heading: '#ffcc00' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' } }
+    const themes = { 'custom-my-theme': migrated }
+    applyAppearanceSettings({ ...engine, color_theme: 'custom-my-theme', custom_themes: themes, revision: 'r3' })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...engine, custom_themes: themes, color_theme: 'custom-my-theme', revision: 'r4' })
+    const wrapper = await open({ themeId: 'custom-my-theme', base: 'custom-my-theme' })
     expect(field('Dark theme links hex').value).toBe('')
     expect(field('Dark theme links hex').placeholder).toBe('Automatic')
     expect(field('Dark theme links colour').value).toBe('#e8e8f0')
@@ -105,9 +105,30 @@ describe('ThemeEditorDialog', () => {
     button('Save theme').click()
     await flushPromises()
     const body = patch.mock.calls[0][1] as { custom_themes: Record<string, unknown> }
-    expect(body.custom_themes['custom-my-colours']).toEqual({
-      label: 'My colours', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+    expect(body.custom_themes['custom-my-theme']).toEqual({
+      label: 'My theme', dark: { bg: '#101018', fg: '#e8e8f0' }, light: { bg: '#f4f4fa', fg: '#1a1a2e' },
     })
+    wrapper.unmount()
+  })
+
+  it('sets the body font and text contrast in the theme and stores only what differs', async () => {
+    const styled = { ...mine, font: 'serif' as const }
+    applyAppearanceSettings({ ...engine, color_theme: 'custom-mine', custom_themes: { 'custom-mine': styled }, revision: 'r3' })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...engine, revision: 'r4' })
+    const wrapper = await open({ themeId: 'custom-mine', base: 'custom-mine' })
+    const radio = (group: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)]
+      .find((candidate) => candidate.textContent?.trim() === name)!
+    expect(radio('Body font', 'Serif').getAttribute('aria-checked')).toBe('true')
+    expect(radio('Text contrast', 'Normal').getAttribute('aria-checked')).toBe('true')
+    expect(radio('Body font', 'System').getAttribute('style')).toContain('--font-sans')
+    radio('Body font', 'System').click()
+    radio('Text contrast', 'Soft').click()
+    await flushPromises()
+    expect(document.querySelector<HTMLElement>('.colors-preview')!.style.getPropertyValue('--preview-fg')).toBe('#d2d2da')
+    button('Save theme').click()
+    await flushPromises()
+    const body = patch.mock.calls[0][1] as { custom_themes: Record<string, unknown> }
+    expect(body.custom_themes['custom-mine']).toEqual({ ...mine, contrast: 'soft' })
     wrapper.unmount()
   })
 
