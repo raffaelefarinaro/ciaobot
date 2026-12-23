@@ -823,6 +823,12 @@ is the user's own Markdown, and #1002 keeps `Workspace/Tasks/` out of recall,
 review and curation. A delegated child (`POST /api/tasks/{id}/delegate`) already
 has its task's text.
 
+Managed `task` deletion defaults to a signed editor review. The permanent
+path matches a single task ID against the original user message on the live
+attended execution and uses `workspace_task_delete` under the workspace
+registration guard. The board's revision check, order cleanup, change event
+and decision log are shared with the editor. See [Agent control plane](AGENT_CONTROL_PLANE.md).
+
 The stable block also carries one `ciao_path=` line (`capsule.engine_ciao_line`):
 the shell line `tool_path.engine_path_export()` builds (`export PATH=<engine bin
 dir>:"$PATH"`, the directory shell-quoted, and on Windows written the Git Bash way

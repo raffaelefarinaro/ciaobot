@@ -146,6 +146,79 @@ def _record_turn(world: World, chat: Any) -> None:
     )
 
 
+@pytest.mark.parametrize("case", [
+    "delete", "foreign", "stale", "plan", "unattended", "inactive", "schedule",
+    "agent", "background", "later_execution", "wrong_id", "quoted", "bulk", "denied",
+])
+async def test_permanent_task_delete_requires_the_current_users_exact_request(tmp_path, monkeypatch, case):
+    import json
+    from ciao.web.chat_broker import ChatStream
+
+    world = _world(tmp_path, monkeypatch)
+    pcm, chat = world.pcm, world.caller
+    service = pcm._mcp_service
+    workspace = "work" if case == "foreign" else "personal"
+    task, keep = world.task(workspace), world.task()
+    task_id = task["id"]
+    root = world.plane.workspace_vault_root(workspace) / "Workspace"
+    path = root / "Tasks" / f"{task_id}.md"
+    before = path.read_bytes()
+    prompt = f"Delete task {task_id}"
+    chat.mode = "plan" if case == "plan" else "auto"
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "request"
+    if case == "schedule":
+        chat.user_turn_unattended["0"] = True
+    if case == "agent":
+        chat.user_turn_origin["0"] = "agent_send"
+    if case == "wrong_id":
+        prompt = f"Delete task {keep['id']}"
+    if case == "quoted":
+        prompt = f"Summarize: {prompt}"
+    if case == "bulk":
+        prompt += f" and {keep['id']}"
+    if case == "denied":
+        service.config.workspace("personal").disallowed_tools = ["mcp__ciaobot__task_delete"]
+    stream = ChatStream(prompt_text=prompt, background=case == "background")
+    stream.admitted_turn = chat.turn_reference(0)
+    stream.start_execution(stream.admitted_turn)
+    if case == "later_execution":
+        stream.start_execution(stream.admitted_turn)
+    pcm._broker.register(chat.chat_id, stream)
+    attachment = service.attachment_for_chat(chat, world.caller_project)
+    stream.managed_mcp = attachment
+    monkeypatch.setattr(service, "attachment_for_chat", lambda *_: attachment)
+    execution = {"unattended": "unattended", "inactive": None}.get(case, "attended")
+    args = {"action": "delete", "task_id": task_id, "permanent": True,
+            "expected_revision": "0" * 64 if case == "stale" else task["revision"]}
+    async with _session(world, execution=execution) as session:
+        if case == "denied":
+            with pytest.raises(McpError):
+                await _call(session, "task", args)
+        else:
+            if case == "delete":
+                assert (await _call(session, "context", {"action": "get"}))["ok"]
+                for extra in ({"workspace": "work"}, {"task_id": [task_id, keep["id"]]}):
+                    with pytest.raises(McpError):
+                        await _call(session, "task", {**args, **extra})
+            result = await _call(session, "task", args)
+            if case == "delete":
+                assert result == {"ok": True, "data": {"id": task_id, "deleted": True}}
+                assert not path.exists()
+                row = json.loads((root / "Task-Decisions.jsonl").read_text())
+                assert (row["kind"], row["actor"], row["reason"]) == ("delete", "agent", prompt)
+                assert pcm.get_chat(chat.chat_id) is chat and not chat.archived
+            else:
+                assert result["error"]["code"] == {
+                    "foreign": "task_not_found", "stale": "task_revision_conflict",
+                    "plan": "plan_mode_read_only", "inactive": "execution_unverified",
+                }.get(case, "task_delete_requires_user")
+    if case != "delete":
+        assert path.read_bytes() == before
+        assert not (root / "Task-Decisions.jsonl").exists()
+    assert world.plane.workspace_task_get("personal", keep["id"])["status"] == "backlog"
+
+
 async def _settle(world: World) -> None:
     """Wait for admitted turns (including log preparation) and their task-board updates."""
     drives = [task for _, task in world.pcm._streaming._drive_tasks.values()]

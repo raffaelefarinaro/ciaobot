@@ -3690,18 +3690,15 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Remove one task record from one workspace, revision-checked.
 
-        Shared by the PWA's session route and the agent's own ``task_delete``
-        review, because the user may ask an agent to remove a task. It is
-        permanent and removes only that record, including the notes, history
+        Shared by the PWA's session route and an explicitly requested
+        managed deletion. It permanently removes only that record, including the notes, history
         and log stored inside its file: it does not delete or archive linked
         chats, stop a running turn, discard attempt history, or mark anything
         done. Removal is not completion.
 
         The decision is recorded in the workspace's decision log with the
         optional ``reason``; that row outlives the deleted file. An over-long or
-        non-string reason is refused before anything is deleted. The PWA's
-        own delete is the only caller; agents ask through
-        :meth:`task_delete_review` instead.
+        non-string reason is refused before anything is deleted.
         """
         clean = str(task_id or "").strip()
         note = _clean_reason(reason)
@@ -5391,6 +5388,29 @@ class CiaoControlPlane:
                 actor="agent",
             )
         )
+
+    def task_delete(
+        self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
+    ) -> dict[str, Any]:
+        """Only a direct instruction on the original live turn can authorize removal."""
+        from ciao.web.chat_broker import FIRST_EXECUTION, ExecutionIdentity
+
+        workspace = self._workspace(principal)
+        stream = self.pcm.get_active_stream(principal.chat_id)
+        if (
+            stream is None or stream.background or stream.foreground_origin
+            or stream.user_stopped or stream.has_pending or stream.admitted_turn is None
+            or stream.execution != ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+            or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+            or not task_id or task_id != task_id.strip()
+            or stream.prompt_text.strip().lower() != f"delete task {task_id}"
+        ):
+            raise ControlPlaneError("task_delete_requires_user", "Explicit task deletion required.")
+        # Record the verified instruction itself, never a model-authored rationale.
+        return _ok(self.workspace_task_delete(
+            workspace, task_id, expected_revision=expected_revision,
+            reason=stream.prompt_text.strip(), actor="agent",
+        ))
 
     def task_delete_review(
         self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,

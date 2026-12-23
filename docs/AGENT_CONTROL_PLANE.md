@@ -54,9 +54,16 @@ flowchart LR
   the cause.
 - `CiaoMcpService._invoke` gates every call in a fixed order: a verified
   execution grant, the plan-mode read-only gate, the managed-write gate, the
-  source-chat check for automation writes, then the operation. Destructive
-  deletes (projects, chats, tasks) return a review link for the person instead
-  of acting. Results use stable `{ok,data}` / `{ok:false,error}` envelopes;
+  source-chat check for automation writes, then the operation. Project and
+  chat deletion return a review link. Task deletion defaults to the same review.
+  `task {action:'delete', task_id, expected_revision, permanent:true}` requires
+  the entire current user message to read `Delete task <id>` (case-insensitive,
+  outer whitespace ignored). The engine compares the original prompt on the
+  first attended execution under the workspace registration lock. The argument
+  alone grants no authority. The board rechecks the revision under its own lock
+  and removes just that record. The agent-attributed delete decision records
+  the verified instruction itself as the reason.
+  Results use stable `{ok,data}` / `{ok:false,error}` envelopes;
   error messages are sanitized and never quote the rejected value, and inputs
   are validated again by the domain manager.
 - An operation cannot stop its own active turn. Operations that would disconnect

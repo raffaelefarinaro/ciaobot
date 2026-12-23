@@ -136,6 +136,8 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation(tmp_path):
     assert "only when the user clearly said it is done" in task.description
     assert "the user approves those" in task.description
     assert "does not delete the task" in task.description
+    assert "Delete task <id>" in task.description
+    assert "permanent" in task.inputSchema["properties"]
     assert "`task {action:'report'}`" in guidance
 
 
