@@ -1781,6 +1781,111 @@ def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp
     assert config.workspace("team") is None
 
 
+def test_brain_review_signed_in_apply(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.brain_review import Reviews
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    client, config, pcm = _client(tmp_path)
+    config.persist_workspace_registry()
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=client.app.routes, middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    app.state.project_chat_manager = pcm
+    reviews = Reviews()
+    app.state.mcp_service = SimpleNamespace(control_plane=SimpleNamespace(config=config, brain_reviews=reviews))
+    endpoint = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "decisions"
+    folder.parent.mkdir()
+
+    def propose(action, ids=("p1",), enabled=True, path=folder):
+        href = reviews.add(config.workspace("personal"), action, "team", str(path), enabled, ids)
+        return href.split("brainReview=")[1].split("#")[0]
+
+    with TestClient(app, base_url="https://ciao.example") as signed:
+        def preview(key):
+            return signed.get(endpoint + "/shared-brains", params={"review": key})
+
+        def apply(key, **kwargs):
+            response = preview(key)
+            assert response.status_code == 200, response.text
+            return signed.patch(endpoint, json={"brain_review": key, "confirmation": response.json()["confirmation"],
+                                                **kwargs})
+
+        key = propose("brain_create")
+        assert preview(key).status_code == 401
+        assert signed.patch(endpoint, json={"brain_review": key, "confirmation": key}).status_code == 401
+        signed.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+        expired = propose("brain_create")
+        reviews.pending[expired] = replace(reviews.pending[expired], expires=0)
+        assert preview(expired).status_code == 409
+        assert signed.patch(endpoint, json={"brain_review": key, "confirmation": key}).status_code == 409
+        assert apply(key, project_ids=[]).status_code == 409
+        data = preview(key).json()
+        assert data["path"] == str(folder) and data["project_ids"] == ["p1"]
+        body = {"brain_review": key, "confirmation": data["confirmation"]}
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://other.example"}).status_code == 403
+        assert not folder.exists()
+        blocked = propose("brain_create", path=folder.parent / "other")
+        assert signed.patch(endpoint, json={**body, "brain_review": blocked}).status_code == 409
+        assert not (folder.parent / "other").exists()
+        assert signed.patch(endpoint, json={**body, "confirmation": "wrong"}).status_code == 409
+        result = signed.patch(endpoint, json=body)
+        assert result.status_code == 200, result.text
+        assert (folder / "INDEX.md").is_file() and (folder / "Templates" / "decision.md").is_file()
+        assert signed.patch(endpoint, json=body).status_code == 409
+        assert config.workspace("personal").shared_brains[0].project_ids == ("p1",)
+        note = folder / "note.md"
+        note.write_text("synthetic")
+        stale = propose("brain_unlink")
+        old = preview(stale).json()
+        assert apply(propose("brain_scope", ())).status_code == 200
+        assert config.workspace("personal").shared_brains[0].project_ids == ()
+        assert signed.patch(endpoint, json={"brain_review": stale, "confirmation": old["confirmation"]}).status_code == 409
+        assert apply(propose("brain_scope", (), False)).status_code == 200
+        assert not config.workspace("personal").shared_brains[0].enabled
+        assert apply(propose("brain_unlink")).status_code == 200
+        assert not config.workspace("personal").shared_brains and note.read_text() == "synthetic"
+        assert preview(propose("brain_create")).status_code == 409
+        assert preview(propose("brain_create", path=tmp_path / "private")).status_code == 409
+        alias = folder.parent / "alias"
+        alias.symlink_to(folder, target_is_directory=True)
+        assert preview(propose("brain_link", path=alias)).status_code == 409
+        assert preview(propose("brain_create", path=alias / "new")).status_code == 409
+        assert not (folder / "new").exists()
+        parent = folder.parent / "parent"
+        parent.mkdir()
+        moved = propose("brain_create", path=parent / "new")
+        confirmation = preview(moved).json()["confirmation"]
+        parent.rename(folder.parent / "moved-parent")
+        parent.mkdir()
+        assert signed.patch(endpoint, json={"brain_review": moved, "confirmation": confirmation}).status_code >= 400
+        assert not (parent / "new").exists()
+        staged = parent / "empty"
+        staged.mkdir()
+        attempted = propose("brain_create", path=staged)
+        confirmation = preview(attempted).json()["confirmation"]
+        (staged / "README.md").write_text("Keep me")
+        assert signed.patch(endpoint, json={"brain_review": attempted, "confirmation": confirmation}).status_code >= 400
+        assert (staged / "README.md").read_text() == "Keep me"
+        assert not (staged / "INDEX.md").exists()
+        assert preview(propose("brain_link", ("foreign",))).status_code == 409
+        swap = propose("brain_link")
+        token = preview(swap).json()["confirmation"]
+        folder.rename(folder.with_name("original"))
+        folder.mkdir()
+        assert signed.patch(endpoint, json={"brain_review": swap, "confirmation": token}).status_code >= 400
+        assert not config.workspace("personal").shared_brains
+        assert apply(propose("brain_create", enabled=False)).status_code == 200
+        assert not config.workspace("personal").shared_brains[0].enabled
+        assert apply(propose("brain_unlink")).status_code == 200
+        assert apply(propose("brain_link", ("p1", "p2"), path=folder.with_name("original"))).status_code == 200
+        assert config.workspace("personal").shared_brains[0].project_ids == ("p1", "p2")
+
+
 def test_shared_brain_picker_requires_auth_and_same_origin_for_saves(tmp_path):
     from itsdangerous import URLSafeTimedSerializer
     from starlette.middleware import Middleware

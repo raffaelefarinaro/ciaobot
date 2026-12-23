@@ -14,12 +14,13 @@ import { useProjectStore } from '../../stores/projects'
 import { workspaceLabel } from '../../lib/workspaceLabel'
 import { focusSetting } from '../../lib/settingsSearch'
 
-const state = vi.hoisted(() => ({ workspaces: null as unknown }))
+const state = vi.hoisted(() => ({ workspaces: null as unknown, review: vi.fn() }))
 
 vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
+    if (path.includes('/shared-brains?review=')) return state.review(path)
     if (path.endsWith('/shared-brains')) return Promise.resolve({ revision: '1', shared_brains: [] })
     if (path.startsWith('/api/shared-brain-folders?')) return Promise.resolve({ path: '/home', parent: '/', dirs: [] })
     // The Overview's Chats and models card reads the engine defaults.
@@ -83,6 +84,82 @@ function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']
 }
 
 describe('Settings > Workspace Overview', () => {
+  it.each([375, 1200])('reviews the exact brain change before applying it at %i px', async width => {
+    const { api } = await import('../../lib/api')
+    const { isAppRouteHref } = await import('../../lib/appLinks')
+    const key = 'a'.repeat(32)
+    const href = `/settings/workspace?brainReview=${key}#settings-shared-brains`
+    expect(isAppRouteHref(href)).toBe(true)
+    expect(isAppRouteHref(href.replace('#', '&confirm=true#'))).toBe(false)
+    const draft = {
+      workspace: 'work', action: 'brain_create', brain: 'decisions', path: '/synthetic/decisions',
+      enabled: true, project_ids: ['project-one'], confirmation: 'browser-only',
+    }
+    let release!: (result: typeof draft) => void
+    state.review.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    const oldWidth = window.innerWidth
+    window.innerWidth = width
+    const { wrapper, router } = await mountOverview('work', href)
+    try {
+      expect(wrapper.findAll('.brain-review .review-row')).toHaveLength(4)
+      expect(wrapper.find('.brain-review button').exists()).toBe(false)
+      release(draft)
+      await flushPromises()
+      const card = wrapper.get('.brain-review')
+      expect(card.text()).toContain(draft.path)
+      expect(card.text()).toContain('project-one')
+      expect(card.text()).not.toContain('browser-only')
+      expect(api.patch).not.toHaveBeenCalled()
+      await card.get('.btn-primary').trigger('click')
+      await flushPromises()
+      expect(api.patch).toHaveBeenCalledWith('/api/workspaces/work', {
+        brain_review: key, confirmation: 'browser-only',
+      })
+      expect(card.text()).toContain('Saved')
+      await card.get('button').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.brainReview).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      window.innerWidth = oldWidth
+    }
+  })
+
+  it('fails closed on an unavailable review and retries without applying', async () => {
+    const { api } = await import('../../lib/api')
+    state.review.mockRejectedValueOnce(new Error('Expired')).mockResolvedValueOnce({})
+    const { wrapper } = await mountOverview('work', `/settings/workspace?brainReview=${'b'.repeat(32)}#settings-shared-brains`)
+    try {
+      const card = wrapper.get('.brain-review')
+      expect(card.find('[role="alert"]').exists()).toBe(true)
+      await card.get('button').trigger('click')
+      await flushPromises()
+      expect(card.find('.btn-primary').exists()).toBe(false)
+      expect(api.patch).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('drops a loaded confirmation on workspace switch', async () => {
+    const { api } = await import('../../lib/api')
+    state.review.mockResolvedValueOnce({
+      workspace: 'work', action: 'brain_unlink', brain: 'decisions', path: '/synthetic/decisions',
+      enabled: false, project_ids: [], confirmation: 'work-only',
+    }).mockRejectedValueOnce(new Error('Wrong workspace'))
+    const { wrapper, store } = await mountOverview('work', `/settings/workspace?brainReview=${'c'.repeat(32)}#settings-shared-brains`)
+    try {
+      expect(wrapper.get('.brain-review').text()).toContain('Files stay in the folder.')
+      store.activeWorkspace = 'personal'
+      await flushPromises()
+      expect(wrapper.find('.brain-review .btn-primary').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('/synthetic/decisions')
+      expect(api.patch).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('search keeps focus off Discard while Save is stale and targets Save when available', async () => {
     const { wrapper, store } = await mountOverview()
     const pane = wrapper.get<HTMLElement>('.settings-main').element

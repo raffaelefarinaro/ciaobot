@@ -708,26 +708,26 @@ async def _op_brain_list(service: CiaoMcpService) -> dict[str, Any]:
 
 async def _brain_review(
     service: CiaoMcpService, action: str, brain: str,
-    scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+    scope: _BrainScope = "selected", project_ids: list[str] | None = None, path: str = "",
 ) -> dict[str, Any]:
     return await service._invoke(
-        action, lambda cp, p: cp.brain_review(p, action, brain, scope, project_ids),
+        action, lambda cp, p: cp.brain_review(p, action, brain, scope, project_ids, path),
         mutating=True, managed_write=True,
     )
 
 
 async def _op_brain_create(
-    service: CiaoMcpService, brain: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+    service: CiaoMcpService, brain: str, path: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Propose a new brain. Show the scope and href. The user links an empty folder in Settings; then use brain_setup by its confirmed name. Defaults to this project."""
-    return await _brain_review(service, "brain_create", brain, scope, project_ids)
+    """Propose a new or empty folder at an absolute path with starter folders, README, index and templates. Show href for user confirmation. Defaults to this project."""
+    return await _brain_review(service, "brain_create", brain, scope, project_ids, path)
 
 
 async def _op_brain_link(
-    service: CiaoMcpService, brain: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
+    service: CiaoMcpService, brain: str, path: str, scope: _BrainScope = "selected", project_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Propose linking an existing folder. Show the scope and href. Only the user picks the folder and confirms in Settings. Selected defaults to this project. Never enable a disabled proposal."""
-    return await _brain_review(service, "brain_link", brain, scope, project_ids)
+    """Propose an existing local folder by absolute path. Show href for user confirmation. Selected defaults to this project. Git updates stay off."""
+    return await _brain_review(service, "brain_link", brain, scope, project_ids, path)
 
 
 async def _op_brain_scope(

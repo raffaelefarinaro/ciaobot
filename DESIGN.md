@@ -422,6 +422,8 @@ Shared brains uses the same folder navigation as Move workspace, with direct abs
 
 Show chat scope during folder review and on every linked row. Edit in place, with the same scope controls and optional private guidance as setup. Require at least one selection for **Selected projects**; only **Entire workspace** applies to all chats. Explain that scoped Care reports totals only and file access stays unchanged. Show push permission separately after Git sync approval, unchecked by default, with the exact verified origin.
 
+Shared-brain proposals open a read-only review in the Shared brains pane. Show the workspace, name, full folder path and scope together. Explain the files creation adds or unlinking preserves. Require an explicit confirmation button for the named action. Cancel returns to the picker without applying the proposal.
+
 On enabled, available rows, **Open setup draft** names the destination project and offers a choice when more than one qualifies. It opens an unsent, editable chat about setting up an empty folder or adopting existing conventions. Keep private settings out of the draft. Writing and publishing wait for a user request.
 
 On iPhone and iPad, Home centers the saved server name in the top bar. Tap it to open the native picker. The sidebar has no server shortcut. Older clients without a saved name bridge show “Servers”. Home Screen and desktop widgets use the unboxed C and widget name at leading, server name at trailing, workspace-coloured metadata, and a count/action footer on larger sizes. Medium Chats uses the same two-line layout for each chat.

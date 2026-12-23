@@ -125,35 +125,41 @@ def initialize(
             if any(entry.name != ".DS_Store" and not (link.kind == "git" and entry.name == ".git")
                    for entry in entries):
                 return {"status": "existing", "created": [], "guidance": "Read the existing index and adopt its conventions."}
-        # All filenames are stock, never a caller-supplied destination. Check the
-        # complete manifest before the first effect; publish the index last.
-        paths = {path: path.split("/") for path in files}
-        if any(len(parts) > 2 or any(not part or part.startswith(".") or "\\" in part for part in parts)
-               for parts in paths.values()):
-            raise ValueError("Unsafe template path.")
-        created: list[str] = []
-        folders: dict[str, Directory] = {}
-        try:
-            for kind in kinds:
-                root.verify()
-                check()
-                os.mkdir(COLLECTIONS[kind], 0o700, dir_fd=root.fd)
-            for path in sorted(files, key=lambda key: key == "INDEX.md"):
-                parts = paths[path]
-                parent = root
-                if len(parts) == 2:
-                    folder = parts[0]
-                    if folder not in folders:
-                        root.verify()
-                        check()
-                        os.mkdir(folder, 0o700, dir_fd=root.fd)
-                        info = os.stat(folder, dir_fd=root.fd, follow_symlinks=False)
-                        folders[folder] = root.child(folder, info)
-                    parent = folders[folder]
-                _create(parent, parts[-1], files[path].encode("utf-8"), check)
-                created.append(path)
-        finally:
-            for child in folders.values():
-                os.close(child.fd)
+        created = _write_starters(root, kinds, files, check)
         registration.verify()
         return {"status": "initialized", "created": created, "collections": [COLLECTIONS[kind] for kind in kinds]}
+
+
+def _write_starters(
+    root: Directory, kinds: list[str], files: dict[str, str], check: Callable[[], None],
+) -> list[str]:
+    """Write the stock manifest exclusively under the verified root, index last."""
+    paths = {path: path.split("/") for path in files}
+    if any(len(parts) > 2 or any(not part or part.startswith(".") or "\\" in part for part in parts)
+           for parts in paths.values()):
+        raise ValueError("Unsafe template path.")
+    created: list[str] = []
+    folders: dict[str, Directory] = {}
+    try:
+        for kind in kinds:
+            root.verify()
+            check()
+            os.mkdir(COLLECTIONS[kind], 0o700, dir_fd=root.fd)
+        for path in sorted(files, key=lambda key: key == "INDEX.md"):
+            parts = paths[path]
+            parent = root
+            if len(parts) == 2:
+                folder = parts[0]
+                if folder not in folders:
+                    root.verify()
+                    check()
+                    os.mkdir(folder, 0o700, dir_fd=root.fd)
+                    info = os.stat(folder, dir_fd=root.fd, follow_symlinks=False)
+                    folders[folder] = root.child(folder, info)
+                parent = folders[folder]
+            _create(parent, parts[-1], files[path].encode("utf-8"), check)
+            created.append(path)
+    finally:
+        for child in folders.values():
+            os.close(child.fd)
+    return created

@@ -41,7 +41,13 @@
     </div>
 
     <SettingsWorkspaceModels v-if="page === 'models' && active" />
-    <SettingsSharedBrains v-if="page === 'brains'" />
+    <SettingsBrainReview
+      v-if="page === 'brains' && brainReview"
+      :key="`${form.name}:${brainReview}`"
+      :workspace="form.name"
+      :review-id="brainReview"
+    />
+    <SettingsSharedBrains v-else-if="page === 'brains'" />
 
     <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
 
@@ -87,7 +93,9 @@
 
 <script setup lang="ts">
 import { t } from '../../i18n'
-import { inject, onActivated, onDeactivated, ref } from 'vue'
+import { computed, inject, onActivated, onDeactivated, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import SettingsBrainReview from './SettingsBrainReview.vue'
 import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'
 import SettingsWorkspaceModels from './SettingsWorkspaceModels.vue'
@@ -98,6 +106,11 @@ import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 // Keep the folder picker draft, but reread model availability and engine
 // defaults on return: the user may just have changed them under Providers.
 const active = ref(true)
+const route = useRoute()
+const brainReview = computed(() => {
+  const id = route.query.brainReview
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) ? id : ''
+})
 onDeactivated(() => { active.value = false })
 onActivated(() => { active.value = true })
 

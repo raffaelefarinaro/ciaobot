@@ -772,6 +772,8 @@ class CiaoControlPlane:
         self.schedules = schedule_manager
         self.app_settings = app_settings
         self.startup_tracker = startup_tracker
+        from ciao.brain_review import Reviews
+        self.brain_reviews = Reviews()
         self._deferred_actions: dict[str, dict[str, Any]] = {}
         #: The turn watchers this process is waiting on, held strongly.
         #: See :meth:`_schedule_watch` — the loop keeps only a weak reference, and
@@ -1550,25 +1552,31 @@ class CiaoControlPlane:
 
     def brain_review(
         self, principal: AgentPrincipal, action: str, brain: str,
-        scope: str = "selected", project_ids: list[str] | None = None,
+        scope: str = "selected", project_ids: list[str] | None = None, path: str = "",
     ) -> dict[str, Any]:
         """Describe a proposed change; only signed-in Settings can apply it."""
         from ciao.config import SHARED_BRAIN_NAME_PATTERN, brain_settings_changes
 
         if action in {"brain_scope", "brain_unlink"}:
-            self.attended_brain(principal, brain)
+            workspace, link = self.attended_brain(principal, brain)
+            path = link.path
         else:
-            self._attended_brain_workspace(principal)
+            workspace = self._attended_brain_workspace(principal)
             # Do not probe for a hidden registration or touch any prospective path.
             if action not in {"brain_create", "brain_link"} or not re.fullmatch(SHARED_BRAIN_NAME_PATTERN, brain):
                 raise ControlPlaneError("invalid_request", "Invalid brain request.")
+            if (not path.startswith("/") or path.startswith("//") or path == "/" or len(path) > 4096
+                    or path != str(Path(path)) or ".." in Path(path).parts or not path.isprintable()):
+                raise ControlPlaneError("invalid_request", "Provide an exact absolute path.")
         review: dict[str, Any] = {
             "state": "review_required", "action": action, "workspace": principal.workspace,
-            "brain": brain, "href": "/settings/workspace#settings-shared-brains",
+            "brain": brain,
         }
         if action == "brain_unlink":
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
             return _ok(review)
         if action == "brain_scope" and scope == "disabled" and project_ids is None:
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
             return _ok({**review, "scope": scope, "enabled": False})
         if scope == "selected":
             ids = [principal.project_id] if project_ids is None else project_ids
@@ -1582,6 +1590,7 @@ class CiaoControlPlane:
             ids = [] if scope == "workspace" else [principal.project_id]
         else:
             raise ControlPlaneError("invalid_request", "Inconsistent brain scope.")
+        review["href"] = self.brain_reviews.add(workspace, action, brain, path, scope != "disabled", tuple(ids))
         return _ok({**review, "scope": scope, "project_ids": ids, "enabled": scope != "disabled"})
 
     async def note_create(

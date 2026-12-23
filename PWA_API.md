@@ -1023,6 +1023,13 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
 # [] removes all. The Settings PATCH sends the opaque `revision` from
 # `GET /api/workspaces/{name}/shared-brains` as `shared_brains_if`.
+# Browser-only review: `GET /api/workspaces/{name}/shared-brains?review=<id>`
+# returns the proposed workspace, action, brain, path, enabled flag, project_ids
+# and a one-use confirmation value. Opening the page makes no file or link
+# changes. On explicit confirmation the browser sends only `brain_review` (id)
+# and `confirmation` to the workspace PATCH. The server derives the exact rows
+# from the proposal and requires its original revision. Request a fresh review
+# after expiry (15 minutes), restart, replay, or any registration conflict.
 # That GET includes the same private settings on each state row. To edit any
 # of the following fields, PATCH /api/workspaces/{name} with that revision:
 # {"shared_brains_if":"<revision>","shared_brains":[{"path":"/absolute/team",
