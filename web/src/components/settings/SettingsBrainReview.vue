@@ -28,7 +28,7 @@
         </div>
       </dl>
       <p v-if="draft.action === 'brain_create'" class="hint">
-        {{ t('Create a README, index, folders and templates in this new or empty folder.') }}
+        {{ t('Add the README, index, folders and templates. After an interruption, only missing items are added. Existing files must match the originals.') }}
       </p>
       <p v-if="draft.action === 'brain_unlink'" class="hint">
         {{ t('Remove the link for all projects. Files stay in the folder.') }}
@@ -40,14 +40,14 @@
         {{ t('Scope controls chat references, not file access or the Memory Map. For selected projects, Care reports totals only.') }}
       </p>
     </template>
-    <p v-if="error" class="hint hint--warn" role="alert">{{ error }}</p>
+    <p v-if="error" class="hint hint--warn" role="alert">{{ t(error) }}</p>
     <p v-if="saved" class="hint" role="status">{{ t('Saved') }}</p>
     <div v-if="!loading || draft" class="action-row settings-actions">
-      <button v-if="error" type="button" class="btn-small" :disabled="loading" @click="load">{{ t('Retry') }}</button>
-      <button v-else-if="draft && !saved" type="button" class="btn-small btn-primary" :disabled="saving || loading"
+      <button v-if="error === loadFailure" type="button" class="btn-small" :disabled="loading" @click="load">{{ t('Retry') }}</button>
+      <button v-else-if="!error && draft && !saved" type="button" class="btn-small btn-primary" :disabled="saving || loading"
               @click="apply">{{ saving ? t('Saving...') : `${t('Confirm')} · ${action}` }}</button>
       <button type="button" class="btn-small" :disabled="saving" @click="router.replace('/settings/workspace#settings-shared-brains')">
-        {{ saved ? t('Close') : t('Cancel') }}
+        {{ saved || error ? t('Close') : t('Cancel') }}
       </button>
     </div>
   </section>
@@ -80,6 +80,23 @@ const loading = ref(true)
 const saving = ref(false)
 const saved = ref(false)
 const error = ref('')
+const loadFailure = 'The request failed.'
+const expired = 'Review expired or folder unavailable. Check the path and request a new review.'
+const conflict = 'This folder contains other files or changed starters. Keep them and choose a new empty folder.'
+const volume = 'This volume cannot safely publish starter files. Choose a local folder on the system volume.'
+const interrupted = 'Check Shared brains first. If the folder is not linked, request a new creation review for the same path and scope. Keep all files in place.'
+
+// Keep the English key until render so a late catalog or language change updates the alert.
+// Only a failed preview can safely reuse the link. A save can consume it even if the response is lost.
+function failure(e: unknown, applying: boolean) {
+  const detail = apiErrorMessage(e, loadFailure)
+  if (detail === expired || detail === conflict || detail === volume) return detail
+  if (detail === 'Shared brains changed. Review the refreshed list and try again.') {
+    return 'Check Shared brains before requesting a new review.'
+  }
+  if (!applying) return loadFailure
+  return draft.value?.action === 'brain_create' ? interrupted : 'Check Shared brains before requesting a new review.'
+}
 const action = computed(() => {
   switch (draft.value?.action) {
     case 'brain_create': return t('Create and link')
@@ -98,7 +115,7 @@ async function load() {
     if (review.workspace !== props.workspace || !review.confirmation) throw new Error(t('The request failed.'))
     draft.value = review
   } catch (e) {
-    error.value = apiErrorMessage(e, 'The request failed.')
+    error.value = failure(e, false)
   } finally {
     loading.value = false
   }
@@ -112,7 +129,7 @@ async function apply() {
     await api.patch(endpoint, { brain_review: props.reviewId, confirmation: draft.value.confirmation })
     saved.value = true
   } catch (e) {
-    error.value = apiErrorMessage(e, 'The request failed.')
+    error.value = failure(e, true)
   } finally {
     saving.value = false
   }

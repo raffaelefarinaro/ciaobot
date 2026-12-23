@@ -424,6 +424,8 @@ Show chat scope during folder review and on every linked row. Edit in place, wit
 
 Shared-brain proposals open a read-only review in the Shared brains pane. Show the workspace, name, full folder path and scope together. Explain the files creation adds or unlinking preserves. Require an explicit confirmation button for the named action. Cancel returns to the picker without applying the proposal.
 
+Translate review failures in the active interface language. Offer Retry for temporary preview failures only. After interrupted creation, direct the owner to check Shared brains and request a fresh review for the same path and scope if the link is missing. Keep the folder contents intact.
+
 On enabled, available rows, **Open setup draft** names the destination project and offers a choice when more than one qualifies. It opens an unsent, editable chat about setting up an empty folder or adopting existing conventions. Keep private settings out of the draft. Writing and publishing wait for a user request.
 
 On iPhone and iPad, Home centers the saved server name in the top bar. Tap it to open the native picker. The sidebar has no server shortcut. Older clients without a saved name bridge show “Servers”. Home Screen and desktop widgets use the unboxed C and widget name at leading, server name at trailing, workspace-coloured metadata, and a count/action footer on larger sizes. Medium Chats uses the same two-line layout for each chat.

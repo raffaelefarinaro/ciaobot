@@ -13,6 +13,7 @@ import type { WorkspacesResponse } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { workspaceLabel } from '../../lib/workspaceLabel'
 import { focusSetting } from '../../lib/settingsSearch'
+import { installI18n, languagePreference, t } from '../../i18n'
 
 const state = vi.hoisted(() => ({ workspaces: null as unknown, review: vi.fn() }))
 
@@ -72,7 +73,7 @@ async function mountOverview(active = 'work', path = '/settings/workspace') {
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { Teleport: true } },
+    global: { plugins: [router, installI18n], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -84,6 +85,72 @@ function nameValue(wrapper: Awaited<ReturnType<typeof mountOverview>>['wrapper']
 }
 
 describe('Settings > Workspace Overview', () => {
+  it('translates an expired review even when the language changes after the failure', async () => {
+    const { api } = await import('../../lib/api')
+    const message = 'Review expired or folder unavailable. Check the path and request a new review.'
+    state.review.mockRejectedValueOnce({ status: 409, payload: { error: message } })
+    const { wrapper } = await mountOverview('work', `/settings/workspace?brainReview=${'a'.repeat(32)}#settings-shared-brains`)
+    try {
+      const card = wrapper.get('.brain-review')
+      expect(card.get('[role="alert"]').text()).toBe(message)
+      for (const language of ['it', 'de', 'es', 'fr', 'tr'] as const) {
+        languagePreference.value = language
+        await vi.dynamicImportSettled()
+        await nextTick()
+        expect(t(message)).not.toBe(message)
+        expect(card.get('[role="alert"]').text()).toBe(t(message))
+        expect(card.findAll('button').map(b => b.text())).toEqual([t('Close')])
+      }
+      expect(api.patch).not.toHaveBeenCalled()
+    } finally {
+      languagePreference.value = 'auto'
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    'Shared brains changed. Review the refreshed list and try again.',
+    'This folder contains other files or changed starters. Keep them and choose a new empty folder.',
+    'This volume cannot safely publish starter files. Choose a local folder on the system volume.',
+    'Setup stopped. Check whether the brain is linked. If it is missing, request a new create review for the same path. Only unchanged starter files can be resumed.',
+  ])('localizes creation failure and prevents reuse of the confirmation: %s', async message => {
+    const { api } = await import('../../lib/api')
+    state.review.mockResolvedValueOnce({
+      workspace: 'work', action: 'brain_create', brain: 'decisions', path: '/synthetic/decisions',
+      enabled: true, project_ids: ['project-one'], confirmation: 'browser-only',
+    })
+    vi.mocked(api.patch).mockRejectedValueOnce({ status: 409, payload: { error: message } })
+    const { wrapper } = await mountOverview('work', `/settings/workspace?brainReview=${'d'.repeat(32)}#settings-shared-brains`)
+    try {
+      const card = wrapper.get('.brain-review')
+      const hint = 'Add the README, index, folders and templates. After an interruption, only missing items are added. Existing files must match the originals.'
+      expect(card.text()).toContain(hint)
+      await card.get('.btn-primary').trigger('click')
+      await flushPromises()
+      let guidance = message
+      if (message.startsWith('Setup stopped.')) {
+        guidance = 'Check Shared brains first. If the folder is not linked, request a new creation review for the same path and scope. Keep all files in place.'
+      } else if (message.startsWith('Shared brains changed.')) {
+        guidance = 'Check Shared brains before requesting a new review.'
+      }
+      expect(card.get('[role="alert"]').text()).toBe(guidance)
+      for (const language of ['it', 'de', 'es', 'fr', 'tr'] as const) {
+        languagePreference.value = language
+        await vi.dynamicImportSettled()
+        await nextTick()
+        expect(t(hint)).not.toBe(hint)
+        expect(card.text()).toContain(t(hint))
+        expect(t(guidance)).not.toBe(guidance)
+        expect(card.get('[role="alert"]').text()).toBe(t(guidance))
+        expect(card.findAll('button').map(b => b.text())).toEqual([t('Close')])
+      }
+      expect(api.patch).toHaveBeenCalledTimes(1)
+    } finally {
+      languagePreference.value = 'auto'
+      wrapper.unmount()
+    }
+  })
+
   it.each([375, 1200])('reviews the exact brain change before applying it at %i px', async width => {
     const { api } = await import('../../lib/api')
     const { isAppRouteHref } = await import('../../lib/appLinks')
