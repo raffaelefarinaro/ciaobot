@@ -121,6 +121,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
             f"This run already created {MAX_CREATES_PER_RUN} chats, tasks or projects; "
             "report back to the user instead."
         ),
+        "invalid_watch": "watch takes a pull request URL: https://github.com/OWNER/REPO/pull/NUMBER.",
         "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
     }.get(code, "Ciaobot could not complete the operation.")
     return {"code": code, "message": message, "retryable": retryable}
@@ -1447,6 +1448,7 @@ async def _op_loop_start(
     prompt: str = "",
     until: str | None = None,
     max_runs: int | None = None,
+    watch: str | None = None,
 ) -> dict[str, Any]:
     """Start a loop: this chat wakes every `every`, until `until` or for `max_runs` runs.
 
@@ -1455,6 +1457,11 @@ async def _op_loop_start(
         occurrence, Ciaobot default zone). Give exactly one of until or max_runs.
     max_runs: 1 to 288 wake-ups.
     prompt: what each wake-up does; it runs in this chat with its history.
+    watch: a GitHub pull request URL. The engine then checks it every `every`
+        without a turn and wakes this chat only on a merge, close, failed or
+        finished checks, review, conflict or new head, and once before the end.
+        Only wake-ups count towards max_runs, and with max_runs the loop ends
+        after 24 hours at the latest. Prefer this to polling a PR.
 
     At most three loops per chat and twenty per engine. A loop belongs to this
     chat and is listed in Automations. Plan-mode chats cannot start loops.
@@ -1463,7 +1470,9 @@ async def _op_loop_start(
     """
     return await service._invoke(
         "loop_start",
-        lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
+        lambda cp, p: cp.loop_start(
+            p, every=every, prompt=prompt, until=until, max_runs=max_runs, watch=watch,
+        ),
         mutating=True,
         starts_turn=True,
     )
