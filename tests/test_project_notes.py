@@ -502,3 +502,17 @@ def test_the_first_copy_of_a_note_outlives_a_long_sort(vault: Path) -> None:
         notes.apply("atlas", outline["revision"], {b["id"]: "log" for b in outline["blocks"] if b["text"] == f"- item {number}."})
     copies = [p.read_text() for p in (vault / pn.BACKUP_RELATIVE / "atlas").rglob("atlas.md.bak")]
     assert original in copies and len(copies) == pn.BACKUPS_KEPT
+
+
+def test_a_rename_names_the_automations_that_still_use_the_old_path(vault: Path, tmp_path: Path) -> None:
+    _write(vault, "projects/active/atlas/README.md", FRONT + "# Atlas\n")
+    prompt = "Update memory-vault/projects/active/atlas/README.md"
+    schedules = _write(tmp_path, "schedules.json", json.dumps({"schedules": [
+        {"title": "Weekly atlas", "workspace": "personal", "prompt": prompt},
+        {"title": "Other workspace", "workspace": "work", "prompt": prompt},
+        {"title": "Unrelated", "workspace": "personal", "prompt": "Hello"},
+    ]}))
+    notes = _notes(vault)
+    notes._schedules = schedules
+    renamed = next(f for f in notes.fix()["fixed"] if f["action"] == "rename_main")
+    assert renamed["automations"] == ["Weekly atlas"]

@@ -449,12 +449,13 @@ class ProjectNotes:
     """One workspace vault's active projects."""
 
     def __init__(
-        self, vault: Path, workspace: str, *, adopted: bool = False,
+        self, vault: Path, workspace: str, *, adopted: bool = False, schedules: Path | None = None,
         today: Callable[[], date] = date.today, now: Callable[[], float] = time.time,
     ) -> None:
         self.vault = Path(vault).resolve()
         self.workspace = workspace
         self.adopted = adopted
+        self._schedules = schedules
         self._today = today
         self._now = now
         self.state = self._load_state()
@@ -668,7 +669,24 @@ class ProjectNotes:
             self._backup(folder, readme)
         edited = project_folder_move.move_note(self.vault, readme, stem, workspace=self.workspace)
         old = f"projects/active/{folder.name}/{readme.name}"
-        return {"links_updated_in": len(edited), "text_mentions": self._mentions(old)}
+        return {
+            "links_updated_in": len(edited), "text_mentions": self._mentions(old),
+            "automations": self._automations(old),
+        }
+
+    def _automations(self, needle: str) -> list[str]:
+        """Titles of this workspace's automations whose prompt names the old path."""
+        try:
+            raw = json.loads(self._schedules.read_text(encoding="utf-8")) if self._schedules else {}
+        except (OSError, ValueError):
+            return []
+        rows = raw.get("schedules") if isinstance(raw, dict) else raw
+        return sorted(
+            str(row.get("title") or row.get("schedule_id"))
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and needle in str(row.get("prompt"))
+            and str(row.get("workspace") or self.workspace) == self.workspace
+        )
 
     def _mentions(self, needle: str) -> list[str]:
         """Files that spell the old path outside a link, which nothing rewrites."""
@@ -885,4 +903,5 @@ def for_active_workspace() -> ProjectNotes:
         raise ProjectNotesError("An active workspace is required.")
     return ProjectNotes(
         config.workspace_vault_root(active), active, adopted=config.adopted_workspace_vault(active),
+        schedules=config.state_path.parent / "schedules.json",
     )
