@@ -9398,6 +9398,23 @@ describe('envelope history window', () => {
     expect(store.streaming.chat).toBe(false)
   })
 
+  test('refreshing an unfinished run keeps a single compaction notice before the answer', async () => {
+    const store = useProjectStore()
+    const status = { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }
+    const events: object[] = [
+      { type: 'RUN_STARTED', threadId: 'chat', runId: 'r' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'go', turn_index: 0 } },
+      status,
+    ]
+    apiGet.mockResolvedValue({ events, total: 1, offset: 0, limit: 50 })
+    await store.loadMessages('chat')
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(['go', 'Compacted context'])
+    events.push(status, { type: 'RUN_FINISHED', threadId: 'chat', runId: 'r', result: { text: 'answer' } })
+    await store.loadMessages('chat')
+    expect(store.messages.chat.map(row => row.content)).toEqual(['go', 'Compacted context', 'answer'])
+  })
+
   test('refresh inserts late workflow cards before the already indexed answer', async () => {
     const store = useProjectStore()
     const events: object[] = [
