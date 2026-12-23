@@ -12,7 +12,7 @@ import {
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { buildFixPrompt } from '../lib/fixError'
+import { buildFixPrompt, errorPage, type ErrorSource, type FixPromptInput } from '../lib/fixError'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
@@ -388,8 +388,8 @@ export const useProjectStore = defineStore('projects', () => {
     activeChatId,
     ownerOf: (id) => (chats.value.some(c => c.chat_id === id) ? 'chat' : 'project'),
     mutateChatPin: (chatId, path, expectedRevision) => patchChatPin(chatId, path, expectedRevision),
-    notifyPinError: (_chatId, message) => {
-      pushErrorToast('Could not update pinned file', message)
+    notifyPinError: (chatId, message) => {
+      pushErrorToast('Could not update pinned file', message, { source: { chatId } })
     },
   })
   const {
@@ -587,7 +587,7 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs(chatId)
     const ws = sockets.value[chatId]
     if (ws?.readyState !== WebSocket.OPEN) {
-      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.')
+      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.', { source: { chatId } })
       return
     }
     const { rejection, ...payload } = frame
@@ -1526,8 +1526,33 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Toasts ──────────────────────────────────────────────────────────
 
-  function pushToast(toast: Omit<InAppToast, 'id'>): InAppToast {
+  function captureErrorSource(target: Partial<ErrorSource> = {}): ErrorSource {
+    const chat = target.chatId ? chats.value.find(c => c.chat_id === target.chatId) : undefined
+    const projectId = target.projectId || chat?.project_id
+    const project = projectId ? projects.value.find(p => p.project_id === projectId) : undefined
+    const helper = chat?.helper
+    return {
+      workspace: project?.workspace || activeWorkspace.value,
+      page: target.chatId || target.scheduleId || projectId || target.completedProject ? undefined : errorPage(window.location),
+      projectId,
+      scheduleId: chat?.schedule_id,
+      taskId: helper?.kind === 'task_delegation' ? helper.task_id : taskSignals.taskForChat(chat)?.id,
+      attemptId: helper?.kind === 'task_delegation' ? helper.attempt_id : undefined,
+      ...(helper?.kind === 'memory_pass' ? { sourceChatId: helper.source_chat_id } : {}),
+      ...target,
+    }
+  }
+
+  function pushToast(toast: Omit<InAppToast, 'id'>, target?: Partial<ErrorSource>): InAppToast {
     const t: InAppToast = { id: ++toastCounter, ...toast }
+    if (t.variant === 'error' && !t.noFix && !t.fixRoute && !t.restoreDraft) {
+      t.errorSource = captureErrorSource({
+        action: t.title,
+        chatId: t.chat_id || undefined,
+        ...(t.project_id && { projectId: t.project_id }),
+        ...target,
+      })
+    }
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
@@ -1575,16 +1600,17 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean },
+    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean; source?: Partial<ErrorSource> },
   ): InAppToast {
+    const { source, ...options } = opts || {}
     return pushToast({
       chat_id: '',
       title,
       body: errorText,
       variant: 'error',
       errorText,
-      ...opts,
-    })
+      ...options,
+    }, source)
   }
 
   function dismissToast(id: number) {
@@ -1623,9 +1649,6 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
-  // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
-  // (falling back to a GitHub issue if the bug is in Ciaobot itself).
   // The active workspace's auto-managed General project, or null if absent.
   // Shared by fixError and the Cmd+T "new chat in General" shortcut.
   function generalProject(workspace: WorkspaceName = activeWorkspace.value) {
@@ -1668,15 +1691,12 @@ export const useProjectStore = defineStore('projects', () => {
     return chatNeedsYou(chat.chat_id) || chatUnread(chat.chat_id) > 0
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
+  // Open in the originating workspace even if the user switched after the toast,
   // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
   // (falling back to a GitHub issue if the bug is in Ciaobot itself).
-  async function fixError(opts: {
-    errorText: string
-    context?: string
-    title?: string
-  }): Promise<ChatInfo | undefined> {
-    const general = generalProject()
+  async function fixError(opts: FixPromptInput & { title?: string; chatId?: string }): Promise<ChatInfo | undefined> {
+    const source = opts.source || captureErrorSource({ chatId: opts.chatId })
+    const general = generalProject(source.workspace)
     if (!general) {
       pushErrorToast(
         'Cannot open fix chat',
@@ -1684,8 +1704,8 @@ export const useProjectStore = defineStore('projects', () => {
       )
       return
     }
-    const chat = await createChat(general.project_id, opts.title || 'Fix error')
-    const prompt = buildFixPrompt({ errorText: opts.errorText, context: opts.context })
+    const chat = await createChat(general.project_id, opts.title || 'Fix error', undefined, undefined, { requireNew: true })
+    const prompt = buildFixPrompt({ ...opts, source })
     await sendMessage(chat.chat_id, prompt)
     return chat
   }
@@ -3626,7 +3646,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
         }).catch(() => {})
       }
-      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`)
+      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`, { source: { chatId } })
       if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
         rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
         const readStart = chatReadStart()
@@ -6304,7 +6324,7 @@ export const useProjectStore = defineStore('projects', () => {
       await api.post(`/api/chats/${chatId}/compact`, {})
       reattachActiveChatSocket(chatId)
     } catch (e) {
-      pushErrorToast('Could not compact chat', errorMessage(e))
+      pushErrorToast('Could not compact chat', errorMessage(e), { source: { chatId } })
     } finally {
       delete compactRequests.value[chatId]
     }

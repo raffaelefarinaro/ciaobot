@@ -1791,6 +1791,7 @@ function runBlocked(s: Schedule) {
 async function runNow(s: Schedule) {
   if (runBlocked(s)) return
   const scheduleKey = s.schedule_id
+  const source = { scheduleId: scheduleKey, workspace: s.workspace || projectStore.activeWorkspace }
   let restoreFocus: HTMLElement | null = null
   startingBySchedule.value = new Set([...startingBySchedule.value, scheduleKey])
   try {
@@ -1816,7 +1817,7 @@ async function runNow(s: Schedule) {
         || current.last_dispatch_id !== snapshot.last_dispatch_id || current.last_dispatched_at !== snapshot.last_dispatched_at
         || current.last_run_chat_id !== snapshot.last_run_chat_id || current.last_status !== snapshot.last_status
         || current.missed_reason !== snapshot.missed_reason) {
-        projectStore.pushErrorToast(t('Run not started'), t('The routine changed or is busy. Review its latest status.'))
+        projectStore.pushErrorToast(t('Run not started'), t('The routine changed or is busy. Review its latest status.'), { source })
         return
       }
     }
@@ -1833,6 +1834,7 @@ async function runNow(s: Schedule) {
         e instanceof Error && e.message
           ? e.message
           : t('The target chat has a turn in flight — try again when it finishes.'),
+        { source },
       )
       return
     }

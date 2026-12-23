@@ -1193,7 +1193,7 @@ async function doDelete() {
       body: projectDeleteToastBody(report),
     })
   } catch (e) {
-    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`, { source: { projectId: target.project_id } })
     return
   }
   emit('close')

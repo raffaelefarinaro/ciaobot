@@ -116,13 +116,16 @@ describe('error toast Fix action', () => {
   it('still seeds a fix chat for errors without a settings route', async () => {
     const { wrapper, store } = mountToast()
     const fixError = vi.spyOn(store, 'fixError').mockResolvedValue(undefined)
-    store.pushErrorToast('Could not archive chat', 'boom')
+    history.replaceState({}, '', '/settings/extensions?token=private#mcp')
+    store.pushErrorToast('Could not save connection', 'boom')
+    history.replaceState({}, '', '/')
     await wrapper.vm.$nextTick()
 
     expect(wrapper.find('.toast-fix').text()).toBe('Fix this error')
     await wrapper.find('.toast-fix').trigger('click')
 
-    expect(fixError).toHaveBeenCalledWith({ errorText: 'boom', title: 'Fix error' })
+    expect(fixError).toHaveBeenCalledWith({ errorText: 'boom', title: 'Fix error',
+      source: expect.objectContaining({ page: '/settings/extensions#mcp', action: 'Could not save connection' }) })
     expect(routerPush).not.toHaveBeenCalled()
   })
 })
