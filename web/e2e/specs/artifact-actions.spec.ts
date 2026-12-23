@@ -22,7 +22,34 @@ window.ciao.onState(value => { if (value && !destination.value) destination.valu
 destination.oninput = () => window.ciao.saveState({city: destination.value})
 </script>`
 
+function observeRuns(page: Page) {
+  const runs: { threadId: string; runId: string; text: string }[] = []
+  page.on('websocket', socket => {
+    const chat = new URL(socket.url()).pathname
+    if (!chat.startsWith('/ws/chat/')) return
+    socket.on('framesent', ({ payload }) => {
+      const frame = JSON.parse(String(payload))
+      if (frame.runId) runs.push({
+        threadId: chat.slice('/ws/chat/'.length), runId: frame.runId, text: sentRun(frame).text,
+      })
+    })
+  })
+  return runs
+}
+
+async function startRun(page: Page, runs: ReturnType<typeof observeRuns>) {
+  await expect.poll(() => runs).toHaveLength(1)
+  const { threadId, runId } = runs[0]!
+  const response = await page.request.post('/__fixture__/chat-frame', { data: {
+    chat_id: threadId, frames: [{ type: 'RUN_STARTED', threadId, runId }],
+  } })
+  expect((await response.json()).delivered).toBeGreaterThan(0)
+  return runs[0]!
+}
+
 async function openTrip(page: Page) {
+  const trip = { id: 'trip', title: 'Trip planner', revision: 'initial' }
+  await page.route('**/api/artifacts/trip?*', route => route.fulfill({ json: trip }))
   await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Help me plan a trip.', turn_index: 0 },
     { role: 'assistant', content: 'Open the [trip planner](memory-vault/Artifacts/active/trip/index.html).', turn_index: 0 },
@@ -39,11 +66,12 @@ async function openTrip(page: Page) {
   })
   await page.route('**/api/workspace-file?*', route => route.fulfill({ body: html, contentType: 'text/plain' }))
   await page.route('**/api/workspace-html?*', route => route.fulfill({
-    body: route.request().resourceType() === 'fetch' ? html.replace('{"budget":42}', '{"budget":63}') : html, contentType: 'text/html',
+    body: trip.revision === 'updated' ? html.replace('{"budget":42}', '{"budget":63}') : html, contentType: 'text/html',
     headers: { 'X-Artifact-Template': template, 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" },
   }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await page.locator('a[data-file-path="memory-vault/Artifacts/active/trip/index.html"]').click()
+  return trip
 }
 
 for (const phone of [false, true]) {
@@ -56,20 +84,8 @@ for (const phone of [false, true]) {
 
     test('only Send dispatches the reviewed artifact request', async ({ page }, info) => {
       await isolate(page, `artifact-actions-${phone}-${info.workerIndex}`)
-      const runs: { chat: string; text: string }[] = []
-      let runId = ''
-      page.on('websocket', socket => {
-        const chat = new URL(socket.url()).pathname
-        if (!chat.startsWith('/ws/chat/')) return
-        socket.on('framesent', ({ payload }) => {
-          const frame = JSON.parse(String(payload))
-          if (frame.runId) {
-            runId = frame.runId
-            runs.push({ chat, text: sentRun(frame).text })
-          }
-        })
-      })
-      await openTrip(page)
+      const runs = observeRuns(page)
+      const trip = await openTrip(page)
       const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
       const frame = viewer.locator('.hav-frame').contentFrame()
       const review = viewer.locator('.hav-request').filter({ has: page.locator('textarea') })
@@ -105,8 +121,10 @@ for (const phone of [false, true]) {
       expect(runs).toEqual([])
       if (phone) await send.tap()
       else await send.click()
+      const { runId } = await startRun(page, runs)
       await expect(review).toBeHidden()
-      await expect.poll(() => runs).toEqual([{ chat: '/ws/chat/alpha-chat-1', text: edited }])
+      expect(runs).toEqual([{ threadId: 'alpha-chat-1', runId, text: edited }])
+      trip.revision = 'updated'
       await page.request.post('/__fixture__/chat-frame', { data: {
         chat_id: 'alpha-chat-1',
         frames: [{ type: 'RUN_FINISHED', threadId: 'alpha-chat-1', runId, result: { text: 'Updated the budget.' } }],
@@ -139,7 +157,7 @@ for (const phone of [false, true]) {
         body.appendChild(button)
       }, action)
       await frame.getByText('Select fare').click()
-      const choose = viewer.getByRole('button', { name: 'Flexible', exact: true })
+      const choose = viewer.getByRole('button', { name: 'Send: Flexible', exact: true })
       await expect(choose).toBeVisible()
       expect(answers).toHaveLength(0)
       await page.screenshot({ path: info.outputPath('artifact-choices.png') })
@@ -148,12 +166,51 @@ for (const phone of [false, true]) {
       await expect(choose).toBeHidden()
     })
 
+    test('reviews and edits a structured answer before submission', async ({ page }, info) => {
+      await isolate(page, `artifact-fields-${phone}-${info.workerIndex}`)
+      const raised = await page.request.post('/__fixture__/chat-action', { data: {
+        chat_id: 'alpha-chat-1', kind: 'request_input', params: {}, revision: 'trip-revision',
+        input: { question: 'Where and how will you travel?', fields: [
+          { id: 'city', label: 'City', kind: 'text', required: true },
+          { id: 'transport', label: 'Transport', kind: 'single', required: true,
+            choices: [{ id: 'rail', label: 'Train' }, { id: 'bus', label: 'Bus' }] },
+        ] },
+      } })
+      const { action } = await raised.json()
+      const answers: unknown[] = []
+      page.on('request', req => {
+        if (req.url().endsWith('/answer') && req.method() === 'POST') answers.push(req.postDataJSON())
+      })
+      await openTrip(page)
+      const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
+      const frame = viewer.locator('.hav-frame').contentFrame()
+      await frame.locator('body').evaluate((_, { id, revision }) => {
+        Reflect.get(window, 'ciao').answer(id, revision, { city: 'Bern', transport: 'bus' })
+      }, action)
+      const review = viewer.locator('.artifact-answer')
+      await expect(review).toContainText('Where and how will you travel?')
+      await expect(review.getByLabel('City')).toHaveValue('Bern')
+      await expect(review.getByLabel('Bus')).toBeChecked()
+      await review.getByLabel('City').fill('Zurich')
+      await review.getByLabel('Train').check()
+      expect(answers).toEqual([])
+      const response = page.waitForResponse(r => r.url().endsWith('/answer') && r.request().method() === 'POST')
+      await review.getByRole('button', { name: 'Send answers' }).click()
+      expect((await response).ok()).toBe(true)
+      await expect(review).toBeHidden()
+      expect(answers).toEqual([{ revision: action.revision, answers: { city: 'Zurich', transport: 'rail' } }])
+    })
+
     test('restores saved selections after the preview document reloads', async ({ page }, info) => {
       await isolate(page, `artifact-state-${phone}-${info.workerIndex}`)
       await openTrip(page)
       const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
       const frame = viewer.locator('.hav-frame').contentFrame()
       await frame.getByLabel('Destination').fill('Zurich')
+      await expect.poll(() => page.evaluate(() => {
+        const key = Object.keys(localStorage).find(k => k.startsWith('ciao:artifact-state:v1:'))
+        return key && JSON.parse(localStorage.getItem(key)!).value
+      })).toEqual({ city: 'Zurich' })
       await viewer.getByRole('button', { name: 'Code', exact: true }).click()
       await expect(viewer.locator('iframe')).toHaveCount(0)
       await viewer.getByRole('button', { name: 'Preview', exact: true }).click()
@@ -162,14 +219,30 @@ for (const phone of [false, true]) {
 
     test('opens a separate project chat only after host confirmation', async ({ page }, info) => {
       await isolate(page, `artifact-new-${phone}-${info.workerIndex}`)
+      const runs = observeRuns(page)
+      let creates = 0
+      await page.route('**/api/projects/alpha-general/chats', route => {
+        if (route.request().method() !== 'POST') return route.fallback()
+        creates++
+        return route.fulfill({ json: {
+          chat_id: 'trip-hotels', project_id: 'alpha-general', title: 'Hotels',
+          provider: 'claude', model: 'sonnet', mode: 'normal', session_id: '', archived: false,
+        } })
+      })
       await openTrip(page)
       const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
       const frame = viewer.locator('.hav-frame').contentFrame()
       await frame.getByRole('button', { name: 'Find hotels' }).click()
       await viewer.getByLabel('Send to', { exact: true }).selectOption('new')
+      expect(creates).toBe(0)
+      expect(runs).toEqual([])
       await viewer.getByRole('button', { name: 'Send', exact: true }).click()
+      const { threadId, text } = await startRun(page, runs)
+      expect(creates).toBe(1)
+      expect(threadId).toBe('trip-hotels')
+      expect(text).toMatch(/^Find hotels/)
       const link = viewer.getByRole('link', { name: 'Open chat' })
-      await expect(link).toHaveAttribute('href', /^\/chat\/(?!alpha-chat-1).+/)
+      await expect(link).toHaveAttribute('href', `/chat/${threadId}`)
       await expect(page).toHaveURL(/\/chat\/alpha-chat-1/)
     })
   })
