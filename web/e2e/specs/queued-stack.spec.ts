@@ -27,7 +27,7 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
         frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: QUEUE.map(q => ({ ...q, waiting: true })) } }],
       } })
       await expect(page.locator('.queued-chip')).toHaveCount(1)
-      await expect(page.locator('.dock-strip')).toHaveText('5 more queued')
+      await expect(page.locator('.dock-strip-items')).toHaveText('5 more queued')
       await expect(page.getByRole('button', { name: 'Send all now' })).toBeVisible()
       await quiesce(page)
       await page.screenshot({ path: info.outputPath('idle.png') })

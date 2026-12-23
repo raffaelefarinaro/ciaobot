@@ -38,19 +38,17 @@
     </div>
     <span
       v-if="parsed.text"
-      :id="textId"
       ref="textEl"
       class="queued-text"
-      :class="{ 'queued-text--clamped': clamped && !expanded, 'queued-text--full': clamped && expanded }"
+      :class="clamped && (expanded ? 'queued-text--full' : 'queued-text--clamped')"
     >{{ parsed.text }}</span>
-    <div v-if="$slots.default || truncated" class="queued-footer">
+    <div v-if="clamped" class="queued-attachments">
       <slot />
       <button
         v-if="truncated"
         type="button"
         class="queued-expand"
         :aria-expanded="expanded"
-        :aria-controls="textId"
         @click="expanded = !expanded"
       >{{ expanded ? t('Show less') : t('Show more') }}</button>
     </div>
@@ -58,7 +56,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { t } from '../i18n'
 import AppIcon from './AppIcon.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
@@ -78,26 +76,18 @@ const hasChips = computed(() => Boolean(props.images?.length) || parsed.value.co
 
 // Only text the two-line clamp actually cuts gets a disclosure. The width can
 // change under it (window, panes, text size), so measure on resize as well.
-const textId = useId()
+// A queued row's text never changes in place, so its element outlives neither
+// the row nor this observer.
 const textEl = ref<HTMLElement>()
 const expanded = ref(false)
 const truncated = ref(false)
-function measure() {
+onMounted(() => {
   const el = textEl.value
-  if (!props.clamped || !el) { truncated.value = false; return }
-  if (!expanded.value) truncated.value = el.scrollHeight > el.clientHeight + 1
-}
-const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-watch(textEl, (el, previous) => {
-  if (previous) observer?.unobserve(previous)
-  if (el) observer?.observe(el)
-  measure()
-}, { flush: 'post' })
-watch(() => props.text, () => {
-  expanded.value = false
-  void nextTick(measure)
+  if (!props.clamped || !el || !window.ResizeObserver) return
+  new ResizeObserver(() => {
+    if (!expanded.value) truncated.value = el.scrollHeight > el.clientHeight + 1
+  }).observe(el)
 })
-onBeforeUnmount(() => observer?.disconnect())
 
 function imageSource(img: string): string {
   return img.startsWith('data:') ? img : `/api/images/${img}`
@@ -144,15 +134,8 @@ function commentTitle(comment: QueuedComment): string {
   white-space: normal;
 }
 .queued-text--full {
-  overflow: visible;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-.queued-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--space-2);
 }
 /* A full touch target that borrows its height from the row's own padding. */
 .queued-expand {
@@ -160,14 +143,11 @@ function commentTitle(comment: QueuedComment): string {
   margin-block: calc((1.5em - var(--touch)) / 2);
   padding: 0 var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
   background: none;
   color: var(--fg2);
   font-size: var(--text-sm);
   text-decoration: underline;
-  text-underline-offset: 3px;
   cursor: pointer;
 }
-.queued-expand:hover { color: var(--fg); }
 .queued-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: -8px; }
 </style>

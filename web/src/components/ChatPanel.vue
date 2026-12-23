@@ -1091,7 +1091,7 @@
         :aria-expanded="dockExpanded"
         @click="dockExpanded = !dockExpanded"
       >
-        <svg class="dock-chevron" :class="{ 'dock-chevron--open': dockExpanded }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        <span class="dock-chevron" aria-hidden="true">{{ dockExpanded ? '▾' : '▸' }}</span>
         <span class="dock-strip-items" role="status" aria-live="polite">
           <span
             v-for="item in dockDeferred"
@@ -2305,8 +2305,7 @@ const dockStripVisible = computed(() =>
   dockDeferred.value.length > 0
   || (dockExpanded.value && (pendingApprovals.value.length > 1
     || activeQuestions.value.length > 0
-    || queueFolds.value
-    || (!!dockPrimary.value && view.currentQueued.length > 0))),
+    || view.currentQueued.length >= (dockPrimary.value ? 1 : QUEUE_FOLD_AT))),
 )
 
 const dockDeferred = computed<DockItem[]>(() => {
@@ -2320,13 +2319,13 @@ const dockDeferred = computed<DockItem[]>(() => {
   }
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
     const n = view.currentQueued.length
-    items.push({ key: 'queued', label: t('{n} queued').replace('{n}', String(n)) })
+    items.push({ key: 'queued', label: `${n} queued` })
   } else if (!dockExpanded.value && queueFolds.value) {
-    const hidden = view.currentQueued.slice(1)
-    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', String(hidden.length)) })
+    const more = view.currentQueued.length - 1
+    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
     // During a reply, parked messages never send by themselves: say so while folded.
-    const parked = hidden.filter(q => q.waiting).length
-    if (view.isStreaming && parked) items.push({ key: 'parked', label: t('{n} waiting for you').replace('{n}', String(parked)) })
+    const parked = view.currentQueued.filter((q, i) => i && q.waiting).length
+    if (view.isStreaming && parked) items.push({ key: 'parked', label: t('{n} waiting for you').replace('{n}', `${parked}`) })
   }
   return items
 })
@@ -7665,7 +7664,6 @@ onMounted(() => {
 }
 
 .dock-chevron { color: var(--fg3); flex-shrink: 0; }
-.dock-chevron--open { transform: rotate(90deg); }
 
 .dock-strip-items {
   display: flex;
@@ -7955,20 +7953,20 @@ onMounted(() => {
   display: inline-block;
 }
 
-.queued-messages {
+.queued-messages,
+.queued-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.queued-messages {
   padding: 6px 0;
   flex-shrink: 0;
 }
 /* Capped so an expanded queue scrolls by itself instead of pushing the
    transcript off screen. The inset keeps row focus rings inside the clip. */
 .queued-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: min(calc(var(--app-h, 100dvh) * 0.4), 26rem);
+  max-height: min(var(--app-h, 100dvh) * 0.4, 26rem);
   margin: -3px;
   padding: 3px;
   overflow-y: auto;
@@ -8038,7 +8036,7 @@ onMounted(() => {
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
 /* Opened in full, the text takes the row's width and the actions follow it. */
-.queued-messages .queued-chip:has(.queued-text--full) .queued-body { flex-basis: 100%; }
+.queued-list .queued-body:has(.queued-text--full) { flex-basis: 100%; }
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
@@ -8812,13 +8810,6 @@ onMounted(() => {
 .chat-comment-trigger-icon { font-size: var(--text-sm); line-height: 1; }
 @media (pointer: coarse) {
   .chat-comment-trigger { min-height: var(--touch); }
-}
-
-.chat-comment-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.32);
 }
 
 /* Messages container takes the full pane; comment surfaces are popovers. */
