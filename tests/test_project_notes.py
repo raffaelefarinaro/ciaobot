@@ -159,7 +159,7 @@ def test_folders_only_the_person_can_settle_are_reported_and_untouched(vault: Pa
     _write(vault, "projects/active/ended/ended.md", FRONT.replace("active", "completed"))
     result = _notes(vault).fix()
     asks = {p["folder"]: p["ask"] for p in result["projects"]}
-    assert asks == {"gone": ["empty_folder"], "pilot": ["also_completed", "no_main_note"], "ended": ["marked_completed"]}
+    assert asks == {"gone": ["empty_folder"], "pilot": ["also_completed"], "ended": ["marked_completed"]}
     assert result["completed_marked_active"] == ["pilot"]
     assert report.is_file() and (vault / "projects/active/gone").is_dir()
     assert result["due"] is False, "a reported question is not repeated daily"

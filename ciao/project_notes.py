@@ -512,7 +512,8 @@ class ProjectNotes:
         found = main_note(folder)
         if found is None:
             visible = any(not child.name.startswith(".") for child in folder.iterdir())
-            item["ask"].append("no_main_note" if visible else "empty_folder")
+            if not item["ask"]:  # one question per project: which folder is right settles this too
+                item["ask"].append("no_main_note" if visible else "empty_folder")
             return item
         if any(path.is_symlink() for path in (stem, readme, log)):
             item["ask"].append("linked_file")
