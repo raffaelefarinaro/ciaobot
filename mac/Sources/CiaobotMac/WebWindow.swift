@@ -803,6 +803,7 @@ struct WebWindow: NSViewRepresentable {
         static let trustedClickMessageName = "ciaobotTrustedClick"
         static let appSettingsMessageName = "ciaobotAppSettings"
         static let nativeDropMessageName = "ciaobotNativeDrop"
+        static let folderPickerMessageName = "ciaobotFolderPicker"
         /// One-way page messages from the New Chat panel's `/quick` page.
         static let quickPanelMessageName = "ciaobotQuickPanel"
         /// The one rejection string the page ever sees.
@@ -903,7 +904,7 @@ struct WebWindow: NSViewRepresentable {
         let viewTracker: SessionViewTracker?
         let navigationProfile: WebWindowNavigationProfile
         let gestureGate = UserGestureGate()
-        /// Authorizes the Settings bridge's `notifications` op only.
+        /// Shared one-shot authorization for Settings and native pickers.
         let clickGesture = DocumentClickGesture()
         private var voiceBridge: VoiceBridge?
 
@@ -965,6 +966,11 @@ struct WebWindow: NSViewRepresentable {
         /// The "Use in place" bridge, nil for every window but the local
         /// engine's main one.
         private(set) var nativeDrop: NativeDropBridge?
+        // The app-owned TLS endpoint exists even before workspace setup.
+        var supportsFolderPicker: Bool {
+            navigationProfile == .main && tlsIdentity?.origin == origin
+        }
+        var pickFolder: (@escaping (URL?) -> Void) -> Void = NativeFolderPicker.present
         /// The New Chat panel bridge, nil for every view but the panel's.
         private(set) var quickPanel: QuickPanelBridge?
         private var appSettingsSubscription: AnyCancellable?
@@ -1052,12 +1058,15 @@ struct WebWindow: NSViewRepresentable {
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
+            // A page-world handler would let JavaScript forge the click itself.
+            let gestureWorld = WKContentWorld.world(name: "CiaobotGestures")
             controller.addUserScript(WKUserScript(
                 source: trustedClickScript,
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
+                forMainFrameOnly: false,
+                in: gestureWorld
             ))
-            controller.add(coordinator, name: trustedClickMessageName)
+            controller.add(coordinator, contentWorld: gestureWorld, name: trustedClickMessageName)
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
                 #if canImport(CiaoPhonon)
@@ -1077,6 +1086,9 @@ struct WebWindow: NSViewRepresentable {
             }
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
+            }
+            if coordinator.supportsFolderPicker {
+                controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: folderPickerMessageName)
             }
             if coordinator.quickPanel != nil, coordinator.navigationProfile == .quickPanel {
                 controller.add(coordinator, contentWorld: .page, name: quickPanelMessageName)
@@ -1159,6 +1171,7 @@ struct WebWindow: NSViewRepresentable {
 
         func attach(_ webView: WKWebView) {
             if self.webView !== webView {
+                clickGesture.clear()
                 lastCommittedNavigation = nil
                 resetVoice()
                 documentGeneration = 0
@@ -1328,6 +1341,7 @@ struct WebWindow: NSViewRepresentable {
                 return
             }
             guard message.name == Self.trustedClickMessageName else { return }
+            guard let view = message.webView, view === webView else { return }
             let frameOrigin = message.frameInfo.securityOrigin
             MainActor.assumeIsolated {
                 handleTrustedActivationMessage(
@@ -1368,6 +1382,15 @@ struct WebWindow: NSViewRepresentable {
             didReceive message: WKScriptMessage,
             replyHandler: @escaping (Any?, String?) -> Void
         ) {
+            if message.name == Self.folderPickerMessageName {
+                let source = message.frameInfo.securityOrigin
+                MainActor.assumeIsolated {
+                    handleFolderPickerMessage(isMainFrame: message.frameInfo.isMainFrame,
+                                              scheme: source.protocol, host: source.host, port: source.port,
+                                              view: message.webView, body: message.body, reply: replyHandler)
+                }
+                return
+            }
             if message.name == Self.nativeDropMessageName {
                 let frameOrigin = message.frameInfo.securityOrigin
                 MainActor.assumeIsolated {
@@ -1513,6 +1536,34 @@ struct WebWindow: NSViewRepresentable {
                 return spendingClick { appSettings.setNewChatShortcut(id) }
             default:
                 return .failure(RefusedError())
+            }
+        }
+
+        @MainActor
+        func handleFolderPickerMessage(
+            isMainFrame: Bool, scheme: String, host: String, port: Int,
+            view: WKWebView?, body: Any, now: Date = Date(),
+            reply: @escaping (Any?, String?) -> Void
+        ) {
+            let generation = committedDocumentGeneration
+            guard supportsFolderPicker, !isReleased, let view, webView === view,
+                  isMainFrame, origin.matches(scheme: scheme, host: host, port: port),
+                  lastCommittedNavigation != nil, generation == documentGeneration,
+                  documentIsOnOrigin(currentDocumentURL()),
+                  body as? [String: String] == ["op": "pick"],
+                  clickGesture.isPending(generation: generation, now: now) else {
+                return reply(nil, Self.appSettingsRefusal)
+            }
+            clickGesture.clear()
+            pickFolder { [weak self, weak view] url in
+                guard let self, !self.isReleased, let view, self.webView === view,
+                      self.documentGeneration == generation,
+                      self.documentIsOnOrigin(self.currentDocumentURL()) else {
+                    return reply(nil, Self.appSettingsRefusal)
+                }
+                guard let url else { return reply(NSNull(), nil) }
+                guard url.isFileURL, url.path.hasPrefix("/") else { return reply(nil, Self.appSettingsRefusal) }
+                reply(url.path, nil)
             }
         }
 
