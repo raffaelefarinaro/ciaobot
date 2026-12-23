@@ -3313,6 +3313,38 @@ def test_separate_notes_setup_rejects_symlink_drift_before_writing(tmp_path) -> 
     assert not list(second.iterdir())
 
 
+@pytest.mark.parametrize("has_notes", [False, True])
+def test_separate_notes_setup_before_default_root_exists(tmp_path, monkeypatch, has_notes) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("CIAO_WORKSPACE", "PWA_PORT", "PWA_AUTH_TOKEN"):
+        monkeypatch.setenv(key, "")
+    root = tmp_path / "Ciaobot"
+    vault = tmp_path / "Reading Notes"
+    vault.mkdir()
+    if has_notes:
+        (vault / "note.md").write_text("Keep me", encoding="utf-8")
+    before = _folder_bytes(vault)
+    client = _setup_api_client(tmp_path)
+    path = "/api/setup/inspect-folder"
+    assert client.get(path, params={"path": "~/Ciaobot"}).status_code == 400
+    assert client.get(path, params={"path": "~/Ciaobot", "notes_folder": "~"}).status_code == 400
+    inspection = client.get(path, params={"path": "~/Ciaobot", "notes_folder": str(vault)})
+    assert inspection.status_code == 200, inspection.text
+    assert not root.exists()
+    result = inspection.json()
+    assert result["notes_resolved"] == str(vault.resolve())
+    finish = client.post("/api/setup/finish", json={
+        "password": "wizard-pass", "workspace": "~/Ciaobot", "notes_folder": str(vault),
+        "notes_resolved": result["notes_resolved"], "notes_identity": result["notes_identity"],
+        "launch_agents_dir": str(tmp_path / "agents"), "app_dir": str(tmp_path / "apps"),
+        "restart": False,
+    })
+    assert finish.status_code == 200, finish.text
+    assert str(vault.resolve()) in (root / ".env").read_text(encoding="utf-8")
+    assert (root / ".runtime").is_dir()
+    assert _folder_bytes(vault) == before
+
+
 def test_separate_notes_setup_rejects_same_path_replacement(tmp_path) -> None:
     ws = tmp_path / "engine"
     ws.mkdir()

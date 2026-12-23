@@ -32,7 +32,7 @@ describe('OnboardingView resumes', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'access_memory' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/host/terminal') return Promise.resolve({ platform: 'darwin' }) as never
       if (url === '/api/settings/routines') return Promise.resolve({ provider_default_modes: { claude: 'auto' } }) as never
       return Promise.resolve({ provider_catalog_evidence: {}, provider_models: {} }) as never
@@ -62,7 +62,7 @@ describe('OnboardingView', () => {
     await wrapper.get('#onboarding-name').setValue('personal')
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(api.get).toHaveBeenCalledWith('/api/setup/inspect-folder?path=%2FNotes')
+    expect(api.get).toHaveBeenCalledWith('/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=%2FNotes')
     expect(wrapper.text()).toContain('Existing notes found')
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
     await wrapper.get('button').trigger('click')
@@ -75,11 +75,11 @@ describe('OnboardingView', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'location' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       return Promise.reject(new Error('unexpected')) as never
     })
     const wrapper = mount(OnboardingView)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Ciaobot folder'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Vault folder'))
     // The provisioned path is the engine's, shown as set rather than asked again.
     await vi.waitFor(() => expect(wrapper.text()).toContain('/srv/ciaobot'))
     expect(wrapper.text()).toContain('personal')
@@ -100,7 +100,7 @@ describe('OnboardingView workspace rename', () => {
         return Promise.resolve(receipt(current.revision, 'location')) as never
       }
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: current.workspace }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: { claude: { ok: true, auth: 'signed in as owner', label: 'Claude Code' } } }) as never
       if (url.startsWith('/api/models')) return Promise.resolve({ provider_catalog_evidence: { claude: { status: 'observed', models: [] } }, provider_models: { claude: [] } }) as never
       return Promise.resolve({}) as never
@@ -217,7 +217,7 @@ describe('OnboardingView workspace rename', () => {
       if (url === '/api/workspaces') {
         return Promise.resolve({ workspaces: [{ name: renamed ? 'studio' : 'work', default_provider: 'claude' }] }) as never
       }
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       return Promise.resolve({}) as never
     })
@@ -272,7 +272,7 @@ describe('OnboardingView workspace rename', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve(receipt(state.revision, 'location')) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: state.workspace, default_provider: 'claude' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       return Promise.resolve({}) as never
     })
@@ -374,7 +374,7 @@ describe('OnboardingView workspace rename', () => {
       if (url === '/api/workspaces') {
         return Promise.resolve({ workspaces: [{ name: state.workspace, default_provider: 'claude' }] }) as never
       }
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       return Promise.resolve({}) as never
     })
@@ -424,7 +424,7 @@ describe('OnboardingView workspace rename', () => {
         return Promise.resolve({ schema: 1, revision: 1, installation: { status: 'legacy_exempt', step: 'location' }, workspaces: {} }) as never
       }
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       return Promise.resolve({}) as never
     })
     const wrapper = mount(OnboardingView)
@@ -439,7 +439,7 @@ describe('OnboardingView advancement', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'finish' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/schedules') return Promise.resolve([]) as never
       return Promise.resolve({}) as never
     })
@@ -457,7 +457,7 @@ describe('OnboardingView advancement', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'runtime' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal', default_provider: 'claude' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: { opencode: { ok: true, auth: 'signed in' } } }) as never
       if (url.startsWith('/api/models')) return Promise.resolve({ provider_catalog_evidence: { opencode: { status: 'observed', models: [{ id: 'openai/chosen', label: 'Chosen' }] } } }) as never
       return Promise.resolve({}) as never
@@ -490,7 +490,7 @@ describe('OnboardingView advancement', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'access_memory' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/schedules') return Promise.resolve([]) as never
       return Promise.resolve({}) as never
     })
@@ -520,7 +520,7 @@ describe('OnboardingView failed save', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'access_memory' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       return Promise.resolve({}) as never
     })
     vi.mocked(api.patch).mockRejectedValue(new Error('offline'))
@@ -551,7 +551,7 @@ describe('OnboardingView care step unchanged schedule', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'care' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/schedules') return Promise.resolve([routine]) as never
       return Promise.resolve({}) as never
     })
@@ -573,7 +573,7 @@ describe('OnboardingView care step failed save', () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'care' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/schedules') return Promise.resolve([routine]) as never
       return Promise.resolve({}) as never
     })
@@ -607,7 +607,7 @@ describe('OnboardingView short journey', () => {
         return Promise.resolve({ schema: 1, revision: 4, installation: { status: 'in_progress', step, journey: 'short' }, workspaces: {} }) as never
       }
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal', default_provider: 'claude' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' }) as never
       if (url === '/api/host/terminal') return Promise.resolve({ platform: 'darwin' }) as never
       if (url === '/api/settings/routines') return Promise.resolve({ provider_default_modes: { claude: 'auto' } }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: { claude: { ok: true, auth: 'signed in', label: 'Claude Code' } } }) as never

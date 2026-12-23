@@ -7676,10 +7676,8 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"error": "json object is required"}, status_code=400)
 
     restart = bool(body.get("restart", True))
-    # The wizard's primary question is the workspace: one root folder holding
-    # the vault (memory-vault/ by default) plus app data, all one git repo.
-    # vault_root is optional and only set when the second brain lives
-    # elsewhere (existing notes folder).
+    # The wizard supplies the operational root and asks only for the vault.
+    # Existing callers can still request the combined layout.
     workspace = str(body.get("workspace", "")).strip()
     if not workspace:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
@@ -7775,6 +7773,10 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         if notes_folder:
             from ciao.setup_transaction import SetupTransaction
 
+            # Like CLI setup, create the operational root only after preflight.
+            # The transaction records its identity before it creates .runtime.
+            if workspace == "~/Ciaobot" and not resolved_workspace.exists():
+                resolved_workspace.mkdir(mode=0o700)
             transaction = SetupTransaction(resolved_workspace, notes)
             transaction.begin(password, notes_identity)
             setup_kwargs["_transaction"] = transaction
@@ -7948,10 +7950,16 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
     raw = str(request.query_params.get("path") or "").strip()
     if not raw:
         return JSONResponse({"error": "path is required"}, status_code=400)
+    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     target = _resolve_setup_dir(raw)
+    # A fresh install has no operational directory until Finish. Only the
+    # default may be absent; inspection must never create either directory.
+    if target is None and notes_raw and raw == "~/Ciaobot":
+        default = Path.home() / "Ciaobot"
+        if not default.exists() and not default.is_symlink():
+            target = default
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
-    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     if notes_raw:
         try:
             notes = validate_external_setup_vault(target, notes_raw)
@@ -7960,7 +7968,10 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"path": str(target), "notes_resolved": str(notes),
                              "notes_identity": f"{notes_stat.st_dev}:{notes_stat.st_ino}",
-                             "cloud_sync_warning": cloud_sync_warning(target)})
+                             "cloud_sync_warning": cloud_sync_warning(target),
+                             "macos_access_note": (
+                                 macos_access_note(notes) if cli._verified_host_if_installed() is not None else ""
+                             )})
     # The same read-only selection finish and direct setup use, so the wizard
     # reports the location the finish will write. An ambiguous or unusable
     # location is refused here, with the same message finish returns.

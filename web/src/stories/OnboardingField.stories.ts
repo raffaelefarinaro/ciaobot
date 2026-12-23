@@ -86,7 +86,7 @@ export const Help: Story = {
 export const HelpSlot: Story = {
   // Production use of the help slot: OnboardingLocationStage's folder help is
   // rich markup (paragraphs and a link), not the plain help string.
-  render: () => h(fieldHost({ id: 'story-field', label: 'Main Ciaobot folder', helpSlot: 'rich' })),
+  render: () => h(fieldHost({ id: 'story-field', label: 'Vault folder', helpSlot: 'rich' })),
   play: async ({ canvasElement }) => {
     const help = await waitFor(() => {
       const found = canvasElement.querySelector<HTMLElement>('.ob-field-help')

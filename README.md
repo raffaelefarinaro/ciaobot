@@ -20,7 +20,7 @@ Ciaobot is your **second brain and personal assistant**: a persistent personal w
 curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh
 ```
 
-On the Mac, to use a notes folder you already have, choose it in the app's first-run setup: tick **Keep my notes in a separate existing folder** and enter it in **Notes folder on the Ciaobot computer**. Ciaobot's own data stays in the workspace folder.
+On the Mac, use **Browse…** next to **Vault folder** to choose your notes folder or an empty folder. Setup leaves your notes in place. Ciaobot manages credentials, settings and runtime data separately in `~/Ciaobot`. Choose a vault outside that directory.
 
 On Linux, to use another folder, such as a notes folder you already have, pass `--workspace`:
 

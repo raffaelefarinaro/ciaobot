@@ -13,7 +13,7 @@ const context = { target: { kind: 'workspace' as const, name: 'personal' }, work
 function payloads() {
   vi.mocked(api.get).mockImplementation((url: string) => {
     if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal', provider_overrides: { claude: { model: 'opus' } } }] }) as never
-    if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+    if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
     if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: { has_repo: true, has_commits: true, has_remote: true } }) as never
     if (url === '/api/settings/providers') return Promise.resolve({ connections: { claude: { ok: true, auth: 'signed in' } } }) as never
     if (url === '/api/schedules') return Promise.resolve([{ schedule_id: 'system-memory-curation@personal', scope: 'system', enabled: true, daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }]) as never
@@ -103,7 +103,7 @@ describe('OnboardingFinishStage focus on what needs attention', () => {
   it('says nothing needs attention and counts what was left for later', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: {} }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       if (url === '/api/schedules') return Promise.resolve([]) as never
@@ -151,7 +151,7 @@ describe('OnboardingFinishStage refusals and unknowns', () => {
   it('reports unknown, not deferred, when the workspace read fails', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/workspaces') return Promise.reject(new Error('offline')) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: {} }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       return Promise.resolve([]) as never

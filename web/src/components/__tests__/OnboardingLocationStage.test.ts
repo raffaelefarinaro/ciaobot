@@ -34,7 +34,7 @@ describe('OnboardingLocationStage', () => {
   it('puts the folder first and does not continue on a folder alone', async () => {
     vi.mocked(api.get).mockResolvedValue({ mode: 'empty', ok: true })
     const wrapper = mount(OnboardingLocationStage, { props: { context, busy: false } })
-    expect(wrapper.findAll('label')[0].text()).toContain('Main Ciaobot folder')
+    expect(wrapper.findAll('label')[0].text()).toContain('Vault folder')
     expect(api.get).not.toHaveBeenCalled()
 
     await chooseFolder(wrapper, '/home/ciaobot')
@@ -108,8 +108,22 @@ describe('OnboardingLocationStage', () => {
     expect(wrapper.text()).toContain('will not reorganise or upload anything')
   })
 
-  it('shows the installer\'s folder and workspace as set, with a way to change them', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot', ready: true })
+  it('keeps the operational path private when the vault read fails and retries', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ workspace_root: '/private/app' })
+      .mockResolvedValueOnce({ workspace_root: '/private/app', vault_root: '/Notes' })
+    const wrapper = mount(OnboardingLocationStage, { props: {
+      context: { ...context, provisioned: true, workspace: 'personal' }, busy: false,
+    } })
+    await vi.waitFor(() => expect(wrapper.get('[role=alert]').text()).toContain('Could not load'))
+    expect(wrapper.text()).not.toContain('/private/app')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
+    await wrapper.get('.set-row button').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('/Notes'))
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
+  })
+
+  it('shows the installed vault and allows workspace renaming', async () => {
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true })
     const wrapper = mount(OnboardingLocationStage, { props: {
       context: { ...context, provisioned: true, workspace: 'personal' }, busy: false,
     } })
@@ -117,13 +131,14 @@ describe('OnboardingLocationStage', () => {
     expect(wrapper.find('input[name="folder"]').exists()).toBe(false)
     expect(wrapper.find('input[name="name"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('personal')
-    expect(wrapper.get('a.change').attributes('href')).toBe('/settings/advanced#settings-ciaobot-folder')
+    expect(wrapper.find('a.change').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('/private/app')
     // Nothing is asked, so the shell may continue straight away.
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
   })
 
   it('asks for the workspace name only after Change', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot', ready: true })
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true })
     const wrapper = mount(OnboardingLocationStage, { props: {
       context: { ...context, provisioned: true, workspace: 'personal' }, busy: false,
     } })
@@ -137,7 +152,7 @@ describe('OnboardingLocationStage', () => {
 
 describe('OnboardingLocationStage rename', () => {
   it('saves a changed name through the canonical workspace action and follows it', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot', ready: true })
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true })
     vi.mocked(api.patch).mockResolvedValue(renamedTo('personal', 'santo'))
     const projectStore = useProjectStore()
     projectStore.activeWorkspace = 'personal'
@@ -163,7 +178,7 @@ describe('OnboardingLocationStage rename', () => {
 
   it('fails closed on an unconfirmed rename instead of adopting a name from the registry', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       // The trap: the old name is absent and the requested name already exists,
       // which the old heuristic would have adopted as this workspace.
       if (url === '/api/workspaces') return Promise.resolve({
@@ -196,7 +211,7 @@ describe('OnboardingLocationStage rename', () => {
 
   it('treats a 5xx as unconfirmed rather than retryable', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       return Promise.reject(new Error(`unexpected ${url}`)) as never
     })
     vi.mocked(api.patch).mockRejectedValue(Object.assign(new Error('server error'), {
@@ -217,7 +232,7 @@ describe('OnboardingLocationStage rename', () => {
   })
 
   it('resets the draft and the unconfirmed state when the identity changes', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot', ready: true })
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true })
     vi.mocked(api.patch).mockRejectedValue(new Error('network error: response lost'))
     const wrapper = mount(OnboardingLocationStage, { props: { context: provisioned, busy: false } })
     await vi.waitFor(() => expect(wrapper.text()).toContain('/srv/ciaobot'))
@@ -240,7 +255,7 @@ describe('OnboardingLocationStage rename', () => {
   it('keeps the edited name and the failure visible when the engine refuses the rename', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
     })
     const refusal = Object.assign(new Error('conflict'), {
       status: 409,
@@ -265,7 +280,7 @@ describe('OnboardingLocationStage rename', () => {
   })
 
   it('refuses an empty name before any rename request', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot', ready: true })
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true })
     const wrapper = mount(OnboardingLocationStage, { props: { context: provisioned, busy: false } })
     await vi.waitFor(() => expect(wrapper.text()).toContain('/srv/ciaobot'))
     await wrapper.get('button.change-name').trigger('click')
@@ -292,7 +307,7 @@ describe('OnboardingLocationStage rename', () => {
 
 describe('OnboardingLocationStage races', () => {
   it('uses the authoritative path when it differs from the context', async () => {
-    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/srv/ciaobot' })
+    vi.mocked(api.get).mockResolvedValue({ workspace_root: '/private/app', vault_root: '/srv/ciaobot' })
     const wrapper = mount(OnboardingLocationStage, { props: {
       context: { ...context, provisioned: true, workspace: 'personal' }, busy: false,
     } })

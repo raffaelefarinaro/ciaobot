@@ -217,7 +217,7 @@ list. **Open finding** carries the workspace and chat. Queue offers to switch
 if another workspace is selected, then re-reads the list and selects only
 the row still bound to that chat.
 
-The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup form asks only for the Ciaobot folder (with an optional separate existing notes folder), the workspace name and the password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.
+The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and manages its operational directory at `~/Ciaobot`. The form asks for the vault folder, workspace name and password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.
 
 ```bash
 cd web
@@ -925,7 +925,7 @@ file use. The tile has one occupant; the newest takes it.
 
 ### Folder browser
 
-The local Mac app exposes `ciaobotFolderPicker` for setup, separate notes,
+The local Mac app exposes `ciaobotFolderPicker` for vault setup,
 Shared brains, repository linking and workspace moves. A selection fills a
 draft or opens the normal server review. Cancellation keeps the previous
 value. Remote windows and browsers use the host's directory listings or path
@@ -1435,7 +1435,7 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explai
 
 The bootstrap form and onboarding header share the Settings interface language selector. Auto follows the device. LoginView owns setup restart feedback and slow-start recovery while App keeps monitoring in the background. The local Mac window uses the animated connecting mark and Retry for a lost engine connection; command-line recovery is for browser users running a local service.
 
-The bootstrap login setup offers an optional separate existing notes folder (**Keep my notes in a separate existing folder**). It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
+The bootstrap form asks for one **Vault folder**. The user can browse to an existing notes directory or create an empty one. The wizard sends the inspected directory as `notes_folder`, with its resolved path and identity, and uses `~/Ciaobot` for `workspace`. It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 Access configures the approval mode. Bypass is full user access, Claude
 Auto is no safety guarantee, and model instructions are not enforced
@@ -1457,7 +1457,7 @@ A stage reports readiness; the shell, never the stage, writes progress through t
 Values the installer already set (folder, workspace name, runtime and model) are shown as set with a
 Change control rather than asked again.
 
-The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
+The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the vault path comes from `vault_root` and the workspace name is asked only after Change. The operational directory move stays in Settings. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
 The onboarding finish stage lists only the summary rows that need attention (built from observed values), keeps the tools and video behind a Tips disclosure, and offers an optional
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.

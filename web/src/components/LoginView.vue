@@ -1,5 +1,6 @@
 <template>
-  <div class="login-page">
+  <LoginSkeleton v-if="checkingSetup" />
+  <div v-else class="login-page">
     <div class="login-shell">
       <!-- RESTARTING SCREEN -->
       <div v-if="isRestarting" class="login-body restarting-body" role="status">
@@ -82,26 +83,28 @@
         </section>
 
         <div class="form-group">
-          <label for="setup-workspace">{{ t('Ciaobot folder') }}</label>
+          <label for="setup-vault">{{ t('Vault folder') }}</label>
           <div class="input-row">
             <input
-              id="setup-workspace"
-              v-model="workspace"
-              type="text"
+              id="setup-vault"
+              v-model="notesFolder"
               class="form-input"
-              placeholder="~/Ciaobot"
+              autocomplete="off"
+              aria-describedby="vault-help"
+              :aria-invalid="!!notesError"
               required
               :disabled="loading"
+              @change="inspectNotesFolder"
             />
-            <button
-              id="setup-workspace-browse"
-              type="button"
-              class="btn-small"
-              :disabled="loading"
-              @click="openPicker('workspace')"
-            >{{ t('Browse…') }}</button>
+            <button id="setup-vault-browse" type="button" class="btn-small" :disabled="loading" @click="openPicker">{{ t('Browse…') }}</button>
           </div>
-          <span class="hint">{{ t('Holds Ciaobot\'s data and your notes. Pick an empty folder for a fresh start, or a folder of notes you already have: they stay where they are and are not moved or uploaded.') }}</span>
+          <span id="vault-help" class="hint">{{ t('Choose a folder with your notes or an empty folder. Ciaobot keeps its private data separately.') }}</span>
+          <span v-if="inspecting" class="hint" role="status">{{ t('Checking folder…') }}</span>
+          <div v-else-if="notesError" role="alert">
+            <p class="hint hint--warn">{{ notesError }}</p>
+            <button type="button" class="btn-small" @click="inspectNotesFolder">{{ t('Retry') }}</button>
+          </div>
+          <span v-else-if="notesResolved && notesResolved !== notesFolder.trim()" class="hint">{{ t('Notes:') }} {{ notesResolved }}</span>
           <span
             v-if="cloudSyncWarning"
             id="setup-workspace-cloud-warning"
@@ -114,37 +117,9 @@
             class="hint"
             role="note"
           >{{ macosAccessNote }}</span>
-          <label class="notes-choice"><input v-model="separateNotes" type="checkbox" :disabled="loading"> {{ t('Keep my notes in a separate existing folder') }}</label>
-          <template v-if="separateNotes">
-            <label for="setup-notes-folder">{{ t('Notes folder on the Ciaobot computer') }}</label>
-            <div class="input-row">
-              <input id="setup-notes-folder" v-model="notesFolder" class="form-input" autocomplete="off" :disabled="loading" @change="inspectNotesFolder">
-              <button id="setup-notes-browse" type="button" class="btn-small" :disabled="loading" @click="openPicker('notes')">{{ t('Browse…') }}</button>
-            </div>
-            <span class="hint">{{ t('Ciaobot\'s data and credentials stay in the Ciaobot folder; your notes stay in this folder. Your cloud client manages any syncing.') }}</span>
-            <span v-if="notesError" class="hint hint--warn" role="alert">{{ notesError }}</span>
-            <span v-else-if="notesResolved" class="hint">{{ t('Notes:') }} {{ notesResolved }} · {{ t('Ciaobot data:') }} {{ workspace }}</span>
-          </template>
         </div>
 
-        <div v-if="folderInspecting" class="form-group">
-          <span class="hint">{{ t('Checking the folder for existing workspaces…') }}</span>
-        </div>
-        <div v-else-if="detectedWorkspaces.length" class="form-group detected-workspaces">
-          <span class="group-label">{{ t('Workspaces found') }}</span>
-          <ul class="workspace-chips" :aria-label="t('Detected workspaces')">
-            <li
-              v-for="name in detectedWorkspaces"
-              :key="name"
-              class="workspace-chip"
-            >{{ name }}</li>
-          </ul>
-          <span class="hint">
-            {{ detectedWorkspaces.length === 1 ? t('Ciaobot uses this workspace in place.') : t('Ciaobot uses these workspaces in place.') }}
-            {{ t('Rename them or add more in Settings → Workspace after setup.') }}
-          </span>
-        </div>
-        <div v-else class="form-group">
+        <div class="form-group">
           <label for="setup-workspace-name">{{ t('Workspace name') }}</label>
           <input
             id="setup-workspace-name"
@@ -204,10 +179,10 @@
           <div
             class="picker-modal"
             role="dialog"
-            :aria-label="pickerTarget === 'notes' ? t('Notes folder on the Ciaobot computer') : t('Choose workspace folder')"
+            :aria-label="t('Vault folder')"
           >
             <div class="picker-head">
-              <span class="picker-title">{{ pickerTarget === 'notes' ? t('Notes folder on the Ciaobot computer') : t('Choose Workspace Folder') }}</span>
+              <span class="picker-title">{{ t('Vault folder') }}</span>
               <span class="picker-help">
                 {{ t('Click a folder below to open it, or create one at the bottom. Nothing is selected until you press') }} <strong>{{ t('Use this folder') }}</strong>.
               </span>
@@ -326,6 +301,7 @@
 <script setup lang="ts">
 import { t } from '@/i18n'
 import Wordmark from './Wordmark.vue'
+import LoginSkeleton from './LoginSkeleton.vue'
 import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
 import CiaoMark from './CiaoMark.vue'
 import { useConnectingMark } from '../composables/useConnectingMark'
@@ -334,6 +310,7 @@ import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
+import { SETUP_WORKSPACE, inspectVaultUrl } from './onboarding/setupVault'
 import { useSetupFolderPicker } from './onboarding/useSetupFolderPicker'
 import InterfaceLanguageSelect from './InterfaceLanguageSelect.vue'
 import { isDesktopClient } from '../lib/pwaPlatform'
@@ -346,7 +323,7 @@ const desktopClient = isDesktopClient()
 
 // Setup Wizard states
 const isBootstrap = ref(false)
-const workspace = ref('~/Ciaobot')
+const checkingSetup = ref(true)
 // Password protection is not optional (server-side too: /api/setup/finish
 // rejects a setup without one), so the wizard always asks for it.
 const minPasswordLength = 4
@@ -397,79 +374,52 @@ let restartStartedAt = 0
 let restartActive = false
 let restartGeneration = 0
 const workspaceName = ref('personal')
-const separateNotes = ref(false)
+const inspecting = ref(false)
+const cloudSyncWarning = ref('')
+const macosAccessNote = ref('')
 const notesFolder = ref('')
 const notesResolved = ref('')
 const notesIdentity = ref('')
 const notesError = ref('')
 let notesInspection = 0
 
+function resetInspection() {
+  notesInspection++
+  inspecting.value = false
+  notesResolved.value = ''
+  notesIdentity.value = ''
+  notesError.value = ''
+  cloudSyncWarning.value = ''
+  macosAccessNote.value = ''
+}
+watch(notesFolder, resetInspection, { flush: 'sync' })
+
 async function inspectNotesFolder() {
   const requested = notesFolder.value.trim()
-  const root = workspace.value.trim()
-  const id = ++notesInspection
-  notesResolved.value = ''
-  notesIdentity.value = ''
-  notesError.value = ''
-  if (!requested || !root) return
-  try {
-    const data = await api.get<{ notes_resolved: string; notes_identity: string }>(`/api/setup/inspect-folder?path=${encodeURIComponent(root)}&notes_folder=${encodeURIComponent(requested)}`)
-    if (id === notesInspection && requested === notesFolder.value.trim() && root === workspace.value.trim()) {
-      notesResolved.value = data.notes_resolved
-      notesIdentity.value = data.notes_identity
-    }
-  } catch (e) {
-    if (id === notesInspection) notesError.value = errorMessage(e, t('Could not inspect the notes folder.'))
-  }
-}
-watch([notesFolder, workspace, separateNotes], () => {
-  notesInspection++
-  notesResolved.value = ''
-  notesIdentity.value = ''
-  notesError.value = ''
-}, { flush: 'sync' })
-
-// Folder inspection: when the chosen workspace folder already contains
-// nested workspace directories (e.g. memory-vault/personal/, memory-vault/work/),
-// the wizard hides the "First Workspace" text field and shows them as
-// read-only chips. The server adopts them on /api/setup/finish.
-const folderInspecting = ref(false)
-const detectedWorkspaces = ref<string[]>([])
-const cloudSyncWarning = ref('')
-const macosAccessNote = ref('')
-let inspectToken = 0
-
-async function inspectWorkspaceFolder(rawPath: string) {
-  const token = ++inspectToken
-  const path = rawPath.trim()
-  if (!path) {
-    detectedWorkspaces.value = []
-    cloudSyncWarning.value = ''
-    macosAccessNote.value = ''
-    folderInspecting.value = false
-    return
-  }
-  folderInspecting.value = true
+  resetInspection()
+  if (!requested) return
+  const id = notesInspection
+  inspecting.value = true
   try {
     const data = await api.get<{
-      mode: string
-      existing_workspaces: string[]
+      notes_resolved: string
+      notes_identity: string
       cloud_sync_warning?: string
       macos_access_note?: string
-    }>(`/api/setup/inspect-folder?path=${encodeURIComponent(path)}`)
-    if (token !== inspectToken) return
-    detectedWorkspaces.value = data.existing_workspaces || []
+    }>(inspectVaultUrl(requested))
+    if (id !== notesInspection) return
+    if (!data.notes_resolved || !data.notes_identity) {
+      notesError.value = t('Could not inspect the notes folder.')
+      return
+    }
+    notesResolved.value = data.notes_resolved
+    notesIdentity.value = data.notes_identity
     cloudSyncWarning.value = data.cloud_sync_warning || ''
     macosAccessNote.value = data.macos_access_note || ''
-  } catch {
-    // Network or guard error: fall back to the text field, the same as
-    // before this probe existed.
-    if (token !== inspectToken) return
-    detectedWorkspaces.value = []
-    cloudSyncWarning.value = ''
-    macosAccessNote.value = ''
+  } catch (e) {
+    if (id === notesInspection) notesError.value = errorMessage(e, t('Could not inspect the notes folder.'))
   } finally {
-    if (token === inspectToken) folderInspecting.value = false
+    if (id === notesInspection) inspecting.value = false
   }
 }
 
@@ -511,26 +461,19 @@ function applyPickerListing(listing: DirListing) {
   pickerDirs.value = listing.dirs || []
 }
 
-type PickerTarget = 'workspace' | 'notes'
-const pickerTarget = ref<PickerTarget>('workspace')
-const nativePicker = useSetupFolderPicker([workspace, notesFolder, separateNotes, loading, isBootstrap])
+const nativePicker = useSetupFolderPicker([notesFolder, loading, isBootstrap])
 
-function applyFolder(target: PickerTarget, path: string) {
-  if (target === 'notes') {
-    notesFolder.value = path
-    void inspectNotesFolder()
-  } else {
-    workspace.value = path
-  }
+function applyFolder(path: string) {
+  notesFolder.value = path
+  void inspectNotesFolder()
 }
 
-async function openPicker(target: PickerTarget) {
+async function openPicker() {
   if (nativePicker.available) {
     const path = await nativePicker.pick()
     if (path === null) return
-    if (path !== undefined) return applyFolder(target, path)
+    if (path !== undefined) return applyFolder(path)
   }
-  pickerTarget.value = target
   pickerOpen.value = true
   pickerPath.value = ''
   pickerDisplayPath.value = ''
@@ -540,7 +483,7 @@ async function openPicker(target: PickerTarget) {
   newFolderName.value = ''
   pickerLoading.value = true
   try {
-    const current = (target === 'notes' ? notesFolder : workspace).value.trim()
+    const current = notesFolder.value.trim()
     let listing: DirListing
     if (current) {
       try {
@@ -597,7 +540,7 @@ async function createPickerFolder() {
 
 function selectPickerFolder() {
   if (!pickerPath.value) return
-  applyFolder(pickerTarget.value, pickerPath.value)
+  applyFolder(pickerPath.value)
   pickerOpen.value = false
 }
 
@@ -691,50 +634,27 @@ async function fetchSetupStatus() {
     isBootstrap.value = !!status.bootstrap
   } catch {
     isBootstrap.value = false
+  } finally {
+    checkingSetup.value = false
   }
 }
 
-const canFinish = computed(() => {
-  if (!workspace.value.trim()) {
-    return false
-  }
-  if (!passwordReady.value) {
-    return false
-  }
-  if (separateNotes.value && (!notesResolved.value || !notesIdentity.value)) return false
-  return true
-})
+const canFinish = computed(() => Boolean(passwordReady.value && notesResolved.value && notesIdentity.value))
 
 async function doFinish() {
   if (loading.value || !canFinish.value) return
   loading.value = true
   error.value = ''
   try {
-    // When the chosen folder already contains nested workspace directories,
-    // the server adopts them via detect_nested_workspaces. The text field is
-    // hidden in that case, so skip sending workspace_name to avoid clobbering
-    // the discovered set.
-    const sendName = separateNotes.value || detectedWorkspaces.value.length === 0
-    const finishBody: Record<string, unknown> = {
-      workspace: workspace.value,
-      // vault_root and vault_mode are intentionally omitted: the server
-      // inspects the chosen folder — empty scaffolds a fresh vault at
-      // memory-vault/, existing notes are adapted in place by the
-      // onboarding agent. The port and the provider are not asked here:
-      // the engine keeps the port it serves on, and the guided onboarding
-      // that opens after setup owns the runtime and model choice.
+    await api.post('/api/setup/finish', {
+      workspace: SETUP_WORKSPACE,
+      workspace_name: workspaceName.value.trim() || 'personal',
+      notes_folder: notesFolder.value.trim(),
+      notes_resolved: notesResolved.value,
+      notes_identity: notesIdentity.value,
       password: password.value,
       restart: true,
-    }
-    if (sendName) {
-      finishBody.workspace_name = workspaceName.value.trim() || 'personal'
-    }
-    if (separateNotes.value) {
-      finishBody.notes_folder = notesFolder.value.trim()
-      finishBody.notes_resolved = notesResolved.value
-      finishBody.notes_identity = notesIdentity.value
-    }
-    await api.post('/api/setup/finish', finishBody)
+    })
     isRestarting.value = true
     if (pollInterval) {
       clearInterval(pollInterval)
@@ -884,18 +804,7 @@ watch(isBootstrap, (newVal) => {
   }
 }, { immediate: true })
 
-// Re-probe whenever the chosen folder changes, so the chips ↔ text-field
-// swap is responsive to Browse… picks. Only runs in bootstrap mode.
-watch(workspace, (path) => {
-  if (isBootstrap.value) inspectWorkspaceFolder(path || '')
-})
-
-onMounted(async () => {
-  await fetchSetupStatus()
-  if (isBootstrap.value) {
-    inspectWorkspaceFolder(workspace.value || '')
-  }
-})
+onMounted(fetchSetupStatus)
 
 onUnmounted(() => {
   isRestarting.value = false
@@ -1217,18 +1126,9 @@ onUnmounted(() => {
   letter-spacing: 0.5px;
 }
 /* A checkbox option, not a field label: sentence case like the hints. */
-.form-group label.notes-choice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: normal;
-  cursor: pointer;
-}
-#setup-notes-folder { min-height: 44px; }
-.notes-choice input:focus-visible, #setup-notes-folder:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setup-wizard .form-input, .setup-wizard button, .picker-modal :is(input, button) { min-height: var(--touch); }
+.setup-wizard .hint { overflow-wrap: anywhere; }
+.setup-wizard :is(input, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .form-input {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1258,32 +1158,6 @@ onUnmounted(() => {
 }
 .hint--warn {
   color: var(--warning);
-}
-
-.detected-workspaces {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.workspace-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.workspace-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--fg2);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: var(--text-xs);
-  letter-spacing: 0.3px;
 }
 
 .input-row {
@@ -1378,6 +1252,7 @@ onUnmounted(() => {
   gap: 2px;
 }
 .picker-dir {
+  overflow-wrap: anywhere;
   width: 100%;
   text-align: left;
   background: transparent;
@@ -1411,12 +1286,15 @@ onUnmounted(() => {
 }
 .picker-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
 }
-.picker-select {
+.picker-footer .picker-select {
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .btn-small {
