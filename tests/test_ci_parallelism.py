@@ -41,8 +41,9 @@ def test_browser_suites_run_side_by_side_and_cover_everything() -> None:
     assert [(step.get("if"), step.get("run")) for name, step in steps.items() if "Storybook" in name or "suite" in name] == [
         ("matrix.suite == 'storybook'", "npm run build-storybook"),
         ("${{ matrix.suite == 'storybook' && !cancelled() }}", "npm run test-storybook"),
-        ("matrix.shard", "npm run test:e2e -- --shard=${{ matrix.shard }}"),
+        ("matrix.shard", 'npm run test:e2e -- --shard="$SHARD"'),
     ]
+    assert steps["Run browser suite"]["env"] == {"SHARD": "${{ matrix.shard }}"}
     # Artifact names must differ or the second failing suite cannot upload.
     assert "${{ matrix.suite }}" in steps["Upload Playwright traces"]["with"]["name"]
     # The workshop gates stay out of linux-web entirely.

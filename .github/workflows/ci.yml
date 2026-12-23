@@ -352,7 +352,9 @@ jobs:
     - name: Run browser suite
       if: matrix.shard
       working-directory: web
-      run: npm run test:e2e -- --shard=${{ matrix.shard }}
+      env:
+        SHARD: ${{ matrix.shard }}
+      run: npm run test:e2e -- --shard="$SHARD"
     - name: Upload Playwright traces
       if: failure()
       uses: actions/upload-artifact@v7
