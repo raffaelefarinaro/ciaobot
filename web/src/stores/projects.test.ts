@@ -8839,7 +8839,21 @@ describe('workspace and chat transitions', () => {
     expect(store.projects.find(p => p.project_id === 'p1')).toBeUndefined()
   })
 
-  test('fixError opens a chat in the active workspace General project seeded with the error log', async () => {
+  test('keeps the affected record when an action fails outside its own page', () => {
+    const store = useProjectStore()
+    history.replaceState({}, '', '/tasks/t-12?token=private#unrelated')
+    try {
+      const page = store.pushErrorToast('Task failed', 'boom')
+      expect(page.errorSource?.page).toBe('/tasks/t-12')
+      const sidebar = store.pushErrorToast('Archive failed', 'boom', { source: { chatId: 'chat-other' } })
+      expect(sidebar.errorSource?.chatId).toBe('chat-other')
+      expect(sidebar.errorSource?.page).toBeUndefined()
+    } finally {
+      history.replaceState({}, '', '/')
+    }
+  })
+
+  test('fixError sends the error and original records to General in the source workspace', async () => {
     const store = useProjectStore()
     store.projects = [
       { project_id: 'pg', name: 'General', workspace: 'personal', context: '', created_at: '', order: 0, vault_folder: 'general', is_auto: true },
@@ -8854,7 +8868,12 @@ describe('workspace and chat transitions', () => {
 
     vi.useFakeTimers()
     try {
-      const chat = await store.fixError({ errorText: 'Error: boom', context: 'I clicked send' })
+      store.chats = [{ chat_id: 'c-origin', project_id: 'pg', schedule_id: 'routine-1',
+        helper: { kind: 'task_delegation', task_id: 'task-42', attempt_id: 'attempt-2', task_revision: 'r1' },
+      } as ChatInfo]
+      const toast = store.pushErrorToast('Send failed', 'Error: boom', { source: { chatId: 'c-origin' } })
+      store.activeWorkspace = 'work'
+      const chat = await store.fixError({ errorText: 'Error: boom', context: 'I clicked send', source: toast.errorSource })
       expect(chat?.chat_id).toBe('c-fix')
       // The socket opens async (switchChat awaits a dynamic import), so sendMessage
       // defers the first send by 500ms — advance timers to flush it.
@@ -8872,6 +8891,9 @@ describe('workspace and chat transitions', () => {
     expect(fixMsg).toContain('ask for my approval')
     expect(fixMsg).toContain('gh auth login')
     expect(fixMsg).toContain('I clicked send')
+    for (const id of ['c-origin', 'task-42', 'attempt-2', 'routine-1', 'pg', 'personal']) {
+      expect(fixMsg).toContain(id)
+    }
   })
 
   test('fixError surfaces an error toast when the workspace has no General project', async () => {
