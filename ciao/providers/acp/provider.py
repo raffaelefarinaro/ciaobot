@@ -16,10 +16,12 @@ import math
 import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -421,7 +423,56 @@ def _rpc_code(exc: BaseException) -> int | None:
     return None
 
 
-def _prompt_error_reason(exc: RequestError) -> str:
+_OPENCODE_LOG_TAIL_BYTES = 64 * 1024
+_OPENCODE_LOCK_WINDOW_S = 5
+
+
+def _opencode_session_locked(session_id: str, started: float, failed: float) -> bool:
+    """OpenCode 2.6.6 strips the SQLite cause from ACP. Match only this prompt's server error."""
+    if not re.fullmatch(r"ses_[A-Za-z0-9_-]{1,128}", session_id) or not started:
+        return False
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    path = base / "opencode/log/opencode.log"
+    try:
+        if not path.is_absolute() or os.path.realpath(path) != str(path) or not path.is_file():
+            return False
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return False
+            cap = _OPENCODE_LOG_TAIL_BYTES
+            raw = os.pread(fd, cap, max(0, info.st_size - cap))
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    # The log is shared by unrelated chats. Never return or log any of its text.
+    session = session_id.encode()
+    for line in reversed(raw.splitlines()):
+        if b"SQLiteError: database is locked" not in line:
+            continue
+        match = re.match(
+            rb'timestamp=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) level=ERROR run=[\da-f]+ '
+            rb'message="(Failed to drain Session|request failed)" cause="effect/sql/SqlError:', line,
+        )
+        if not match:
+            continue
+        if match[2] == b"request failed":
+            if not line.endswith(b' route="POST /api/session/' + session + b'/prompt"'):
+                continue
+        elif not line.endswith(b'" role=server sessionID=' + session):
+            continue
+        try:
+            stamp = datetime.fromisoformat(match[1].decode()).timestamp()
+        except ValueError:
+            continue
+        if max(started - 0.001, failed - _OPENCODE_LOCK_WINDOW_S) <= stamp <= failed:
+            return True
+    return False
+
+
+def _prompt_error_reason(exc: RequestError) -> str | None:
     """Some adapters send only a message. Recognize prefixes, never echo free text."""
     if exc.code == -32603 and exc.args and isinstance(exc.args[0], str):
         message = exc.args[0][:256]
@@ -436,6 +487,10 @@ def _prompt_error_reason(exc: RequestError) -> str:
             return "The provider request timed out."
         if match := re.match(r"Claude Code process exited with code (-?[0-9]{1,3})\b", message):
             return f"Claude Code exited with code {match[1]}."
+    return None
+
+
+def _unclassified_prompt_error(exc: RequestError) -> str:
     code = _rpc_code(exc)
     suffix = f" (ACP {code})" if code is not None else ""
     return f"The adapter reported an unclassified error{suffix}."
@@ -1059,6 +1114,17 @@ class AcpProvider(BaseProvider):
             if attachment is not None:
                 if not reason and phase == "prompt" and isinstance(exc, RequestError):
                     reason = _prompt_error_reason(exc)
+                    if (
+                        not reason and self.spec.id == "opencode" and exc.code == -32603 and turn_session is not None
+                        and await asyncio.to_thread(
+                            _opencode_session_locked, turn_session.session_id, prompt_started_wall, time.time()
+                        )
+                    ):
+                        reason = (
+                            "OpenCode’s session database was locked. Check what finished, then "
+                            "retry any remaining work once other OpenCode sessions are idle."
+                        )
+                    reason = reason or _unclassified_prompt_error(exc)
                 diagnostics = ""
                 if not _has_error_kind(exc):
                     diagnostics = " " + await _unclassified_failure_details(
@@ -1133,7 +1199,7 @@ class AcpProvider(BaseProvider):
                     warning = _after_answer_warning(
                         self.spec.id,
                         reason or (
-                            _prompt_error_reason(exc)
+                            _prompt_error_reason(exc) or _unclassified_prompt_error(exc)
                             if phase == "prompt" and isinstance(exc, RequestError)
                             else None
                         ),
