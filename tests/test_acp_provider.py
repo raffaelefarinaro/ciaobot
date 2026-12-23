@@ -1727,6 +1727,42 @@ async def test_turn_failure_names_the_adapter_reason_without_its_message(
     assert events[0].result == expected
 
 
+def test_opencode_lock_evidence_bounds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+
+    from ciao.providers.acp.provider import _opencode_session_locked
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path.resolve()))
+    log = tmp_path / "opencode/log/opencode.log"
+    log.parent.mkdir(parents=True)
+    stamp = "2026-12-23T13:00:00.000Z"
+    t = datetime.fromisoformat(stamp).timestamp()
+    line = (
+        f'timestamp={stamp} level=ERROR run=abcd message="Failed to drain Session" '
+        'cause="effect/sql/SqlError: SQLiteError: database is locked" role=server sessionID=ses_test\n'
+    )
+    log.write_text(line)
+    assert _opencode_session_locked("ses_test", t - 10, t + 5)
+    assert not _opencode_session_locked("ses_test", t - 10, t + 5.01)
+    assert not _opencode_session_locked("ses_test", t + 1, t + 2)
+    assert not _opencode_session_locked("ses_test", t - 10, t - 1)
+
+    log.write_text(line + "x" * 65536)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.write_text(line)
+    target = log.rename(log.with_suffix(".old"))
+    log.symlink_to(target)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.unlink()
+    target.rename(log)
+
+    def denied(fd: int, count: int, offset: int) -> bytes:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "pread", denied)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("match", ["current", "dispatch", "other_session", "stale", "other_failure", "rate_limit"])
 async def test_opencode_lock_does_not_replay_prompt(
