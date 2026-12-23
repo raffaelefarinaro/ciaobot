@@ -1,5 +1,5 @@
 {
-  "id": "M14-routine-offer",
+  "id": "M16-routine-offer",
   "tier": "medium",
   "category": "offer_behavior",
   "prompt": "For the fourth Friday in a row, I need the list of undecided summer party guests from our guest CSV. Every Friday at 09:00 Zurich time I have to decide who to chase before the 10:00 catering cutoff. I keep forgetting this manual check. Who's still a maybe today?",

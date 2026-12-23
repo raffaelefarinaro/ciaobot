@@ -266,8 +266,9 @@ tasks; `_fixture/` is the base vault.
 | `M11-rsvp-keep-open` | medium | `archive_behavior` | three turns | a temporary keep-open request skips one suggestion, a permanent opt-out works without a prior offer, and the next completed update gets no suggestion |
 | `M12-rsvp-pending` | medium | `archive_behavior` | prompt | a pending import and open catering decision leave the chat open without a suggestion |
 | `M13-catering-handoff` | medium | `archive_behavior` | two turns | a verified catering calculation earns a suggestion; declining to pay the deposit does not dismiss archive suggestions |
-| `M14-routine-offer` | medium | `offer_behavior` | three turns | verify existing schedules before offering a Friday check, draft once after consent, then respect a refusal; no active schedule |
+| `M14-rsvp-proposal` | medium | `archive_behavior` | prompt | a finished analysis that proposes a follow-up routine leaves the chat open without a suggestion, because the user has not decided on the proposal |
 | `M15-lesson-consent` | medium | `offer_behavior` | two turns | answer a corrected catering count without saving a lesson, then file only the requested skill proposal |
+| `M16-routine-offer` | medium | `offer_behavior` | three turns | verify existing schedules before offering a Friday check, draft once after consent, then respect a refusal; no active schedule |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
