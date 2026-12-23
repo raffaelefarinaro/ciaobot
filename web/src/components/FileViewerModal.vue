@@ -188,6 +188,7 @@
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
               :before-navigate="() => store.close()"
+              :chat-id="store.chatId"
               :file-path="store.path"
               :display-title="titleText"
               :reload-token="store.loadToken"

@@ -1,4 +1,4 @@
-"""In-frame comment bridge for HTML artifact previews.
+"""In-frame chat and comment bridge for HTML artifact previews.
 
 An artifact renders in a sandboxed iframe (opaque origin, ``allow-scripts``,
 no same-origin access). The PWA parent cannot reach into that document, and
@@ -64,11 +64,14 @@ it is listening. Highlight re-application is unaffected: it only ever acts on
 comments the parent itself sent. ``ciao:clear-selection`` drops the native
 selection once the page has opened its composer.
 
-Trust model: the script is our code, but it shares a document with
-model-authored script, which could forge the same messages. That is
-acceptable only because a forged message can at most offer a destination
-or open a composer for review: it must never cause a
-request on the user's behalf. That is why pasted files are not forwarded (the
+``window.ciao`` is available synchronously to authored scripts. Its chat
+messages use plain ``type`` envelopes independent of the comment handshake.
+Progress comes from the parent window. Managed artifacts accept data only
+on the MessageChannel established by their first ``onUpdate`` subscription.
+
+Trust model: authored scripts can forge any message. The parent must validate
+the sending frame and payload and own authorization for navigation and chat actions. Comment
+messages can only open a composer for review. Pasted files are not forwarded (the
 page would upload them as comment images with no user action) and why ``type``
 text is capped. The bridge makes no network requests
 (impossible under the artifact CSP anyway) and touches nothing but the
@@ -77,21 +80,66 @@ highlights it owns.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 # Marker attribute on the injected script tag; also the idempotency check.
 _BRIDGE_MARKER = "data-ciao-artifact-bridge"
 
-_HEAD_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
-_BODY_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
-_HTML_RE = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
-_DOCTYPE_RE = re.compile(r"<!doctype\b[^>]*>", re.IGNORECASE)
+_LEADING_TRIVIA = re.compile(r"\s+|<!--.*?-->", re.DOTALL)
+_OPENING_TAGS = tuple(
+    re.compile(rf"""<{name}(?=[\s/>])(?:[^'">]|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
+    for name in ("!doctype", "html", "(?:head|body)")
+)
 
 # Plain ES5: the frame is a WKWebView/Chromium webview, but nothing here needs
 # anything newer, and older webviews in the desktop shell are a real audience.
 BRIDGE_SCRIPT = r"""(function () {
   if (window.__ciaoArtifactBridge) return
   window.__ciaoArtifactBridge = true
+
+  var template = document.currentScript && document.currentScript.getAttribute('data-template')
+  var updates = null
+  function listen(target, callback) {
+    target.addEventListener('message', callback)
+    return function () { target.removeEventListener('message', callback) }
+  }
+
+  function isUpdate(payload) {
+    return payload && payload.type === 'ciao:update' &&
+      Object.prototype.hasOwnProperty.call(payload, 'data')
+  }
+
+  window.ciao = {
+    send: function (message, context) {
+      window.parent.postMessage({ type: 'ciao:send', message: message, context: context }, '*')
+    },
+    setContext: function (context) {
+      window.parent.postMessage({ type: 'ciao:context', context: context }, '*')
+    },
+    onUpdate: function (callback) {
+      if (!template) return function () {}
+      if (!updates) {
+        var channel = new MessageChannel()
+        var data = document.getElementById('artifact-data')
+        updates = channel.port1
+        updates.onmessage = function (event) {
+          if (isUpdate(event.data) && data) data.textContent = JSON.stringify(event.data.data)
+        }
+        window.parent.postMessage({ type: 'ciao:subscribe', template: template }, '*', [channel.port2])
+      }
+      return listen(updates, function (event) {
+        if (isUpdate(event.data)) callback(event.data.data)
+      })
+    },
+    onProgress: function (callback) {
+      return listen(window, function (event) {
+        var payload = event.data
+        if (event.source === window.parent && payload && payload.type === 'ciao:progress' &&
+            typeof payload.status === 'string') callback(payload.status)
+      })
+    }
+  }
 
   // Fallback-only: text highlights are <mark> elements just when the engine
   // has no CSS Custom Highlight API (see paintRanges).
@@ -861,12 +909,26 @@ BRIDGE_SCRIPT = r"""(function () {
 BRIDGE_TAG = f"<script {_BRIDGE_MARKER}>\n{BRIDGE_SCRIPT}\n</script>"
 
 
+def inject_managed_bridge(html: str) -> tuple[str, str]:
+    """Hash the store render including inlined images, omitting only the JSON.
+
+    ArtifactStore._render prepends the data script and escapes every '<' in
+    its contents. Insert immediately after it, before any authored markup.
+    """
+    opener = '<script type="application/json" id="artifact-data">'
+    start = html.index(opener) + len(opener)
+    end = html.index("</script>", start)
+    template = hashlib.sha256((html[:start] + html[end:]).encode()).hexdigest()
+    idx = end + len("</script>")
+    tag = BRIDGE_TAG.replace(_BRIDGE_MARKER, f'{_BRIDGE_MARKER} data-template="{template}"', 1)
+    return html[:idx] + tag + html[idx:], template
+
+
 def inject_bridge(html: str) -> str:
     """Return ``html`` with the bridge script injected.
 
-    Preferred spot is right after the opening ``<head>`` tag, so the bridge's
-    style element lands before the artifact paints. Head-less documents fall
-    back to ``<body>``, then ``<html>``, then just after the doctype.
+    Walk only the document prefix. Searching ahead for ``<body>`` can miss
+    scripts in an implicit head or insert the bridge inside a script string.
 
     Never prepend to a document that starts with a doctype: a ``<script>``
     ahead of the doctype makes the parser ignore it and render the artifact in
@@ -877,11 +939,13 @@ def inject_bridge(html: str) -> str:
 
     An artifact that somehow already carries the marker is returned unchanged.
     """
-    if _BRIDGE_MARKER in html:
+    if f"<script {_BRIDGE_MARKER}" in html:
         return html
-    for pattern in (_HEAD_RE, _BODY_RE, _HTML_RE, _DOCTYPE_RE):
-        match = pattern.search(html)
+    idx = int(html.startswith("\ufeff"))
+    for pattern in _OPENING_TAGS:
+        while trivia := _LEADING_TRIVIA.match(html, idx):
+            idx = trivia.end()
+        match = pattern.match(html, idx)
         if match:
             idx = match.end()
-            return html[:idx] + BRIDGE_TAG + html[idx:]
-    return BRIDGE_TAG + html
+    return html[:idx] + BRIDGE_TAG + html[idx:]

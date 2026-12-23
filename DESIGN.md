@@ -250,6 +250,10 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Workspace images can be pinned beside a chat. Opening one from a pinned
   folder keeps Back available. Images with only a temporary preview URL
   have no file path to pin.
+- An artifact can propose a message. Show the editable message and selection
+  together below the preview, outside the sandbox. Keep Cancel and Send
+  (Queue during a turn) in the app. Preserve the chat composer's draft and
+  attachments. Refresh subscribed data in place when the layout is unchanged.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.

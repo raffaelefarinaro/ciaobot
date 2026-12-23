@@ -82,6 +82,8 @@ def test_injects_comment_bridge(workspace: Path) -> None:
     resp = client.get("/api/workspace-html", params={"path": "Workspace/dashboard.html"})
     assert "data-ciao-artifact-bridge" in resp.text
     assert "ciao:artifact-comment" in resp.text
+    assert "X-Artifact-Template" not in resp.headers
+    assert "data-template=" not in resp.text
 
 
 def test_bridge_tag_is_syntactically_valid_javascript() -> None:
@@ -141,6 +143,30 @@ def test_bridge_placement_prefers_head_then_body() -> None:
 
     body = inject_bridge("<!DOCTYPE html><html><body><p>x</p></body></html>")
     assert body.startswith("<!DOCTYPE html><html><body>" + BRIDGE_TAG)
+
+
+def test_bridge_precedes_scripts_in_implicit_head() -> None:
+    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+
+    prefix = '<!-- <head> --><!doctype html><html lang="x>y">'
+    script = '<script>ciao.send("<head>")</script><body></body>'
+    assert inject_bridge(prefix + script) == prefix + BRIDGE_TAG + script
+
+
+def test_managed_template_excludes_only_first_data_contents() -> None:
+    import hashlib
+
+    from ciao.web.artifact_bridge import inject_managed_bridge
+
+    opener = '<script type="application/json" id="artifact-data">'
+    suffix = f'</script><script>ciao.onUpdate(draw)</script>{opener}42</script><img src="data:,a">'
+    expected = hashlib.sha256((opener + suffix).encode()).hexdigest()
+    for data in ("{}", r'"\u003c/script>"'):
+        page, digest = inject_managed_bridge(opener + data + suffix)
+        assert digest == expected
+        assert page.index(f'data-template="{digest}"') < page.index("ciao.onUpdate(draw)")
+    for change in (suffix.replace("42", "43"), suffix.replace("data:,a", "data:,b")):
+        assert inject_managed_bridge(opener + "{}" + change)[1] != expected
 
 
 def test_bridge_defers_its_ready_handshake_to_the_parsed_dom() -> None:
