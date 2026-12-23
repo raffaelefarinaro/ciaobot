@@ -4837,6 +4837,23 @@ export const useProjectStore = defineStore('projects', () => {
     ws.send(JSON.stringify({ type: 'focus', focused: _currentFocused(chatId) }))
   }
 
+  // Live receipts only: history and optimistic bubbles cannot confirm a send.
+  type ChatObserver = (event: ChatEvent, activeRun?: string) => void
+  const chatObservers = new Map<string, Set<ChatObserver>>()
+  function observeChatEvents(chatId: string, observer: ChatObserver) {
+    const observers = chatObservers.get(chatId) ?? new Set<ChatObserver>()
+    chatObservers.set(chatId, observers)
+    observers.add(observer)
+    return () => {
+      observers.delete(observer)
+      if (!observers.size) chatObservers.delete(chatId)
+    }
+  }
+
+  function chatSocketReady(chatId: string) {
+    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN
+  }
+
   function connectWs(chatId: string) {
     if (sockets.value[chatId]) return
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -4860,7 +4877,8 @@ export const useProjectStore = defineStore('projects', () => {
       delete queuedTakeAcks[chatId]
     }
 
-    const { reduce } = createConversation(conversationState(chatId))
+    const state = conversationState(chatId)
+    const { reduce } = createConversation(state)
     ws.onmessage = (ev) => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       // Any frame (including the server keepalive) proves the socket is live.
@@ -4872,7 +4890,9 @@ export const useProjectStore = defineStore('projects', () => {
       try { event = JSON.parse(ev.data) } catch { return }
       if (!event || typeof event.type !== 'string') return
       if (event.type === 'CUSTOM' && (event.name === 'ciao.keepalive' || event.name === 'ciao.auth_required')) return
+      const activeRun = state.active
       reduce(chatId, event)
+      for (const observer of chatObservers.get(chatId) ?? []) observer(event, activeRun)
     }
 
     ws.onclose = (event: CloseEvent) => {
@@ -7321,7 +7341,7 @@ export const useProjectStore = defineStore('projects', () => {
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,
     loadMessages, hasConfirmedEmptyHistory,
     loadOlderMessages, expandMessagePart,
-    connectWs, disconnectWs, connectEventsWs, reconnectNow,
+    connectWs, disconnectWs, connectEventsWs, reconnectNow, observeChatEvents, chatSocketReady,
     engineSeenAliveWithin,
     beginServerRestart, restoreState,
     pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,
