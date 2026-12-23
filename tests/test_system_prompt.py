@@ -34,6 +34,7 @@ def test_archive_suggestion_is_advisory_and_only_for_finished_work() -> None:
         "current interactive chat", "substantive work", "verified", "no pending follow-up",
         "never archives", "casual chat", "open questions", "background", "keep the chat open",
         "Length alone never qualifies",
+        "proposes next steps the user has not accepted or declined",
     ):
         assert condition in rule
     assert "Only archive on explicit request. Then skip the suggestion" in text

@@ -28,6 +28,24 @@ function label() {
 <template>
   <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
     <ArtifactDetailShape v-if="page === 'artifacts' && detail" />
+    <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid changes" aria-hidden="true">
+      <div class="page-main">
+        <span class="sk-line sk-line--title" />
+        <span class="sk-line" />
+        <div class="bar"><span v-for="n in 5" :key="n" class="sk-pill" /></div>
+        <div v-for="n in 5" :key="n" class="bar row">
+          <span class="sk-dot" /><span class="sk-line" /><span class="sk-btn" />
+        </div>
+      </div>
+      <div class="page-rail">
+        <div v-for="rows in [5, 8]" :key="rows" class="card">
+          <span class="sk-line sk-line--title" />
+          <div v-for="n in rows" :key="n" class="bar row">
+            <span class="sk-line sk-line--sub" /><span class="sk-line sk-line--label" />
+          </div>
+        </div>
+      </div>
+    </div>
     <div v-else class="page-grid page-grid--single" aria-hidden="true">
       <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
       <div v-if="page === 'artifacts' && !detail" class="filters"><span class="sk-input" /><span class="sk-input" /></div>
@@ -75,7 +93,8 @@ function label() {
 
 <style scoped>
 .route-skeleton { flex: 1; min-width: 0; overflow: hidden; padding-block: var(--space-5); }
-.page-grid, .board, .tiles, .totals { display: grid; gap: var(--space-4); }
+.page-grid:not(.changes), .changes .page-main, .changes .page-rail, .board, .tiles, .totals { display: grid; gap: var(--space-4); }
+.changes .page-main .row { min-height: 72px; }
 .bar, .filters { display: flex; align-items: center; gap: var(--space-2); }
 .bar { min-height: var(--touch); }
 .bar:first-child, .row { justify-content: space-between; }

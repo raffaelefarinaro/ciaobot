@@ -819,7 +819,7 @@
         <!-- The workspace colour lives in a tinted initial tile, not a dot:
              a coloured dot is the app's "something needs you" signal. -->
         <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace) }}</span>
-        <span class="workspace-scope-name">{{ workspaceLabel(store.activeWorkspace) }}</span>
+        <span class="workspace-scope-name workspace-scope-name--workspace">{{ workspaceLabel(store.activeWorkspace) }}</span>
         <svg v-if="canOpenWorkspaceMenu" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
           <polyline points="6 9 12 15 18 9" />
         </svg>
@@ -848,7 +848,7 @@
           @click="selectWorkspaceScope(workspace.name)"
         >
           <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(workspace.name)?.mark || workspaceInitial(workspace.name) }}</span>
-          <span class="workspace-scope-name">{{ workspaceLabel(workspace.name) }}</span>
+          <span class="workspace-scope-name workspace-scope-name--workspace">{{ workspaceLabel(workspace.name) }}</span>
         </button>
         <div class="workspace-scope-divider" role="separator"></div>
         <router-link
@@ -1906,7 +1906,9 @@ async function doRestore(cp: CompletedProject) {
     if (restored) expandedProjects.add(restored.project_id)
     if (!completedProjects.value.length) archiveOpen.value = false
   } catch (e) {
-    store.pushErrorToast(t('Could not restore project'), `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not restore project'), `${errorMessage(e)}`, {
+      source: { workspace: cp.workspace, completedProject: cp.stem },
+    })
   } finally {
     restoringStem.value = null
   }
@@ -1986,7 +1988,7 @@ async function confirmDeleteProject(id: string) {
       body: projectDeleteToastBody(report),
     })
   } catch (e) {
-    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`, { source: { projectId: id } })
   }
 }
 
@@ -2525,14 +2527,14 @@ async function confirmDeleteChat(chatId: string) {
   font-size: var(--text-base);
   /* The project is the group heading: full-strength text. Its chats sit
      beneath in the muted register, so the two levels never look alike. */
-  color: var(--fg);
+  color: var(--ink-project, var(--fg));
   font-weight: 600;
   min-height: var(--touch);
 }
 
 .project-header:hover {
   background: var(--bg-elev);
-  color: var(--fg);
+  color: var(--ink-project, var(--fg));
 }
 
 /* Fine pointers take prototype A's 36px row. The header's controls keep their
@@ -2692,7 +2694,7 @@ async function confirmDeleteChat(chatId: string) {
   text-transform: inherit;
   letter-spacing: inherit;
 }
-.project-name:hover { color: var(--fg); }
+.project-name:hover { color: var(--ink-project, var(--fg)); }
 .project-name-text {
   min-width: 0;
   overflow: hidden;
@@ -2901,6 +2903,8 @@ async function confirmDeleteChat(chatId: string) {
   line-height: 1;
 }
 
+/* A workspace's own name, as opposed to the menu's actions. */
+.workspace-scope-name--workspace { color: var(--ink-workspace, inherit); }
 .workspace-scope-name {
   flex: 1;
   min-width: 0;

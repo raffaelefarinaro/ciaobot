@@ -30,7 +30,7 @@ const providers = read('/api/settings/providers', { connections: {
   opencode: { name: 'opencode', label: 'OpenCode', state: 'not_installed', ok: false, command: 'opencode' },
 } })
 const hostTerminal = read('/api/host/terminal', { available: false, actions: [] })
-const appearance = appearanceFixturePayload({ text_contrast: 'soft', body_font: 'serif' })
+const appearance = appearanceFixturePayload({ color_theme: 'nord' })
 const asset = {
   name: 'review-notes', description: 'Review open questions in meeting notes.',
   source: `${WORKSPACE}/review-notes.md`, scope: 'custom', editable: true,

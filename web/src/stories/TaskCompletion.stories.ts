@@ -91,7 +91,7 @@ export const Default: Story = {
     // The gate is the surface's own: resolutionOpen && resolutionTask.
     expect(sheet.getAttribute('role')).toBe('dialog')
     expect(sheet.getAttribute('aria-modal')).toBe('true')
-    expect(sheet.textContent).toContain('Complete with resolution')
+    expect(sheet.textContent).toContain('Complete task')
     // The note field is where focus entered the sheet.
     expect(document.activeElement).toBe(sheet.querySelector('#task-resolution-text'))
     expect([...sheet.querySelectorAll('button')].some((button) => button.textContent === 'Mark done')).toBe(true)
@@ -162,11 +162,10 @@ export const ReviewReady: Story = {
   render: () => view('resolution sheet, approval'),
   play: async ({ canvasElement }) => {
     const sheet = await openCompleteSheet(canvasElement, reviewTask, true)
-    // An approval, not a plain Done: the title names it and the sheet carries
-    // the decision-reason control.
-    expect(sheet.textContent).toContain('Approve with resolution')
-    expect(sheet.querySelector('#task-approve-reason')).toBeTruthy()
-    expect([...sheet.querySelectorAll('button')].some((button) => button.textContent === 'Approve done')).toBe(true)
+    expect(sheet.textContent).toContain('Approve task')
+    expect(sheet.textContent).toContain('Anything worth remembering?')
+    expect(sheet.querySelectorAll('textarea')).toHaveLength(1)
+    expect([...sheet.querySelectorAll('button')].some((button) => button.textContent === 'Approve')).toBe(true)
     await assertSheetsSettled(canvasElement)
   },
 }
@@ -269,9 +268,9 @@ export const Submit: Story = {
   render: () => view('resolution sheet, approval written'),
   play: async ({ canvasElement }) => {
     const sheet = await openCompleteSheet(canvasElement, reviewTask, true)
-    const reason = sheet.querySelector<HTMLTextAreaElement>('#task-approve-reason')!
-    reason.value = 'Result matches the storybook runbook.'
-    reason.dispatchEvent(new Event('input', { bubbles: true }))
+    const feedback = sheet.querySelector<HTMLTextAreaElement>('#task-resolution-text')!
+    feedback.value = 'Result matches the storybook runbook.'
+    feedback.dispatchEvent(new Event('input', { bubbles: true }))
     // The approval closes the release loop: the write releases the linkage and
     // completes the card together.
     await userEvent.click(sheet.querySelector('[type="submit"]')!)

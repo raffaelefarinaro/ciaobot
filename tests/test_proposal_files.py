@@ -42,6 +42,7 @@ def test_a_complete_proposal_is_valid() -> None:
         ("upstream-issue", "owner/repo"),
         ("guide-edit", "AGENTS.md"),
         ("note-retire", "People/Old-Note.md"),
+        ("automation", "analytics-weekly-funnel"),
     ],
 )
 def test_every_type_accepts_its_own_target_shape(kind: str, target: str) -> None:
@@ -57,6 +58,11 @@ def test_every_type_accepts_its_own_target_shape(kind: str, target: str) -> None
         ("guide-edit", "../outside.md"),
         ("note-retire", "People/Old-Note.txt"),
         ("note-retire", "/abs/Note.md"),
+        ("automation", "Analytics-weekly"),
+        ("automation", "analytics--weekly"),
+        ("automation", "analytics/weekly"),
+        ("automation", "analytics_weekly"),
+        ("automation", "analytics-weekly.md"),
     ],
 )
 def test_a_target_of_the_wrong_shape_names_the_rule(kind: str, target: str) -> None:

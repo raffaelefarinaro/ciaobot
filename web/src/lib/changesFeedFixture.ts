@@ -18,6 +18,11 @@ function undoEntry(id: string, date: string, over: Partial<ChangeEntry>): Change
 }
 
 export const changesFeed: ChangesFeed = {
+  learning: {
+    window_days: 30, tasks_examined: 42, repeated_patterns: 6,
+    skill_proposed: 3, skill_applied: 2, skill_rejected: 0,
+    automation_proposed: 2, automation_applied: 1, automation_dismissed: 1, reuse_confirmed: null,
+  },
   workspace: CHANGES_WORKSPACE,
   undo_log: 'ok',
   undo_log_path: viewer('Workspace/Memory-Consolidations.md'),
@@ -68,6 +73,7 @@ export const changesFeed: ChangesFeed = {
 /** A workspace where nothing has been recorded yet. */
 export const emptyChangesFeed: ChangesFeed = {
   ...changesFeed,
+  learning: undefined,
   groups: [],
   week: { since: '2026-11-21', lines_changed: 0, memory_lines: 0, note_lines: 0, skill_suggestions: 0, chats_processed: 0 },
   today: { date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 },

@@ -33,9 +33,7 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
       ['Theme', '.theme-control', 'Light Dark System'],
       ['Interface language', '#interface-language'],
       ['Font size', '#font-size', 'Text size zoom'],
-      ['Text contrast', '#text-contrast'],
-      ['Body font', '#body-font'],
-      ['Custom colours', '#custom-colours', 'colors hex'],
+      ['Colour theme', '#colour-theme', 'color palette scheme custom colours colors hex body font serif mono text contrast soft Solarized Gruvbox Dracula Nord Catppuccin Tokyo Night Rosé Pine One Matrix Amber Terminal Synthwave Cyberpunk Hot Dog Stand Eight-Bit'],
     ],
     notifications: [['Chat notifications', '.notif-rows', 'Push']],
     keyboard: [

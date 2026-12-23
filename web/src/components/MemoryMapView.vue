@@ -46,7 +46,7 @@
         <div class="page-main">
           <MemoryChangesPanel />
         </div>
-        <aside class="page-rail mm-review-rail" :aria-label="t('This week\'s changes')">
+        <aside class="page-rail mm-review-rail" :aria-label="t('Changes')">
           <MemoryChangesRail />
         </aside>
       </div>

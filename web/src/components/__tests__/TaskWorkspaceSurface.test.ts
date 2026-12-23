@@ -17,6 +17,7 @@ import { nextTick, reactive } from 'vue'
 import { routeLocationKey, routerKey } from 'vue-router'
 import TaskWorkspaceSurface from '../TaskWorkspaceSurface.vue'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskBoardStore } from '../../stores/taskBoard'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useTaskStore } from '../../stores/tasks'
 import type { Task, TaskRow } from '../../lib/types'
@@ -762,9 +763,78 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     wrapper.unmount()
   })
 
-  it.each(['resolution', 'reason', 'progress'])('blocks %s submit until the final transcript is available', async (kind) => {
+  it('never suggests reuse from a task description alone', async () => {
+    answerWith([task({ status: 'in_review', attempt_state: 'ready_for_review', live_attempt_id: LIVE_ID, attempt_id: LIVE_ID })], 'Procedure: unrelated')
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    await wrapper.get('[data-status="done"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.task-resolution-sheet textarea')).toHaveLength(1)
+    expect(wrapper.find('.task-confirm-reuse').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['checked', 'unchecked', 'new revision', 'new attempt', 'different skill', 'cancel'])('keeps feedback separate from reuse: %s', async (scenario) => {
+    const row = task({ status: 'in_review', attempt_state: 'ready_for_review', live_attempt_id: LIVE_ID, attempt_id: LIVE_ID })
+    const detail = detailAnswer(row, 'Procedure: unrelated')
+    apiGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/tasks?')
+      ? { workspace: 'personal', tasks: [row] }
+      : { workspace: 'personal', task: { ...detail.task, updates: [
+          { id: 'note', actor: 'agent', text: 'Checked.\nProcedure: weekly-report', recorded_at: '2026-03-01T09:00:00Z' },
+        ] } }))
+    apiPost.mockResolvedValue(detailAnswer(task({ status: 'done' })))
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    await wrapper.get('[data-status="done"]').trigger('click')
+    await flushPromises()
+    const feedback = wrapper.get<HTMLTextAreaElement>('#task-resolution-text')
+    const note = scenario === 'checked' ? '' : 'Looks good.'
+    await feedback.setValue(note)
+    const checkbox = () => wrapper.get<HTMLInputElement>('.task-confirm-reuse input')
+    expect(wrapper.get('.task-confirm-reuse').text()).toBe('Confirm reuse of weekly-report')
+    expect(checkbox().element.checked).toBe(false)
+    await checkbox().setValue(true)
+    if (scenario === 'unchecked') await checkbox().setValue(false)
+    if (scenario === 'cancel') {
+      await wrapper.get('.task-resolution-sheet .form-actions .btn-small').trigger('click')
+      await wrapper.get('[data-status="done"]').trigger('click')
+      await flushPromises()
+      expect(checkbox().element.checked).toBe(false)
+      expect(wrapper.get<HTMLTextAreaElement>('#task-resolution-text').element.value).toBe('')
+      expect(apiPost).not.toHaveBeenCalled()
+      wrapper.unmount()
+      return
+    }
+    const board = useTaskBoardStore()
+    if (scenario === 'new revision' || scenario === 'new attempt') {
+      const replacement = { ...row, revision: scenario === 'new revision' ? THIRD_REVISION : NEXT_REVISION,
+        live_attempt_id: scenario === 'new attempt' ? 'a-new-attempt' : LIVE_ID }
+      apiGet.mockResolvedValueOnce({ workspace: 'personal', tasks: [replacement] })
+      await board.reload('personal')
+    }
+    if (scenario === 'different skill') {
+      apiGet.mockResolvedValueOnce({ workspace: 'personal', task: { ...detail.task, updates: [
+        { id: 'note', actor: 'agent', text: 'Procedure: different', recorded_at: '2026-03-01T09:00:00Z' },
+      ] } })
+      await board.get('personal', row.id)
+    }
+    await flushPromises()
+    if (scenario === 'new revision') expect(wrapper.find('.task-confirm-reuse').exists()).toBe(false)
+    else expect(checkbox().element.checked).toBe(scenario === 'checked')
+    expect(feedback.element.value).toBe(note)
+    expect(apiPost).not.toHaveBeenCalled()
+    await wrapper.get('.task-resolution-sheet form').trigger('submit')
+    await flushPromises()
+    expect(apiPost.mock.calls[0]![1]).toEqual({
+      workspace: 'personal', expected_revision: scenario === 'new revision' ? THIRD_REVISION : NEXT_REVISION,
+      resolution: note, ...(scenario === 'checked' ? { reason: 'Reused: weekly-report' } : {}),
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['completion', 'approval', 'progress'])('blocks %s submit until the final transcript is available', async (kind) => {
     const { speech } = mockSpeech()
-    answerWith([kind === 'reason'
+    answerWith([kind === 'approval'
       ? task({ status: 'in_review', attempt_state: 'ready_for_review', live_attempt_id: LIVE_ID, attempt_id: LIVE_ID })
       : task({ status: 'in_progress' })])
     const completion = kind !== 'progress'
@@ -775,7 +845,7 @@ describe('TaskWorkspaceSurface overlay mode', () => {
       await wrapper.get('[data-status="done"]').trigger('click')
       await flushPromises()
     }
-    const mic = `#task-${kind === 'reason' ? 'approve-reason' : `${kind}-text`} ~ .field-mic button`
+    const mic = `#task-${completion ? 'resolution' : 'progress'}-text ~ .field-mic button`
     await vi.waitFor(() => expect(wrapper.find(mic).exists()).toBe(true))
     await wrapper.get(mic).trigger('click')
     speech('partial', 'First')
@@ -792,7 +862,8 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     await Promise.all([save(), save()])
     await flushPromises()
     expect(apiPost).toHaveBeenCalledTimes(1)
-    expect(apiPost.mock.calls[0]![1]).toMatchObject({ [completion ? kind : 'text']: 'Final words' })
+    expect(apiPost.mock.calls[0]![1]).toMatchObject({ [completion ? 'resolution' : 'text']: 'Final words' })
+    expect(apiPost.mock.calls[0]![1]).not.toHaveProperty('reason')
     wrapper.unmount()
   })
 

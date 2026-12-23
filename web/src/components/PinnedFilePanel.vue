@@ -1892,6 +1892,7 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
   font-family: var(--font-mono);
 }
 .pfp-md :deep(:not(pre) > code) {
+  color: var(--ink-code, inherit);
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   padding: 1px 5px;
   border-radius: 4px;
@@ -1902,16 +1903,19 @@ defineExpose({ isBusyAuthoring, refreshAfterWrite })
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+.pfp-md :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.pfp-md :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .pfp-md :deep(h1) { font-size: 1.5em; }
 .pfp-md :deep(h2) { font-size: 1.25em; }
 .pfp-md :deep(h3) { font-size: 1.1em; }
 .pfp-md :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .pfp-md :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 /* A vault link whose target does not exist: readable, but not styled or
    shaped like something you can tap. Mirrors the file viewer modal. */

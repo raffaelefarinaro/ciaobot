@@ -6,6 +6,8 @@ Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look
 
 For Managed MCP Care, follow the active checklist and the steps' transport instructions. The general examples do not add operations to the run.
 
+Weekly [opportunities](references/curation-pass-opportunities.md) uses only the scoped `ciao learning-digest`, project notes, existing skills and managed project and schedule inventories. The digest supplies recurrence signals, never authority to apply a change. Leave the underlying task files and captured activity alone. An automation suggestion belongs in `Workspace/Proposals/` and stays inactive.
+
 For attended managed MCP turns, use `vault` (actions `search`, `related`, `create_note`) and `memory` (actions `status`, `add`, `replace`, `remove`). Follow their scoped authorization and report refusals. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
 
 Write only under the `vault=<path>` root in `<ciao-context>`. Existing notes may have been misfiled by an older curator; their location never overrides the configured vault.

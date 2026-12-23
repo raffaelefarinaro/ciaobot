@@ -631,6 +631,8 @@ def test_care_checker_classifies_checked_rows_without_changing_the_file(tmp_path
     assert cli.main(["unsure-check", "--vault-root", str(tmp_path)]) == 0
     data = json.loads(capsys.readouterr().out)
     assert [(row["raw"], row["eligible"]) for row in data["items"]] == [(valid, True), (ambiguous, False)]
+    assert data["items"][0]["blocker"] == ""
+    assert data["items"][1]["blocker"] in {"missing_exact_text", "missing_destination", "malformed"}
     assert path.read_bytes() == before
 
 

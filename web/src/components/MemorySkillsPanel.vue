@@ -106,7 +106,7 @@
               @click="fling('approve')"
             ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve') }}</button>
           </div>
-          <p v-if="!selected.withheld" class="msk-how">{{ t(HOW) }}</p>
+          <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
           <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">{{ t('Open the file') }}</button>
           <div v-if="notice && noticeAt === 'deck'" class="rq-notice" data-skills-notice>
             <span class="rq-notice-text">{{ notice.text }}</span>
@@ -144,7 +144,7 @@
               data-skills-row
               @click="select(item)"
             >
-              <span class="rq-kind">{{ proposalKindWords(item.type) }}</span>
+              <span class="rq-kind">{{ t(proposalKindWords(item.type)) }}</span>
               <span class="rq-row-title">{{ skillTitle(item) }}</span>
               <span v-if="skillRowSub(item)" class="rq-row-sub">{{ skillRowSub(item) }}</span>
             </li>
@@ -199,7 +199,7 @@
               >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
               <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
             </div>
-            <p v-if="!selected.withheld" class="msk-how">{{ t(HOW) }}</p>
+            <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
           </div>
           <button
             type="button"
@@ -412,6 +412,9 @@ watch([items, wantedPath, incomplete], ([all, path]) => {
 const acting = ref(false)
 const rejectLocked = computed(() => acting.value || careRunning.value)
 const approveLocked = computed(() => acting.value || !!selected.value?.withheld)
+const how = computed(() => selected.value?.type === 'automation'
+  ? t('Approve opens a chat for review. New automations stay inactive drafts. Pausing or retiring an automation requires separate confirmation. Reject only marks the proposal rejected.')
+  : t(HOW))
 
 // ── Saying what happened ────────────────────────────────────────────────────
 const notice = ref<{ text: string; undo: boolean } | null>(null)

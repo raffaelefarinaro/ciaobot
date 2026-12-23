@@ -22,7 +22,7 @@ it('Theme follows the radio keyboard pattern and saves the choice to the engine'
   await router.push('/settings')
   await router.isReady()
   vi.spyOn(api, 'get').mockRejectedValue(new Error('Unrelated settings data unavailable in this test'))
-  const patch = vi.spyOn(api, 'patch').mockResolvedValue({ text_contrast: 'normal', theme: 'light', font_scale: 1.2, revision: 'r1' })
+  const patch = vi.spyOn(api, 'patch').mockResolvedValue({ theme: 'light', font_scale: 1.2, revision: 'r1' })
   localStorage.setItem('ciao-theme', 'dark')
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
@@ -62,7 +62,7 @@ it('two quick theme choices do not flicker back to the first while its save is q
   vi.spyOn(api, 'get').mockRejectedValue(new Error('unavailable'))
   let resolveFirst!: (value: unknown) => void
   let resolveSecond!: (value: unknown) => void
-  const base = { text_contrast: 'normal', font_scale: 1.2 }
+  const base = { font_scale: 1.2 }
   vi.spyOn(api, 'patch')
     .mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
     .mockReturnValueOnce(new Promise((r) => { resolveSecond = r }))
