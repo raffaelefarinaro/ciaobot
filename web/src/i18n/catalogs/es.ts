@@ -1,4 +1,5 @@
 export default {
+  "Review {setting}": "Revisar: {setting}",
   "Send unconfirmed. Check the chat before trying again.": "Envío sin confirmar. Revisa el chat antes de volver a intentarlo.",
   "Send answers": "Enviar respuestas",
   "Send: {choice}": "Enviar: {choice}",

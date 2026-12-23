@@ -1,4 +1,5 @@
 export default {
+  "Review {setting}": "İncele: {setting}",
   "Send unconfirmed. Check the chat before trying again.": "Gönderim doğrulanmadı. Yeniden denemeden önce sohbeti kontrol edin.",
   "Send answers": "Yanıtları gönder",
   "Send: {choice}": "Gönder: {choice}",

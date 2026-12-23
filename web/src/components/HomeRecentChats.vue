@@ -143,8 +143,8 @@
                     <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                   </template>
                   <template #detail>
-                    <span v-if="reviewCommand(chat)" class="home-command-review">
-                      {{ t('Review command') }} <span aria-hidden="true">→</span>
+                    <span v-if="rowReview(chat)" class="home-command-review">
+                      {{ rowReview(chat) }}<span aria-hidden="true">&nbsp;→</span>
                     </span>
                     <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
                       {{ store.chatPendingQuestion(chat.chat_id) }}
@@ -165,8 +165,8 @@
                     <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                   </template>
                 </ListRow>
-                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
-                  class="home-answer" @vue:before-unmount="reviewCommand(chat) && returnAnswerFocus($event)">
+                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !rowReview(chat)"
+                  class="home-answer" @vue:before-unmount="rowReview(chat) && returnAnswerFocus($event)">
                   <HomeAnswer :chat-id="chat.chat_id" />
                 </div>
               </div>
@@ -222,6 +222,7 @@ import { computed, defineAsyncComponent, ref, watch, type VNode } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
+import { SYSTEM_SETTING_TITLES } from '../lib/chatActions'
 import { chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import type { MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
@@ -538,7 +539,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (taskSignals.isAwaitingReview(task)) return t('ready for review')
     if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
-  if (tier === 'needsYou' && reviewCommand(chat)) return ''
+  if (tier === 'needsYou' && rowReview(chat)) return ''
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
 
@@ -569,10 +570,15 @@ function taskBadgeTitle(chat: ChatInfo): string {
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
 // Keep HomeAnswer and the status for mixed requests or a command in progress.
-function reviewCommand(chat: ChatInfo): boolean {
+function rowReview(chat: ChatInfo): string {
   const actions = store.chatActions[chat.chat_id]
-  return chat.local !== false && actions?.length === 1 && actions[0].kind === 'command'
-    && actions[0].state === 'open' && !store.chatNeedsInput(chat.chat_id) && !store.chatNeedsManualRetry(chat)
+  if (chat.local === false || actions?.length !== 1 || actions[0].state !== 'open'
+    || store.chatNeedsInput(chat.chat_id) || store.chatNeedsManualRetry(chat)) return ''
+  const [action] = actions
+  if (action.kind === 'command') return t('Review command')
+  if (action.kind !== 'system_setting') return ''
+  const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']
+  return typeof setting === 'string' ? t('Review {setting}').replace('{setting}', t(setting)) : t('Review')
 }
 
 // Check ownership immediately before removal, while the focused control still
