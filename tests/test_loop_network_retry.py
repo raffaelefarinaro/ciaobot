@@ -129,3 +129,17 @@ def test_the_loop_id_survives_a_reload_and_a_malformed_one_is_dropped() -> None:
     row = {"origin": "agent_send", "hops": 1}
     assert _load_retry_provenance({**row, "loop_id": "sched-1"}) == {**row, "loop_id": "sched-1"}
     assert _load_retry_provenance({**row, "loop_id": 7}) == row
+    failure = {"failed_at": "2026-12-23T15:33:00Z", "loop_run": 10}
+    assert _load_retry_provenance({**row, **failure}) == {**row, **failure}
+    assert _load_retry_provenance({**row, "failed_at": 5, "loop_run": True}) == row
+
+
+async def test_the_retry_names_the_loop_run_that_failed(tmp_path: Path) -> None:
+    pcm, chat, loop, set_retry = _setup(tmp_path, every=60)
+    pcm.schedule_store.update_fields(loop.schedule_id, {"run_count": 3})
+    await _turn(pcm, chat, set_retry, **_wake(loop.schedule_id))
+    retry = chat.to_dict(local=True)["retry"]
+    assert retry["loop_run"] == 3
+    assert retry["failed_at"]
+    pcm.stop_chat_retry(chat.chat_id)
+    assert "failed_at" not in chat.to_dict(local=True)["retry"]

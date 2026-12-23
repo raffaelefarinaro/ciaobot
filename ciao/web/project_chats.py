@@ -19,7 +19,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -575,6 +575,16 @@ def _load_retry_provenance(raw: object) -> dict:
         "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
         **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
         **({"loop_id": loop_id} if isinstance(loop_id, str) and loop_id else {}),
+        **_retry_failure(raw),
+    }
+
+
+def _retry_failure(provenance: Mapping[str, Any]) -> dict[str, Any]:
+    """Which run left the retry, for its card: when it failed, and its number in a loop."""
+    failed_at, run = provenance.get("failed_at"), provenance.get("loop_run")
+    return {
+        **({"failed_at": failed_at} if isinstance(failed_at, str) and failed_at else {}),
+        **({"loop_run": run} if isinstance(run, int) and not isinstance(run, bool) and run > 0 else {}),
     }
 
 
@@ -1520,6 +1530,7 @@ class ChatInfo:
                 "mode": "continue_recovery" if isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" else "literal",
                 "recovery_state": _recovery_state(self.retry_recovery),
                 "schedule_id": self.retry_schedule_id if self.retry_recovery == "" else "",
+                **_retry_failure(self.retry_provenance),
             } if self.retry_status else None,
         }
         if self.archive_path:
@@ -9725,6 +9736,11 @@ class ProjectChatManager:
         if live is not None and text == (live.prompt_text or "").strip():
             if loop_id := self._live_loop_id(chat, live):
                 provenance = {**(provenance or {}), "loop_id": loop_id}
+                entry = self.schedule_store.get(loop_id) if self.schedule_store is not None else None
+                if entry is not None:
+                    provenance["loop_run"] = entry.run_count
+        if provenance:
+            provenance = {**provenance, "failed_at": chat_service._activity_iso()}
         images = list(image_refs or [])
         if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
             images = list(chat.retry_image_refs)
@@ -10175,6 +10191,7 @@ class ProjectChatManager:
             "mode": "continue_recovery" if isinstance(chat.retry_recovery, dict) and chat.retry_recovery.get("mode") == "continue" else "literal",
             "recovery_state": _recovery_state(chat.retry_recovery),
             "schedule_id": chat.retry_schedule_id if chat.retry_recovery == "" else "",
+            **_retry_failure(chat.retry_provenance),
         })
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None:

@@ -869,7 +869,8 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # timestamp is valid, future, and no more than 31 days away. Other recognized
 # quota errors use the existing hourly cadence, up to a week of attempts.
 # `retry` on chat responses and `chat_retry` events include `kind` alongside
-# `next_at`, `last_error`, `attempts`, and `interval_seconds`.
+# `next_at`, `last_error`, `attempts`, and `interval_seconds`. A network retry
+# left by an automated run adds `failed_at` and, for a loop, its `loop_run` number.
 # A failed turn carries `last_error` (one-line snippet, "" when the last turn
 # succeeded or a new turn started) on the chat object, and the
 # `chat_streaming_done` event repeats it as `last_error`.
