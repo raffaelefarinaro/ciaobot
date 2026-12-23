@@ -1,5 +1,58 @@
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
+import { snapshot } from '../../src/test/agUiFixtures'
+
+test('archived messages keep playback controls in the read-only footer', async ({ page, browserName }) => {
+  await isolate(page, `listen-archive-${browserName}`)
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      ciaoVoicePause: true,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } },
+    })
+  })
+  await page.route('**/api/chats/alpha-chat-3/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content: 'Some archived notes.', turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-3', '.archived-notice')
+  await page.getByRole('button', { name: 'Listen to message' }).click()
+  const controls = page.locator('.archived-notice .listen-controls')
+  await controls.getByRole('button', { name: 'Pause' }).click()
+  await expect(controls.getByRole('button', { name: 'Play' })).toBeVisible()
+  await controls.getByRole('button', { name: 'Stop reading' }).click()
+  await expect(controls).toHaveCount(0)
+  await expect(page.locator(COMPOSER)).toHaveCount(0)
+})
+
+test('Listen stays reachable above a draft while reading earlier paragraphs', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await isolate(page, `listen-long-${browserName}`)
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      ciaoVoicePause: true,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } },
+    })
+  })
+  const content = Array.from({ length: 52 }, (_, i) => `Read paragraph ${i}.`).join('\n\n')
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content, turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.getByRole('button', { name: 'Listen to message' }).click()
+  const controls = page.locator('.listen-controls')
+  await page.locator(COMPOSER).fill('Keep this note')
+  await page.getByText('Read paragraph 4.', { exact: true }).scrollIntoViewIfNeeded()
+  await expect(page.locator('.message-row .voice-playing')).not.toBeInViewport()
+  const pause = controls.getByRole('button', { name: 'Pause', exact: true })
+  await expect(pause).toBeInViewport({ ratio: 1 })
+  await pause.click()
+  const stop = controls.getByRole('button', { name: 'Stop reading' })
+  await expect(stop).toBeInViewport({ ratio: 1 })
+  await stop.click()
+  await expect(page.locator(COMPOSER)).toHaveValue('Keep this note')
+  await expect(controls).toHaveCount(0)
+})
 
 for (const phone of [true, false]) {
   test.describe(phone ? 'Phone Listen' : 'Desktop Listen', () => {
@@ -9,9 +62,13 @@ for (const phone of [true, false]) {
       await page.request.post('/__fixture__/transcript', { data: { shape: 'listen' } })
       await page.addInitScript(() => {
         Object.defineProperty(window, 'ciaoVoicePhrases', { value: true })
+        Object.defineProperty(window, 'ciaoVoicePause', { value: true })
         const postMessage = ({ op, id, phrases }: { op: string; id: string; phrases: string[] }) => {
           if (op !== 'speak') return
-          const index = phrases.indexOf('Follow the river into the old town.')
+          const index = phrases.findIndex(part => part.includes('Follow the river into the old town.'))
+          window.addEventListener('test-next-cell', () => window.dispatchEvent(new CustomEvent('ciao-voice', {
+            detail: { id, type: 'phrase', text: String(phrases.lastIndexOf('Turn left')) },
+          })), { once: true })
           window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'phrase', text: String(index) } }))
         }
         Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ciaoVoice: { postMessage } } } })
@@ -30,10 +87,24 @@ for (const phone of [true, false]) {
       else await listen.press('Enter')
       await expect(row.getByRole('button', { name: 'Stop reading' })).toBeVisible()
       expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
-        .toBe('Follow the river into the old town.')
-      expect(await body.boundingBox()).toEqual(before)
+        .toBe('Start at the main station. Follow the river into the old town. Cross the bridge and walk down to the lake.')
+      expect(await body.boundingBox()).toMatchObject({ width: before!.width, height: before!.height })
       await test.info().attach('playing', { body: await row.screenshot(), contentType: 'image/png' })
-      await row.getByRole('button', { name: 'Stop reading' }).click()
+      await page.evaluate(() => window.dispatchEvent(new Event('test-next-cell')))
+      expect(await body.evaluate(el => [...CSS.highlights.get('ciao-listen')!][0].startContainer.parentElement ===
+        el.querySelector('tbody tr:last-child td:last-child'))).toBe(true)
+      await test.info().attach('table', { body: await row.screenshot(), contentType: 'image/png' })
+      const controls = page.locator('.composer-surface .listen-controls')
+      const pause = controls.getByRole('button', { name: 'Pause', exact: true })
+      await expect(pause).toBeInViewport()
+      await test.info().attach('controls', { body: await page.locator('.composer-surface').screenshot(), contentType: 'image/png' })
+      await pause.click()
+      await expect(controls.getByRole('status')).toHaveText('Paused')
+      expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString())).toBe('Turn left')
+      await controls.getByRole('button', { name: 'Play', exact: true }).click()
+      await expect(pause).toBeVisible()
+      await controls.getByRole('button', { name: 'Stop reading' }).click()
+      await expect(controls).toHaveCount(0)
       expect(await page.evaluate(() => CSS.highlights.has('ciao-listen'))).toBe(false)
     })
   })

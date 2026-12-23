@@ -92,25 +92,33 @@ struct SpeechPlan {
 }
 
 /// Key boundaries by the number of buffers that must finish playing first.
-/// An empty queue means the next buffer starts immediately, even after a stall.
+/// While paused, keep the current boundary until playback resumes.
 struct SpeechQueue {
     private var scheduled = 0
     private var completed = 0
     private var lastPhrase: Int?
     private var boundaries = [Int: Int]()
     var drained: Bool { scheduled == completed }
+    private(set) var paused = false
+    var canPlay: Bool { !paused && !drained }
+
+    mutating func setPaused(_ value: Bool) -> Int? {
+        paused = value
+        return paused ? nil : boundaries.removeValue(forKey: completed)
+    }
 
     mutating func schedule(phrase: Int?) -> Int? {
         defer { scheduled += 1 }
         guard let phrase, phrase != lastPhrase else { return nil }
         lastPhrase = phrase
-        if drained { return phrase }
+        if drained && !paused { return phrase }
         boundaries[scheduled] = phrase
         return nil
     }
 
     mutating func played() -> Int? {
         completed += 1
+        guard !paused else { return nil }
         return boundaries.removeValue(forKey: completed)
     }
 }
@@ -157,6 +165,7 @@ enum PlaybackEvent {
 
 @MainActor
 protocol VoicePlayback {
+    func setPaused(_ paused: Bool)
     func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void)
     func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording?
     func stop()
@@ -401,8 +410,19 @@ final class ApplePlayback: VoicePlayback {
                 if self.written && self.queue.drained { self.event?(.end) }
             }
         }
-        if !player.isPlaying { player.play() }
+        if queue.canPlay && !player.isPlaying { player.play() }
         if let starting { event(.phrase(starting)) }
+    }
+
+    func setPaused(_ paused: Bool) {
+        guard let event, queue.paused != paused else { return }
+        let starting = queue.setPaused(paused)
+        if paused {
+            if player.isPlaying { player.pause() }
+        } else if queue.canPlay {
+            player.play()
+            if let starting { event(.phrase(starting)) }
+        }
     }
 
     static func standardPCM(_ audio: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -418,6 +438,7 @@ final class ApplePlayback: VoicePlayback {
 
     func stop() {
         event = nil
+        queue = SpeechQueue()
         generation?.cancel()
         generation = nil
         synthesizer.stopSpeaking(at: .immediate)

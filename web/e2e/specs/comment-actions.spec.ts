@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, TOUCH_FLOOR } from '../support/app'
+import { snapshot } from '../../src/test/agUiFixtures'
 
 test.use({ viewport: { width: 390, height: 500 }, isMobile: true, hasTouch: true })
 
@@ -38,6 +39,41 @@ test('typing in the middle of a chat comment keeps the caret beside the new text
   await input.press('Backspace')
   await expect(input).toHaveValue('perfect no merge')
   expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(10)
+})
+
+test('a draft follows the selected paragraph while scrolling', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await isolate(page, `scroll-comment-${info.project.name}`)
+  const content = Array.from({ length: 80 }, (_, i) => `Read paragraph ${i}.`).join('\n\n')
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content, turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  // Start in the settled bottom viewport. Scrolling to the middle before
+  // history restoration finishes can move the selection off screen.
+  const transcript = page.locator('.chat-panel .messages')
+  const target = page.getByText('Read paragraph 69.', { exact: true })
+  await expect(target).toBeInViewport({ ratio: 1 })
+  await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4)
+  await target.evaluate(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  await page.getByTitle('Comment on this selection', { exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add comment', exact: true })
+  const input = dialog.locator('textarea')
+  await input.fill('Keep this example.')
+  const top = () => dialog.evaluate(el => el.getBoundingClientRect().top)
+  const before = await top()
+  await transcript.evaluate(el => { el.scrollTop -= 64 })
+  await expect.poll(top).toBeCloseTo(before + 64, 0)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Keep this example.')
+  await page.screenshot({ path: info.outputPath('comment-scroll.png') })
 })
 
 test('comment action labels fit their buttons on a phone with the keyboard open', async ({ page }, info) => {

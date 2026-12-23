@@ -106,6 +106,8 @@ export function useChatVoice(
       return false
     },
     available: !!bridge, canRead: !!bridge,
+    canPauseReading: !!(window as Window & { ciaoVoicePause?: boolean }).ciaoVoicePause,
+    readingPaused: false, toggleReading,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
     inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
     selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
@@ -242,6 +244,8 @@ export function useChatVoice(
   }
   function cancel() {
     readGeneration++
+    voice.readingPaused = false
+    pendingMarker = undefined
     clearHighlight()
     exitPrompt?.resolve(false)
     exitPrompt = null
@@ -385,6 +389,8 @@ export function useChatVoice(
     voice.progress = ''
     const text = chunks[0]
     if (!text) {
+      voice.readingPaused = false
+      pendingMarker = undefined
       clearHighlight()
       replyKey = ''
       voice.playing = ''
@@ -399,7 +405,7 @@ export function useChatVoice(
       voice.phase = 'speaking'
       voice.caption = text
     }
-    markers = highlight?.prepare(text)
+    markers = highlight?.prepare()
     bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
       ...(markers ? { phrases: markers.phrases } : {}),
       ...(automaticReply ? { monitor: !voice.muted } : {}) })
@@ -411,9 +417,25 @@ export function useChatVoice(
     voice.error = ''
     if (conversational) replyKey = id
     else voice.playing = id
-    chunks = speechChunks(text)
+    chunks = tracker?.chunks ?? speechChunks(text)
     afterSpeech = done
     nextChunk()
+  }
+  let pendingMarker: number | undefined
+  function toggleReading() {
+    if (!voice.canPauseReading || !voice.playing || capture || !active()) return
+    voice.readingPaused = !voice.readingPaused
+    // The end of a native request can race Pause. Hold the next request
+    // until Play instead of restarting the completed audio.
+    if (!current) {
+      if (!voice.readingPaused) nextChunk()
+      return
+    }
+    if (!voice.readingPaused && pendingMarker != null) {
+      markers?.show(pendingMarker)
+      pendingMarker = undefined
+    }
+    bridge?.postMessage({ op: voice.readingPaused ? 'pause' : 'resume', id: current })
   }
   async function read(id: string, text: string, body?: Element | null) {
     if (!active() || !voice.canRead || voice.micBusy) return
@@ -427,6 +449,7 @@ export function useChatVoice(
       const module = await import('../lib/listenHighlight').catch(() => null)
       if (generation !== readGeneration || !active() || voice.micBusy) return
       tracker = module?.listenHighlight(body)
+      if (!tracker?.chunks.length) tracker = undefined
     }
     if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()
     speak(id, text, () => { if (session) reconcile() }, false, tracker)
@@ -580,7 +603,8 @@ export function useChatVoice(
       return
     }
     if (type === 'phrase' && text && /^\d+$/.test(text)) {
-      markers?.show(Number(text))
+      if (voice.readingPaused) pendingMarker = Number(text)
+      else markers?.show(Number(text))
       return
     }
     if (voice.editing && type !== 'final' && type !== 'error') return
@@ -620,7 +644,13 @@ export function useChatVoice(
       return
     }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
-    if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
+    if (!capture && type === 'end') {
+      current = ''
+      pendingMarker = undefined
+      chunks.shift()
+      if (!voice.readingPaused || !chunks.length) nextChunk()
+      return
+    }
     if (!capture || (!ready(!session) && !backgroundFinal) || voice.muted) return
     if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {

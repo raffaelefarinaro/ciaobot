@@ -579,6 +579,24 @@ describe('artifact bridge: CSS Custom Highlight API', () => {
     expect(multi.posted.filter((p) => p.action === 'open').map((p) => p.id)).toEqual(['c1'])
   })
 
+  it.each([true, false])('tracks only the open draft while scrolling (highlight API: %s)', async highlightApi => {
+    const frame = boot({ highlightApi })
+    try {
+      await frame.apply([{ id: '__draft__', selector: H2, quote: 'Revenue rose sharply', draft: true }])
+      frame.doc.body.dispatchEvent(new frame.window.Event('scroll'))
+      await frame.tick(50)
+      expect(frame.posted).toContainEqual(expect.objectContaining({
+        action: 'draft-moved', rect: { top: 20, bottom: 40, left: 10, right: 60 },
+      }))
+      await frame.apply([])
+      frame.window.dispatchEvent(new frame.window.Event('scroll'))
+      await frame.tick(50)
+      expect(frame.posted.filter(m => m.action === 'draft-moved')).toHaveLength(1)
+    } finally {
+      frame.window.close()
+    }
+  })
+
   it('paints the draft but never opens it on click', async () => {
     await h.apply([{ id: '__draft__', selector: H2, quote: 'Revenue rose sharply', draft: true }])
     expect(highlights().get('ciao-comment')?.ranges).toHaveLength(1)
@@ -720,6 +738,17 @@ describe('artifact bridge: highlight reapplication', () => {
 })
 
 describe('artifact bridge: selection anchoring', () => {
+  it('keeps the closer repeated quote when a small edit shifts the saved offsets', async () => {
+    const h = boot({ html: '<!DOCTYPE html><body><p>New: hello and again hello</p></body>' })
+    try {
+      await h.apply([{ id: 'repeat', selector: 'p', quote: 'hello', startOffset: 16, endOffset: 21 }])
+      const mark = h.doc.querySelector('mark.ciao-comment-mark')
+      expect(mark?.previousSibling?.textContent).toBe('New: hello and again ')
+    } finally {
+      h.window.close()
+    }
+  })
+
   it('anchors a selection that crosses an element boundary to a common ancestor', async () => {
     // Anchoring to the start container's parent left the end offset pointing
     // outside the anchor element (setEnd collapses the range rather than

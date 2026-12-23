@@ -1246,7 +1246,7 @@ const server = http.createServer(async (req, res) => {
       state.delegatedChatId = String(body?.shape).startsWith('task-handover') ? 'alpha-chat-1' : ''
       state.transcript = body?.shape === 'listen' ? [
         { ...TRANSCRIPT[0], content: 'Where should I walk in Zürich?', images: [] },
-        { ...TRANSCRIPT[1], content: 'Start at the main station. Follow **the river** into the old town. Cross the bridge and walk down to the lake.' },
+        { ...TRANSCRIPT[1], content: 'Start at the main station. Follow **the river** into the old town. Cross the bridge and walk down to the lake.\n\n| Stop | Direction |\n|---|---|\n| Bridge | Turn left |\n| Lake | Turn left |' },
       ] : body?.shape === 'opencode-fold'
         ? FOLD_TRANSCRIPT
         : body?.shape === 'comment'

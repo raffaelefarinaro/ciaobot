@@ -2,6 +2,8 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
+import { useArtifactSelection } from '../../composables/useArtifactSelection'
 import HtmlArtifactViewer from '../HtmlArtifactViewer.vue'
 
 function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$props']> = {}) {
@@ -17,6 +19,41 @@ function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$pr
 }
 
 describe('HtmlArtifactViewer', () => {
+  it('moves the same draft anchor with the frame highlight even when it scrolls offscreen', () => {
+    const container = document.createElement('div')
+    Object.defineProperty(container, 'clientWidth', { value: 800 })
+    const draftAnchor = ref({ top: 200, left: 80 })
+    const original = draftAnchor.value
+    const draftHighlight = ref({ id: '__draft__', selector: 'p', quote: 'hello', draft: true })
+    const wrapper = mountViewer()
+    try {
+      const frame = wrapper.get('iframe').element as HTMLIFrameElement
+      const source = { postMessage: vi.fn() } as unknown as Window
+      Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true })
+      frame.getBoundingClientRect = () => new DOMRect(40, 80, 600, 400)
+      const selection = useArtifactSelection({
+        frameEl: () => frame, containerEl: ref(container), draftAnchor, draftHighlight,
+      })
+      const send = (bottom: number) => window.dispatchEvent(new MessageEvent('message', {
+        source,
+        data: {
+          frame: 'ciao-artifact', type: 'ciao:artifact-comment', action: 'draft-moved',
+          rect: { top: bottom - 20, bottom, left: 10, right: 70 },
+        },
+      }))
+      send(NaN)
+      send(-120)
+      const events = wrapper.emitted<[DOMRect]>('draft-moved')!
+      expect(events).toHaveLength(1)
+      selection.onDraftMoved(events[0][0])
+      expect(draftAnchor.value).toBe(original)
+      expect(original).toEqual({ top: -38, left: 116 })
+      expect(selection.trigger.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('discards stale size checks and downloads the exact resolved file outside the sandbox', async () => {
     const oversized = () => new Response(null, { status: 413, headers: {
       'X-Ciao-File-Size': '12582912',

@@ -10,7 +10,7 @@
 // The selection itself stays reported while its end is scrolled out of the
 // frame; only the button hides, so typing still opens a comment on it.
 import { ref, shallowRef, type Ref } from 'vue'
-import type { ArtifactSelection } from '../lib/artifactBridge'
+import type { ArtifactHighlight, ArtifactRect, ArtifactSelection } from '../lib/artifactBridge'
 import { placeCommentTrigger, type Anchor } from './useFileComments'
 
 export type UseArtifactSelectionOptions = {
@@ -18,6 +18,8 @@ export type UseArtifactSelectionOptions = {
   containerEl: Ref<HTMLElement | undefined>
   /** The artifact iframe, whose viewport the reported boxes are relative to. */
   frameEl: () => HTMLIFrameElement | null | undefined
+  draftAnchor: Ref<Anchor | null>
+  draftHighlight: Ref<ArtifactHighlight | null>
 }
 
 export function useArtifactSelection(options: UseArtifactSelectionOptions) {
@@ -25,28 +27,36 @@ export function useArtifactSelection(options: UseArtifactSelectionOptions) {
   /** Container-relative position of the Comment button, or null to hide it. */
   const trigger = ref<Anchor | null>(null)
 
-  function place(): void {
-    const s = selection.value
+  function position(rect: ArtifactRect, hideOutside: boolean): Anchor | null {
     const container = options.containerEl.value
     const frame = options.frameEl()
-    if (!s || !container || !frame) {
-      trigger.value = null
-      return
-    }
+    if (!container || !frame) return null
     const f = frame.getBoundingClientRect()
     const end = {
-      top: f.top + s.rect.top,
-      bottom: f.top + s.rect.bottom,
-      left: f.left + s.rect.left,
-      right: f.left + s.rect.right,
+      top: f.top + rect.top,
+      bottom: f.top + rect.bottom,
+      left: f.left + rect.left,
+      right: f.left + rect.right,
     }
     const visible = end.bottom > f.top && end.top < f.bottom && end.right > f.left && end.left < f.right
-    trigger.value = visible ? placeCommentTrigger(end, container) : null
+    return visible || !hideOutside ? placeCommentTrigger(end, container) : null
+  }
+
+  function onDraftMoved(rect: ArtifactRect): void {
+    const draft = options.draftHighlight.value
+    const anchor = options.draftAnchor.value
+    if (!draft || draft.wholeElement || !anchor) return
+    const local = position(rect, false)
+    const container = options.containerEl.value?.getBoundingClientRect()
+    if (!local || !container) return
+    // Update in place: replacing the anchor re-focuses the textarea.
+    anchor.top = container.top + local.top
+    anchor.left = container.left + local.left
   }
 
   function onSelection(s: ArtifactSelection): void {
     selection.value = s
-    place()
+    trigger.value = position(s.rect, true)
   }
 
   function clear(): void {
@@ -63,5 +73,5 @@ export function useArtifactSelection(options: UseArtifactSelectionOptions) {
     return { selection: s, trigger: at }
   }
 
-  return { selection, trigger, onSelection, clear, take }
+  return { selection, trigger, onSelection, onDraftMoved, clear, take }
 }

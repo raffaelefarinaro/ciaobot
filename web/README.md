@@ -721,6 +721,10 @@ Home's and `/quick`'s composer (`HomeIntake`) offer the same **Dictate** and **S
 
 Only explicit **Listen** playback changes the message action to **Stop**. Automatic narration uses **Skip** in the voice dock, including after streamed speech becomes a saved reply.
 
+Standalone playback also keeps **Stop** above the reply field. When `window.ciaoVoicePause` is true, **Pause** and **Play** send `{op: 'pause' | 'resume', id}` to the same native player. Keep the current highlight and defer any subsequent request until Play. Older apps retain Stop alone.
+
+On clients with playback markers and CSS highlights, **Listen** derives its text and ranges in one pass over rendered Markdown. Each paragraph, heading, list item or table cell starts a new passage. Pack complete sentences within Phonon's 320-byte UTF-8 prompt limit and group passages into requests of up to 2,000 UTF-16 units. Marker indices restart with each request. `chat-listen.spec.ts` checks both inline formatting and repeated table cells.
+
 For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
 
 ### Chat permission mode picker

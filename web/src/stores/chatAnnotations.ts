@@ -38,6 +38,7 @@ export type PendingComment = {
   id: string
   path: string
   selection: string
+  occurrenceIndex?: number
   comment: string
   lineStart?: number | null
   lineEnd?: number | null
@@ -309,6 +310,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
   function addPendingComment(c: {
     path: string
     selection: string
+    occurrenceIndex?: number
     comment: string
     lineStart?: number | null
     lineEnd?: number | null
@@ -328,6 +330,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
       id,
       path: c.path,
       selection: c.selection,
+      occurrenceIndex: c.occurrenceIndex,
       comment: c.comment,
       lineStart: c.lineStart ?? null,
       lineEnd: c.lineEnd ?? c.lineStart ?? null,
