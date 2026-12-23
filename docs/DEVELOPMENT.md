@@ -285,8 +285,8 @@ One-time GitHub setup for a fresh clone or repo admin:
 ./scripts/configure-github-branches.sh
 ```
 
-When run by an admin, the script sets `develop` as the default branch and
-applies protection to both branches. The checked-in declaration adds
+When run by an admin, the script sets `develop` as the default branch, allows
+auto-merge and applies protection to both branches. The checked-in declaration adds
 `linux-e2e` to develop's required contexts; without a `web/` change it still
 reports the scope check and skips the expensive steps. `mac-app` is required
 on both branches: on develop PRs without a change to `mac/`, `pyproject.toml`,
@@ -326,6 +326,9 @@ previous attempt, even while the displayed jobs are green.
   once the required checks pass, so no agent has to poll. Auto-merge does not
   look at `develop`'s health: check the rule above before queueing, and turn it off
   with `gh pr merge <n> --disable-auto` if a required check fails there.
+  It also ignores checks that are not required. `linux-install-smoke` is
+  declared required but not yet active on GitHub, so wait for it to pass
+  (about 2 minutes) before queueing.
 - Log a failure as a flake only after a whole-workflow rerun passes on the
   unchanged SHA. Accept a release candidate only after full-platform CI passes
   on its final combined SHA.
