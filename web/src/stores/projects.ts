@@ -103,7 +103,7 @@ export { setListIndex } from '../lib/safeList'
 
 // Must match `_DEFAULT_CHAT_TITLE` on the server: `_is_empty_chat` uses it to
 // tell an abandoned draft from a chat the user deliberately named.
-const DEFAULT_CHAT_TITLE = 'New Chat'
+export const DEFAULT_CHAT_TITLE = 'New Chat'
 
 /**
  * The boot's draft candidates whose chat is gone for good.

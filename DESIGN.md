@@ -299,6 +299,10 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
   workspace in this browser after **Next week** or a successful review. Explain
   transcript retention, image removal and the separate Memory Queue decision.
 
+- Above Recent chats, offer one confirmed deletion for unused **New Chat** entries
+  at least 24 hours old in this workspace. Skip pinned chats and local drafts,
+  warn about other devices, and let **Next week** pause this prompt independently.
+
 - In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
 
 - Offer **Interface language** before the first password, in the onboarding header and in Settings. Default to **Auto (device language)**, following browser preferences in order with English as fallback. List explicit choices in their own languages. Update the interface immediately, preserving regional formats when available. Keep voice settings, conversation content and workspace data independent of this choice.
