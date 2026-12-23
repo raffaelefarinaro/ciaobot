@@ -14,6 +14,7 @@ import difflib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -1530,18 +1531,58 @@ class CiaoControlPlane:
                 raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
             raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
 
-    def attended_brain(self, principal: AgentPrincipal, brain: str):
-        """Scope shared writes to the current project and a person's live turn."""
-        from ciao.brain_management import select_link
-
+    def _attended_brain_workspace(self, principal: AgentPrincipal):
         workspace = self.config.workspace(self._workspace(principal))
         if (workspace is None or self._unattended_turn(principal) or not self._person_typed_turn(principal)
                 or self.chat_mode(principal) == "plan"):
             raise ControlPlaneError("managed_write_forbidden", "An attended turn is required.")
+        return workspace
+
+    def attended_brain(self, principal: AgentPrincipal, brain: str):
+        """Scope shared writes to the current project and a person's live turn."""
+        from ciao.brain_management import select_link
+
+        workspace = self._attended_brain_workspace(principal)
         try:
             return workspace, select_link(workspace, principal.project_id, brain)
         except ValueError as exc:
             raise ControlPlaneError("brain_unavailable", "No matching brain in this project.") from exc
+
+    def brain_review(
+        self, principal: AgentPrincipal, action: str, brain: str,
+        scope: str = "selected", project_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Describe a proposed change; only signed-in Settings can apply it."""
+        from ciao.config import SHARED_BRAIN_NAME_PATTERN, brain_settings_changes
+
+        if action in {"brain_scope", "brain_unlink"}:
+            self.attended_brain(principal, brain)
+        else:
+            self._attended_brain_workspace(principal)
+            # Do not probe for a hidden registration or touch any prospective path.
+            if action not in {"brain_create", "brain_link"} or not re.fullmatch(SHARED_BRAIN_NAME_PATTERN, brain):
+                raise ControlPlaneError("invalid_request", "Invalid brain request.")
+        review: dict[str, Any] = {
+            "state": "review_required", "action": action, "workspace": principal.workspace,
+            "brain": brain, "href": "/settings/workspace#settings-shared-brains",
+        }
+        if action == "brain_unlink":
+            return _ok(review)
+        if action == "brain_scope" and scope == "disabled" and project_ids is None:
+            return _ok({**review, "scope": scope, "enabled": False})
+        if scope == "selected":
+            ids = [principal.project_id] if project_ids is None else project_ids
+            if not ids:
+                raise ControlPlaneError("invalid_request", "Select at least one project.")
+            brain_settings_changes({"project_ids": ids})
+            for pid in ids:
+                self._project(principal, pid)
+        elif scope in {"workspace", "disabled"} and project_ids is None:
+            # A proposed disabled link must never imply workspace access on re-enable.
+            ids = [] if scope == "workspace" else [principal.project_id]
+        else:
+            raise ControlPlaneError("invalid_request", "Inconsistent brain scope.")
+        return _ok({**review, "scope": scope, "project_ids": ids, "enabled": scope != "disabled"})
 
     async def note_create(
         self,
