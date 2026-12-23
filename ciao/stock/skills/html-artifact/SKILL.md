@@ -42,9 +42,34 @@ window.ciao.onProgress(status => {
 window.ciao.onUpdate(renderResults)
 ```
 
-Both subscriptions return unsubscribe functions. Progress reports `review`,
-`cancelled`, `accepted`, `working`, `idle`, `unavailable` or `error`.
-`accepted` means the app accepted a send; `idle` does not guarantee success.
+The user can send to this chat or a new chat in the same project. A user
+who keeps a request can run the exact reviewed text again while the preview
+is open. The page cannot choose the destination or trigger a repeat.
+
+Use `request_input` alone for ordinary questions. For a decision that needs
+a comparison, calculation or dependent fields, call `request_input` in the
+source chat first. Publish its `action_id` and `revision` in the artifact
+data along with the options. Use the original field and choice IDs:
+
+```js
+review.onclick = () => window.ciao.answer(data.action_id, data.revision, {
+  fare: selectedFareId, dates: selectedDateIds, note: note.value
+})
+```
+
+This opens a review. For a single choice, `window.ciao.choices(data.action_id,
+data.revision)` asks Ciaobot to show the question's own choice buttons.
+The user's click submits the answer. Leave the ordinary question available
+as a fallback. Answers provide information and never grant permissions.
+
+For optional non-sensitive selections use `window.ciao.saveState({city})`
+and `window.ciao.onState(saved => { if (saved) restore(saved) })`.
+Clear with `window.ciao.saveState(null)`. Keep defaults usable without
+storage and avoid overwriting edits made before restoration.
+
+`onProgress` and `onUpdate` return unsubscribe functions. Progress can
+include `review`, `cancelled`, `accepted`, `queued`, `working`, `waiting`,
+`unavailable` or `error`. Acceptance alone does not mean the work finished.
 There is no transcript access. Render agent results through published data.
 For a request to update a saved artifact, get the named artifact and publish
 only `data_json` when possible. At chat refresh the subscribed page receives

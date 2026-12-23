@@ -1,4 +1,9 @@
 export default {
+  "Send to": "Enviar a",
+  "This chat": "Este chat",
+  "Request sent": "Solicitud enviada",
+  "Queued": "En cola",
+  "Keep this request for reuse while open": "Guardar la solicitud mientras la vista previa esté abierta",
   "Compacted. Waiting for the next reading.": "Contexto compactado. Esperando la próxima lectura.",
   "Usage not reported yet.": "Aún no hay datos de uso.",
   "Last reported usage": "Último uso registrado",

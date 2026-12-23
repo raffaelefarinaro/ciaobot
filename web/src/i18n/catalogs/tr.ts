@@ -1,4 +1,9 @@
 export default {
+  "Send to": "Gönderilecek yer",
+  "This chat": "Bu sohbet",
+  "Request sent": "İstek gönderildi",
+  "Queued": "Sırada",
+  "Keep this request for reuse while open": "Önizleme açıkken bu isteği yeniden kullanmak için sakla",
   "Compacted. Waiting for the next reading.": "Bağlam sıkıştırıldı. Sonraki ölçüm bekleniyor.",
   "Usage not reported yet.": "Kullanım henüz bildirilmedi.",
   "Last reported usage": "Son bildirilen kullanım",

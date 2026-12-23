@@ -4,6 +4,10 @@
 
 **Ask from a preview.** An HTML artifact can offer actions such as “Find cheaper hotels.” The preview shows the proposed message and selected data in an editable box. Review it, then choose Send, Queue or Cancel. Your ordinary chat draft stays separate. Ask for a saved artifact that subscribes to updates to keep controls and selections in place when the agent publishes new data at the end of a turn.
 
+Choose **New chat** to send the request to another conversation in the same project. **Open chat** takes you there. For the current chat you can keep the reviewed message and use **Run again** until you close the preview.
+
+An interactive page can help answer a pending question. Choose a displayed option directly or review the filled fields before submitting. Pages can remember selected values locally when you reopen the same preview. For links, check the destination shown by Ciaobot and click it to open.
+
 ## Files
 
 - Create, preview, edit, and **restore** workspace and vault files from the PWA, with history — no terminal needed.

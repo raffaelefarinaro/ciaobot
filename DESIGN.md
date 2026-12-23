@@ -254,6 +254,11 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   together below the preview, outside the sandbox. Keep Cancel and Send
   (Queue during a turn) in the app. Preserve the chat composer's draft and
   attachments. Refresh subscribed data in place when the layout is unchanged.
+  Default to this chat. Offer a new chat in the same project and show a link
+  to it without interrupting the preview. Reuse only the exact request the
+  user chose to keep, and forget it when the preview closes. For structured
+  answers, show the original question in the app. A single-choice button
+  submits its own answer; multiple fields require review before submission.
 - Lead new routines with the prompt. Separate timing, destination and
   optional details with space. Only show host commands for existing routines
   or when reviewing a proposed command that needs explicit approval.

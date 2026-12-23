@@ -15,7 +15,12 @@ const html = `<!doctype html>
 <label>Destination<input></label>
 <button onclick="window.ciao.setContext({budget:42})">Share budget</button>
 <button onclick="window.ciao.send('Find hotels',{budget:42})">Find hotels</button>
-<script>window.ciao.onUpdate(data => document.querySelector('output').value = data.budget)</script>`
+<script>
+window.ciao.onUpdate(data => document.querySelector('output').value = data.budget)
+const destination = document.querySelector('input')
+window.ciao.onState(value => { if (value && !destination.value) destination.value = value.city })
+destination.oninput = () => window.ciao.saveState({city: destination.value})
+</script>`
 
 async function openTrip(page: Page) {
   await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
@@ -67,7 +72,7 @@ for (const phone of [false, true]) {
       await openTrip(page)
       const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
       const frame = viewer.locator('.hav-frame').contentFrame()
-      const review = viewer.locator('.hav-request')
+      const review = viewer.locator('.hav-request').filter({ has: page.locator('textarea') })
       const draft = review.locator('textarea')
       const cancel = review.getByRole('button', { name: 'Cancel', exact: true })
       const send = review.getByRole('button', { name: 'Send', exact: true })
@@ -108,6 +113,64 @@ for (const phone of [false, true]) {
       } })
       await expect(frame.locator('output')).toHaveText('63')
       await expect(frame.getByLabel('Destination')).toHaveValue('Zurich')
+    })
+
+    test('a pending question accepts only the answer chosen in the host', async ({ page }, info) => {
+      await isolate(page, `artifact-answer-${phone}-${info.workerIndex}`)
+      const raised = await page.request.post('/__fixture__/chat-action', { data: {
+        chat_id: 'alpha-chat-1', kind: 'request_input', params: {}, revision: 'synthetic-revision',
+        input: { question: 'Which fare?', fields: [
+          { id: 'fare', label: 'Fare', kind: 'single', required: true,
+            choices: [{ id: 'flex', label: 'Flexible' }, { id: 'standard', label: 'Standard' }] },
+        ] },
+      } })
+      const { action } = await raised.json()
+      const answers: unknown[] = []
+      page.on('request', req => {
+        if (req.url().endsWith('/answer') && req.method() === 'POST') answers.push(req.postDataJSON())
+      })
+      await openTrip(page)
+      const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
+      const frame = viewer.locator('.hav-frame').contentFrame()
+      await frame.locator('body').evaluate((body, { id, revision }) => {
+        const button = document.createElement('button')
+        button.textContent = 'Select fare'
+        button.onclick = () => Reflect.get(window, 'ciao').choices(id, revision)
+        body.appendChild(button)
+      }, action)
+      await frame.getByText('Select fare').click()
+      const choose = viewer.getByRole('button', { name: 'Flexible', exact: true })
+      await expect(choose).toBeVisible()
+      expect(answers).toHaveLength(0)
+      await page.screenshot({ path: info.outputPath('artifact-choices.png') })
+      await choose.click()
+      await expect.poll(() => answers).toEqual([{ revision: action.revision, answers: { fare: 'flex' } }])
+      await expect(choose).toBeHidden()
+    })
+
+    test('restores saved selections after the preview document reloads', async ({ page }, info) => {
+      await isolate(page, `artifact-state-${phone}-${info.workerIndex}`)
+      await openTrip(page)
+      const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
+      const frame = viewer.locator('.hav-frame').contentFrame()
+      await frame.getByLabel('Destination').fill('Zurich')
+      await viewer.getByRole('button', { name: 'Code', exact: true }).click()
+      await expect(viewer.locator('iframe')).toHaveCount(0)
+      await viewer.getByRole('button', { name: 'Preview', exact: true }).click()
+      await expect(frame.getByLabel('Destination')).toHaveValue('Zurich')
+    })
+
+    test('opens a separate project chat only after host confirmation', async ({ page }, info) => {
+      await isolate(page, `artifact-new-${phone}-${info.workerIndex}`)
+      await openTrip(page)
+      const viewer = page.locator(phone ? '.fv-modal' : '.pinned-file-panel')
+      const frame = viewer.locator('.hav-frame').contentFrame()
+      await frame.getByRole('button', { name: 'Find hotels' }).click()
+      await viewer.getByLabel('Send to', { exact: true }).selectOption('new')
+      await viewer.getByRole('button', { name: 'Send', exact: true }).click()
+      const link = viewer.getByRole('link', { name: 'Open chat' })
+      await expect(link).toHaveAttribute('href', /^\/chat\/(?!alpha-chat-1).+/)
+      await expect(page).toHaveURL(/\/chat\/alpha-chat-1/)
     })
   })
 }

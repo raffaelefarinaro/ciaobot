@@ -23,7 +23,7 @@ function setup() {
   const source = { postMessage: vi.fn() } as unknown as Window
   Object.defineProperty(viewer.get('iframe').element, 'contentWindow', { value: source })
   async function post(data: unknown, ports: MessagePort[] = [], origin = source) {
-    window.dispatchEvent(new MessageEvent('message', { source: origin, data, ports }))
+    window.dispatchEvent(new MessageEvent('message', { source: origin, origin: 'null', data, ports }))
     await nextTick()
   }
   return { store, send, viewer, post, source }
@@ -56,9 +56,11 @@ describe('artifact actions', () => {
     delete store.pendingChatModeWrites.trip
     await nextTick()
     await button.trigger('click')
-    expect(send).toHaveBeenCalledExactlyOnceWith('trip', 'Edited request', {
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0].slice(0, 3)).toEqual(['trip', 'Edited request', expect.objectContaining({
       composed: 'Edited request', fileComments: [], chatComments: [],
-    })
+    })])
     expect(viewer.find('textarea').exists()).toBe(false)
     store.streaming.trip = true
     await nextTick()
@@ -81,10 +83,30 @@ describe('artifact actions', () => {
     expect(viewer.get('textarea').element.value).toContain('Rome')
     send.mockReturnValueOnce(false)
     await viewer.get('.btn-primary').trigger('click')
+    await flushPromises()
     expect(viewer.get('[role=alert]').text()).toContain('failed')
     await viewer.get('.btn-small').trigger('click')
     expect(viewer.find('textarea').exists()).toBe(false)
     expect(send).toHaveBeenCalledTimes(1)
+    viewer.unmount()
+  })
+
+  it('only repeats the reviewed text and forgets it when the document closes', async () => {
+    const { viewer, post, send } = setup()
+    await post(request)
+    await viewer.get('textarea').setValue('Review the budget')
+    await viewer.get('input[type=checkbox]').setValue(true)
+    await viewer.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(viewer.get('.hav-saved').text()).toBe('Review the budget')
+    await post({ type: 'ciao:run', message: 'Replace the budget' })
+    expect(send).toHaveBeenCalledTimes(1)
+    await viewer.get('.btn-secondary').trigger('click')
+    await flushPromises()
+    expect(send.mock.calls.map(call => call[1])).toEqual(['Review the budget', 'Review the budget'])
+    await viewer.setProps({ view: 'code' })
+    await viewer.setProps({ view: 'preview' })
+    expect(viewer.find('.hav-saved').exists()).toBe(false)
     viewer.unmount()
   })
 

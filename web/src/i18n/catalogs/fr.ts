@@ -1,4 +1,9 @@
 export default {
+  "Send to": "Envoyer à",
+  "This chat": "Cette discussion",
+  "Request sent": "Demande envoyée",
+  "Queued": "En attente",
+  "Keep this request for reuse while open": "Garder cette demande tant que l’aperçu est ouvert",
   "Compacted. Waiting for the next reading.": "Contexte compacté. En attente de la prochaine mesure.",
   "Usage not reported yet.": "Utilisation pas encore communiquée.",
   "Last reported usage": "Dernière utilisation signalée",

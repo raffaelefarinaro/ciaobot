@@ -1832,6 +1832,14 @@ the host's Send or Queue button dispatches the reviewed text through the
 normal chat socket. `onProgress` receives status strings, and `onUpdate`
 receives saved artifact data. No chat text or session access crosses back.
 
+The host offers the current chat or a new chat in the same project.
+`answer(actionId, revision, answers)` proposes field values for review;
+`choices(actionId, revision)` requests host-rendered buttons for an open
+single-choice question. Both use the existing chat action answer route.
+`saveState(value)` and `onState(callback)` opt into local selection storage;
+pass `null` to clear. Links require a separate click in the host preview.
+None of these messages authorizes an app action by itself.
+
 `.html` is in the `/api/workspace-file` text allowlist, so it already served as `text/plain` for the panel's Code view. `workspace-html` is the Preview side: the same file as `text/html`, under its own policy so the PWA can embed model-authored markup in a frame.
 
 - Query `?path=` (workspace-relative or absolute, fuzzy-resolved like its siblings), `.html`/`.htm` only (415 otherwise). Ordinary files preview through 10 MiB inclusive. HTML source, editing and snapshots retain their separate 2 MiB limit.

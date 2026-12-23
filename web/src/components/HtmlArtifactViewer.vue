@@ -37,7 +37,10 @@ import ArtifactLink from './ArtifactLink.vue'
 // Source is a separate, lazy fetch owned by the parent: an artifact that is
 // too large to read as text still renders fine, so a source failure must not
 // replace the frame with an error string.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ArtifactAnswer from './ArtifactAnswer.vue'
+import { useArtifactDispatch } from '../composables/useArtifactDispatch'
+import { useArtifactState } from '../composables/useArtifactState'
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useProjectStore } from '../stores/projects'
 import { artifactRequest, MAX_ARTIFACT_REQUEST, refreshedData } from '../lib/artifactActions'
@@ -110,6 +113,32 @@ const working = computed(() => available.value && !!projects.value?.isChatStream
 const modePending = computed(() => !!projects.value?.pendingChatModeWrites[props.chatId!])
 const draft = ref<string | null>(null)
 const failed = ref(false)
+const target = ref<'current' | 'new'>('current')
+const editor = ref<HTMLTextAreaElement>()
+const remember = ref(false)
+const shortcut = ref('')
+const scope = computed(() => available.value && props.view === 'preview'
+  ? JSON.stringify([projects.value?.activeWorkspace, props.chatId, props.filePath]) : undefined)
+useArtifactState(frameEl, () => scope.value)
+const { dispatch, pending, destination, status } = useArtifactDispatch(
+  () => scope.value ? props.chatId : undefined, progress,
+)
+const statusText = computed(() => {
+  switch (status.value) {
+    case 'accepted': return t('Request sent')
+    case 'queued': return t('Queued')
+    case 'working': return t('Working')
+    case 'waiting': return t('Waiting for you')
+    case 'completed': return t('Completed')
+    case 'error': return t('Failed')
+    default: return ''
+  }
+})
+watch(scope, () => {
+  draft.value = null
+  shortcut.value = ''
+  failed.value = false
+}, { flush: 'sync' })
 let subscription: { port: MessagePort; template: string } | undefined
 let refresh: AbortController | undefined
 
@@ -117,6 +146,8 @@ function resetFrame() {
   refresh?.abort()
   subscription?.port.close()
   subscription = undefined
+  draft.value = null
+  shortcut.value = ''
   failed.value = false
 }
 
@@ -148,28 +179,26 @@ watch([requestedSrc, () => props.view, () => props.chatId, () => props.filePath]
 function progress(status: string) {
   postToFrame({ type: 'ciao:progress', status })
 }
-watch(working, running => {
-  if (available.value) progress(running ? 'working' : 'idle')
-})
-watch(available, enabled => {
-  if (!enabled) draft.value = null
-})
-
-function sendRequest() {
-  const text = draft.value?.trim()
-  if (!available.value || modePending.value || !props.chatId || !text || text.length > MAX_ARTIFACT_REQUEST) return
-  // A separate prepared message never takes files, annotations or images
-  // staged for the ordinary chat composer.
-  failed.value = !projects.value?.sendMessage(props.chatId, text, {
-    composed: text, fileComments: [], chatComments: [],
-  })
-  if (!failed.value) draft.value = null
-  progress(failed.value ? 'error' : 'accepted')
+async function sendRequest(repeat = false) {
+  const text = repeat ? shortcut.value : draft.value?.trim()
+  const frame = frameEl.value
+  const origin = scope.value
+  if (!frame || !origin || pending.value || modePending.value || !text || text.length > MAX_ARTIFACT_REQUEST) return
+  const to = repeat ? 'current' : target.value
+  const ok = await dispatch(text, to)
+  if (origin !== scope.value || frame !== frameEl.value) return
+  failed.value = !ok
+  if (ok && !repeat) {
+    if (remember.value && to === 'current') shortcut.value = text
+    draft.value = null
+  }
 }
 
 function cancelRequest() {
+  if (pending.value) return
   draft.value = null
   progress('cancelled')
+  frameEl.value?.focus()
 }
 
 const sourceLines = computed(() => props.source.split('\n'))
@@ -207,17 +236,21 @@ function isFrameSource(e: MessageEvent): boolean {
 
 function onMessage(e: MessageEvent): void {
   if (!isFrameSource(e)) return
+  if (e.data?.type !== 'ciao:artifact-comment' && e.origin !== 'null') return
   if (e.data?.type === 'ciao:subscribe' && managedArtifactId(props.filePath) &&
       !subscription && e.ports[0] && typeof e.data.template === 'string' && /^[a-f0-9]{64}$/.test(e.data.template)) {
     subscription = { port: e.ports[0], template: e.data.template }
     return
   }
   if (e.data?.type === 'ciao:send' || e.data?.type === 'ciao:context') {
-    if (!available.value || draft.value !== null) return progress('unavailable')
+    if (!scope.value || pending.value || draft.value !== null) return progress('unavailable')
     const text = artifactRequest(e.data, props.filePath)
     if (!text) return progress('error')
     failed.value = false
+    target.value = 'current'
+    remember.value = false
     draft.value = text
+    if (document.activeElement === frameEl.value) void nextTick(() => editor.value?.focus())
     progress('review')
     return
   }
@@ -372,18 +405,38 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
         class="hav-code-line"
       >{{ line || ' ' }}</span></code></pre>
     </template>
-    <div v-if="draft !== null" class="hav-request">
+    <ArtifactAnswer v-if="scope && chatId && draft === null" :key="scope" :chat-id="chatId" :frame="frameEl" @progress="progress" />
+    <div v-if="draft !== null" class="hav-request" @keydown.esc.stop="cancelRequest">
       <label>
         {{ t('Review message') }}
-        <textarea v-model="draft" rows="5" :maxlength="MAX_ARTIFACT_REQUEST" @keydown.esc.stop="cancelRequest" />
+        <textarea ref="editor" v-model="draft" :disabled="pending" rows="4" :maxlength="MAX_ARTIFACT_REQUEST" />
+      </label>
+      <label v-if="target === 'current'" class="hav-remember">
+        <input v-model="remember" type="checkbox" :disabled="pending" />
+        {{ t('Keep this request for reuse while open') }}
       </label>
       <div class="hav-actions">
+        <select v-model="target" class="routine-select" :aria-label="t('Send to')" :disabled="pending">
+          <option value="current">{{ t('This chat') }}</option>
+          <option value="new">{{ t('New chat') }}</option>
+        </select>
         <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
         <span v-else-if="failed" role="alert" class="hav-note-error">{{ t('Send failed. Try again.') }}</span>
-        <button type="button" class="btn-small" @click="cancelRequest">{{ t('Cancel') }}</button>
-        <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending" @click="sendRequest">
-          {{ working ? t('Queue') : t('Send') }}
+        <button type="button" class="btn-small" :disabled="pending" @click="cancelRequest">{{ t('Cancel') }}</button>
+        <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending || pending" @click="sendRequest()">
+          {{ pending ? t('Sending…') : working && target === 'current' ? t('Queue') : t('Send') }}
         </button>
+      </div>
+    </div>
+    <div v-else-if="scope && (statusText || shortcut || destination)" class="hav-request">
+      <div v-if="shortcut" class="hav-saved">{{ shortcut }}</div>
+      <div class="hav-actions">
+        <span role="status">{{ statusText }}</span>
+        <router-link v-if="destination && destination !== chatId" :to="`/chat/${encodeURIComponent(destination)}`">{{ t('Open chat') }}</router-link>
+        <template v-if="shortcut">
+          <button class="btn-small" type="button" :disabled="pending" @click="shortcut = ''">{{ t('Dismiss') }}</button>
+          <button class="btn-secondary" type="button" :disabled="pending || modePending || working" @click="sendRequest(true)">{{ t('Run again') }}</button>
+        </template>
       </div>
     </div>
   </div>
@@ -391,12 +444,18 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
 
 <style scoped>
 .hav-request {
-  padding: var(--space-1);
+  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-1);
   max-height: 55%;
   overflow: auto;
   font-size: var(--text-sm);
   color: var(--fg2);
 }
+.hav-saved { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5lh; overflow: auto; }
+.hav-remember { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
+.hav-actions select { max-width: 100%; min-width: 0; min-height: var(--touch); }
+.hav-actions > :first-child { margin-inline-end: auto; }
+.hav-actions a { display: inline-flex; align-items: center; min-height: var(--touch); color: var(--accent); }
 .hav-request textarea {
   display: block;
   margin-block: var(--space-2);
@@ -468,6 +527,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
 @media (max-width: 640px) {
   .hav { padding: var(--space-2) 0 0; }
   .hav-toolbar, .hav .hav-code { padding-inline: var(--space-4); }
+  .hav-request { padding-inline: var(--space-3); }
 }
 /* White background because artifacts are ordinary web pages: a transparent
    frame over the dark PWA shell makes unstyled text unreadable. Artifacts that

@@ -111,6 +111,12 @@ BRIDGE_SCRIPT = r"""(function () {
   }
 
   window.ciao = {
+    answer: function (actionId, revision, answers) {
+      window.parent.postMessage({ type: 'ciao:answer', actionId: actionId, revision: revision, answers: answers }, '*')
+    },
+    choices: function (actionId, revision) {
+      window.parent.postMessage({ type: 'ciao:choices', actionId: actionId, revision: revision }, '*')
+    },
     send: function (message, context) {
       window.parent.postMessage({ type: 'ciao:send', message: message, context: context }, '*')
     },

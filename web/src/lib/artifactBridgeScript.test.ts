@@ -119,6 +119,8 @@ function selections(h: Harness): Posted[] {
 }
 
 interface FrameChat {
+  answer(actionId: string, revision: string, answers: unknown): void
+  choices(actionId: string, revision: string): void
   send(message: string, context: unknown): void
   setContext(context: unknown): void
   onUpdate(callback: (data: unknown) => void): () => void
@@ -132,10 +134,14 @@ describe('artifact bridge: chat', () => {
     const context = { range: [1, 2] }
     api.send('Compare', context)
     api.setContext(context)
+    api.answer('ask', 'v1', { destination: 'Rome' })
+    api.choices('ask', 'v1')
     api.onUpdate(() => { throw new Error('unmanaged update') })
     expect(posted).toEqual([
       { type: 'ciao:send', message: 'Compare', context },
       { type: 'ciao:context', context },
+      { type: 'ciao:answer', actionId: 'ask', revision: 'v1', answers: { destination: 'Rome' } },
+      { type: 'ciao:choices', actionId: 'ask', revision: 'v1' },
     ])
     const seen: string[] = []
     const off = api.onProgress((status: string) => seen.push(status))
