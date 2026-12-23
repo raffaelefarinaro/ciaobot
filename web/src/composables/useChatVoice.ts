@@ -310,6 +310,7 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'end' })
   }
   function requestEnd() {
+    if (voice.manual) return end()
     // Standalone capture has only manual edits in the field until Stop.
     if (inline) return saveDictation()
     if (hasTranscript() && voice.caption.trim()) return confirmDictationExit(true)
@@ -488,7 +489,7 @@ export function useChatVoice(
       cancel()
       voice.phase = 'paused'
       voice.caption = ''
-      voice.idle = true
+      voice.idle = !session?.needsGesture
     } else if (voice.follow) listen()
     else end()
   }

@@ -152,6 +152,62 @@ test('manual recording stops narration, ignores stale output and requires Resume
   p.close()
 })
 
+test.each(['Listen', 'automatic narration'])('End during a manual follow-up from %s terminates all audio', async source => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane(`manual-end-${source}`)
+  try {
+    p.voice.start()
+    event('recording')
+    key('Enter')
+    event('final', 'hello')
+    p.state.reply = { key: 'new', text: 'Answer' }
+    await nextTick()
+    if (source === 'Listen') {
+      event('end')
+      expect(p.voice.idle).toBe(true)
+      await p.voice.read('old', 'Earlier message')
+    }
+    expect(last().op).toBe('speak')
+    const playback = last().id
+    key(' ')
+    expect(p.voice.followUp).toBe(true)
+    const capture = last().id
+    event('recording')
+    post.mockClear()
+    p.voice.requestEnd()
+    event('end', '', playback)
+    event('final', 'late', capture)
+    await nextTick()
+    expect(post.mock.calls).toEqual([[{ op: 'cancel', id: capture }], [{ op: 'end' }]])
+    expect(p.voice.open).toBe(false)
+    expect(send).toHaveBeenCalledTimes(1)
+  } finally { p.close() }
+})
+
+test('Listen completion leaves a paused manual session waiting for explicit Resume', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  const p = pane('manual-paused-listen')
+  try {
+    p.voice.start()
+    p.state.active = false
+    await nextTick()
+    p.state.active = true
+    await nextTick()
+    expect(p.voice.phase).toBe('paused')
+    await p.voice.read('old', 'Earlier message')
+    expect(last().op).toBe('speak')
+    event('end')
+    expect(p.voice.phase).toBe('paused')
+    expect(p.voice.idle).toBe(false)
+    expect(key('Enter')).toBe(false)
+    expect(key(' ')).toBe(false)
+    expect(last().op).toBe('speak')
+    p.voice.submit()
+    expect(last()).toMatchObject({ op: 'listen', manual: true })
+    p.voice.end()
+  } finally { p.close() }
+})
+
 test('Mac hands-free preference applies next session and standalone remains continuous', () => {
   vi.stubGlobal('ciaoManualVoice', true)
   const p = pane('manual-setting')
