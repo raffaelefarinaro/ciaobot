@@ -187,10 +187,16 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Node 22.23.4: 450,439 on 43d3c3526, 451,428 with the inline dictation
   // timer and selection mapping. The marker must paint on the first capture
   // frame, including when the native app is offline.
+  // The folding message queue adds 425 after trimming (Node 26.15.1: 450,547 on
+  // 55ca457d4, 450,972 with it). CI measured 452,360 before that trim. Queue
+  // controls stay in the chat chunk so they survive a deploy that removes old
+  // chunks, so the budget moves to 453,000.
   // Named colour themes: CI measured 451,766 on dbc1b1f79 and 455,431 with
   // the palettes (+3,665). They load with the shell so a reload paints the
-  // chosen theme at once; the theme editor stays lazy with Settings.
-  expect(chatBytes).toBeLessThan(456_000)
+  // chosen theme at once; the theme editor stays lazy with Settings. With the
+  // folding queue as well, Node 26.15.1 measures 454,758, and CI has run about
+  // 1,200 higher, so the budget moves from 453,000 to 457,000.
+  expect(chatBytes).toBeLessThan(457_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
