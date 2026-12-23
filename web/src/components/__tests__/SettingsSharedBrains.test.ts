@@ -120,6 +120,24 @@ afterEach(() => {
 
 
 describe('SettingsSharedBrains loading and failures', () => {
+  it.each([
+    [String.raw`/Demo/Team\ Notes\ \(West\)`, '/Demo/Team Notes (West)'],
+    [String.raw`/Demo/Notes\archive & 100%`, String.raw`/Demo/Notes\archive & 100%`],
+  ])('opens a pasted path for review without linking: %s', async (input, path) => {
+    const view = await mountCard()
+    apiGet.mockResolvedValueOnce({ path: '/', display_path: '/', parent: null, dirs: [] })
+    await button(view, 'Choose folder')!.trigger('click')
+    await flushPromises()
+    const field = view.get<HTMLInputElement>('.shared-brain-direct input')
+    await field.setValue(input)
+    apiGet.mockResolvedValueOnce({ path, display_path: path, parent: '/Demo', dirs: [] })
+    await view.get('.shared-brain-direct').trigger('submit')
+    await flushPromises()
+    expect(apiGet).toHaveBeenLastCalledWith(`/api/shared-brain-folders?path=${encodeURIComponent(path)}`)
+    expect(field.element.value).toBe('')
+    expect(updateWorkspace).not.toHaveBeenCalled()
+  })
+
   it('reviews a native selection without linking and preserves it on cancellation', async () => {
     const postMessage = vi.fn().mockResolvedValueOnce('/x/y').mockResolvedValueOnce(null)
     vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage } } })

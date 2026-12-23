@@ -317,7 +317,9 @@ async function browse(path: string, typed = false): Promise<void> {
   pickerError.value = ''
   browseError.value = ''
   try {
-    const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(path)}`)
+    // Terminal escapes spaces and punctuation in dragged paths. Picker entries are literal.
+    const folder = typed && path.startsWith('/') ? path.replace(/\\([ ()&'"[\]#$!;\\])/g, '$1') : path
+    const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(folder)}`)
     if (mine === pickerTicket) {
       folderListing.value = listing
       if (typed && directPath.value === path) {

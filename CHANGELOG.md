@@ -52,6 +52,7 @@
 - Confirm individual facts in Memory and return to the discussion behind an unsure answer.
 
 ### Bug fixes
+- **Shared brains:** In Settings → Shared brains → Choose folder, you can paste an absolute path from macOS Terminal into Open path, including escaped spaces and parentheses.
 - Editing a comment keeps the cursor where you’re typing.
 - On Home, select a **Needs you** row marked **Review command** to read the suggestion in chat. **Type it in a terminal** opens the terminal beside the chat when there’s room. Press Enter to run the command. Closing the terminal brings back your pinned file.
 - If the Tasks page fails to download, the sidebar stops showing a loading indicator and the page offers **Reload Ciaobot**.
