@@ -76,6 +76,8 @@
             <slot v-if="entry.key === 'working' && isActiveLane(lane)" />
             <ArchiveSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane)"
               :key="lane.key" :chats="entry.chats" />
+            <EmptyChatSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(mayBeEmpty)"
+              :key="`empty:${lane.key}`" :chats="entry.chats" />
             <div
               v-if="entry.chats.length"
               class="home-tier"
@@ -220,7 +222,7 @@
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
 import { computed, defineAsyncComponent, ref, watch, type VNode } from 'vue'
-import { useProjectStore } from '../stores/projects'
+import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
 import { chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
@@ -243,6 +245,9 @@ import ArchiveSuggestion from './ArchiveSuggestion.vue'
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
 const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
+const EmptyChatSuggestion = defineAsyncComponent(() => import('./EmptyChatSuggestion.vue'))
+// Only gate the download here. The suggestion rechecks eligibility before deleting.
+const mayBeEmpty = (chat: ChatInfo) => chat.user_turn_count === 0 && chat.title === DEFAULT_CHAT_TITLE
 const props = defineProps<{ pinned?: string[] }>()
 
 const emit = defineEmits<{
