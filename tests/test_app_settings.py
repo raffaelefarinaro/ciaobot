@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from ciao.app_settings import DEFAULT_FONT_SCALE, AppSettings, AppSettingsStore
+from ciao.app_settings import COLOR_THEMES, DEFAULT_FONT_SCALE, AppSettings, AppSettingsStore
 
 
 def test_new_install_backup_seed_preserves_explicit_flags(tmp_path):
@@ -654,3 +655,57 @@ def test_custom_colors_validation(tmp_path):
     assert AppSettingsStore(path).settings.custom_colors is None
     path.write_text(json.dumps({"custom_colors": "nope"}))
     assert AppSettingsStore(path).settings.custom_colors is None
+
+
+def test_color_theme_persists_and_garbage_on_disk_loads_as_default(tmp_path):
+    path = tmp_path / "app_settings.json"
+    store = AppSettingsStore(path)
+    assert store.appearance_payload()["color_theme"] == "default"
+    store.update({"color_theme": "gruvbox"})
+    assert json.loads(path.read_text())["color_theme"] == "gruvbox"
+    assert AppSettingsStore(path).appearance_payload()["color_theme"] == "gruvbox"
+    store.update({"color_theme": "default"})
+    assert json.loads(path.read_text()).get("color_theme", "") == ""
+
+    for garbage in ("no-such-theme", "custom-missing", ["nord"], 7):
+        path.write_text(json.dumps({"color_theme": garbage}))
+        assert AppSettingsStore(path).appearance_payload()["color_theme"] == "default"
+
+
+def test_color_theme_ids_match_the_pwa_catalogue():
+    """The PWA owns the palettes; the engine only knows which ids exist."""
+    source = (
+        Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "colorThemes.ts"
+    ).read_text(encoding="utf-8")
+    ids = re.findall(r"^    id: (?:'([a-z-]+)'|DEFAULT_COLOR_THEME),$", source, flags=re.MULTILINE)
+    assert [theme or "default" for theme in ids] == list(COLOR_THEMES)
+    assert "export const DEFAULT_COLOR_THEME = 'default'" in source
+
+
+def test_custom_themes_survive_a_reload_and_a_bad_file_loads_with_none(tmp_path):
+    path = tmp_path / "app_settings.json"
+    theme = {
+        "label": "Mine",
+        "dark": {"bg": "#101018", "fg": "#e8e8f0", "link": "#80c0ff"},
+        "light": {"bg": "#fdf6e3", "fg": "#2b2b2b"},
+    }
+    store = AppSettingsStore(path)
+    store.update({"custom_themes": {"custom-mine": theme}, "color_theme": "custom-mine"})
+    reloaded = AppSettingsStore(path)
+    assert reloaded.settings.custom_themes == {"custom-mine": theme}
+    assert reloaded.appearance_payload()["color_theme"] == "custom-mine"
+
+    # The 40-character cap refuses, it does not cut: what is stored is what was sent.
+    with pytest.raises(ValueError, match="1 to 40 printable characters"):
+        store.update({"custom_themes": {"custom-mine": {**theme, "label": "x" * 41}}})
+    assert store.settings.custom_themes == {"custom-mine": theme}
+    store.update({"custom_themes": {"custom-mine": {**theme, "label": "x" * 40}}})
+    assert store.settings.custom_themes["custom-mine"]["label"] == "x" * 40
+
+    raw = json.loads(path.read_text())
+    raw["custom_themes"]["custom-mine"]["dark"]["fg"] = "not-a-colour"
+    path.write_text(json.dumps(raw))
+    broken = AppSettingsStore(path)
+    assert broken.settings.custom_themes is None
+    assert broken.appearance_payload()["color_theme"] == "default"
+

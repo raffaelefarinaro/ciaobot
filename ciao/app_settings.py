@@ -199,6 +199,14 @@ class AppSettings:
     body_font: str = ""
     # "dark", "light" or "system" (resolved per device from its OS).
     theme: str = ""
+    # color_theme: "" = the default palette, else an id from COLOR_THEMES or a
+    # key of custom_themes.
+    color_theme: str = ""
+    # custom_themes: the person's own themes as {id: {"label", "dark", "light"}},
+    # each side {"bg", "fg"} plus optional ink colours, all '#rrggbb'. As with
+    # custom_colors, the server checks shape only; the PWA derives the surfaces
+    # and keeps the result readable.
+    custom_themes: dict[str, dict[str, object]] | None = None
     font_scale: float = 0.0
     # custom_colors: {"dark": {"bg", "fg"}, "light": {...}} as '#rrggbb'; either
     # mode may be absent. The server checks the hex shape only; the readability
@@ -220,6 +228,26 @@ class AppSettings:
 
 
 THEMES = ("dark", "light", "system")
+DEFAULT_COLOR_THEME = "default"
+# The named palettes of web/src/lib/colorThemes.ts, which owns the colours; a
+# test holds the two lists together.
+COLOR_THEMES = (
+    DEFAULT_COLOR_THEME,
+    "solarized",
+    "gruvbox",
+    "dracula",
+    "nord",
+    "catppuccin",
+    "tokyo-night",
+    "rose-pine",
+    "one",
+    "matrix",
+    "amber",
+    "synthwave",
+    "cyberpunk",
+    "hot-dog-stand",
+    "eight-bit",
+)
 _BODY_FONTS = ("serif", "mono")
 MIN_FONT_SCALE = 0.8
 MAX_FONT_SCALE = 1.5
@@ -266,6 +294,66 @@ def _clean_custom_colors(value: object) -> dict[str, dict[str, str]] | None:
     return cleaned or None
 
 
+_USER_THEME_ID = re.compile(r"custom-[a-z0-9]+(?:-[a-z0-9]+)*")
+USER_THEME_ID_MAX = 48
+USER_THEME_LABEL_MAX = 40
+USER_THEMES_MAX = 24
+_INK_ROLES = ("heading", "emphasis", "code", "link", "project", "workspace")
+
+
+def _clean_user_palette(value: object) -> dict[str, str] | None:
+    """One side of a theme: ``bg`` and ``fg``, plus any of the ink roles."""
+    if not isinstance(value, dict) or not {"bg", "fg"} <= set(value):
+        return None
+    if not set(value) <= {"bg", "fg", *_INK_ROLES}:
+        return None
+    if not all(isinstance(c, str) and _HEX_COLOR.fullmatch(c) for c in value.values()):
+        return None
+    return {key: value[key].lower() for key in ("bg", "fg", *_INK_ROLES) if key in value}
+
+
+def _clean_custom_themes(value: object) -> dict[str, dict[str, object]] | None:
+    """``value`` as ``{id: {label, dark, light}}``, else raise ``ValueError``.
+
+    The label is the only free text: it is trimmed, must be printable and is
+    refused (not cut) when longer than :data:`USER_THEME_LABEL_MAX`, so what is
+    stored is exactly what was sent. An empty map is ``None``.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("custom_themes must be an object")
+    if len(value) > USER_THEMES_MAX:
+        raise ValueError(f"custom_themes holds at most {USER_THEMES_MAX} themes")
+    cleaned: dict[str, dict[str, object]] = {}
+    for theme_id, theme in value.items():
+        if (
+            not isinstance(theme_id, str)
+            or len(theme_id) > USER_THEME_ID_MAX
+            or not _USER_THEME_ID.fullmatch(theme_id)
+        ):
+            raise ValueError("custom_themes ids must look like custom-my-theme")
+        if not isinstance(theme, dict) or set(theme) != {"label", "dark", "light"}:
+            raise ValueError("custom_themes entries must be {label, dark, light}")
+        label = theme["label"].strip() if isinstance(theme["label"], str) else ""
+        if not label or len(label) > USER_THEME_LABEL_MAX or not label.isprintable():
+            raise ValueError(
+                f"custom_themes labels must be 1 to {USER_THEME_LABEL_MAX} printable characters"
+            )
+        dark = _clean_user_palette(theme["dark"])
+        light = _clean_user_palette(theme["light"])
+        if dark is None or light is None:
+            raise ValueError(
+                "custom_themes sides must be {bg, fg} hex colours plus optional "
+                f"{', '.join(_INK_ROLES)}"
+            )
+        cleaned[theme_id] = {"label": label, "dark": dark, "light": light}
+    return cleaned or None
+
+
+def _known_color_theme(settings: AppSettings) -> bool:
+    theme = settings.color_theme
+    return theme in COLOR_THEMES or theme in (settings.custom_themes or {})
+
+
 def _parse_settings(raw: object) -> AppSettings:
     """``raw`` (the decoded JSON file) as validated settings. No side effects."""
     settings = AppSettings()
@@ -276,7 +364,7 @@ def _parse_settings(raw: object) -> AppSettings:
         for field in fields(AppSettings)
         if field.name not in _NESTED_CLEANERS
         and field.name not in _BOOLEAN_FIELDS
-        and field.name not in {"font_scale", "custom_colors", "disabled_providers"}
+        and field.name not in {"font_scale", "custom_colors", "custom_themes", "disabled_providers"}
     }
     for key, value in raw.items():
         if key in string_fields and isinstance(value, str):
@@ -309,6 +397,13 @@ def _parse_settings(raw: object) -> AppSettings:
         settings.body_font = ""
     if settings.theme not in THEMES:
         settings.theme = ""
+    # A hand-edited file with one bad theme loads with none of its own themes.
+    try:
+        settings.custom_themes = _clean_custom_themes(raw.get("custom_themes") or {})
+    except ValueError:
+        settings.custom_themes = None
+    if settings.color_theme == DEFAULT_COLOR_THEME or not _known_color_theme(settings):
+        settings.color_theme = ""
     settings.custom_colors = _clean_custom_colors(raw.get("custom_colors"))
     raw_scale = raw.get("font_scale")
     if _valid_font_scale(raw_scale):
@@ -519,6 +614,15 @@ class AppSettingsStore:
                     raise ValueError("theme must be dark, light or system")
                 updated.theme = value
                 continue
+            if key == "color_theme":
+                # Checked after the loop: the same update may add the theme it names.
+                if not isinstance(value, str):
+                    raise ValueError("color_theme must be a string")
+                updated.color_theme = "" if value == DEFAULT_COLOR_THEME else value
+                continue
+            if key == "custom_themes":
+                updated.custom_themes = None if value is None else _clean_custom_themes(value)
+                continue
             if key == "custom_colors":
                 if value is None:
                     updated.custom_colors = None
@@ -545,6 +649,13 @@ class AppSettingsStore:
             if key == "app_repo" and value and not Path(value).expanduser().is_absolute():
                 raise ValueError("app_repo must be an absolute path")
             setattr(updated, key, value)
+        if updated.color_theme and not _known_color_theme(updated):
+            if "color_theme" in changes:
+                raise ValueError(
+                    f"color_theme must be one of {', '.join(COLOR_THEMES)} or a custom theme id"
+                )
+            # The theme in use was deleted: fall back to the default palette.
+            updated.color_theme = ""
         _drop_retired_models(updated)
         self.settings = updated
         self._explicit_fields.update(explicit)
@@ -582,6 +693,8 @@ class AppSettingsStore:
             "text_contrast": self.settings.text_contrast or "normal",
             "body_font": self.settings.body_font or "system",
             "theme": self.settings.theme or None,
+            "color_theme": self.settings.color_theme or DEFAULT_COLOR_THEME,
+            "custom_themes": self.settings.custom_themes or {},
             "font_scale": self.settings.font_scale or None,
             "custom_colors": self.settings.custom_colors or {},
         }

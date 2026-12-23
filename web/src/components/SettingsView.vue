@@ -1184,6 +1184,8 @@ import {
 } from '../composables/useFontScale'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { readLocalTheme, type Theme } from '../lib/appearance'
+import { colorThemePair } from '../lib/colorThemes'
+import type { ColorPair } from '../lib/contrast'
 import type {
   AgentAssetsResponse,
   CommandAsset,
@@ -1411,11 +1413,16 @@ function loadAppearanceSettings() {
 
 // Theme and font size are engine-wide: apply here at once, then store on the
 // engine so every device follows. A failed save reloads the engine value.
-const THEME_OPTIONS = computed<{ value: Theme; label: string }[]>(() => [
-  { value: 'dark', label: t('Dark') },
-  { value: 'light', label: t('Light') },
-  { value: 'system', label: t('System') },
-])
+// The previews wear the active colour theme, so each mode shows what it would paint.
+const THEME_OPTIONS = computed<{ value: Theme; label: string; preview: ColorPair[] }[]>(() => {
+  const dark = colorThemePair(appearance.settings.value.color_theme, 'dark')
+  const light = colorThemePair(appearance.settings.value.color_theme, 'light')
+  return [
+    { value: 'dark', label: t('Dark'), preview: [dark] },
+    { value: 'light', label: t('Light'), preview: [light] },
+    { value: 'system', label: t('System'), preview: [light, dark] },
+  ]
+})
 const appearanceError = ref('')
 // Another device (or the first load) can move the engine theme while Settings is open.
 // While a choice is being saved the control shows that choice, not the engine's

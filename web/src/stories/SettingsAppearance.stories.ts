@@ -109,6 +109,43 @@ export const Default: Story = {
   },
 }
 
+export const ColourTheme: Story = {
+  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload({ color_theme: 'nord' }) }) } },
+  render: () => renderAppearance({ get: 'ok', seeded: payload({ color_theme: 'nord' }) }),
+  play: async ({ canvas }) => {
+    await waitFor(() => expect(canvas.getByRole('radiogroup', { name: 'Colour theme' })).toBeTruthy())
+    expect(canvas.getByRole('radio', { name: 'Nord' }).getAttribute('aria-checked')).toBe('true')
+    expect(canvas.getByRole('radio', { name: 'Ciaobot' }).getAttribute('aria-checked')).toBe('false')
+    expect(document.documentElement.dataset.colorTheme).toBe('nord')
+    expect(canvas.queryByText('Your custom colours replace the colour theme while they are on.')).toBeNull()
+    await fenceQuiet()
+  },
+}
+
+const OWN_THEME = {
+  color_theme: 'custom-night-shift',
+  custom_themes: {
+    'custom-night-shift': {
+      label: 'Night shift',
+      dark: { bg: '#000000', fg: '#f0f0f0', heading: '#00ff88', link: '#66ccff' },
+      light: { bg: '#fdf6e3', fg: '#2b2b2b', heading: '#006644', link: '#005599' },
+    },
+  },
+}
+
+export const OwnTheme: Story = {
+  parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(OWN_THEME) }) } },
+  render: () => renderAppearance({ get: 'ok', seeded: payload(OWN_THEME) }),
+  play: async ({ canvas }) => {
+    await waitFor(() => expect(canvas.getByRole('radio', { name: 'Night shift' })).toBeTruthy())
+    expect(canvas.getByRole('radio', { name: 'Night shift' }).getAttribute('aria-checked')).toBe('true')
+    expect(canvas.getByRole('button', { name: 'New theme…' })).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Edit theme…' })).toBeTruthy()
+    expect(document.documentElement.style.getPropertyValue('--ink-heading')).toBe('#00ff88')
+    await fenceQuiet()
+  },
+}
+
 export const CustomColoursBoth: Story = {
   parameters: { fixture: { routes: appearanceRoutes({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }) } },
   render: () => renderAppearance({ get: 'ok', seeded: payload(SEED_CUSTOM_BOTH) }),

@@ -7252,7 +7252,7 @@ onMounted(() => {
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, var(--fg) 7%, transparent);
-  color: var(--fg);
+  color: var(--ink-code, var(--fg));
   font-family: var(--font-mono);
   font-size: 0.88em;
 }
@@ -7261,6 +7261,7 @@ onMounted(() => {
   padding: 0;
   border: 0;
   background: transparent;
+  color: inherit;
   font-size: inherit;
 }
 
@@ -7355,7 +7356,11 @@ onMounted(() => {
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+/* A colour theme may give bold its own ink; a link's or heading's bold keeps theirs. */
+.message-content :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.message-content :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .message-content :deep(h1) { font-size: 1.35em; }
 .message-content :deep(h2) { font-size: 1.18em; }
 .message-content :deep(h3) { font-size: 1.08em; }
@@ -7373,11 +7378,11 @@ onMounted(() => {
 .message-content :deep(:last-child) { margin-bottom: 0; }
 .message-content :deep(li) { padding-left: 0; }
 .message-content :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .message-content :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 .message-content :deep(hr) {
   border: 0;

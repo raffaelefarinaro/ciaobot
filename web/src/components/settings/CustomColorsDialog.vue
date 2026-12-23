@@ -88,6 +88,7 @@ import {
 import { computed, reactive, ref, watch } from 'vue'
 import { useAppearanceSettings } from '../../composables/useAppearanceSettings'
 import { DEFAULT_PAIRS } from '../../lib/appearance'
+import { colorThemePair } from '../../lib/colorThemes'
 import { checkCustomPair, parseHex, toHex, type ColorPair, type PairCheck, type ThemeMode } from '../../lib/contrast'
 import { isLightTheme } from '../../lib/theme'
 
@@ -127,13 +128,14 @@ function seedFor(mode: ThemeMode): ColorPair {
   const saved = settings.value.custom_colors?.[mode]
   if (saved) return { ...saved }
   const active: ThemeMode = isLightTheme.value ? 'light' : 'dark'
-  if (mode !== active) return { ...DEFAULT_PAIRS[mode] }
+  const palette = colorThemePair(settings.value.color_theme, mode)
+  if (mode !== active) return palette
   return {
-    bg: themeColor('--bg', DEFAULT_PAIRS[mode].bg),
+    bg: themeColor('--bg', palette.bg),
     // Soft contrast dims the computed --fg; a custom pair starts from the theme's own text colour.
     fg: settings.value.text_contrast === 'soft'
-      ? DEFAULT_PAIRS[mode].fg
-      : themeColor('--fg', DEFAULT_PAIRS[mode].fg),
+      ? palette.fg
+      : themeColor('--fg', palette.fg),
   }
 }
 
@@ -217,141 +219,4 @@ function reset(): void {
 }
 </script>
 
-<style scoped>
-.confirm-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
-  background: rgb(0 0 0 / 55%);
-}
-.confirm-card {
-  width: 100%;
-  max-width: 30rem;
-  max-height: 90dvh;
-  overflow: auto;
-  padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--fg);
-  box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 45%);
-}
-.confirm-title {
-  margin: 0 0 var(--space-2);
-  font-weight: 600;
-}
-.confirm-message {
-  margin: 0 0 var(--space-4);
-  color: var(--fg2);
-}
-.colors-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-}
-.colors-heading {
-  margin: 0;
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-.colors-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.colors-label {
-  flex: 0 0 6.5rem;
-  color: var(--fg2);
-  font-size: var(--text-sm);
-}
-.colors-swatch {
-  flex: 0 0 auto;
-  width: 2.75rem;
-  height: 2.75rem;
-  padding: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  cursor: pointer;
-}
-.colors-hex {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 2.75rem;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-}
-.colors-preview {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--preview-bg);
-  color: var(--preview-fg);
-}
-.colors-status {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--fg2);
-}
-.confirm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-.colors-reset {
-  margin-right: auto;
-}
-.confirm-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 6rem;
-  min-height: 2.75rem;
-  padding: 0 var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  color: var(--fg);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background 120ms var(--ease),
-    border-color 120ms var(--ease),
-    color 120ms var(--ease),
-    transform 120ms var(--ease);
-}
-.confirm-action:active:not(:disabled) {
-  transform: scale(0.98);
-}
-.confirm-action:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.confirm-action--cancel {
-  border-color: var(--border-strong);
-  background: var(--bg3);
-}
-.confirm-action--cancel:hover:not(:disabled) {
-  background: var(--border-strong);
-}
-.confirm-action--primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.confirm-action--primary:hover:not(:disabled) {
-  border-color: var(--accent-strong);
-  background: var(--accent-strong);
-}
-</style>
+<style scoped src="./colorsDialog.css"></style>

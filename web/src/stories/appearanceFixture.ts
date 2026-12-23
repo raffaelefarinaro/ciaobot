@@ -38,6 +38,7 @@ export function seedAppearance(payload: Partial<AppearancePayload> = {}): () => 
     textContrast: root.dataset.textContrast,
     bodyFont: root.dataset.bodyFont,
     customColors: root.dataset.customColors,
+    colorTheme: root.dataset.colorTheme,
   }
   const priorTokens = CUSTOM_TOKEN_NAMES.map((name) => root.style.getPropertyValue(name))
   const priorCache = {
@@ -54,9 +55,11 @@ export function seedAppearance(payload: Partial<AppearancePayload> = {}): () => 
     delete root.dataset.textContrast
     delete root.dataset.bodyFont
     delete root.dataset.customColors
+    delete root.dataset.colorTheme
     if (priorDataset.textContrast !== undefined) root.dataset.textContrast = priorDataset.textContrast
     if (priorDataset.bodyFont !== undefined) root.dataset.bodyFont = priorDataset.bodyFont
     if (priorDataset.customColors !== undefined) root.dataset.customColors = priorDataset.customColors
+    if (priorDataset.colorTheme !== undefined) root.dataset.colorTheme = priorDataset.colorTheme
     CUSTOM_TOKEN_NAMES.forEach((name, index) => {
       const prior = priorTokens[index]
       if (prior === '') root.style.removeProperty(name)

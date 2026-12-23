@@ -28,6 +28,15 @@
   /* Edges */
   --border: #2e3258;
   --border-strong: #3a3f70;
+  /* Inks: one colour per kind of information, set by a colour theme
+     (lib/colorThemes.ts). Unset here, so every `var(--ink-*, fallback)` uses
+     its fallback and the default theme keeps its plain text. */
+  --ink-heading: initial;   /* prose headings */
+  --ink-emphasis: initial;  /* bold in prose */
+  --ink-code: initial;      /* inline code */
+  --ink-link: initial;      /* prose links */
+  --ink-project: initial;   /* project names */
+  --ink-workspace: initial; /* workspace names */
   /* Status */
   --success: #4caf50;
   --upload-mint: #34d399;

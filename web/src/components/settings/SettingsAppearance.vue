@@ -1,4 +1,30 @@
 <template>
+  <div id="colour-theme" class="setting-row setting-row--flush">
+    <div class="routine-info">
+      <span class="routine-name">{{ t('Colour theme') }}</span>
+      <span class="routine-detail">{{ t('A named palette for the whole app, with its own colour for headings, links, code, projects and workspaces. Each one has a dark and a light side.') }}</span>
+    </div>
+    <div class="settings-control colour-theme-control">
+      <SettingsRadioGroup
+        variant="palette"
+        :label="t('Colour theme')"
+        :options="COLOR_THEME_OPTIONS"
+        :model-value="colorTheme.desired.value ?? settings.color_theme"
+        @update:model-value="colorTheme.choose"
+      />
+      <div class="colour-theme-actions">
+        <button class="btn-small" type="button" :disabled="atThemeLimit" @click="openEditor(null)">{{ t('New theme…') }}</button>
+        <button v-if="ownThemeSelected" class="btn-small" type="button" @click="openEditor(settings.color_theme)">
+          {{ t('Edit theme…') }}
+        </button>
+        <span class="routine-detail">
+          {{ atThemeLimit
+            ? t('Ciaobot keeps up to {n} of your own themes. Delete one to add another.').replace('{n}', String(USER_THEMES_MAX))
+            : t('A new theme starts as a copy of the selected one.') }}
+        </span>
+      </div>
+    </div>
+  </div>
   <div id="text-contrast" class="setting-row setting-row--inline">
     <div class="routine-info">
       <span class="routine-name">{{ t('Text contrast') }}</span>
@@ -45,6 +71,9 @@
       </button>
     </div>
   </div>
+  <p v-if="themeHidden" class="hint">
+    {{ t('Your custom colours replace the colour theme while they are on.') }}
+  </p>
   <p v-if="softIgnored" class="hint">
     {{ t('Soft text contrast has no effect while custom colours are on for this theme.') }}
   </p>
@@ -53,6 +82,7 @@
     <p>{{ t('What should Ciaobot help with?') }}</p>
   </div>
   <CustomColorsDialog v-model:open="customOpen" />
+  <ThemeEditorDialog v-model:open="editorOpen" :theme-id="editorTheme" :base="settings.color_theme" />
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
 
@@ -63,7 +93,9 @@ import { useAppearanceSettings } from '../../composables/useAppearanceSettings'
 import CustomColorsDialog from './CustomColorsDialog.vue'
 import SettingsRadioGroup from './SettingsRadioGroup.vue'
 import { isLightTheme } from '../../lib/theme'
-import { checkCustomPair } from '../../lib/contrast'
+import { checkCustomPair, type ColorPair } from '../../lib/contrast'
+import { COLOR_THEMES, DEFAULT_COLOR_THEME, USER_THEMES_MAX, colorThemePair } from '../../lib/colorThemes'
+import ThemeEditorDialog from './ThemeEditorDialog.vue'
 import type { AppearancePayload, BodyFont, TextContrast } from '../../lib/appearance'
 
 const TEXT_CONTRAST_OPTIONS = computed<{ value: TextContrast; label: string }[]>(() => [
@@ -78,6 +110,26 @@ const BODY_FONT_OPTIONS = computed<{ value: BodyFont; label: string; fontFamily:
 ])
 
 const { settings, load, save } = useAppearanceSettings()
+
+// The built-in themes, then the person's own. Each palette is drawn in the
+// mode that is showing, so the row previews the pick.
+const COLOR_THEME_OPTIONS = computed<{ value: string; label: string; preview: ColorPair[] }[]>(() => {
+  const own = settings.value.custom_themes
+  const mode = isLightTheme.value ? 'light' : 'dark'
+  return [
+    ...COLOR_THEMES.map((theme) => ({ value: theme.id, label: theme.label })),
+    ...Object.entries(own).map(([id, theme]) => ({ value: id, label: theme.label })),
+  ].map((option) => ({ ...option, preview: [colorThemePair(option.value, mode, own)] }))
+})
+const ownThemeSelected = computed(() => Object.hasOwn(settings.value.custom_themes, settings.value.color_theme))
+const atThemeLimit = computed(() => Object.keys(settings.value.custom_themes).length >= USER_THEMES_MAX)
+const editorOpen = ref(false)
+/** The theme the editor has open; `null` for a new one. */
+const editorTheme = ref<string | null>(null)
+function openEditor(id: string | null) {
+  editorTheme.value = id
+  editorOpen.value = true
+}
 const error = ref('')
 
 const customOpen = ref(false)
@@ -95,6 +147,8 @@ const customColorsDetail = computed(() => {
   if (customModes.value[0] === 'light') return t('Using your own colours for the light theme.')
   return t('Choose your own background and text colours.')
 })
+const themeHidden = computed(() => settings.value.color_theme !== DEFAULT_COLOR_THEME
+  && paintedPair(isLightTheme.value ? 'light' : 'dark'))
 const softIgnored = computed(() => settings.value.text_contrast === 'soft'
   && paintedPair(isLightTheme.value ? 'light' : 'dark'))
 
@@ -119,7 +173,7 @@ onMounted(() => {
  * save of this control is in flight, so the user's last choice wins over one
  * made while an earlier save was pending.
  */
-function useChoice<K extends 'text_contrast' | 'body_font'>(key: K) {
+function useChoice<K extends 'text_contrast' | 'body_font' | 'color_theme'>(key: K) {
   const pending = ref(false)
   const desired = ref<AppearancePayload[K] | null>(null)
 
@@ -144,9 +198,18 @@ function useChoice<K extends 'text_contrast' | 'body_font'>(key: K) {
 
 const textContrast = useChoice('text_contrast')
 const bodyFont = useChoice('body_font')
+const colorTheme = useChoice('color_theme')
 </script>
 
 <style scoped>
+.colour-theme-control { width: 100%; min-width: 0; }
+.colour-theme-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
 .type-sample {
   background: var(--bg2);
   color: var(--fg);

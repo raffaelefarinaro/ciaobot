@@ -135,6 +135,88 @@ test.describe('Settings › Appearance', () => {
     await expect(contrastGroup(page).getByRole('radio', { name: 'Soft' })).toHaveAttribute('aria-checked', 'true')
   })
 
+  test('a colour theme repaints both modes, follows Soft, and survives a reload from the engine', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
+    await boot(page, '/settings#appearance', SETTINGS)
+    const themes = page.getByRole('radiogroup', { name: 'Colour theme' })
+    await expect(themes.getByRole('radio', { name: 'Ciaobot' })).toHaveAttribute('aria-checked', 'true')
+
+    await themes.getByRole('radio', { name: 'Solarized' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-color-theme', 'solarized')
+    await expect.poll(() => token(page, '--bg')).toBe('#002b36')
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 43, 54)')
+    expect(await fg(page)).toBe('#eee8d5')
+
+    await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
+    await expect.poll(() => fg(page)).not.toBe('#eee8d5')
+    await contrastGroup(page).getByRole('radio', { name: 'Normal' }).click()
+    await expect.poll(() => fg(page)).toBe('#eee8d5')
+
+    await page.getByRole('radio', { name: 'Light', exact: true }).click()
+    await expect.poll(() => token(page, '--bg')).toBe('#fdf6e3')
+    expect(await fg(page)).toBe('#073642')
+
+    // The paint cache is gone, so only the engine can restore it.
+    await page.evaluate(() => localStorage.removeItem('ciao-appearance'))
+    await page.reload()
+    await expect(page.locator(SETTINGS)).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('data-color-theme', 'solarized')
+    await expect.poll(() => token(page, '--bg')).toBe('#fdf6e3')
+    const again = page.getByRole('radiogroup', { name: 'Colour theme' })
+    await expect(again.getByRole('radio', { name: 'Solarized' })).toHaveAttribute('aria-checked', 'true')
+
+    await again.getByRole('radio', { name: 'Ciaobot' }).click()
+    await expect(page.locator('html')).not.toHaveAttribute('data-color-theme')
+    await expect.poll(() => token(page, '--bg')).toBe('#f4f4fa')
+  })
+
+  test('a theme of your own is made from the selected one, worn at once, kept by the engine and deleted again', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
+    await boot(page, '/settings#appearance', SETTINGS)
+    const themes = page.getByRole('radiogroup', { name: 'Colour theme' })
+    await themes.getByRole('radio', { name: 'Synthwave' }).click()
+    await expect.poll(() => token(page, '--bg')).toBe('#241b2f')
+    // A built-in theme gives each kind of information its own ink.
+    const inks = await Promise.all(['--ink-heading', '--ink-code', '--ink-link', '--ink-project', '--ink-workspace']
+      .map((name) => token(page, name)))
+    expect(new Set(inks).size).toBe(inks.length)
+    await expect(page.getByRole('button', { name: 'Edit theme…' })).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'New theme…' }).click()
+    const editor = page.getByRole('dialog', { name: 'New theme' })
+    await expect(editor).toBeVisible()
+    await expect(editor.getByRole('textbox', { name: 'Dark theme background hex' })).toHaveValue('#241b2f')
+    await editor.getByRole('textbox', { name: 'Theme name' }).fill('Night shift')
+    await editor.getByRole('textbox', { name: 'Dark theme background hex' }).fill('#000000')
+    await editor.getByRole('textbox', { name: 'Dark theme headings hex' }).fill('#00ff88')
+    // Text the page could not show is refused until it is readable again.
+    await editor.getByRole('textbox', { name: 'Dark theme text hex' }).fill('#222222')
+    await expect(editor.getByRole('button', { name: 'Save theme' })).toBeDisabled()
+    await editor.getByRole('textbox', { name: 'Dark theme text hex' }).fill('#f0f0f0')
+    await editor.getByRole('button', { name: 'Save theme' }).click()
+    await expect(editor).toBeHidden()
+
+    await expect(page.locator('html')).toHaveAttribute('data-color-theme', 'custom-night-shift')
+    await expect(themes.getByRole('radio', { name: 'Night shift' })).toHaveAttribute('aria-checked', 'true')
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)')
+    expect(await token(page, '--ink-heading')).toBe('#00ff88')
+
+    // The paint cache is gone, so only the engine can restore it.
+    await page.evaluate(() => localStorage.removeItem('ciao-appearance'))
+    await page.reload()
+    await expect(page.locator(SETTINGS)).toBeVisible()
+    await expect.poll(() => token(page, '--bg')).toBe('#000000')
+
+    await page.getByRole('button', { name: 'Edit theme…' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit theme' })
+    await expect(edit.getByRole('textbox', { name: 'Theme name' })).toHaveValue('Night shift')
+    await edit.getByRole('button', { name: 'Delete theme' }).click()
+    await expect(edit).toBeHidden()
+    await expect(page.getByRole('radio', { name: 'Night shift' })).toHaveCount(0)
+    await expect(page.locator('html')).not.toHaveAttribute('data-color-theme')
+    await expect.poll(() => token(page, '--bg')).toBe('#1a1a2e')
+  })
+
   test('a refused custom pair keeps Apply disabled and says why, a passing one applies and Reset clears it', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     await boot(page, '/settings#appearance', SETTINGS)
@@ -246,6 +328,25 @@ test('on a touch device every control is at least 44px and the page does not scr
     await page.getByRole('radiogroup', { name: 'Body font' }).getByRole('radio', { name: 'Mono' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'mono')
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+
+    await page.getByRole('button', { name: 'New theme…' }).click()
+    const editor = page.getByRole('dialog', { name: 'New theme' })
+    await expect(editor).toBeVisible()
+    const editorSmall = await page.evaluate((min) => {
+      const bad: string[] = []
+      document.querySelectorAll('[role=dialog] button, [role=dialog] input').forEach((el) => {
+        const r = el.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) return
+        if (r.width < min - 0.5 || r.height < min - 0.5) {
+          bad.push(`${el.tagName} ${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`)
+        }
+      })
+      return bad
+    }, TOUCH_MIN)
+    expect(editorSmall).toEqual([])
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await editor.getByRole('button', { name: 'Cancel' }).click()
+    await expect(editor).toBeHidden()
 
     await page.getByRole('button', { name: 'Customise…' }).click()
     await expect(dialog(page)).toBeVisible()

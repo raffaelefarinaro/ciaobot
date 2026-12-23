@@ -203,6 +203,98 @@ describe('applyAppearanceToRoot custom colours', () => {
   })
 })
 
+describe('applyAppearanceToRoot colour theme', () => {
+  const custom = { bg: '#101018', fg: '#e8e8f0' }
+
+  it('paints the palette of the showing mode inline and marks the root', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'nord' }, root)
+    expect(root.dataset.colorTheme).toBe('nord')
+    expect(root.style.getPropertyValue('--bg')).toBe('#2e3440')
+    expect(root.style.getPropertyValue('--error-text')).toBe('#ffaca5')
+    root.classList.add('theme-light')
+    applyAppearanceToRoot({ color_theme: 'nord' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#eceff4')
+  })
+
+  it('removes every token again for the default', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'dracula' }, root)
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
+    expect(root.dataset.colorTheme).toBeUndefined()
+    expect(root.getAttribute('style') ?? '').toBe('')
+  })
+
+  it('keeps the current theme when the value is not one this build knows', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'dracula' }, root)
+    applyAppearanceToRoot({ color_theme: 'no-such-theme' }, root)
+    expect(root.dataset.colorTheme).toBe('dracula')
+    expect(root.style.getPropertyValue('--bg')).toBe('#282a36')
+  })
+
+  it('dims only --fg for Soft text contrast', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'solarized', text_contrast: 'soft' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#002b36')
+    expect(root.style.getPropertyValue('--fg')).not.toBe('#eee8d5')
+    applyAppearanceToRoot({ text_contrast: 'normal' }, root)
+    expect(root.style.getPropertyValue('--fg')).toBe('#eee8d5')
+  })
+
+  it('yields to a custom pair for its mode and returns when the pair is reset', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'nord', custom_colors: { dark: custom } }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    expect(root.style.getPropertyValue('--error-text')).toBe('')
+    expect(root.dataset.customColors).toBe('dark')
+    // A change that says nothing about custom colours leaves the painted pair.
+    applyAppearanceToRoot({ text_contrast: 'soft' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    root.classList.add('theme-light')
+    applyAppearanceToRoot({ color_theme: 'nord', custom_colors: { dark: custom } }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#eceff4')
+    root.classList.remove('theme-light')
+    applyAppearanceToRoot({ text_contrast: 'normal', custom_colors: {} }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#2e3440')
+    expect(root.dataset.customColors).toBeUndefined()
+  })
+
+  it('paints the inks with the palette and clears them with it', () => {
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ color_theme: 'synthwave' }, root)
+    expect(root.style.getPropertyValue('--ink-heading')).toMatch(/^#[0-9a-f]{6}$/)
+    expect(root.style.getPropertyValue('--ink-workspace')).not.toBe(root.style.getPropertyValue('--ink-project'))
+    applyAppearanceToRoot({ custom_colors: { dark: custom } }, root)
+    expect(root.style.getPropertyValue('--ink-heading')).toBe('')
+    applyAppearanceToRoot({ color_theme: 'default', custom_colors: {} }, root)
+    expect(root.getAttribute('style') ?? '').toBe('')
+  })
+
+  it('wears a theme of the person\'s own and drops it when it is deleted', () => {
+    const mine = { label: 'Mine', dark: { bg: '#101018', fg: '#e8e8f0', heading: '#ffcc00' }, light: { bg: '#fdf6e3', fg: '#2b2b2b' } }
+    const root = document.createElement('html')
+    applyAppearanceToRoot({ custom_themes: { 'custom-mine': mine }, color_theme: 'custom-mine' }, root)
+    expect(root.dataset.colorTheme).toBe('custom-mine')
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    expect(root.style.getPropertyValue('--ink-heading')).toBe('#ffcc00')
+    // A later change that says nothing about the themes still resolves it.
+    applyAppearanceToRoot({ text_contrast: 'soft' }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('#101018')
+    applyAppearanceToRoot({ text_contrast: 'normal', custom_themes: {} }, root)
+    expect(root.style.getPropertyValue('--bg')).toBe('')
+    applyAppearanceToRoot({ color_theme: 'default' }, root)
+  })
+
+  it('restores the theme from the paint cache', () => {
+    writeAppearanceCache({ ...DEFAULT_APPEARANCE, color_theme: 'rose-pine', revision: 'r' })
+    const root = document.createElement('html')
+    restoreAppearanceFromCache(root)
+    expect(root.dataset.colorTheme).toBe('rose-pine')
+    expect(root.style.getPropertyValue('--bg')).toBe('#191724')
+  })
+})
+
 describe('DEFAULT_PAIRS', () => {
   it('equals the --bg and --fg of the dark and light blocks in the global stylesheet', () => {
     const block = (selector: RegExp): string => {

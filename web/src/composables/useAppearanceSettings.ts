@@ -2,6 +2,7 @@ import { ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { isLightTheme } from '../lib/theme'
 import type { ColorPair } from '../lib/contrast'
+import { DEFAULT_COLOR_THEME, isColorTheme, type UserThemes } from '../lib/colorThemes'
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
@@ -51,10 +52,26 @@ function validColors(value: unknown): value is AppearancePayload['custom_colors'
   })
 }
 
+function validUserThemes(value: unknown): value is UserThemes {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.values(value).every((theme) => {
+    const candidate = theme as Partial<UserThemes[string]> | null
+    return !!candidate && typeof candidate.label === 'string'
+      && [candidate.dark, candidate.light].every((side) =>
+        !!side && typeof side.bg === 'string' && typeof side.fg === 'string')
+  })
+}
+
 /** Applies an engine value (GET, PATCH result, snapshot or change event). */
 export function applyAppearanceSettings(value: Partial<AppearancePayload>): void {
   if (isTextContrast(value.text_contrast)) settings.value.text_contrast = value.text_contrast
   if (isBodyFont(value.body_font)) settings.value.body_font = value.body_font
+  if (validUserThemes(value.custom_themes)) settings.value.custom_themes = value.custom_themes
+  if (isColorTheme(value.color_theme, settings.value.custom_themes)) settings.value.color_theme = value.color_theme
+  // A theme deleted on another device leaves nothing to wear.
+  else if (!isColorTheme(settings.value.color_theme, settings.value.custom_themes)) {
+    settings.value.color_theme = DEFAULT_COLOR_THEME
+  }
   if (value.theme === null) settings.value.theme = null
   else if (isTheme(value.theme)) {
     settings.value.theme = value.theme

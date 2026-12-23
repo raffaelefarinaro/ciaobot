@@ -7,6 +7,14 @@
  */
 
 import { checkCustomPair, type ColorPair, type CustomTokens, type ThemeMode } from './contrast'
+import {
+  DEFAULT_COLOR_THEME,
+  PAINTED_TOKEN_NAMES,
+  colorThemePair,
+  colorThemeTokens,
+  isColorTheme,
+  type UserThemes,
+} from './colorThemes'
 
 export type TextContrast = 'normal' | 'soft'
 export type BodyFont = 'system' | 'serif' | 'mono'
@@ -17,6 +25,10 @@ export interface AppearancePayload {
   body_font: BodyFont
   /** `null` until a browser first stores one on the engine. */
   theme: Theme | null
+  /** A built-in palette from `lib/colorThemes.ts` or a key of `custom_themes`; `default` is the stylesheet's own. */
+  color_theme: string
+  /** The person's own themes, by id. */
+  custom_themes: UserThemes
   /** `null` until a browser first stores one on the engine. */
   font_scale: number | null
   /** A background and text colour per theme; a mode without a pair is unset. */
@@ -28,19 +40,17 @@ export const DEFAULT_APPEARANCE: AppearancePayload = {
   text_contrast: 'normal',
   body_font: 'system',
   theme: null,
+  color_theme: DEFAULT_COLOR_THEME,
+  custom_themes: {},
   font_scale: null,
   custom_colors: {},
   revision: '',
 }
 
-/**
- * The `--bg`/`--fg` of each built-in theme, mirrored from App.vue so the
- * Custom colours dialog can seed the mode that is not showing. A test locks
- * them to App.vue.
- */
+/** The `--bg`/`--fg` of the default colour theme, as the stylesheet paints it. */
 export const DEFAULT_PAIRS: Record<ThemeMode, ColorPair> = {
-  dark: { bg: '#1a1a2e', fg: '#e8e8f0' },
-  light: { bg: '#f4f4fa', fg: '#1a1a2e' },
+  dark: colorThemePair(DEFAULT_COLOR_THEME, 'dark'),
+  light: colorThemePair(DEFAULT_COLOR_THEME, 'light'),
 }
 
 export const CUSTOM_TOKEN_NAMES: (keyof CustomTokens)[] = [
@@ -63,30 +73,51 @@ export function isBodyFont(value: unknown): value is BodyFont {
   return value === 'system' || value === 'serif' || value === 'mono'
 }
 
+/** The person's own themes as last applied, so a partial change can still resolve one. */
+let userThemes: UserThemes = {}
+
 /** Sets the data attributes and inline properties the engine value drives. */
 export function applyAppearanceToRoot(value: Partial<AppearancePayload>, root: HTMLElement): void {
   if (value.text_contrast === 'soft') root.dataset.textContrast = 'soft'
   else if (value.text_contrast === 'normal') delete root.dataset.textContrast
   if (value.body_font === 'serif' || value.body_font === 'mono') root.dataset.bodyFont = value.body_font
   else if (value.body_font === 'system') delete root.dataset.bodyFont
-  if (value.custom_colors !== undefined) applyCustomColors(value.custom_colors, root)
+  if (value.custom_themes !== undefined) userThemes = value.custom_themes ?? {}
+  if (isColorTheme(value.color_theme, userThemes)) {
+    if (value.color_theme === DEFAULT_COLOR_THEME) delete root.dataset.colorTheme
+    else root.dataset.colorTheme = value.color_theme
+  }
+  if (value.color_theme !== undefined || value.custom_themes !== undefined
+    || value.text_contrast !== undefined || value.custom_colors !== undefined) {
+    paintColors(value.custom_colors, root)
+  }
 }
 
 /**
- * Writes the active theme's custom pair as inline tokens on `root`. A pair
- * that does not pass the readability check (a hand-edited file or request) is
- * ignored rather than applied.
+ * Writes the colour tokens of the showing mode inline on `root`: the user's
+ * custom pair when it has one, else the named theme's palette, else nothing
+ * (the stylesheet's default). A theme of the person's own that is deleted or
+ * unreadable paints nothing either. A pair that does not pass the readability check
+ * (a hand-edited file or request) is ignored rather than applied.
+ *
+ * `colors` is `undefined` when the caller did not say: a pair already painted
+ * then stays, since it outranks the theme.
  */
-function applyCustomColors(colors: AppearancePayload['custom_colors'], root: HTMLElement): void {
-  for (const name of CUSTOM_TOKEN_NAMES) root.style.removeProperty(name)
+function paintColors(colors: AppearancePayload['custom_colors'] | undefined, root: HTMLElement): void {
+  if (colors === undefined && root.dataset.customColors) return
+  for (const name of PAINTED_TOKEN_NAMES) root.style.removeProperty(name)
   delete root.dataset.customColors
   const mode: ThemeMode = root.classList.contains('theme-light') ? 'light' : 'dark'
   const pair = colors?.[mode]
-  if (!pair) return
-  const result = checkCustomPair(pair)
-  if (!result.ok) return
-  for (const name of CUSTOM_TOKEN_NAMES) root.style.setProperty(name, result.tokens[name])
-  root.dataset.customColors = mode
+  const result = pair ? checkCustomPair(pair) : null
+  if (result?.ok) {
+    for (const name of CUSTOM_TOKEN_NAMES) root.style.setProperty(name, result.tokens[name])
+    root.dataset.customColors = mode
+    return
+  }
+  const palette = colorThemeTokens(root.dataset.colorTheme, mode, root.dataset.textContrast === 'soft', userThemes)
+  if (!palette) return
+  for (const [name, value] of Object.entries(palette)) root.style.setProperty(name, value)
 }
 
 /** This browser's stored theme choice, `system` when it has none. */

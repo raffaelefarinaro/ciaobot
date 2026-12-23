@@ -1217,7 +1217,13 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 # Read the engine-shared appearance: `text_contrast` ("normal" or "soft"),
 # `body_font` ("system", "serif" or "mono"),
 # `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
-# and "system" still resolves per device from its OS), `font_scale` (0.8 to 1.5
+# and "system" still resolves per device from its OS), `color_theme` (a named
+# palette: "default", "solarized", "gruvbox", "dracula", "nord", "catppuccin",
+# "tokyo-night", "rose-pine", "one", "matrix", "amber", "synthwave",
+# "cyberpunk", "hot-dog-stand" or "eight-bit"; each has a dark and a light
+# side, so it combines with `theme`; or the id of one of `custom_themes`),
+# `custom_themes` (the person's own themes, `{}` or `{"custom-my-theme":
+# {"label": "...", "dark": {...}, "light": {...}}}`), `font_scale` (0.8 to 1.5
 # in steps of 0.05; `null` means the PWA's shipped default, 1.15, and stays
 # `null` until someone changes the size), `custom_colors` (`{}` or
 # `{"dark": {"bg": "#rrggbb", "fg": "#rrggbb"}, "light": {...}}`, either mode
@@ -1239,6 +1245,27 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
   -H 'content-type: application/json' \
   -d '{"revision":"<revision-from-GET>","custom_colors":{"dark":{"bg":"#101018","fg":"#e8e8f0"}}}'
+
+# Colour theme: an unknown name is 400 and "default" returns to Ciaobot's own
+# palette. A custom pair still replaces the theme for its mode.
+curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
+  -H 'content-type: application/json' \
+  -d '{"revision":"<revision-from-GET>","color_theme":"tokyo-night"}'
+
+# Your own themes: `custom_themes` replaces the whole map (`{}` or `null`
+# deletes them all), so send the themes you want to keep as well. At most 24.
+# An id looks like `custom-my-theme` (lowercase letters, digits and single
+# hyphens, 48 characters at most); `label` is 1 to 40 printable characters.
+# Each side needs `bg` and `fg` and may add one colour per kind of
+# information: `heading`, `emphasis`, `code`, `link`, `project`, `workspace`.
+# All colours are `#rrggbb`; anything else is 400. As with custom colours the
+# PWA owns readability: it derives the surfaces from `bg` and `fg`, paints
+# nothing for a side whose text is below 4.5:1, and moves an unreadable ink
+# toward the text colour. The same request may name the new theme in
+# `color_theme`; deleting the theme in use returns `color_theme` to "default".
+curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/appearance" \
+  -H 'content-type: application/json' \
+  -d '{"revision":"<revision-from-GET>","color_theme":"custom-night-shift","custom_themes":{"custom-night-shift":{"label":"Night shift","dark":{"bg":"#000000","fg":"#f0f0f0","heading":"#00ff88","link":"#66ccff"},"light":{"bg":"#fdf6e3","fg":"#2b2b2b","heading":"#006644","link":"#005599"}}}}'
 ```
 
 **MCP servers**

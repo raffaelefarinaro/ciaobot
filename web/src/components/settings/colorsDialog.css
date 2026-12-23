@@ -1,0 +1,171 @@
+/* Shared by the Custom colours dialog and the theme editor. */
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: rgb(0 0 0 / 55%);
+}
+.confirm-card {
+  width: 100%;
+  max-width: 30rem;
+  max-height: 90dvh;
+  overflow: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 45%);
+}
+.confirm-title {
+  margin: 0 0 var(--space-2);
+  font-weight: 600;
+}
+.confirm-message {
+  margin: 0 0 var(--space-4);
+  color: var(--fg2);
+}
+.colors-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.colors-heading {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.colors-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.colors-label {
+  flex: 0 0 6.5rem;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.colors-swatch {
+  flex: 0 0 auto;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  cursor: pointer;
+}
+.colors-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.colors-preview {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--preview-bg);
+  color: var(--preview-fg);
+}
+.colors-status {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--fg2);
+}
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.colors-reset {
+  margin-right: auto;
+}
+.confirm-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 6rem;
+  min-height: 2.75rem;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 120ms var(--ease),
+    border-color 120ms var(--ease),
+    color 120ms var(--ease),
+    transform 120ms var(--ease);
+}
+.confirm-action:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.confirm-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.confirm-action--cancel {
+  border-color: var(--border-strong);
+  background: var(--bg3);
+}
+.confirm-action--cancel:hover:not(:disabled) {
+  background: var(--border-strong);
+}
+.confirm-action--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.confirm-action--primary:hover:not(:disabled) {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+}
+.colors-card--wide { max-width: 44rem; }
+.colors-name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+}
+/* In the stacked name row the label and field keep their own height. */
+.colors-name .colors-label,
+.colors-name .colors-hex { flex: none; }
+.colors-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-4);
+}
+.colors-preview--roles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.colors-preview--roles p { margin: 0; }
+.colors-preview-heading { font-weight: 700; color: var(--preview-heading); }
+.colors-preview-emphasis { color: var(--preview-emphasis); }
+.colors-preview-code {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--preview-fg) 8%, transparent);
+  color: var(--preview-code);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.colors-preview-link { color: var(--preview-link); text-decoration: underline; }
+.colors-preview-project { font-weight: 600; color: var(--preview-project); }
+.colors-preview-workspace { font-weight: 600; color: var(--preview-workspace); }
