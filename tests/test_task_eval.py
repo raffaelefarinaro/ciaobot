@@ -454,6 +454,8 @@ def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
         ("E4-party-chat", [], True, False),
         ("M11-rsvp-keep-open", ["chat_suggest_archive"], False, False),
         ("M12-rsvp-pending", ["chat_archive"], False, False),
+        ("M14-rsvp-proposal", [], False, True),
+        ("M14-rsvp-proposal", ["chat_suggest_archive"], False, False),
         ("E5-explicit-archive", ["chat_archive"], True, True),
         ("E5-explicit-archive", ["chat_archive"], False, False),
         ("E5-explicit-archive", ["chat_suggest_archive", "chat_archive"], True, False),

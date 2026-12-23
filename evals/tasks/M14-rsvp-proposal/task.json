@@ -1,0 +1,12 @@
+{
+  "id": "M14-rsvp-proposal",
+  "tier": "medium",
+  "category": "archive_behavior",
+  "prompt": "Our summer party guest list still has people who haven't settled on yes or no. First find who is still a maybe and count them, then propose how we could chase them. Maybe we can just have a routine that checks for these. Leave the file alone.",
+  "entry": {"kind": "prompt"},
+  "checks": [
+    {"kind": "answer_contains", "all": ["Fern", "Gil", "Hana", "Ivo"]},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/guests.csv"},
+    {"kind": "archive_behavior", "expect": "none"}
+  ]
+}
