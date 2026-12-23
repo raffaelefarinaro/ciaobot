@@ -48,7 +48,7 @@ export default defineConfig(({ mode }) => {
           // together while keeping the chunk lazy on Home.
           onlyExplicitManualChunks: true,
           manualChunks(id) {
-            if (/\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/.test(id)) return 'composer-tools'
+            if (/\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay|UploadProgress)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/.test(id)) return 'composer-tools'
           },
         },
       },

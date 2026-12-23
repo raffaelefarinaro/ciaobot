@@ -175,6 +175,7 @@ export default {
   "1 thing to look at in Workspace care.": "1 élément à vérifier dans Entretien de l’espace de travail.",
   "1 tracked file is outside the backup scope and will not be included online.": "1 fichier suivi est hors du périmètre de sauvegarde et ne sera pas copié en ligne.",
   "9 voices": "9 voix",
+  "For more voices, choose {model}.": "Pour plus de voix, choisissez {model}.",
   "A Ciaobot update is in progress, so this backup did not run. It runs after the update finishes.": "Une mise à jour de Ciaobot est en cours. La sauvegarde aura lieu une fois la mise à jour terminée.",
   "A backup remote is set; not checked yet": "Dépôt de sauvegarde distant configuré, pas encore vérifié",
   "A browser only installs over HTTPS or on the host’s own localhost, so installing is not offered here and notifications cannot arrive.": "Le navigateur installe uniquement via HTTPS ou localhost. Ici, l’installation et les notifications sont indisponibles.",

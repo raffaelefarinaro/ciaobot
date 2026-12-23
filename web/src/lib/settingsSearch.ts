@@ -92,7 +92,7 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
       app ? '#install-app' : '.install-platforms', 'Install app'])
   }
   if (hasVoiceModels()) index.voice.push(['Voice models', '[aria-labelledby="voice-models-title"]', 'Download Apple'])
-  if (dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', 'Apple'], ['Fluid Speech Pro', '[data-dictation-op="fluid"], .model-actions [data-dictation-op="download"]', 'Download'])
+  if (dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', 'Apple'], ['Fluid Speech Pro', '[data-dictation-op="fluid"], [data-dictation-op="download"]', 'Download'])
   if (mac?.newChatShortcut) index.keyboard.unshift(['New chat from anywhere', '#mac-global-shortcut', 'New chat shortcut global quick entry hotkey'])
   if (mac?.hideDockIcon != null) index.mac.push(['Hide Dock icon', '#mac-dock-detail'])
   if (mac?.keepAwake != null) index.mac.push(['Keep this Mac awake', '#mac-awake-detail'])

@@ -693,7 +693,9 @@ capture. The native bridge owns microphone authorization; a URL cannot request i
 
 Staged comments already contain a written reply, so the chat toolbar shows Send and Dictate. Files alone keep Start voice mode available as a secondary action. Child tool calls update their subagent card without splitting the foreground reply or reopening a finished turn.
 
-The **Voice** picker lists installed Phonon voices with their models. Choosing one activates the matching model. Mac Preview uses that saved choice. Show this control only when `supportsVoicePicker` is true. The trusted change on `select#voice-speaker-picker` uses the selected option’s `data-model` and optional `data-voice` to authorize the same `choose` request.
+The **Voice** picker lists the selected installed Phonon model’s speakers. A single voice stays visible with selection disabled. Mac Preview uses the saved choice. Show this control only when `supportsVoicePicker` is true. The trusted change on `select#voice-speaker-picker` uses the selected option’s `data-model` and optional `data-voice` to authorize the same `choose` request.
+
+The Fluid dictation card sends `download` when missing and `fluid` when installed. Its `data-dictation-op` must match the request at click time. `TransferFill` shares the attachment animation and reduced-motion behavior. Progress comes from native status replies.
 
 On Mac and iOS with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the Mac app accesses Hugging Face credentials. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 

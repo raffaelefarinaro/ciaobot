@@ -175,6 +175,7 @@ export default {
   "1 thing to look at in Workspace care.": "Çalışma alanı bakımında 1 öğe incelenmeli.",
   "1 tracked file is outside the backup scope and will not be included online.": "İzlenen 1 dosya yedekleme kapsamı dışında ve çevrimiçi kopyaya eklenmeyecek.",
   "9 voices": "9 ses",
+  "For more voices, choose {model}.": "Daha fazla ses için {model} seçin.",
   "A Ciaobot update is in progress, so this backup did not run. It runs after the update finishes.": "Ciaobot güncelleniyor. Bu yedekleme güncelleme bittikten sonra çalışacak.",
   "A backup remote is set; not checked yet": "Uzak yedekleme hedefi ayarlandı, henüz doğrulanmadı",
   "A browser only installs over HTTPS or on the host’s own localhost, so installing is not offered here and notifications cannot arrive.": "Tarayıcı yalnızca HTTPS veya localhost üzerinden kurulum yapar. Burada kurulum yapamaz ve bildirim alamazsınız.",

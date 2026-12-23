@@ -3,6 +3,51 @@ import { boot, isolate } from '../support/app'
 
 test.use({ hasTouch: true })
 
+test('Fluid downloads from the card with attachment progress and native cancellation', async ({ page }, info) => {
+  await isolate(page, `fluid-card-${info.project.name}`)
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' })
+  await page.addInitScript(() => {
+    let active = false
+    const actions: string[] = []
+    Object.assign(window, { actions, ciaobotNative: { platform: 'ios' }, ciaobotSingleVoiceModel: true, webkit: { messageHandlers: {
+      ciaobotDictationModel: { postMessage: async ({ op }: { op: string }) => {
+        if (op !== 'status') actions.push(op)
+        if (op === 'download') active = true
+        if (op === 'cancel') active = false
+        return { engine: 'apple', macSource: true, available: true, state: active ? 'downloading' : 'absent', progress: active ? 0.42 : 0 }
+      } },
+      ciaobotVoiceModels: { postMessage: async () => ({
+        supportsVoicePicker: true, selectedModel: 'phonon-4.5m-en-9voices', models: [
+          { id: 'phonon-4.5m-en-9voices', languages: ['en'], installed: true, bytes: 12000000,
+            voices: Array.from({ length: 9 }, (_, i) => `Voice ${i + 1}`), selectedVoice: 'Voice 3' },
+        ],
+      }) },
+    } } })
+  })
+  await boot(page, '/settings/advanced#voice-models', '#voice-speaker-picker')
+  const panel = page.locator('#voice-models')
+  const download = panel.locator('.dictation-choices [data-dictation-op="download"]')
+  await expect(download).toBeEnabled()
+  await panel.screenshot({ path: info.outputPath('fluid-ready.png') })
+  await download.focus()
+  await download.press('Space')
+  const water = panel.locator('.upload-water')
+  await expect(water).toHaveCSS('--fill', '42%')
+  await expect(water.locator('svg').first()).not.toHaveCSS('animation-name', 'none')
+  await expect(panel.locator('[data-dictation-op="apple"]')).toHaveAttribute('aria-pressed', 'true')
+  await panel.screenshot({ path: info.outputPath('fluid-progress.png') })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  await page.addStyleTag({ content: ':root { --font-scale: 1.2 !important; }' })
+  await expect(water.locator('svg').first()).toHaveCSS('animation-name', 'none')
+  expect(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await panel.screenshot({ path: info.outputPath('fluid-phone.png') })
+  await panel.locator('[data-dictation-op="cancel"]').tap()
+  await expect(download).toBeEnabled()
+  expect(await page.evaluate(() => Reflect.get(window, 'actions'))).toEqual(['download', 'cancel'])
+  expect((await download.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+})
+
 test('iPhone identifies where installed Fluid transcribes', async ({ page }, info) => {
   await isolate(page, `dictation-location-${info.project.name}`)
   await page.setViewportSize({ width: 430, height: 932 })

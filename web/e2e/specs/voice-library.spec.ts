@@ -83,7 +83,7 @@ test('the model setup guide keeps commands and access links reachable at narrow 
   await expect(panel.getByRole('button', { name: 'Open Terminal' })).toHaveCount(0)
 })
 
-test('selecting a voice switches its model and keeps preview reachable', async ({ page }, info) => {
+test('Voice stays within the chosen model and keeps preview reachable', async ({ page }, info) => {
   await isolate(page, 'voice-speakers')
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.addInitScript(() => {
@@ -99,7 +99,7 @@ test('selecting a voice switches its model and keeps preview reachable', async (
           { id: 'phonon-31m-en', languages: ['en'], bytes: 65000000, installed: true },
           { id: 'phonon-13.3m-en', languages: ['en'], bytes: 23000000, installed: true },
           { id: 'phonon-4.5m-en-9voices', languages: ['en'], bytes: 12000000, installed: true,
-            voices: Array.from({ length: 9 }, (_, i) => `Voice ${i + 1}`), selectedVoice },
+            voices: Array.from({ length: 9 }, (_, i) => i === 1 ? 'Second' : `Voice ${i + 1}`), selectedVoice },
         ] }
       },
     } } } })
@@ -107,12 +107,18 @@ test('selecting a voice switches its model and keeps preview reachable', async (
   await boot(page, '/settings/advanced#voice-models', '#voice-speaker-picker')
   const panel = page.locator('#voice-models')
   const voice = panel.getByRole('combobox', { name: 'Voice', exact: true })
-  await expect(voice.locator('option')).toHaveCount(11)
+  await expect(voice).toBeDisabled()
+  await expect(voice.locator('option')).toHaveText(['Default'])
+  await expect(panel.locator('.voice-hint')).toContainText('Phonon 4.5M · English · 9 voices')
   await panel.screenshot({ path: info.outputPath('initial.png') })
-  await voice.focus()
-  await voice.press('v')
+  await panel.locator('#voice-model-picker').selectOption('phonon-4.5m-en-9voices')
+  await expect(voice.locator('option')).toHaveCount(9)
+  await expect(panel.locator('.voice-hint')).toHaveCount(0)
   await expect(voice.locator('option:checked')).toContainText('Voice 1')
-  await voice.selectOption({ index: 10 })
+  await voice.focus()
+  await voice.press('s')
+  await expect(voice.locator('option:checked')).toHaveText('Second')
+  await voice.selectOption({ index: 8 })
   await expect(panel.locator('#voice-model-picker')).toHaveValue('phonon-4.5m-en-9voices')
   await expect(voice.locator('option:checked')).toContainText('Voice 9')
   await panel.screenshot({ path: info.outputPath('selected.png') })
