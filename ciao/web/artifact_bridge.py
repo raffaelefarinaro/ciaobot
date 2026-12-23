@@ -99,6 +99,38 @@ BRIDGE_SCRIPT = r"""(function () {
   window.__ciaoArtifactBridge = true
 
   var template = document.currentScript && document.currentScript.getAttribute('data-template')
+  var stateTemplate = template || (document.currentScript && document.currentScript.getAttribute('data-state-template'))
+  var statePort = null
+  var stateRequested = false
+  var stateListeners = []
+  var pendingState
+  var restoredState
+
+  // The host offers a port once, on the frame's first load. No request or
+  // storage access until authored code opts in. Keep only the latest early edit.
+  function requestState() {
+    if (!statePort || stateRequested || !stateTemplate) return
+    stateRequested = true
+    statePort.postMessage({ type: 'open', url: location.href.split('#')[0], template: stateTemplate })
+  }
+
+  listen(window, function (event) {
+    if (statePort || event.source !== window.parent || !event.data ||
+        event.data.type !== 'ciao:state-port' || !event.ports[0]) return
+    statePort = event.ports[0]
+    statePort.onmessage = function (reply) {
+      if (!reply.data || reply.data.type !== 'restore' || restoredState !== undefined) return
+      if (pendingState !== undefined) {
+        statePort.postMessage({ type: 'save', value: pendingState })
+        restoredState = pendingState
+        pendingState = undefined
+      } else {
+        restoredState = reply.data.value
+      }
+      stateListeners.slice().forEach(function (callback) { callback(restoredState) })
+    }
+    if (stateListeners.length || pendingState !== undefined) requestState()
+  })
   var updates = null
   function listen(target, callback) {
     target.addEventListener('message', callback)
@@ -116,6 +148,28 @@ BRIDGE_SCRIPT = r"""(function () {
     },
     choices: function (actionId, revision) {
       window.parent.postMessage({ type: 'ciao:choices', actionId: actionId, revision: revision }, '*')
+    },
+    saveState: function (value) {
+      if (value === undefined) return
+      try {
+        if (restoredState === undefined) {
+          pendingState = structuredClone(value)
+          requestState()
+        } else {
+          statePort.postMessage({ type: 'save', value: value })
+          restoredState = value
+        }
+      } catch (e) { /* Non-cloneable input or detached port. */ }
+    },
+    onState: function (callback) {
+      if (typeof callback !== 'function') return function () {}
+      stateListeners.push(callback)
+      if (restoredState !== undefined) callback(restoredState)
+      else requestState()
+      return function () {
+        var i = stateListeners.indexOf(callback)
+        if (i !== -1) stateListeners.splice(i, 1)
+      }
     },
     send: function (message, context) {
       window.parent.postMessage({ type: 'ciao:send', message: message, context: context }, '*')
@@ -954,4 +1008,9 @@ def inject_bridge(html: str) -> str:
         match = pattern.match(html, idx)
         if match:
             idx = match.end()
-    return html[:idx] + BRIDGE_TAG + html[idx:]
+    # The host verifies the complete GET body with only this attribute
+    # removed. Include the bridge itself so authored lookalikes cannot
+    # exclude arbitrary script from the fingerprint.
+    digest = hashlib.sha256((html[:idx] + BRIDGE_TAG + html[idx:]).encode()).hexdigest()
+    tag = BRIDGE_TAG.replace(_BRIDGE_MARKER, f'{_BRIDGE_MARKER} data-state-template="{digest}"', 1)
+    return html[:idx] + tag + html[idx:]

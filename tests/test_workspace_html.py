@@ -103,8 +103,17 @@ def test_bridge_tag_is_syntactically_valid_javascript() -> None:
     assert "\\" not in body.replace(BRIDGE_SCRIPT, "")
 
 
+def _state_tag(prefix: str, suffix: str) -> str:
+    import hashlib
+
+    from ciao.web.artifact_bridge import BRIDGE_TAG
+
+    digest = hashlib.sha256((prefix + BRIDGE_TAG + suffix).encode()).hexdigest()
+    return BRIDGE_TAG.replace(">", f' data-state-template="{digest}">', 1)
+
+
 def test_bridge_injection_is_idempotent() -> None:
-    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge
 
     once = inject_bridge("<html><head></head><body></body></html>")
     assert once.count("data-ciao-artifact-bridge") == 1
@@ -112,7 +121,7 @@ def test_bridge_injection_is_idempotent() -> None:
     # A bare fragment (no doctype, no structural tags) is still prepended
     # rather than dropped.
     fragment = inject_bridge("<p>hello</p>")
-    assert fragment.startswith(BRIDGE_TAG[:40])
+    assert fragment.startswith(_state_tag("", "<p>hello</p>"))
     assert "<p>hello</p>" in fragment
 
 
@@ -136,21 +145,23 @@ def test_bridge_never_precedes_the_doctype() -> None:
 
 
 def test_bridge_placement_prefers_head_then_body() -> None:
-    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge
 
     head = inject_bridge("<!DOCTYPE html><html><head><title>t</title></head><body></body></html>")
-    assert head.startswith("<!DOCTYPE html><html><head>" + BRIDGE_TAG)
+    prefix = "<!DOCTYPE html><html><head>"
+    assert head.startswith(prefix + _state_tag(prefix, "<title>t</title></head><body></body></html>"))
 
     body = inject_bridge("<!DOCTYPE html><html><body><p>x</p></body></html>")
-    assert body.startswith("<!DOCTYPE html><html><body>" + BRIDGE_TAG)
+    prefix = "<!DOCTYPE html><html><body>"
+    assert body.startswith(prefix + _state_tag(prefix, "<p>x</p></body></html>"))
 
 
 def test_bridge_precedes_scripts_in_implicit_head() -> None:
-    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge
 
     prefix = '<!-- <head> --><!doctype html><html lang="x>y">'
     script = '<script>ciao.send("<head>")</script><body></body>'
-    assert inject_bridge(prefix + script) == prefix + BRIDGE_TAG + script
+    assert inject_bridge(prefix + script) == prefix + _state_tag(prefix, script) + script
 
 
 def test_managed_template_excludes_only_first_data_contents() -> None:
