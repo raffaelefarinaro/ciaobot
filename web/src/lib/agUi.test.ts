@@ -6,6 +6,29 @@ import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
 import { latestContextUsage } from './contextUsage'
 
+test.each([1, 2])('replay respects the authored repeat count (%i) when a link target changes', copies => {
+  // A long filename can look like an opaque token in one delta. The saved
+  // result was sanitized as a whole Markdown line, with the link intact.
+  const before = '**Report ready.** See [chart](images/'
+  const after = '.png).\n\nNorth: 17. South: 17.'
+  const answer = Array(copies).fill(before + 'sample-north-and-south-regional-population-chart' + after).join('\n\n')
+  const chunks = Array.from({ length: copies }, (_, i) => [i ? '\n\n' + before : before, '[redacted]', after]).flat()
+  const rows = historyRows([
+    { type: E.RUN_STARTED, threadId: 'chat', runId: 'r' },
+    ...chunks.map(delta => ({ type: E.TEXT_MESSAGE_CONTENT, messageId: 'm', delta })),
+    { type: E.RUN_FINISHED, threadId: 'chat', runId: 'r', result: { text: answer } },
+  ] as ChatEvent[])
+  expect(rows.map(row => row.content)).toEqual([answer])
+})
+
+test('replay retains streamed text when a turn has no answer or ends in a diagnostic', () => {
+  const stream = { type: E.TEXT_MESSAGE_CONTENT, messageId: 'm', delta: 'Partial response.' }
+  const finish = { type: E.RUN_FINISHED, threadId: 'chat', runId: 'r' }
+  const replay = (result: object) => historyRows([stream, { ...finish, result }] as ChatEvent[]).at(-1)?.content
+  expect(replay({ text: '' })).toBe('Partial response.')
+  expect(replay({ text: 'Stopped.', stopped: true })).toBe('Stopped.\n\nPartial response.')
+})
+
 test('reopening a compacted chat uses only post-compaction occupancy, including a silent result', () => {
   const replay = (usage: Record<string, string>) => latestContextUsage(historyRows([
     { type: 'RUN_STARTED', threadId: 'chat', runId: 'first' },

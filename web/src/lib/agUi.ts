@@ -370,10 +370,15 @@ export function conversationReducer({
     // concatenated raw), and that must not read as new content — it would
     // append both copies and render the answer twice.
     if (st && !squashWhitespace(text).includes(squashWhitespace(st))) {
-      if (squashWhitespace(st).includes(squashWhitespace(text))) {
+      if (!text || squashWhitespace(st).includes(squashWhitespace(text))) {
         text = st
-      } else {
-        text = text ? text + '\n\n' + st : st
+      } else if (effects || event.is_error || event.stopped) {
+        // Live providers can send a partial result; interruptions can add a
+        // diagnostic. On successful history replay the saved ACP result and
+        // deltas are two views of the same turn, sanitized independently.
+        // Keep the completed result when they disagree: appending the deltas
+        // can repeat an entire answer over a single changed link target.
+        text = text + '\n\n' + st
       }
     }
     const now = timestamp != null ? new Date(timestamp).toISOString() : effects ? new Date().toISOString() : ''
