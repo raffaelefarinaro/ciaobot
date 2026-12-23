@@ -187,7 +187,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Node 22.23.4: 450,439 on 43d3c3526, 451,428 with the inline dictation
   // timer and selection mapping. The marker must paint on the first capture
   // frame, including when the native app is offline.
-  expect(chatBytes).toBeLessThan(452_000)
+  // Named colour themes: CI measured 451,766 on dbc1b1f79 and 455,431 with
+  // the palettes (+3,665). They load with the shell so a reload paints the
+  // chosen theme at once; the theme editor stays lazy with Settings.
+  expect(chatBytes).toBeLessThan(456_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -257,7 +260,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // on 00f7def78. Management and the HTML viewer remain lazy.
   // Node 22.23.4: 309,269 bytes with context boundaries and summary
   // replay in the shared socket store. Detailed Activity stays lazy.
-  expect(compressedHomeBytes).toBeLessThan(310_000)
+  // Named colour themes: CI measured 309,637 on dbc1b1f79 and 313,241 with
+  // the palettes (+3,604), which the shell needs for its first paint.
+  expect(compressedHomeBytes).toBeLessThan(314_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()
