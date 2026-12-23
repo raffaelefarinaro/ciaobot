@@ -223,8 +223,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   attention groups and omit them from ordinary recents. **Pinned** lists
   saved active artifacts, chats and tasks in manual order above **At a glance**
   inside one Home sidebar card. Separate the two visible sections with one
-  hairline. Once Pinned has loaded, show **Nothing pinned yet** in secondary
-  text below its heading if empty. While the card is docked beside the chats,
+  hairline. With no visible pins, show a single **＋ Pin something** action
+  during loading and when empty. While the card is docked beside the chats,
   neither section has a collapse control. Keep **Add** available and separate
   preview expansion from folding. When the pane is 940px or less and the card
   stacks below the chats in one column, keep a collapse chevron on **At a

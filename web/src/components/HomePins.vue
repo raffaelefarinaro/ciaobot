@@ -36,7 +36,7 @@ const props = defineProps<{ workspace: string }>()
 const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
-const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props)
+const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props, 'home')
 const pinOrder = useHomePinOrderStore()
 const { order, keys } = storeToRefs(pinOrder)
 const { setPinned } = pinOrder
@@ -45,7 +45,7 @@ watch(items, (artifacts, _, cleanup) => {
   if (!artifacts) return
   pinOrder.index = { workspace: props.workspace, artifacts }
   cleanup(() => { pinOrder.index = undefined })
-})
+}, { immediate: true })
 const picker = ref<HTMLDialogElement>()
 const add = ref<HTMLButtonElement>()
 const picking = ref<symbol>()
@@ -170,16 +170,16 @@ function projectName(a: Artifact) {
 </script>
 
 <template>
-  <section class="home-pins" :class="{ expanded }" aria-labelledby="home-pinned-title">
+  <section class="home-pins" :class="{ expanded: expanded && pins.length }" :aria-label="t('Pinned')">
     <div class="home-pins-head">
-      <h2 id="home-pinned-title" class="rail-title">{{ t('Pinned') }}</h2>
+      <h2 v-if="pins.length" class="rail-title">{{ t('Pinned') }}</h2>
       <div class="home-pins-actions">
         <button v-if="pins.length" class="btn-icon"
           :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
           :aria-expanded="expanded" @click="expanded = !expanded">
           <AppIcon :name="expanded ? 'list' : 'grid'" />
         </button>
-        <button ref="add" class="btn-small" :aria-label="t('Add')" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ t('Add') }}</span></button>
+        <button ref="add" class="btn-small" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ pins.length ? t('Add') : t('Pin something') }}</span></button>
       </div>
     </div>
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
@@ -189,12 +189,9 @@ function projectName(a: Artifact) {
       <button class="btn-small" @click="tasks.reload(workspace)">{{ t('Retry') }}</button>
     </p>
     <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
-    <SkeletonLoader v-if="!loadError && (!items || (!pins.length && tasksLoading))"
-      :label="items ? t('Loading tasks') : t('Loading artifacts…')" variant="custom">
-      <div class="sk-block" />
-    </SkeletonLoader>
-    <p v-else-if="!pins.length && !loadError && !taskError" class="home-pins-empty">{{ t('Nothing pinned yet') }}</p>
-    <div ref="strip" :class="{ expanded, list: !expanded }">
+    <span v-if="!loadError && (!items || (!pins.length && tasksLoading))" class="sr-only" role="status"
+      :aria-label="items ? t('Loading tasks') : t('Loading artifacts…')" />
+    <div ref="strip" :class="{ expanded: expanded && pins.length, list: !expanded }">
       <article v-for="(row, i) in pins" :key="row.key" draggable="true"
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
         @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
@@ -258,7 +255,7 @@ function projectName(a: Artifact) {
 .home-pins-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 44px; margin-bottom: 6px; }
 .home-pins-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-pins-actions { display: flex; align-items: center; gap: 0; }
-.home-pins-empty { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
+.home-pins-head:not(:has(h2)) { margin-bottom: 0; }
 .type { display: flex; gap: var(--space-2); align-items: center; }
 dialog > header { display: flex; gap: var(--space-2); align-items: center; }
 .home-pins-head h2 { margin: 0 auto 0 0; font-size: var(--text-sm); color: var(--fg2); }
@@ -284,7 +281,6 @@ strong, .detail { display: -webkit-box; overflow: hidden; -webkit-box-orient: ve
 .expanded { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3); padding-bottom: var(--space-3); }
 .thumbnail { position: relative; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: white; }
 iframe { position: absolute; width: 300%; height: 300%; transform: scale(.333333); transform-origin: top left; pointer-events: none; border: 0; }
-.sk-block { height: 4rem; }
 dialog { margin: auto; width: min(30rem,92vw); max-height: 75dvh; padding: var(--space-4); background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 </style>

@@ -319,7 +319,7 @@ test('pin menu flips above the last row and returns focus to Add', async ({ page
     await expect(menu.getByRole('menuitem', { name: 'Remove from Home' })).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(dots).toHaveCount(remaining)
-    await expect(remaining ? dots.last() : pins.getByRole('button', { name: 'Add', exact: true })).toBeFocused()
+    await expect(remaining ? dots.last() : pins.getByRole('button', { name: 'Pin something' })).toBeFocused()
   }
 })
 
@@ -344,7 +344,8 @@ for (const success of [true, false]) {
     })
     await boot(page, '/', '.home-pins [aria-haspopup=dialog]')
     const gallery = page.getByRole('region', { name: 'Pinned' })
-    const add = gallery.getByRole('button', { name: 'Add', exact: true })
+    const add = gallery.locator('[aria-haspopup=dialog]')
+    await expect(add).toHaveAccessibleName('Pin something')
     const dialog = page.getByRole('dialog', { name: 'Add to Home' })
     const budget = dialog.getByRole('button', { name: /Budget/ })
     const orders = dialog.getByRole('button', { name: /Orders/ })

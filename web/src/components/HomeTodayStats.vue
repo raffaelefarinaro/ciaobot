@@ -21,27 +21,28 @@
 
 <script setup lang="ts">
 import { t } from '@/i18n'
-import { computed, onMounted, ref, watch } from 'vue'
-import { usagePayload, normalizeToday, formatAverage, formatCount, type UsageToday } from '../lib/usageToday'
+import { computed, watch } from 'vue'
+import { formatAverage, formatCount } from '../lib/usageToday'
+import { useHomeTodayStatsStore } from '../stores/homeTodayStats'
 import { useProjectStore } from '../stores/projects'
 
 const projects = useProjectStore()
-// Undefined is a pending request; null is a settled, unavailable result.
-const today = ref<UsageToday | null>()
-const loading = computed(() => today.value === undefined)
-let requestId = 0
-async function load() {
-  const id = ++requestId
-  today.value = undefined
-  try {
-    const payload = await usagePayload(projects.activeWorkspace, 30)
-    if (id === requestId) today.value = normalizeToday(payload)
-  } catch {
-    if (id === requestId) today.value = null
+const stats = useHomeTodayStatsStore()
+const entry = computed(() => stats.entries.get(projects.activeWorkspace))
+const loading = computed(() => !entry.value?.today && entry.value?.pending)
+
+watch(() => projects.activeWorkspace, (workspace, _, onCleanup) => {
+  if (!workspace) return
+  let timer: number
+  function loadDay() {
+    void stats.load(workspace)
+    const now = new Date()
+    const midnight = new Date(now).setHours(24, 0, 0, 0)
+    timer = window.setTimeout(loadDay, midnight - now.getTime())
   }
-}
-onMounted(load)
-watch(() => projects.activeWorkspace, load)
+  loadDay()
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
 
 const ROWS = [
   ['chats_opened', 'Chats opened'],
@@ -52,7 +53,7 @@ const ROWS = [
 ] as const
 
 const rows = computed(() => {
-  const t = today.value
+  const t = entry.value?.today
   return ROWS.map(([key, label]) => ({ key, label, value: t?.[key] ?? null, avg: t?.[`avg_${key}_30d`] ?? null }))
 })
 </script>

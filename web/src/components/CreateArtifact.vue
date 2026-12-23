@@ -9,11 +9,13 @@ import { apiErrorMessage } from '../lib/errorMessage'
 import { askPrompt } from '../lib/prompt'
 import { useProjectStore } from '../stores/projects'
 import { useFileViewerStore } from '../stores/fileViewer'
+import { useArtifactIndexes } from '../composables/useArtifactIndex'
 
 const props = defineProps<{ path: string; chatId?: string; modal?: boolean }>()
 const emit = defineEmits<{ published: []; 'artifact-title': [title: string] }>()
 const projects = useProjectStore()
 const viewer = useFileViewerStore()
+const indexes = useArtifactIndexes()
 const router = useRouter()
 const busy = ref(false)
 const managed = computed(() => managedArtifactId(props.path))
@@ -78,6 +80,7 @@ async function create() {
     const item = await createArtifact(workspace, title, {
       path: file, origin_chat_id: chatId || undefined, project_id: project ? project.project_id : undefined,
     })
+    indexes.forWorkspace(workspace).update(item.id, item)
     saved = true
     if (!current()) return
     if (inChat && chatId) {

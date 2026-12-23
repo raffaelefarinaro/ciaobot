@@ -14,7 +14,7 @@ const pin = `${root}/${orders.id}/index.html`
 const reply = 'Sunday led the week with 96 orders.'
 
 for (const width of [1440]) {
-  test(`Home reserves previews during a slow index read at ${width}px`, async ({ page }, info) => {
+  test(`Home keeps one compact pin action during a slow index read at ${width}px`, async ({ page }, info) => {
     await isolate(page, `home-art-load-${info.workerIndex}-${width}`)
     await page.setViewportSize({ width, height: 900 })
     let release!: () => void
@@ -33,17 +33,18 @@ for (const width of [1440]) {
       await route.fulfill({ json: { artifacts: [] } })
     })
     try {
-      await boot(page, '/', '.home-pins .sk-block')
+      await boot(page, '/', '.home-pins [aria-haspopup=dialog]')
       const gallery = page.locator('.home-pins')
       await fits(page, gallery)
       await expect(gallery.getByRole('status')).toBeVisible()
-      await expect(gallery.getByText('Nothing pinned yet')).toHaveCount(0)
+      await expect(gallery.getByRole('button', { name: 'Pin something' })).toBeVisible()
+      await expect(gallery.locator('h2, .sk-block')).toHaveCount(0)
       await expect(gallery.locator('iframe')).toHaveCount(0)
     } finally { release() }
-    await expect(page.locator('.home-pins .sk-block')).toHaveCount(0)
+    await expect(page.locator('.home-pins [role=status]')).toHaveCount(0)
     const rail = page.locator('.home-rail')
     const glance = rail.locator('.home-review-summary')
-    await expect(rail.getByText('Nothing pinned yet')).toBeVisible()
+    await expect(rail.getByText('Pin something')).toBeVisible()
     await expect(glance).toHaveCSS('border-top-width', '1px')
     await expect(rail.locator('.home-pins')).toHaveCSS('border-bottom-width', '0px')
     await expect.poll(() => reachedLastBatch).toBe(true)
@@ -51,7 +52,7 @@ for (const width of [1440]) {
     await settled(rail)
     await rail.screenshot({ path: info.outputPath('empty-pinned.png') })
     await page.setViewportSize({ width: 390, height: 844 })
-    await expect(rail.getByText('Nothing pinned yet')).toBeHidden()
+    await expect(rail.getByText('Pin something')).toBeHidden()
     await expect(glance).toHaveCSS('border-top-width', '0px')
   })
 
