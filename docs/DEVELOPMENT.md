@@ -176,7 +176,9 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
 
 - **`develop`** is the integration branch. Feature and fix PRs target `develop`.
 - **`main`** is release-only. Direct pushes and merges to `main` are blocked; only release PRs land there.
-- **CI** (`.github/workflows/ci.yml`) runs on pull requests into `develop` or `main` and manual dispatch.
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests into `develop` or `main`, on each merge into `develop` and on manual dispatch.
+  A merge into `develop` runs only `linux-server`, `linux-web` and `linux-install-smoke` on the
+  merged commit (about 7 minutes). Do not dispatch a full run after an ordinary merge: the nightly run covers macOS and Python 3.14.
   Every PR runs three Linux jobs in parallel: `linux-server` (`mypy ciao`,
   `pytest -n auto tests/`, about 4 minutes), `linux-web` (`npm test`,
   `npm run build` and a package smoke test of the built wheel, about 3
@@ -283,8 +285,8 @@ One-time GitHub setup for a fresh clone or repo admin:
 ./scripts/configure-github-branches.sh
 ```
 
-When run by an admin, the script sets `develop` as the default branch and
-applies protection to both branches. The checked-in declaration adds
+When run by an admin, the script sets `develop` as the default branch, allows
+auto-merge and applies protection to both branches. The checked-in declaration adds
 `linux-e2e` to develop's required contexts; without a `web/` change it still
 reports the scope check and skips the expensive steps. `mac-app` is required
 on both branches: on develop PRs without a change to `mac/`, `pyproject.toml`,
@@ -309,12 +311,25 @@ previous attempt, even while the displayed jobs are green.
 
 ### Integration and issue loop
 
-- A known failure of a required `develop` check stops all merges into `develop`,
-  even for green PRs and while a rerun is pending. Resume after the required
+- A known failure of a required `develop` check stops all merges into `develop`
+  except its fix, even for green PRs and while a rerun is pending. Judge it by
+  the newest completed result of each required check: the push run for the Linux
+  checks, the nightly run for `mac-app`. Resume after the required
   checks pass on a whole-workflow rerun or on the corrected integration head.
-  Log a failure as a flake only after a whole-workflow rerun passes on the
-  unchanged SHA. Merge reviewed PRs with passing applicable gates serially;
-  accept a batch only after full-platform CI passes on the final combined SHA.
+- A pending run does not stop merges, and neither does a job that GitHub never
+  started. Such a job is `cancelled` with no steps and the annotation "The job
+  was not acquired by Runner". It says nothing about the code: do not rerun
+  the whole workflow for it. A PR whose own `mac-app` job was not acquired still
+  needs those steps to pass on a Mac before it merges.
+- Queue a reviewed PR with
+  `gh pr merge <n> --auto --merge --match-head-commit <sha>`. GitHub merges it
+  once the required checks pass, so no agent has to poll. Auto-merge does not
+  look at `develop`'s health: check the rule above before queueing, and turn it off
+  with `gh pr merge <n> --disable-auto` if a required check fails there.
+  It also ignores checks that are not required on `develop`.
+- Log a failure as a flake only after a whole-workflow rerun passes on the
+  unchanged SHA. Accept a release candidate only after full-platform CI passes
+  on its final combined SHA.
 - Record the tree, commands, toolchain and dependency fingerprint for full
   gates. Reuse a pass only while its inputs match; rerun affected gates when
   they change. Deferral by the suite lock is not a test failure.
