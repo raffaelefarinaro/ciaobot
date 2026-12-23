@@ -2,9 +2,12 @@
 
 from pathlib import Path
 import json
+import os
 import re
+import subprocess
 import tomllib
 
+import pytest
 import yaml
 
 
@@ -15,64 +18,71 @@ def _jobs() -> dict[str, str]:
 
 def test_browser_waits_only_for_fast_scope_detection() -> None:
     jobs = _jobs()
-    assert "needs: web-scope" in jobs["linux-e2e"]
-    assert "needs.web-scope.outputs.web_changed" in jobs["linux-e2e"]
-    assert "needs: linux-web" not in jobs["linux-e2e"]
+    assert "needs: web-scope\n" in jobs["linux-browser"]
     assert "Detect web changes" in jobs["web-scope"]
     assert "npm" not in jobs["web-scope"]
-    assert 'test "$SCOPE_RESULT" = success' in jobs["linux-e2e"]
-    # Bounded like mac-app below: a hung e2e run must not hold a PR open
-    # indefinitely.
-    assert "\n    timeout-minutes: " in jobs["linux-e2e"]
 
 
-def test_linux_e2e_storybook_steps_are_gated_and_ordered() -> None:
-    # #3269 added the workshop gates to linux-e2e beside the e2e suite: the
-    # Storybook build (which also runs the story-index check) and the browser
-    # runner. They are independent signals, so the runner still runs after a
-    # failed build (`!cancelled()`) and one failure cannot mask the other;
-    # the job still fails. They also stay out of linux-web, which keeps
-    # backend-only PRs fast. Parsed per step, like mac-app below: a dropped or
-    # mis-typed web_changed guard would make a backend-only develop PR run -
-    # and fail - web commands no backend PR pays for, and only this check
-    # sees it.
-    jobs = yaml.safe_load(
-        (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text()
-    )["jobs"]
-    steps = jobs["linux-e2e"]["steps"]
-    gate = "needs.web-scope.outputs.web_changed == 'true'"
-    assert steps[0]["name"] == "Require successful web scope detection"
-    assert "if" not in steps[0]
-    *web_steps, traces = steps[1:]
-    assert traces["if"] == "failure()"
-    assert web_steps[0].get("uses") == "actions/checkout@v7"
-    # Build first, then the runner, both after the browser check and
-    # before the e2e suite.
-    ordered = [(step.get("name"), step.get("run")) for step in web_steps[1:]]
-    assert ordered[0] == ("Install frontend dependencies", "npm ci")
-    assert ordered[1][0] == "Check the image's browsers match the pinned Playwright"
-    assert [run for _name, run in ordered[2:]] == [
-        "npm run build-storybook",
-        "npm run test-storybook",
-        "npm run test:e2e",
+def test_browser_suites_run_side_by_side_and_cover_everything() -> None:
+    # #3269 added the workshop gates: the Storybook build (which also runs the
+    # story-index check) and the browser runner. The runner still runs after a
+    # failed build (`!cancelled()`), and `fail-fast: false` lets every suite
+    # report. Parsed, not substring-matched: a dropped shard would silently
+    # skip half of the browser suite.
+    jobs = _workflow_jobs()
+    job = jobs["linux-browser"]
+    assert "needs.web-scope.outputs.web_changed == 'true'" in job["if"]
+    assert job["strategy"]["fail-fast"] is False
+    include = job["strategy"]["matrix"]["include"]
+    shards = [entry["shard"] for entry in include if "shard" in entry]
+    assert shards == [f"{i}/{len(shards)}" for i in range(1, len(shards) + 1)]
+    assert [entry["suite"] for entry in include if "shard" not in entry] == ["storybook"]
+    steps = {step["name"]: step for step in job["steps"] if "name" in step}
+    assert [(step.get("if"), step.get("run")) for name, step in steps.items() if "Storybook" in name or "suite" in name] == [
+        ("matrix.suite == 'storybook'", "npm run build-storybook"),
+        ("${{ matrix.suite == 'storybook' && !cancelled() }}", "npm run test-storybook"),
+        ("matrix.shard", "npm run test:e2e -- --shard=${{ matrix.shard }}"),
     ]
-    assert all(step.get("working-directory") == "web" for step in web_steps[2:])
-    # The runner is the one web step allowed to run after a failed sibling:
-    # it keeps the plain web_changed guard but drops the implicit success()
-    # via `!cancelled()`, so a failed build still gives the runner a report.
-    runner = next(
-        step for step in web_steps if step.get("run") == "npm run test-storybook"
-    )
-    assert runner["if"] == "${{ " + gate + " && !cancelled() }}"
-    siblings = [step for step in web_steps if step is not runner]
-    assert [step.get("if") for step in siblings] == [gate] * len(siblings)
-    # The issue keeps the workshop gates out of linux-web entirely: not one
-    # step name or command there may mention Storybook.
+    # Artifact names must differ or the second failing suite cannot upload.
+    assert "${{ matrix.suite }}" in steps["Upload Playwright traces"]["with"]["name"]
+    # The workshop gates stay out of linux-web entirely.
     assert not [
         step
         for step in jobs["linux-web"]["steps"]
         if "storybook" in (step.get("name", "") + step.get("run", "")).lower()
     ]
+
+
+@pytest.mark.parametrize(
+    ("scope", "changed", "suites", "passes"),
+    [
+        ("success", "true", "success", True),
+        ("success", "false", "skipped", True),
+        ("success", "true", "failure", False),
+        ("success", "true", "cancelled", False),
+        ("success", "true", "skipped", False),
+        ("success", "", "skipped", False),
+        ("failure", "", "skipped", False),
+        ("failure", "false", "skipped", False),
+    ],
+)
+def test_linux_e2e_reports_the_browser_suites(scope: str, changed: str, suites: str, passes: bool) -> None:
+    # The required check: a skipped or failed suite must never look green.
+    job = _workflow_jobs()["linux-e2e"]
+    assert job["needs"] == ["web-scope", "linux-browser"]
+    (step,) = job["steps"]
+    assert step["env"] == {
+        "SCOPE_RESULT": "${{ needs.web-scope.result }}",
+        "WEB_CHANGED": "${{ needs.web-scope.outputs.web_changed }}",
+        "SUITES_RESULT": "${{ needs.linux-browser.result }}",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "SCOPE_RESULT": scope, "WEB_CHANGED": changed, "SUITES_RESULT": suites},
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is passes
 
 
 def test_linux_e2e_browser_image_matches_the_pinned_playwright() -> None:
@@ -81,7 +91,7 @@ def test_linux_e2e_browser_image_matches_the_pinned_playwright() -> None:
     # fails with "Executable doesn't exist". Catching it here is a second, cheap
     # guard beside the job's own launch check.
     root = Path(__file__).parents[1]
-    job = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]["linux-e2e"]
+    job = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]["linux-browser"]
     image = job["container"]["image"]
     assert job["container"]["options"] == "--ipc=host", "Chromium needs the host's IPC"
     match = re.fullmatch(r"mcr\.microsoft\.com/playwright:v(\d+\.\d+\.\d+)-noble", image)
@@ -142,6 +152,7 @@ def test_develop_pushes_run_only_the_linux_gates() -> None:
         "web-scope": "github.event_name != 'push'",
         "mac-scope": "github.event_name != 'push'",
         "mac-app": "github.event_name != 'push'",
+        "linux-browser": "github.event_name == 'pull_request'",
         "linux-e2e": "github.event_name == 'pull_request'",
         "linux-server-latest-python": "github.event_name == 'workflow_dispatch' || github.base_ref == 'main'",
         "test": "github.event_name == 'workflow_dispatch' || github.base_ref == 'main'",
@@ -239,7 +250,7 @@ def test_macos_browser_tests_reuse_the_pwa_build() -> None:
     assert by_name["Run PWA browser tests"]["working-directory"] == "web"
     assert not any("test:e2e" in (step.get("run") or "") for step in steps)
     assert any(
-        step.get("run") == "npm run test:e2e" for step in jobs["linux-e2e"]["steps"]
+        (step.get("run") or "").startswith("npm run test:e2e ") for step in jobs["linux-browser"]["steps"]
     )
 
 
@@ -254,7 +265,8 @@ SLOWEST_SUCCESS_MINUTES = {
     "linux-server-latest-python": 5.5,
     "linux-web": 5.8,
     "linux-install-smoke": 2.1,
-    "linux-e2e": 9.9,
+    "linux-browser": 9.9,
+    "linux-e2e": 0.3,
     "mac-app": 8.5,
     "test": 32.5,
 }

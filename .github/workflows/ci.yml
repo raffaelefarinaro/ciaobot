@@ -27,8 +27,8 @@ concurrency:
 # with `scripts/install.sh` inside a clean `ubuntu:24.04` container (#3131),
 # then re-checks the planned service unit with `systemd-analyze verify` on the
 # host. A develop PR whose diff changes `web/` also waits on
-# `linux-e2e`, which builds and tests this checkout in Chromium alongside the
-# unit/build job, after the fast `web-scope` detector. The detector
+# `linux-e2e`, the result of the `linux-browser` suites that build and test this
+# checkout in Chromium alongside the unit/build job, after the fast `web-scope` detector. The detector
 # uses the PR's base/head commits and full history from the merge checkout.
 # `mac-app` builds and tests the Swift Mac app in `mac/` on macOS 15; on
 # develop PRs only when the diff changes `mac/`, `pyproject.toml`, `uv.lock` or
@@ -271,12 +271,24 @@ jobs:
         grep -q '^ExecStart=/usr/bin/python3 -m ciao\.cli run$' "$checked"
         systemd-analyze verify "$checked"
 
-  linux-e2e:
+  # The browser suites, side by side on separate runners: Storybook, and the
+  # Playwright suite in two halves. Together they took 11 to 17 minutes in one
+  # job. `linux-e2e` below turns their results into the one required check, so
+  # the split can change without touching branch protection. A PR that changes
+  # nothing under `web/` skips this job and never pulls the image.
+  linux-browser:
     needs: web-scope
-    # `!cancelled()`, not `always()`: the job must still report when the scope
-    # detector fails, but `always()` also ignores cancellation, so a superseded
-    # run kept its browser suite going and held back the new push's checks.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && needs.web-scope.outputs.web_changed == 'true'
+    strategy:
+      # Every suite reports: one failure must not hide another.
+      fail-fast: false
+      matrix:
+        include:
+        - suite: storybook
+        - suite: e2e-1
+          shard: 1/2
+        - suite: e2e-2
+          shard: 2/2
     runs-on: ubuntu-24.04
     # The official Playwright image ships Chromium, WebKit and every system library
     # they need, so the job never runs `apt-get`. The old `playwright install --with-deps`
@@ -292,26 +304,13 @@ jobs:
     # image tag pins the interpreter and the browsers together, and both were
     # validated in it. Never add `npx playwright install` here — the image has no
     # global Playwright, so npx would fetch a different version's browsers.
-    #
-    # The job keeps running when nothing under `web/` changed, so the required
-    # `linux-e2e` check still fails loudly when the scope detector breaks instead of
-    # silently skipping. A job-level container is pulled before any step can be
-    # skipped, so such a PR now pays one image pull for that guard. That is the
-    # deliberate trade: a bounded pull on every develop PR against a job that could
-    # stall for 30 minutes and block all of them.
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --ipc=host
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-    - name: Require successful web scope detection
-      env:
-        SCOPE_RESULT: ${{ needs.web-scope.result }}
-      run: test "$SCOPE_RESULT" = success
     - uses: actions/checkout@v7
-      if: needs.web-scope.outputs.web_changed == 'true'
     - name: Install frontend dependencies
-      if: needs.web-scope.outputs.web_changed == 'true'
       working-directory: web
       run: npm ci
     # The image tag and web/package-lock.json have to name the same Playwright, or
@@ -319,14 +318,13 @@ jobs:
     # step fails with "Executable doesn't exist". Launching both proves it in
     # seconds, and the message says which two values to move together.
     - name: Check the image's browsers match the pinned Playwright
-      if: needs.web-scope.outputs.web_changed == 'true'
       working-directory: web
       env:
         IMAGE_PLAYWRIGHT_VERSION: '1.64.1'
       run: |
         pinned="$(node -p "require('@playwright/test/package.json').version")"
         if [ "$pinned" != "$IMAGE_PLAYWRIGHT_VERSION" ]; then
-          echo "::error::linux-e2e's container image is pinned to Playwright $IMAGE_PLAYWRIGHT_VERSION but web/package-lock.json wants $pinned. Bump the image tag in .github/workflows/ci.yml and IMAGE_PLAYWRIGHT_VERSION together."
+          echo "::error::linux-browser's container image is pinned to Playwright $IMAGE_PLAYWRIGHT_VERSION but web/package-lock.json wants $pinned. Bump the image tag in .github/workflows/ci.yml and IMAGE_PLAYWRIGHT_VERSION together."
           exit 1
         fi
         node -e '
@@ -338,33 +336,54 @@ jobs:
             })
             .catch((error) => { console.error(error); process.exit(1); });
         '
-    # The workshop's gates ride the job that already holds node_modules and
-    # Chromium: `build-storybook` also runs the story-index check, and
-    # `test-storybook` executes every story and its play function in the same
-    # browser. They are independent signals, so the runner runs even when the
-    # build failed (`!cancelled()`) and one failure cannot mask the other;
-    # the job still fails. They stay out of linux-web so backend-only PRs
-    # pay none of it.
+    # `build-storybook` also runs the story-index check, and `test-storybook`
+    # executes every story and its play function in Chromium. They are
+    # independent signals, so the runner runs even when the build failed
+    # (`!cancelled()`) and one failure cannot mask the other; the job still
+    # fails. They stay out of linux-web so backend-only PRs pay none of it.
     - name: Build Storybook
-      if: needs.web-scope.outputs.web_changed == 'true'
+      if: matrix.suite == 'storybook'
       working-directory: web
       run: npm run build-storybook
     - name: Run Storybook browser runner
-      if: ${{ needs.web-scope.outputs.web_changed == 'true' && !cancelled() }}
+      if: ${{ matrix.suite == 'storybook' && !cancelled() }}
       working-directory: web
       run: npm run test-storybook
     - name: Run browser suite
-      if: needs.web-scope.outputs.web_changed == 'true'
+      if: matrix.shard
       working-directory: web
-      run: npm run test:e2e
+      run: npm run test:e2e -- --shard=${{ matrix.shard }}
     - name: Upload Playwright traces
       if: failure()
       uses: actions/upload-artifact@v7
       with:
-        name: linux-playwright-traces
+        name: linux-playwright-traces-${{ matrix.suite }}
         path: web/test-results/
         retention-days: 7
         if-no-files-found: ignore
+
+  # Stable required check for the browser suites. It passes only when they all
+  # passed, or when the scope detector worked and found no web change.
+  linux-e2e:
+    needs: [web-scope, linux-browser]
+    # `!cancelled()`, not `always()`: the job must still report when the scope
+    # detector or a suite fails, but `always()` also ignores cancellation, so a
+    # superseded run would hold back the new push's checks.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require every browser suite to pass
+      env:
+        SCOPE_RESULT: ${{ needs.web-scope.result }}
+        WEB_CHANGED: ${{ needs.web-scope.outputs.web_changed }}
+        SUITES_RESULT: ${{ needs.linux-browser.result }}
+      run: |
+        echo "scope=$SCOPE_RESULT web_changed=$WEB_CHANGED suites=$SUITES_RESULT"
+        case "$SCOPE_RESULT/$WEB_CHANGED/$SUITES_RESULT" in
+          success/true/success|success/false/skipped) ;;
+          *) echo "::error::Browser suites did not pass"; exit 1 ;;
+        esac
 
   # Detection is separate so a develop PR that does not touch mac/,
   # pyproject.toml or uv.lock never waits for a macOS runner. Release PRs and manual runs always build it.
