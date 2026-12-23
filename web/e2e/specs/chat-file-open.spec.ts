@@ -172,6 +172,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   const chatBytes = compressedBytes(assets)
   expect([...assets].some(path => path.includes('ComposerOptionsMenu-'))).toBe(false)
   expect([...assets].some(path => path.includes('ListenControls-'))).toBe(false)
+  expect([...assets].some(path => path.includes('ChatVoiceDock-'))).toBe(false)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
   expect([...assets].some(path => path.includes('ArchiveSuggestion'))).toBe(false)

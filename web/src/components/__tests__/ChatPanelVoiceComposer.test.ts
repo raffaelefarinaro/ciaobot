@@ -181,6 +181,7 @@ describe('ChatPanel voice composer', () => {
     event('preparing')
     await nextTick()
     expect(wrapper.find('.dictation-preparing').exists()).toBe(false)
+    await vi.dynamicImportSettled()
     await wrapper.get('[aria-label="End voice mode"]').trigger('click')
     const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
     await input.setValue('Draft')

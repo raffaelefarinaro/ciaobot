@@ -255,6 +255,7 @@ describe('native composer dictation', () => {
         await input.setValue('Edited')
         expect(readChatDraft(CHAT_ID)).toBe('Edited')
       } else {
+        await vi.dynamicImportSettled()
         await wrapper.get('[aria-label="End voice mode"]').trigger('click')
         expect(ready()).toBeUndefined()
       }
@@ -378,6 +379,7 @@ describe('native composer dictation', () => {
     }))
     result('partial')
     await nextTick()
+    await vi.dynamicImportSettled()
     await wrapper.get('[aria-label="Voice settings"]').trigger('click')
     await flushPromises()
     document.querySelector<HTMLButtonElement>('[aria-label="Edit transcript"]')!.click()

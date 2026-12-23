@@ -1695,7 +1695,6 @@ import ChatOutputRow from './ChatOutputRow.vue'
 import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
-import ChatVoiceDock from './ChatVoiceDock.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
@@ -1789,6 +1788,7 @@ const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion
 // Keep the gear interactive while the compact-only menu downloads.
 const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
 const ListenControls = defineAsyncComponent(() => import('./ListenControls.vue'))
+const ChatVoiceDock = defineAsyncComponent(() => import('./ChatVoiceDock.vue'))
 const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
 const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 // Only discussion chats need the memory finding lookup in their details rail.
