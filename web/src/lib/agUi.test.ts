@@ -6,6 +6,25 @@ import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
 import { latestContextUsage } from './contextUsage'
 
+test('replay folds repeated completion ticks but keeps separate compactions', () => {
+  const status = { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }
+  const replay = (ticks: number) => historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'compact' },
+    ...Array.from({ length: ticks }, () => ({ ...status })),
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'compact', result: { text: '', usage: { context_pct: '12%' } } },
+  ] as ChatEvent[], 1)
+  expect(replay(1)).toMatchObject([{ origin: 'compaction', usage: { context_pct: '12%' } }])
+  expect(replay(2)).toEqual(replay(1))
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'first' },
+    status,
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'first', result: { text: '' } },
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'next' },
+    status,
+  ] as ChatEvent[], 2)
+  expect(rows).toMatchObject([{ origin: 'compaction', i: 0 }, { origin: 'compaction', i: 1 }])
+})
+
 test('reopening a compacted chat uses only post-compaction occupancy, including a silent result', () => {
   const replay = (usage: Record<string, string>) => latestContextUsage(historyRows([
     { type: 'RUN_STARTED', threadId: 'chat', runId: 'first' },
