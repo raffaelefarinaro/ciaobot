@@ -50,8 +50,8 @@ main_json() {
 JSON
 }
 
-echo "Setting default branch to develop on ${repo}..."
-gh api "repos/${repo}" -X PATCH -f default_branch=develop
+echo "Setting default branch to develop and allowing auto-merge on ${repo}..."
+gh api "repos/${repo}" -X PATCH -f default_branch=develop -F allow_auto_merge=true
 
 echo "Protecting develop..."
 develop_json | gh api "repos/${repo}/branches/develop/protection" -X PUT --input -

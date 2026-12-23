@@ -121,7 +121,7 @@ describe('ProjectSidebar settings nav', () => {
     await input.setValue('  FoNT  ')
     const results = wrapper.findAll('.settings-nav-list a')
     expect(results).toHaveLength(4)
-    expect(results[1].text()).toContain('Body fontPreferences › Appearance & language')
+    expect(results[1].text()).toContain('Colour themePreferences › Appearance & language')
     expect(results[0].text()).toContain('Font size')
     expect(results[0].text()).toContain('Appearance')
     await input.setValue('zzz')

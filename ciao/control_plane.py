@@ -1998,7 +1998,10 @@ class CiaoControlPlane:
     def _chat_state_fields(self, chat: Any) -> dict[str, Any]:
         """The state cleanup routines read: turn in flight, waiting on the user, last outcome."""
         get_active_stream = getattr(self.pcm, "get_active_stream", None)
+        stalled_turns = getattr(self.pcm, "stalled_turns_by_chat", None)
+        stalled = stalled_turns().get(chat.chat_id) if stalled_turns is not None else None
         return {
+            **({"stalled": stalled} if stalled else {}),
             "active_turn": (
                 get_active_stream(chat.chat_id) is not None
                 if get_active_stream is not None
@@ -2318,6 +2321,14 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
             if chat_id != principal.chat_id:
                 raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
+            loop_run = self.pcm.loop_run_before_network_retry(chat_id, prompt)
+            if loop_run is not None:
+                return _ok({
+                    "chat_id": chat_id,
+                    "status": "not_needed",
+                    "loop_next_run": loop_run.isoformat(),
+                    "note": "No retry was set: this chat's loop runs again first and repeats the check.",
+                })
             turn = self._agent_turn(principal)
             armed: str = self.pcm.arm_network_retry(
                 chat_id, prompt, provenance={"origin": "agent_send", "hops": turn.hops},

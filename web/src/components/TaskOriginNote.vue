@@ -215,7 +215,8 @@ function submitNote(): void {
       </a>
       <div v-if="noteOpen || canApprove || canMarkDone || approveError" class="task-origin-controls">
         <template v-if="noteOpen">
-          <label class="task-origin-note-label" :for="resolutionId">{{ t('How was it completed?') }} <span class="task-origin-optional">{{ t('(optional)') }}</span></label>
+          <label class="task-origin-note-label" :for="resolutionId">{{ t('Anything worth remembering?') }} <span class="task-origin-optional">{{ t('(optional)') }}</span></label>
+          <p :id="`${resolutionId}-help`" class="hint">{{ t('What worked, what you corrected, or what you’d like done differently next time.') }}</p>
           <DictationField @recording="recording = $event">
             <textarea
               :id="resolutionId"
@@ -223,7 +224,7 @@ function submitNote(): void {
               v-model="noteDraft"
               class="task-origin-note"
               rows="3"
-              :placeholder="t('What worked, and how did you check it?')"
+              :aria-describedby="`${resolutionId}-help`"
               :disabled="approving"
             ></textarea>
           </DictationField>

@@ -3037,6 +3037,27 @@ def _resolve_workspace_and_vaults(
     return workspace, resolved, resolved, name
 
 
+def _learning_digest_command(args: argparse.Namespace) -> int:
+    """Only the registered active workspace. Never fall back to cwd or another vault."""
+    from ciao.config import CiaoConfig, installed_workspace_env
+    from ciao.learning_opportunities import learning_digest
+
+    active = os.environ.get("CIAO_ACTIVE_WORKSPACE", "").strip()
+    if not active:
+        print("An active workspace is required.", file=sys.stderr)
+        return 1
+    env = installed_workspace_env(os.environ)
+    if not env.get("PWA_AUTH_TOKEN", "").strip():
+        env["PWA_AUTH_TOKEN"] = "learning-digest"
+    config = CiaoConfig.from_env(env)
+    if config.workspace(active) is None:
+        print("Unknown active workspace.", file=sys.stderr)
+        return 1
+    result = learning_digest(config, active)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def _decisions_digest_command(args: argparse.Namespace) -> int:
     """Print the operator's recent decisions grouped for the weekly rules pass.
 
@@ -3108,11 +3129,38 @@ def _unsure_check_command(args: argparse.Namespace) -> int:
         print(f"ciao unsure-check: cannot read the list: {exc}", file=sys.stderr)
         return 2
     items = [
-        {"id": item["id"], "raw": item["raw"], "eligible": unsure_list.actionable(item)}
+        {"id": item["id"], "raw": item["raw"], "eligible": unsure_list.actionable(item),
+         "blocker": unsure_list.review_blocker(item)}
         for item in result["items"] if item["checked"]
     ]
     json.dump({"found": result["found"], "items": items}, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
+    return 0
+
+
+def _project_notes_command(args: argparse.Namespace) -> int:
+    """Check, fix or sort the active workspace's project notes. Prints JSON."""
+    from ciao import project_notes
+    from ciao.file_kernel import QueueLockError
+    from ciao.unsure_list import UnsureError
+
+    try:
+        notes = project_notes.for_active_workspace()
+        if args.action in {"outline", "apply"} and not args.project:
+            raise project_notes.ProjectNotesError(f"{args.action} needs --project")
+        if args.action == "outline":
+            result = notes.outline(args.project)
+        elif args.action == "apply":
+            plan = json.load(sys.stdin)
+            if not isinstance(plan, dict) or not all(isinstance(value, str) for value in plan.values()):
+                raise project_notes.ProjectNotesError("the plan must be a JSON object of id: destination")
+            result = notes.apply(args.project, args.revision, plan)
+        else:
+            result = {"check": notes.check, "fix": notes.fix, "ask": notes.ask}[args.action]()
+    except (project_notes.ProjectNotesError, QueueLockError, UnsureError, OSError, ValueError) as exc:
+        print(f"ciao project-notes: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
@@ -4281,6 +4329,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     memory_audit_parser.set_defaults(func=_memory_audit_command)
 
+    learning = subparsers.add_parser(
+        "learning-digest", help="Read-only JSON: task patterns and proposal feedback for this workspace."
+    )
+    learning.set_defaults(func=_learning_digest_command)
+
     decisions_digest_parser = subparsers.add_parser(
         "decisions-digest",
         help="Group the operator's recent memory and task decisions for the weekly rules pass.",
@@ -4368,11 +4421,25 @@ def build_parser() -> argparse.ArgumentParser:
     unsure_check_parser.add_argument("--vault-root", type=Path, required=True, help="Workspace vault root.")
     unsure_check_parser.set_defaults(func=_unsure_check_command)
 
+    project_notes_parser = subparsers.add_parser(
+        "project-notes",
+        help="Keep each project to a short main note and a log beside it.",
+        description=(
+            "JSON for the active workspace. check: what differs (changes nothing). fix: rename the main "
+            "note, add a missing log, ask once before sorting. outline: a note's blocks not yet sorted. "
+            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back."
+        ),
+    )
+    project_notes_parser.add_argument("action", choices=("check", "fix", "outline", "apply", "ask"))
+    project_notes_parser.add_argument("--project", default="", help="Project folder name.")
+    project_notes_parser.add_argument("--revision", default="", help="The revision the outline printed.")
+    project_notes_parser.set_defaults(func=_project_notes_command)
+
     proposal_check_parser = subparsers.add_parser(
         "proposal-check",
         help="Check a Workspace/Proposals/<slug>.md file for the required format.",
         description=(
-            "Validates a proposal file (type skill-edit, upstream-issue, guide-edit or "
+            "Validates a proposal file (type skill-edit, automation, upstream-issue, guide-edit or "
             "note-retire): front matter fields, values, evidence, body and credential-shaped "
             "text. Prints every problem so the file can be fixed; exit 0 valid, 1 problems, "
             "2 unreadable. Never edits the file."

@@ -36,6 +36,14 @@ describe('unsureList', () => {
     expect(kindLabel('repo')).toBe('repo')
     expect(kindLabel('rule')).toBe('rule')
     expect(kindLabel('category')).toBe('category')
+    expect(kindLabel('projects')).toBe('project notes')
+  })
+
+  it('approves sorting project notes on the page, without a line to write', () => {
+    const question = item({ kind: 'projects' })
+    expect(appliesUnattended(question)).toBe(true)
+    expect(approveEffect(question)).toMatchObject({ chat: false, blocked: false, line: '', where: '' })
+    expect(appliesUnattended(item({ kind: 'projects', malformed: true }))).toBe(false)
   })
 
   it('leaves categories, repository facts, rule flips and malformed lines to a chat', () => {

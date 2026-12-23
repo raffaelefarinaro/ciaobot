@@ -549,7 +549,7 @@ describe('TaskBoardView', () => {
     apiPost.mockResolvedValue({ workspace: 'personal', task: { ...task({ status: 'done' }), revision: NEXT_REVISION, body: '' } })
     await dragCard(wrapper, 'Ship the board', 3)
     expect(apiPost).not.toHaveBeenCalled()
-    expect(wrapper.get('.task-resolution-sheet').text()).toContain('Complete with resolution')
+    expect(wrapper.get('.task-resolution-sheet').text()).toContain('Complete task')
     await wrapper.get('.task-resolution-sheet form').trigger('submit')
     await flushPromises()
     // Dropped at the end of a Done lane that holds one card: the placement is
@@ -2170,21 +2170,23 @@ describe('TaskBoardView', () => {
       again.unmount()
     })
 
-    it('shows the reason block only on the sheet of a review-ready task', async () => {
+    it('offers one optional feedback field for both approval and completion', async () => {
       const wrapper = await mountWithBody([reviewed()])
       await card(wrapper, 'Wire the store').get('.task-check').trigger('click')
       await flushPromises()
-      expect(wrapper.get('.task-resolution-sheet').find('.decision-reason').exists()).toBe(true)
+      expect(wrapper.get('.task-resolution-sheet').findAll('textarea')).toHaveLength(1)
+      expect(wrapper.get('.task-resolution-sheet').text()).toContain('Anything worth remembering?')
       wrapper.unmount()
 
       const plain = await mountWithBody([liveTask({ attempt_state: 'running' }), plainTask()])
       await card(plain, 'Draft the runbook').get('.task-check').trigger('click')
       await flushPromises()
-      expect(plain.get('.task-resolution-sheet').find('.decision-reason').exists()).toBe(false)
+      expect(plain.get('.task-resolution-sheet').findAll('textarea')).toHaveLength(1)
+      expect(plain.get('.task-resolution-sheet').text()).toContain('Anything worth remembering?')
       plain.unmount()
     })
 
-    it('approving sends the typed reason with the completion', async () => {
+    it('approving sends feedback only as the resolution', async () => {
       apiPost.mockResolvedValue({
         workspace: 'personal',
         task: { ...reviewed(), status: 'done', attempt_id: '', chat_id: '', live_attempt_id: '', revision: NEXT_REVISION },
@@ -2193,24 +2195,23 @@ describe('TaskBoardView', () => {
       await card(wrapper, 'Wire the store').get('.task-check').trigger('click')
       await flushPromises()
       const sheet = wrapper.get('.task-resolution-sheet')
-      await sheet.get('#task-approve-reason').setValue('good as is')
+      await sheet.get('#task-resolution-text').setValue('good as is')
       await sheet.get('form').trigger('submit')
       await flushPromises()
       expect(apiPost).toHaveBeenCalledWith('/api/tasks/doing/complete', {
         workspace: 'personal',
         expected_revision: THIRD_REVISION,
-        resolution: '',
-        reason: 'good as is',
+        resolution: 'good as is',
       })
       wrapper.unmount()
     })
 
-    it('a failed approval keeps the typed reason in the sheet', async () => {
+    it('a failed approval keeps the feedback in the sheet', async () => {
       apiPost.mockRejectedValue(new Error('conflict'))
       const wrapper = await mountWithBody([reviewed()])
       await card(wrapper, 'Wire the store').get('.task-check').trigger('click')
       await flushPromises()
-      const field = () => wrapper.get<HTMLTextAreaElement>('#task-approve-reason')
+      const field = () => wrapper.get<HTMLTextAreaElement>('#task-resolution-text')
       await field().setValue('looked right')
       await wrapper.get('.task-resolution-sheet form').trigger('submit')
       await flushPromises()
@@ -2829,11 +2830,11 @@ describe('TaskBoardView', () => {
       expect(approve.attributes('aria-label')).toBe('Approve and mark done')
       await approve.trigger('click')
       await flushPromises()
-      // The review-ready sheet keeps its Approve done label, and the note is
+      // The review-ready sheet keeps its Approve label, and the note is
       // optional there too: one primary action plus Cancel.
       const sheet = wrapper.get('.task-resolution-sheet')
       expect(sheet.findAll('.form-actions button').map((b) => b.text()))
-        .toEqual(['Approve done', 'Cancel'])
+        .toEqual(['Approve', 'Cancel'])
       expect(sheet.get('.form-actions .btn-primary').attributes('disabled')).toBeUndefined()
       await sheet.get('form').trigger('submit')
       await flushPromises()
@@ -3643,7 +3644,7 @@ describe('TaskBoardView', () => {
       // Nothing is written, and the card has not moved, until the sheet is confirmed.
       expect(apiPost).not.toHaveBeenCalled()
       expect(apiPatch).not.toHaveBeenCalled()
-      expect(wrapper.get('.task-resolution-sheet').text()).toContain('Complete with resolution')
+      expect(wrapper.get('.task-resolution-sheet').text()).toContain('Complete task')
       expect(cardTitles(wrapper, 0)).toContain('Alpha')
       expect(liveText(wrapper)).toContain('Confirm to mark Alpha done')
 

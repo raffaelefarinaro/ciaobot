@@ -349,6 +349,53 @@ def test_route_answers_the_feed_with_viewer_paths(setup) -> None:
     assert [(e["pass_chat_id"], e["chat_id"], e["title"]) for e in processed] == [("pass-1", "src-pass-1", "Thailand booking")]
 
 
+def test_learning_feed_measures_outcomes_without_exposing_task_evidence(setup) -> None:
+    from datetime import UTC, datetime
+    from ciao.task_board import TaskBoardStore
+    from tests.test_skill_proposals import proposal, _write
+
+    now = datetime.now(UTC)
+    board = TaskBoardStore(workspace="personal", vault_root=setup.vault,
+                           runtime_dir=setup.root / ".runtime", clock=lambda: now)
+    for week in (1, 2):
+        doc = board.create(title=f"Sensitive routine 2026-W0{week}", body="Private detail")
+        board.update(doc.record.id, expected_revision=doc.revision, changes={"status": "done"},
+                     actor="user", resolution="Private resolution")
+    path = _write(setup.vault, "weekly.md", proposal(kind="automation", created=now.date().isoformat()))
+    for status, applied, dismissed in [("draft", 0, 0), ("rejected", 0, 1), ("applied", 1, 0)]:
+        path.write_text(proposal(kind="automation", status=status, created=now.date().isoformat()))
+        response = setup.client.get("/api/memory/changes?workspace=personal")
+        assert response.status_code == 200
+        summary = response.json()["learning"]
+        assert summary["tasks_examined"] == 2 and summary["repeated_patterns"] == 1
+        assert summary["automation_proposed"] == 1
+        assert summary["automation_applied"] == applied
+        assert summary["automation_dismissed"] == dismissed
+        assert "Sensitive routine" not in response.text and "Private" not in response.text
+        assert doc.record.id not in response.text and "shortlist" not in response.text
+
+
+def test_route_includes_learning_for_the_selected_workspace(setup, monkeypatch) -> None:
+    def summary(config, workspace):
+        assert config.workspace_root == setup.root
+        return {"window_days": 30, "tasks_examined": {"personal": 3, "work": 0}[workspace], "reuse_confirmed": None}
+
+    monkeypatch.setattr("ciao.learning_opportunities.learning_summary", summary)
+    for workspace, count in [("personal", 3), ("work", 0)]:
+        body = setup.client.get(f"/api/memory/changes?workspace={workspace}").json()
+        assert body["learning"] == {"window_days": 30, "tasks_examined": count, "reuse_confirmed": None}
+
+
+def test_route_keeps_changes_when_learning_is_unreadable(setup, monkeypatch) -> None:
+    def unreadable(config, workspace):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr("ciao.learning_opportunities.learning_summary", unreadable)
+    body = setup.client.get("/api/memory/changes?workspace=personal").json()
+    assert "learning" not in body
+    assert body["groups"]
+
+
 def test_route_with_nothing_recorded_is_empty(setup) -> None:
     body = setup.client.get("/api/memory/changes?workspace=work").json()
     assert body["undo_log"] == "missing"

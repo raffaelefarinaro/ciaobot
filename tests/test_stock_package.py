@@ -348,7 +348,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
     for placeholder in ("{{DURABLE_MEMORY_GUIDE_PATH}}", "{{DURABLE_MEMORY_PROCEDURES_PATH}}", "{{ENGINE_PATH}}"):
         assert placeholder in prompt, placeholder
     assert "Care-Report.md" in prompt and "step-preamble.md" in prompt
-    assert len(prompt) < 5900
+    assert len(prompt) < 6200
     for retired in (
         "curation-begin", "curation-progress", "curation-end", "curation-log-append",
         "memory-proposal-predict", "memory-proposal-escalate",
@@ -373,7 +373,7 @@ def _step_files() -> dict[str, Path]:
 def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     prompt = _curation_prompt()
     steps = _step_files()
-    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules"}
+    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules", "opportunities", "projects"}
     for step, path in steps.items():
         assert f"{step} `{path.name}`" in prompt, f"the prompt does not pair {step} with {path.name}"
         text = path.read_text(encoding="utf-8")
@@ -622,6 +622,6 @@ def test_the_example_lists_steps_in_the_prompt_order() -> None:
     prompt = _curation_prompt()
     ids = re.findall(r"^- \[[x!]\] ([a-z-]+):", sample, re.M)
     weekly = prompt.split("- Weekly, when", 1)[1]
-    order = [s for s in ("unsure", "regions", "stale") if f"- {s}:" in prompt]
-    order += sorted(("hygiene", "guide-review", "rules"), key=weekly.index)
+    order = [s for s in ("unsure", "regions", "stale", "projects") if f"- {s}:" in prompt]
+    order += sorted(("hygiene", "guide-review", "rules", "opportunities"), key=weekly.index)
     assert ids == [s for s in order if s in ids]

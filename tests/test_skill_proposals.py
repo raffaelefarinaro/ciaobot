@@ -85,13 +85,13 @@ def test_lists_only_open_skill_edits_newest_first(tmp_path: Path) -> None:
 
 
 def test_general_list_preserves_all_supported_open_kinds_and_withholds_secrets(tmp_path: Path) -> None:
-    for kind in ("skill-edit", "upstream-issue", "guide-edit", "note-retire"):
+    for kind in ("skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation"):
         _write(tmp_path, f"{kind}.md", proposal(kind=kind))
     _write(tmp_path, "private.md", proposal(kind="guide-edit", change="'Set password: hunter2-very-secret'"))
     _write(tmp_path, "done.md", proposal(kind="note-retire", status="applied"))
     body = sp.read_proposals(tmp_path)
-    assert {item["type"] for item in body["items"]} == {"skill-edit", "upstream-issue", "guide-edit", "note-retire"}
-    assert body["counts"]["waiting"] == 5
+    assert {item["type"] for item in body["items"]} == {"skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation"}
+    assert body["counts"]["waiting"] == 6
     private = next(item for item in body["items"] if item["path"].endswith("private.md"))
     assert private["withheld"] is True
     assert "hunter2-very-secret" not in repr(private)
@@ -408,6 +408,25 @@ def test_general_route_is_authenticated_and_workspace_scoped(setup: SimpleNamesp
     path = setup.root / body["items"][0]["open_path"]
     assert body["items"][0]["identity"] == f"{path.stat().st_dev}:{path.stat().st_ino}"
     assert body["items"][0]["revision"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_automation_decision_only_rejects_and_undoes(setup: SimpleNamespace) -> None:
+    vault = setup.root / "memory-vault" / "personal"
+    original = proposal(kind="automation", status="ready")
+    path = _write(vault, "weekly.md", original)
+    item = setup.client.get("/api/memory/proposals?workspace=personal").json()["items"][0]
+    assert item["type"] == "automation" and not item["problems"]
+    request = {"workspace": "personal", "path": item["path"], "kind": item["type"],
+               "revision": item["revision"], "identity": item["identity"]}
+    url = "/api/memory/proposal-decision"
+    assert setup.client.post(url, json={**request, "op": "apply"}).status_code == 409
+    assert path.read_text() == original
+    rejected = setup.client.post(url, json={**request, "op": "reject"})
+    assert rejected.status_code == 200
+    assert path.read_text() == original.replace("status: ready", "status: rejected")
+    assert sp.read_exact_proposal(vault, item["path"])["status"] == "rejected"
+    assert setup.client.post(url, json={**request, "op": "undo", **rejected.json()}).status_code == 200
+    assert path.read_text() == original
 
 
 def test_decision_receipt_binds_undo_to_exact_rejected_content(setup: SimpleNamespace) -> None:

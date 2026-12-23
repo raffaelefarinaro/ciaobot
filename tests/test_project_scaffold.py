@@ -79,7 +79,7 @@ def test_scaffold_writes_parseable_note_with_colon_in_name_and_context(tmp_path:
     assert meta["status"] == "active"
     assert meta["tags"] == ["project"]
     assert meta["aliases"] == meta["related"] == []
-    assert "## Next steps" in doc.read_text(encoding="utf-8")
+    assert "## Open" in doc.read_text(encoding="utf-8")
     assert pcm._read_project_metadata(doc, "x") == ("SLC: No-code configurator", "Q4: label tool")
 
 
@@ -437,3 +437,37 @@ def test_description_with_dashes_round_trips(tmp_path: Path) -> None:
     pcm.create_project("Dash", WS, "before --- after", scaffold=True)
     doc = pcm._vault_active_root(WS) / "dash" / "dash.md"
     assert pcm._read_project_metadata(doc, "x")[1] == "before --- after"
+
+
+def test_scaffold_starts_with_the_standard_sections_and_a_log(tmp_path: Path) -> None:
+    from ciao.project_notes import SECTIONS, ProjectNotes
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Q4 Launch", WS, scaffold=True)
+    folder = pcm._vault_active_root(WS) / project.vault_folder
+    text = (folder / "q4-launch.md").read_text(encoding="utf-8")
+    assert [line[3:] for line in text.splitlines() if line.startswith("## ")] == list(SECTIONS)
+    assert "[Project log](log.md)" in text
+    assert _frontmatter(folder / "log.md")["type"] == "journal"
+    checked = ProjectNotes(folder.parents[2], WS).check()
+    assert "q4-launch" not in [item["folder"] for item in checked["projects"]]
+
+
+def test_the_named_note_wins_over_a_readme_beside_it(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Q4 Launch", WS, scaffold=True)
+    folder = pcm._vault_active_root(WS) / project.vault_folder
+    (folder / "README.md").write_text("See [the note](q4-launch.md).\n", encoding="utf-8")
+    listed = next(p for p in pcm.list_projects(WS) if p.project_id == project.project_id)
+    assert listed.vault_doc_path.endswith("q4-launch/q4-launch.md")
+    assert pcm._project_doc_file(listed) == folder / "q4-launch.md"
+
+
+def test_general_is_not_seeded_beside_a_readme(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    general = pcm._vault_active_root(WS) / "general"
+    (general / "general.md").unlink(missing_ok=True)
+    general.mkdir(parents=True, exist_ok=True)
+    (general / "README.md").write_text("# General\n\nMine.\n", encoding="utf-8")
+    pcm._ensure_general_vault_folder(WS)
+    assert sorted(p.name for p in general.iterdir()) == ["README.md"]

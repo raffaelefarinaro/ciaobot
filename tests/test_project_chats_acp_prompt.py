@@ -70,6 +70,7 @@ def test_archive_offer_and_dismissal_reach_resumed_turns_only_as_current_context
     dismissed = "Archive suggestion dismissed for this chat"
     reminder = "Before replying: if the user’s final deliverable"
     assert reminder in manager._build_prompt_prefix(chat)
+    assert "proposals or recommendations the user has not decided on" in manager._build_prompt_prefix(chat)
     assert reminder not in manager._build_prompt_prefix(chat, unattended=True)
     stream.background = True
     assert reminder not in manager._build_prompt_prefix(chat)

@@ -14,6 +14,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -578,6 +579,67 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["timeout", "disconnect", "persistent", "stop", "revoked", "refused", "stop_on_close"])
+async def test_claude_discovery_recovery_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             prompts=[_text_turn("ok")])
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="claude"))
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    ended: list[bool] = []
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+                                      on_turn_end=ended.append)
+    original = AcpSession.open.__func__
+    credentials: list[str] = []
+    service = ProviderService(config)  # type: ignore[arg-type]
+    if case == "stop_on_close":
+        close = AcpConnection.close
+
+        async def stop_on_close(connection: AcpConnection) -> None:
+            registry.stop_execution(token)
+            await close(connection)
+
+        monkeypatch.setattr(AcpConnection, "close", stop_on_close)
+
+    async def open_session(cls, connection, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, connection, *args, **kwargs)
+        credential = kwargs["managed_mcp"].bearer
+        credentials.append(credential)
+        if len(credentials) == 1:
+            if case == "disconnect":
+                await connection.close()
+            elif case == "stop":
+                registry.stop_execution(token)
+            elif case == "revoked":
+                registry.revoke(token)
+            elif case == "refused":
+                registry.note_rejected(credential)
+        else:
+            assert len(credentials) == 2 and credential != credentials[0]
+            assert not registry.mark_discovered(credentials[0], expected_token=token)
+            if case != "persistent":
+                assert registry.mark_discovered(credential, expected_token=token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(open_session))
+    try:
+        result = (await _turn(service, _request(managed_mcp=attachment)))[-1]
+        success = case in {"timeout", "disconnect"}
+        assert isinstance(result, ResultEvent) and result.is_error != success, result
+        assert len(credentials) == (2 if success or case == "persistent" else 1)
+        assert _count(calls, "session/prompt") == int(success)
+        assert ended == [success]
+        assert await registry.verify_token(token) is None
+        if not success:
+            assert result.prompt_not_sent
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_managed_candidate_missing_discovery_never_prompts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -600,6 +662,10 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     assert "phase=discovery" in caplog.text
     assert "outcome=timeout" in caplog.text
     assert "connection_alive=true" in caplog.text
+    assert events[-1].result == (
+        "fake could not complete the turn. Managed MCP discovery timed out while the adapter was connected. "
+        "The prompt was not sent."
+    )
     assert token not in caplog.text
     assert events[-1].prompt_not_sent
     assert not service.can_drain
@@ -630,6 +696,10 @@ async def test_managed_discovery_disconnected_is_distinct(
     assert _count(calls, "session/prompt") == 0
     assert await registry.verify_token(token) is None
     assert "phase=discovery outcome=disconnected" in caplog.text
+    assert events[-1].result == (
+        "fake could not complete the turn. The adapter disconnected during managed MCP discovery. "
+        "The prompt was not sent."
+    )
     assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
     assert events[-1].prompt_not_sent
@@ -807,7 +877,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "first_turn", "between_turn_call", "deferred", "dispatch_refused", "cancelled", "max_tokens",
-    "rediscovery", "unread_followups",
+    "rediscovery", "unread_followups", "claude_reconnect",
 ])
 async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
@@ -833,12 +903,23 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     config, calls = _install(
         monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
         discover_managed_mcp=True, sessions=[ROOT], spec_subagent_sessions=True, spec_quiet_period_s=0.05,
-        prompts=[_text_turn("done") if case == "first_turn" else {"steps": steps}, _text_turn("again")],
+        prompts=[_text_turn("done") if case in {"first_turn", "claude_reconnect"} else {"steps": steps}, _text_turn("again")],
         after_prompt=_steps(between) if case == "unread_followups" else [],
         after_prompt_release_file=str(release),
     )
     chat.provider = "fake"
     mcp = CiaoMcpService(manager._config)
+    if case == "claude_reconnect":
+        monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="claude"))
+        monkeypatch.setattr(acp_provider, "_MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.1)
+        mark = mcp.registry.mark_discovered
+        attempts: list[str] = []
+
+        def lose_first_list(presented: str, *, expected_token: str | None = None) -> bool:
+            attempts.append(presented)
+            return len(attempts) > 1 and mark(presented, expected_token=expected_token)
+
+        monkeypatch.setattr(mcp.registry, "mark_discovered", lose_first_list)
     control_plane = _FakeControlPlane()
     mcp.bind(control_plane)  # type: ignore[arg-type]
     listener = socket.socket()
@@ -864,6 +945,10 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
         assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
+        if case == "claude_reconnect":
+            assert len(set(attempts)) == 2
+            assert _count(calls, "session/prompt") == _count(calls, "mcp/context_get") == 1
+            return
         if case == "first_turn":
             return
 
@@ -963,7 +1048,8 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
                     expire.set()
                     failure = await asyncio.wait_for(first_event, timeout=5)
                     assert isinstance(failure, ResultEvent) and failure.is_error and failure.prompt_not_sent
-                    assert failure.result == "fake could not complete the turn. Managed MCP discovery failed."
+                    assert "Managed MCP discovery timed out after a refused request" in failure.result
+                    assert "The prompt was not sent." in failure.result
                     assert not failure.network_unavailable
                     assert await registry.verify_token(bearer) is None
                     assert provider.can_drain and provider.native_followups_unsettled
@@ -1726,6 +1812,115 @@ async def test_turn_failure_names_the_adapter_reason_without_its_message(
     assert events[0].result == expected
 
 
+def test_opencode_lock_evidence_bounds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+
+    from ciao.providers.acp.provider import _opencode_session_locked
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path.resolve()))
+    log = tmp_path / "opencode/log/opencode.log"
+    log.parent.mkdir(parents=True)
+    stamp = "2026-12-23T13:00:00.000Z"
+    t = datetime.fromisoformat(stamp).timestamp()
+    line = (
+        f'timestamp={stamp} level=ERROR run=abcd message="Failed to drain Session" '
+        'cause="effect/sql/SqlError: SQLiteError: database is locked" role=server sessionID=ses_test\n'
+    )
+    log.write_text(line)
+    assert _opencode_session_locked("ses_test", t - 10, t + 5)
+    assert not _opencode_session_locked("ses_test", t - 10, t + 5.01)
+    assert not _opencode_session_locked("ses_test", t + 1, t + 2)
+    assert not _opencode_session_locked("ses_test", t - 10, t - 1)
+
+    log.write_text(line + "x" * 65536)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.write_text(line)
+    target = log.rename(log.with_suffix(".old"))
+    log.symlink_to(target)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+    log.unlink()
+    target.rename(log)
+
+    def denied(fd: int, count: int, offset: int) -> bytes:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "pread", denied)
+    assert not _opencode_session_locked("ses_test", t - 1, t + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("match", ["current", "dispatch", "other_session", "stale", "other_failure", "rate_limit"])
+async def test_opencode_lock_does_not_replay_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, match: str,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    log = tmp_path / "opencode/log/opencode.log"
+    log.parent.mkdir(parents=True)
+    run_prompt = AcpSession._run_prompt
+
+    async def locked(self, *args, **kwargs):
+        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if match == "stale":
+            stamp = "2020-01-01T00:00:00.000Z"
+        session = "ses_current2" if match == "other_session" else "ses_current"
+        cause = "SQLiteError: database is locked" if match != "other_failure" else "disk full"
+        message = "Failed to drain Session"
+        fields = f"role=server sessionID={session}"
+        if match == "dispatch":
+            message = "request failed"
+            fields = f'http.span=5005 role=server ref=err_abcd route="POST /api/session/{session}/prompt"'
+        log.write_text(
+            f'timestamp={stamp} level=ERROR run=abcd message="{message}" '
+            f'cause="effect/sql/SqlError: PRIVATE_LOCK_DETAIL LockTimeoutError: {cause}" {fields}\n'
+        )
+        return await run_prompt(self, *args, **kwargs)
+
+    monkeypatch.setattr(AcpSession, "_run_prompt", locked)
+    rpc = {
+        "code": -32603, "message": "Internal error: Failed to execute statement",
+        "data": {"service": "session", "errorName": "unknown"},
+    }
+    if match == "dispatch":
+        rpc.update(message="Internal error: Internal service failure", data={"errorName": "ClientError"})
+    elif match == "rate_limit":
+        rpc.update(message="API Error: 429")
+    config, calls = _install(
+        monkeypatch, tmp_path, sessions=["ses_current"],
+        initialize={"mcpCapabilities": {"http": True}},
+        prompts=[{"steps": [{"prompt_error": rpc}]}],
+    )
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id="opencode"))
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="opencode")
+    request = replace(_request(), provider="opencode", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+    ))
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, request), timeout=10)
+    finally:
+        await provider.disconnect()
+    failure = events[-1]
+    assert isinstance(failure, ResultEvent) and failure.is_error
+    if match in {"current", "dispatch"}:
+        assert "session database was locked" in failure.result
+    elif match == "rate_limit":
+        assert "HTTP 429" in failure.result
+    else:
+        assert "unclassified error (ACP -32603)" in failure.result
+    assert not failure.prompt_not_sent and not failure.network_unavailable
+    assert len(_methods(calls, "session/prompt")) == 1
+    assert "PRIVATE_LOCK_DETAIL" not in failure.result + caplog.text
+
+
 @pytest.mark.asyncio
 async def test_unreadable_image_yields_fixed_error_without_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -2408,7 +2603,10 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
                 patch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
                 result, rejected_grant = await next_turn()
                 assert result.is_error and result.prompt_not_sent
-                assert result.result == "fake could not complete the turn. Managed MCP discovery failed."
+                assert result.result == (
+                    "fake could not complete the turn. Managed MCP discovery timed out after a refused request. "
+                    "The session was kept open for background work. The prompt was not sent."
+                )
                 assert not result.network_unavailable
                 assert await registry.verify_token(rejected_grant) is None
                 assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 1

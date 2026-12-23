@@ -23,6 +23,7 @@
  *   GET  /__fixture__/writes                         every non-GET /api/ request so far
  *   POST /__fixture__/shells    { chat_id, count }    set a chat's running background shells
  *                               (pushes chat_shells; the next snapshot carries the map)
+ *   POST /__fixture__/stalled   { chat_id, stalled }  mark a running turn silent, or null to clear it
  *
  * Workspace order is per session too: POST /api/workspaces/reorder stores a
  * permutation of the workspace names and GET /api/workspaces answers in it.
@@ -562,7 +563,7 @@ function sessionOf(req) {
   const id = /(?:^|;\s*)e2e_session=([^;]+)/.exec(cookie)?.[1] || 'default'
   let state = sessions.get(id)
   if (!state) {
-    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { text_contrast: 'normal', body_font: 'system', theme: null, font_scale: null, custom_colors: {}, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {} }
+    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { theme: null, color_theme: 'default', custom_themes: {}, font_scale: null, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {}, stalled: {} }
     sessions.set(id, state)
   }
   return state
@@ -1198,6 +1199,14 @@ const server = http.createServer(async (req, res) => {
       for (const socket of state.sockets) socket.send({ type: 'chat_shells', chat_id: chatId, project_id: '', running_shells: count })
       return sendJson(res, { ok: true, running_shells: state.runningShells })
     }
+    if (pathname === '/__fixture__/stalled') {
+      const body = await readBody(req)
+      const chatId = String(body?.chat_id ?? '')
+      if (body?.stalled) state.stalled[chatId] = body.stalled
+      else delete state.stalled[chatId]
+      for (const socket of state.sockets) socket.send({ type: 'chat_stalled', chat_id: chatId, project_id: '', stalled: body?.stalled ?? null })
+      return sendJson(res, { ok: true })
+    }
     if (pathname === '/__fixture__/drop-ws') {
       const dropped = state.sockets.size
       for (const socket of state.sockets) socket.drop()
@@ -1444,8 +1453,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'PATCH' && pathname === '/api/settings/appearance') {
       const state = sessionOf(req)
-      for (const key of ['text_contrast', 'body_font', 'theme', 'font_scale', 'custom_colors']) {
+      for (const key of ['theme', 'color_theme', 'custom_themes', 'font_scale']) {
         if (body && body[key] !== undefined) state.appearance[key] = body[key]
+      }
+      // As the engine does: a worn theme that was deleted falls back to the default.
+      if (state.appearance.color_theme.startsWith('custom-')
+        && !Object.hasOwn(state.appearance.custom_themes || {}, state.appearance.color_theme)) {
+        state.appearance.color_theme = 'default'
       }
       state.appearance.revision = `a${Number(state.appearance.revision.slice(1)) + 1}`
       return sendJson(res, state.appearance)
@@ -1619,6 +1633,7 @@ server.on('upgrade', (req, socket) => {
   // The needs-you map is complete too: a chat it does not name holds none.
   frame.chat_actions = Object.fromEntries([...state.chatActions].filter(([, list]) => list.length))
   frame.running_shells = { ...state.runningShells }
+  frame.stalled = { ...state.stalled }
   ws.send(frame)
 })
 

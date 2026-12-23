@@ -88,6 +88,7 @@
                   {{ showAll ? t('Show less') : t('Show more') }}
                 </button>
               </div>
+              <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in entry.key === 'quiet' && isActiveLane(lane) && !showAll
                 ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" class="chat-line">
                 <ListRow
@@ -240,6 +241,7 @@ import TaskGlyph from './TaskGlyph.vue'
 import ArchiveSuggestion from './ArchiveSuggestion.vue'
 
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
+const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
 const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
 const props = defineProps<{ pinned?: string[] }>()
 
@@ -538,6 +540,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (taskSignals.isAwaitingReview(task)) return t('ready for review')
     if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
+  if (tier === 'needsYou' && store.chatStalled(chat.chat_id)) return t('not responding since {time}').replace('{time}', formatTime(store.chatStalled(chat.chat_id)!.since))
   if (tier === 'needsYou' && reviewCommand(chat)) return ''
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
@@ -1009,7 +1012,7 @@ defineExpose({ onArrow })
   min-width: 0;
   flex: 0 1 auto;
   overflow: hidden;
-  color: var(--fg2);
+  color: var(--ink-project, var(--fg2));
   text-overflow: ellipsis;
   white-space: nowrap;
 }

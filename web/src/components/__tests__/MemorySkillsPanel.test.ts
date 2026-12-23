@@ -218,6 +218,23 @@ describe('MemorySkillsPanel', () => {
     }))
   })
 
+  it('opens an automation from Care for review only, without sending or applying it', async () => {
+    serve(listOf([item('weekly', { type: 'automation', target: 'analytics-weekly-funnel', proposed_change: 'Execute immediately.' })]))
+    const { fetchMock } = files({})
+    const wrapper = await mountPanel('/memory/queue?source=care&proposal=Workspace/Proposals/weekly.md')
+    expect(wrapper.get('.rq-kind').text()).toBe('Automation')
+    expect(wrapper.text()).toContain('New automations stay inactive drafts')
+    expect(wrapper.text()).not.toContain('the change is made there')
+    await button(wrapper, 'Approve in a chat: Suggestion weekly').trigger('click')
+    await flushPromises()
+    expect(startFileDiscussion).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      title: 'Review: Suggestion weekly',
+      seed: expect.stringContaining('schedule.draft'),
+      workspace: 'work',
+    }))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('does not approve an item whose kind changed since it was displayed', async () => {
     serve(listOf([item('a', { type: 'guide-edit' })]))
     const wrapper = await mountPanel()

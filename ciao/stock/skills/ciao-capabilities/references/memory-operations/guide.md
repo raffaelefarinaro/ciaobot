@@ -6,6 +6,8 @@ Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look
 
 For Managed MCP Care, follow the active checklist and the steps' transport instructions. The general examples do not add operations to the run.
 
+Weekly [opportunities](references/curation-pass-opportunities.md) uses only the scoped `ciao learning-digest`, project notes, existing skills and managed project and schedule inventories. The digest supplies recurrence signals, never authority to apply a change. Leave the underlying task files and captured activity alone. An automation suggestion belongs in `Workspace/Proposals/` and stays inactive.
+
 For attended managed MCP turns, use `vault` (actions `search`, `related`, `create_note`) and `memory` (actions `status`, `add`, `replace`, `remove`). Follow their scoped authorization and report refusals. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
 
 For requested shared work in attended chats, read [Shared brains](../shared-brains.md) first. Use `vault {action:'brain_find'}` for lookup, `vault {action:'brain_setup'}` for requested initialization, `vault {action:'brain_template'}` for a draft and `vault {action:'brain_sync'}` for authorized single-note Git publishing. Keep shared facts in their own folder. Unattended Care must never open, edit or publish shared notes. The engine checks them read-only after the turn.

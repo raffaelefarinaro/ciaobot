@@ -230,7 +230,7 @@ describe('TaskOriginNote', () => {
     expect(wrapper.text()).not.toContain('Complete without note')
     const noteLabel = wrapper.get('label.task-origin-note-label')
     expect(noteLabel.attributes('for')).toBe(wrapper.get('textarea.task-origin-note').attributes('id'))
-    expect(noteLabel.text()).toBe('How was it completed? (optional)')
+    expect(noteLabel.text()).toBe('Anything worth remembering? (optional)')
     // A blank note is allowed: the action is never held back by the field.
     expect((wrapper.get('.task-origin-actions .btn-primary').element as HTMLButtonElement).disabled).toBe(false)
   })

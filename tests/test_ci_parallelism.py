@@ -112,7 +112,6 @@ def test_only_superseded_pr_runs_are_cancelled() -> None:
 
 def test_lean_develop_and_full_release_scopes() -> None:
     workflow = (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text()
-    assert "  push:" not in workflow.split("\npermissions:", 1)[0]
     assert "workflow_dispatch:" in workflow
     jobs = _jobs()
     assert "github.base_ref == 'main'" in jobs["linux-server-latest-python"].split("steps:", 1)[0]
@@ -121,6 +120,32 @@ def test_lean_develop_and_full_release_scopes() -> None:
     nightly = (Path(__file__).parents[1] / ".github/workflows/nightly-ci.yml").read_text()
     assert "schedule:" in nightly
     assert "gh workflow run ci.yml --ref develop" in nightly
+
+
+def test_develop_pushes_run_only_the_linux_gates() -> None:
+    # A merge must never wait for a scarce GitHub Mac runner. Every job either
+    # runs on a push or says that it does not; a new job has to choose.
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text()
+    )
+    # YAML 1.1 reads the bare key `on` as true.
+    assert workflow[True]["push"] == {"branches": ["develop"]}
+    skipped_on_push = {
+        "web-scope": "github.event_name != 'push'",
+        "mac-scope": "github.event_name != 'push'",
+        "mac-app": "github.event_name != 'push'",
+        "linux-e2e": "github.event_name == 'pull_request'",
+        "linux-server-latest-python": "github.event_name == 'workflow_dispatch' || github.base_ref == 'main'",
+        "test": "github.event_name == 'workflow_dispatch' || github.base_ref == 'main'",
+    }
+    on_push = {"linux-server", "linux-web", "linux-install-smoke"}
+    jobs = workflow["jobs"]
+    assert set(jobs) == on_push | set(skipped_on_push)
+    for name, condition in skipped_on_push.items():
+        assert condition in jobs[name]["if"], name
+    for name in on_push:
+        assert "if" not in jobs[name], name
+        assert jobs[name]["runs-on"] == "ubuntu-24.04", name
 
 
 def test_mac_app_waits_only_for_fast_mac_scope_detection() -> None:
@@ -136,7 +161,7 @@ def test_mac_app_waits_only_for_fast_mac_scope_detection() -> None:
     assert '-- mac/ web/src/lib/workspaceColors.ts web/src/styles/app.css web/src/components/QuickEntryView.vue web/src/lib/voiceHandoff.ts web/src/lib/quickPanelBridge.ts pyproject.toml uv.lock)"' in scope
     app = jobs["mac-app"]
     assert "needs: mac-scope" in app
-    assert "if: ${{ !cancelled() }}" in app
+    assert "if: ${{ !cancelled() && github.event_name != 'push' }}" in app
     assert 'test "$SCOPE_RESULT" = success' in app
     assert "macos-15" in app
     assert "working-directory: mac" in app
