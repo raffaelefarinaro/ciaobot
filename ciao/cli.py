@@ -3138,6 +3138,32 @@ def _unsure_check_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _project_notes_command(args: argparse.Namespace) -> int:
+    """Check, fix or sort the active workspace's project notes. Prints JSON."""
+    from ciao import project_notes
+    from ciao.file_kernel import QueueLockError
+    from ciao.unsure_list import UnsureError
+
+    try:
+        notes = project_notes.for_active_workspace()
+        if args.action in {"outline", "apply"} and not args.project:
+            raise project_notes.ProjectNotesError(f"{args.action} needs --project")
+        if args.action == "outline":
+            result = notes.outline(args.project)
+        elif args.action == "apply":
+            plan = json.load(sys.stdin)
+            if not isinstance(plan, dict) or not all(isinstance(value, str) for value in plan.values()):
+                raise project_notes.ProjectNotesError("the plan must be a JSON object of id: destination")
+            result = notes.apply(args.project, args.revision, plan)
+        else:
+            result = {"check": notes.check, "fix": notes.fix, "ask": notes.ask}[args.action]()
+    except (project_notes.ProjectNotesError, QueueLockError, UnsureError, OSError, ValueError) as exc:
+        print(f"ciao project-notes: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def _proposal_check_command(args: argparse.Namespace) -> int:
     """Validate one proposal file and print every problem, so the agent can fix it."""
     from ciao import proposal_files
@@ -4394,6 +4420,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     unsure_check_parser.add_argument("--vault-root", type=Path, required=True, help="Workspace vault root.")
     unsure_check_parser.set_defaults(func=_unsure_check_command)
+
+    project_notes_parser = subparsers.add_parser(
+        "project-notes",
+        help="Keep each project to a short main note and a log beside it.",
+        description=(
+            "JSON for the active workspace. check: what differs (changes nothing). fix: rename the main "
+            "note, add a missing log, ask once before sorting. outline: a note's blocks not yet sorted. "
+            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back."
+        ),
+    )
+    project_notes_parser.add_argument("action", choices=("check", "fix", "outline", "apply", "ask"))
+    project_notes_parser.add_argument("--project", default="", help="Project folder name.")
+    project_notes_parser.add_argument("--revision", default="", help="The revision the outline printed.")
+    project_notes_parser.set_defaults(func=_project_notes_command)
 
     proposal_check_parser = subparsers.add_parser(
         "proposal-check",

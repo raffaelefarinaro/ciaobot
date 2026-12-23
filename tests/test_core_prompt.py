@@ -261,7 +261,7 @@ def test_disclosed_memory_procedures_remain_available() -> None:
     for instruction in (
         "Separate entries with `§`",
         "[expires: YYYY-MM-DD]",
-        "`README.md` first, then `<folder-name>.md`",
+        "`<folder-name>.md` first, then `README.md`",
         "relative Markdown links",
         "preserve its frontmatter",
         "`file_surface`",

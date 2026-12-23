@@ -36,6 +36,7 @@ In Managed MCP Care, apply approved region additions, replacements, removals and
 | `restore to <region>: <sentence> "<entry>"` | a region entry a care step removed, offered back | add the entry back with `memory {action:'add'}`, delete the line; never offered for a permission, address, credential or instruction |
 | `category:` | a thing no category in VOCABULARY.md covers | not yours to add (categories belong to Settings): leave the line, report it as a `needs you` item: "add the category, then ask me to file the note" |
 | `repo <path>:` | a fact for a linked repository's AGENTS.md | leave the line and report it as a `needs you` item; an attended chat applies it, because an unattended run writes only under the vault |
+| `project notes:` | the engine's question whether care may sort project notes into their logs; only `ciao project-notes` writes it | leave the line: the projects step's `ciao project-notes fix` records the answer and removes it |
 | `rule flip <memory\|task>/<key>: <sentence> <old> -> <new>` | a change to a decision rule | leave the line and report it; an attended chat applies it with `ciao decision-rules-write` |
 
 - Flatten to one line, present tense. Never put a credential value on it; name the credential.
