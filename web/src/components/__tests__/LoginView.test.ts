@@ -7,6 +7,11 @@ import { defineComponent, h, nextTick } from 'vue'
 
 const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
+const native = vi.hoisted(() => ({
+  hasNativeFolderPicker: vi.fn(() => false),
+  pickNativeFolder: vi.fn<() => Promise<string | null>>(),
+}))
+vi.mock('../../lib/nativeFolder', () => native)
 const mountedWrappers: VueWrapper[] = []
 
 vi.mock('../../lib/api', () => ({
@@ -44,6 +49,8 @@ beforeEach(() => {
   }
   mockApiGet.mockReset()
   mockApiPost.mockReset()
+  native.hasNativeFolderPicker.mockReset()
+  native.pickNativeFolder.mockReset()
 })
 
 afterEach(() => {
@@ -258,6 +265,59 @@ describe('LoginView setup wizard tests', () => {
     // Server adopts the discovered workspaces via detect_nested_workspaces;
     // we don't send a synthetic name that would otherwise be ignored.
     expect(body).not.toHaveProperty('workspace_name')
+  })
+
+  it('inspects both native selections and preserves verified notes on cancellation', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    native.pickNativeFolder.mockResolvedValueOnce('/My Data').mockResolvedValueOnce('/Notes').mockResolvedValueOnce(null)
+    mockApiGet.mockImplementation(async (url: string) => url.includes('notes_folder=')
+      ? { notes_resolved: '/Notes', notes_identity: '1:2' }
+      : { bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-workspace-browse').trigger('click')
+    await flushPromises()
+    expect(mockApiGet).toHaveBeenCalledWith('/api/setup/inspect-folder?path=%2FMy%20Data')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await wrapper.get('#setup-notes-browse').trigger('click')
+    await flushPromises()
+    expect(mockApiGet).toHaveBeenCalledWith('/api/setup/inspect-folder?path=%2FMy%20Data&notes_folder=%2FNotes')
+    expect(wrapper.text()).toContain('Notes: /Notes')
+    mockApiGet.mockClear()
+    await wrapper.get('#setup-notes-browse').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Notes: /Notes')
+    expect(mockApiGet).not.toHaveBeenCalled()
+    expect(wrapper.find('.picker-modal').exists()).toBe(false)
+  })
+
+  it('ignores a native selection after a newer manual edit', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    let resolve!: (path: string) => void
+    native.pickNativeFolder.mockReturnValue(new Promise(done => { resolve = done }))
+    mockApiGet.mockResolvedValue({ bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-workspace-browse').trigger('click')
+    await wrapper.get('#setup-workspace').setValue('/new')
+    resolve('/old')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#setup-workspace').element.value).toBe('/new')
+    expect(mockApiGet).not.toHaveBeenCalledWith('/api/setup/inspect-folder?path=%2Fold')
+  })
+
+  it('falls back to the server browser for notes when the native picker refuses', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    native.pickNativeFolder.mockRejectedValue(new Error('refused'))
+    mockApiGet.mockImplementation(async (url: string) => url.startsWith('/api/setup/list-dirs')
+      ? { path: '/Notes', display_path: '/Notes', dirs: [] }
+      : { bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await wrapper.get('#setup-notes-browse').trigger('click')
+    await flushPromises()
+    await wrapper.get('.picker-select').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#setup-workspace').element.value).toBe('~/Ciaobot')
+    expect(wrapper.get<HTMLInputElement>('#setup-notes-folder').element.value).toBe('/Notes')
+    expect(mockApiGet).toHaveBeenCalledWith('/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=%2FNotes')
   })
 
   it('opens the folder picker, lists directories, and writes the selection into the workspace field', async () => {

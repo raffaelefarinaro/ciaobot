@@ -98,7 +98,7 @@
               type="button"
               class="btn-small"
               :disabled="loading"
-              @click="openPicker()"
+              @click="openPicker('workspace')"
             >{{ t('Browse…') }}</button>
           </div>
           <span class="hint">{{ t('Holds Ciaobot\'s data and your notes. Pick an empty folder for a fresh start, or a folder of notes you already have: they stay where they are and are not moved or uploaded.') }}</span>
@@ -117,7 +117,10 @@
           <label class="notes-choice"><input v-model="separateNotes" type="checkbox" :disabled="loading"> {{ t('Keep my notes in a separate existing folder') }}</label>
           <template v-if="separateNotes">
             <label for="setup-notes-folder">{{ t('Notes folder on the Ciaobot computer') }}</label>
-            <input id="setup-notes-folder" v-model="notesFolder" class="form-input" autocomplete="off" :disabled="loading" @change="inspectNotesFolder">
+            <div class="input-row">
+              <input id="setup-notes-folder" v-model="notesFolder" class="form-input" autocomplete="off" :disabled="loading" @change="inspectNotesFolder">
+              <button id="setup-notes-browse" type="button" class="btn-small" :disabled="loading" @click="openPicker('notes')">{{ t('Browse…') }}</button>
+            </div>
             <span class="hint">{{ t('Ciaobot\'s data and credentials stay in the Ciaobot folder; your notes stay in this folder. Your cloud client manages any syncing.') }}</span>
             <span v-if="notesError" class="hint hint--warn" role="alert">{{ notesError }}</span>
             <span v-else-if="notesResolved" class="hint">{{ t('Notes:') }} {{ notesResolved }} · {{ t('Ciaobot data:') }} {{ workspace }}</span>
@@ -201,10 +204,10 @@
           <div
             class="picker-modal"
             role="dialog"
-            :aria-label="t('Choose workspace folder')"
+            :aria-label="pickerTarget === 'notes' ? t('Notes folder on the Ciaobot computer') : t('Choose workspace folder')"
           >
             <div class="picker-head">
-              <span class="picker-title">{{ t('Choose Workspace Folder') }}</span>
+              <span class="picker-title">{{ pickerTarget === 'notes' ? t('Notes folder on the Ciaobot computer') : t('Choose Workspace Folder') }}</span>
               <span class="picker-help">
                 {{ t('Click a folder below to open it, or create one at the bottom. Nothing is selected until you press') }} <strong>{{ t('Use this folder') }}</strong>.
               </span>
@@ -331,6 +334,7 @@ import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
+import { useSetupFolderPicker } from './onboarding/useSetupFolderPicker'
 import InterfaceLanguageSelect from './InterfaceLanguageSelect.vue'
 import { isDesktopClient } from '../lib/pwaPlatform'
 
@@ -418,7 +422,12 @@ async function inspectNotesFolder() {
     if (id === notesInspection) notesError.value = errorMessage(e, t('Could not inspect the notes folder.'))
   }
 }
-watch([notesFolder, workspace, separateNotes], () => { notesInspection++; notesResolved.value = ''; notesIdentity.value = ''; notesError.value = '' })
+watch([notesFolder, workspace, separateNotes], () => {
+  notesInspection++
+  notesResolved.value = ''
+  notesIdentity.value = ''
+  notesError.value = ''
+}, { flush: 'sync' })
 
 // Folder inspection: when the chosen workspace folder already contains
 // nested workspace directories (e.g. memory-vault/personal/, memory-vault/work/),
@@ -431,6 +440,7 @@ const macosAccessNote = ref('')
 let inspectToken = 0
 
 async function inspectWorkspaceFolder(rawPath: string) {
+  const token = ++inspectToken
   const path = rawPath.trim()
   if (!path) {
     detectedWorkspaces.value = []
@@ -439,7 +449,6 @@ async function inspectWorkspaceFolder(rawPath: string) {
     folderInspecting.value = false
     return
   }
-  const token = ++inspectToken
   folderInspecting.value = true
   try {
     const data = await api.get<{
@@ -502,7 +511,26 @@ function applyPickerListing(listing: DirListing) {
   pickerDirs.value = listing.dirs || []
 }
 
-async function openPicker() {
+type PickerTarget = 'workspace' | 'notes'
+const pickerTarget = ref<PickerTarget>('workspace')
+const nativePicker = useSetupFolderPicker([workspace, notesFolder, separateNotes, loading, isBootstrap])
+
+function applyFolder(target: PickerTarget, path: string) {
+  if (target === 'notes') {
+    notesFolder.value = path
+    void inspectNotesFolder()
+  } else {
+    workspace.value = path
+  }
+}
+
+async function openPicker(target: PickerTarget) {
+  if (nativePicker.available) {
+    const path = await nativePicker.pick()
+    if (path === null) return
+    if (path !== undefined) return applyFolder(target, path)
+  }
+  pickerTarget.value = target
   pickerOpen.value = true
   pickerPath.value = ''
   pickerDisplayPath.value = ''
@@ -512,7 +540,7 @@ async function openPicker() {
   newFolderName.value = ''
   pickerLoading.value = true
   try {
-    const current = workspace.value.trim()
+    const current = (target === 'notes' ? notesFolder : workspace).value.trim()
     let listing: DirListing
     if (current) {
       try {
@@ -569,7 +597,7 @@ async function createPickerFolder() {
 
 function selectPickerFolder() {
   if (!pickerPath.value) return
-  workspace.value = pickerPath.value
+  applyFolder(pickerTarget.value, pickerPath.value)
   pickerOpen.value = false
 }
 

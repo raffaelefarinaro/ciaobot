@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import OnboardingLocationStage from '../OnboardingLocationStage.vue'
+import { hasNativeFolderPicker, pickNativeFolder } from '../../../lib/nativeFolder'
 import OnboardingView from '../OnboardingView.vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useOnboardingStore } from '../../../stores/onboarding'
@@ -14,6 +16,7 @@ vi.mock('vue-router', async importOriginal => ({
   useRouter: () => ({ replace }),
 }))
 vi.mock('../../../lib/api', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }))
+vi.mock('../../../lib/nativeFolder', () => ({ hasNativeFolderPicker: vi.fn(), pickNativeFolder: vi.fn() }))
 
 beforeEach(() => { setActivePinia(createPinia()); vi.resetAllMocks(); routeQuery.value = {} })
 
@@ -49,6 +52,25 @@ describe('OnboardingView resumes', () => {
 })
 
 describe('OnboardingView', () => {
+  it('inspects native folder choices before allowing a fresh setup to continue', async () => {
+    vi.mocked(hasNativeFolderPicker).mockReturnValue(true)
+    vi.mocked(pickNativeFolder).mockResolvedValueOnce('/Notes').mockResolvedValueOnce('/Denied')
+    vi.mocked(api.get).mockResolvedValueOnce({ mode: 'notes' }).mockResolvedValueOnce({ ok: false, error: 'Not readable' })
+    const wrapper = mount(OnboardingLocationStage, {
+      props: { busy: false, context: { target: { kind: 'installation' }, revision: 1, provisioned: false, workspace: '' } },
+    })
+    await wrapper.get('#onboarding-name').setValue('personal')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith('/api/setup/inspect-folder?path=%2FNotes')
+    expect(wrapper.text()).toContain('Existing notes found')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Not readable')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
+  })
+
   it('waits for the context before mounting a stage', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'location' }, workspaces: {} }) as never

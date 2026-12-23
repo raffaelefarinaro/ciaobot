@@ -10,6 +10,7 @@ import { useProjectStore } from '../../stores/projects'
 import OnboardingStack from './OnboardingStack.vue'
 import OnboardingField from './OnboardingField.vue'
 import OnboardingButton from './OnboardingButton.vue'
+import { useSetupFolderPicker } from './useSetupFolderPicker'
 
 const props = defineProps<{ context: OnboardingStageContext; busy: boolean }>()
 const emit = defineEmits<{ state: [state: StageState]; renamed: [name: string] }>()
@@ -96,6 +97,16 @@ watch(() => props.context.workspace, value => {
 watch(name, () => {
   if (!renameUnconfirmed.value) renameError.value = ''
 })
+
+const folderInput = ref<HTMLInputElement>()
+const nativePicker = useSetupFolderPicker([folder, () => props.context.provisioned, () => props.busy])
+async function browse() {
+  const path = await nativePicker.pick()
+  if (path === null) return
+  if (path === undefined) return folderInput.value?.focus()
+  folder.value = path
+  await inspect()
+}
 
 let inspectorId = 0
 async function inspect() {
@@ -202,7 +213,10 @@ defineExpose({ save })
     </div>
     <OnboardingField v-else id="onboarding-folder" :label="t('Main Ciaobot folder')" :error="t(folderError)">
       <template #default="{ describedby }">
-        <input id="onboarding-folder" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
+        <input id="onboarding-folder" ref="folderInput" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
+      </template>
+      <template v-if="nativePicker.available" #below>
+        <OnboardingButton :disabled="busy" @click="browse">{{ t('Browse…') }}</OnboardingButton>
       </template>
       <template #help>
         <p>{{ t('Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.') }}</p>
