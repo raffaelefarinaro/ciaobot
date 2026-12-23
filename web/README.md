@@ -52,7 +52,7 @@ current workspace. Browser coverage exercises desktop and phone viewports.
 Manual and interval proposals do not require a timezone; wall-clock proposals
 require an explicit timezone before creation.
 
-Settings → Shared brains offers **Entire workspace** or up to 100 selected projects at link time and on edit. Scope determines which chats receive the reference. File permissions and the Memory Map are independent. Care reports aggregate counts only for project-scoped brains. Private guidance stays in the registry; each field accepts up to 1,000 characters. Push consent requires Git sync approval and the exact verified destination. Writing and publishing require a user request.
+Settings → Shared brains defaults new links to **Selected projects** (1–100). Search by name and use the displayed IDs to distinguish duplicates or remove unavailable projects. Adding projects to a limited scope or granting **Entire workspace** requires confirmation. Scope determines which chats receive the reference. File permissions and the Memory Map are independent. Care reports aggregate counts only for project-scoped brains. Private guidance stays in the registry; each field accepts up to 1,000 characters. Push consent requires Git sync approval and the exact verified destination. Writing and publishing require a user request.
 
 **Open setup draft** rechecks the registration and opens an editable, unsent draft in a new eligible project chat. The project selector defaults to General when available and otherwise to the first eligible project. The draft names the brain, asks for an inspection and a setup proposal or guidance on the existing structure, and waits for approval. It contains no path or routing settings. Disabled and unavailable links have no setup action.
 

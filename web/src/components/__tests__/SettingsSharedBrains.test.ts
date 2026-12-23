@@ -238,10 +238,11 @@ describe('SettingsSharedBrains linking', () => {
     expect((view.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
   })
 
-  it('keeps the existing list and adds the derived name without approval by default', async () => {
+  it('keeps the existing list and adds the derived name without Git approval', async () => {
     apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
+    await view.get('input[value=false]').setValue()
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
@@ -254,6 +255,7 @@ describe('SettingsSharedBrains linking', () => {
   it('sends the reviewed origin approval only after the user enables updates', async () => {
     const view = await mountCard()
     await selectFolder(view)
+    await view.get('input[value=false]').setValue()
     await view.get('input[type="checkbox"]').setValue(true)
     await view.find('form').trigger('submit')
     await flushPromises()
@@ -267,6 +269,7 @@ describe('SettingsSharedBrains linking', () => {
     updateWorkspace.mockRejectedValueOnce(apiError('Folder changed', { error: 'Folder changed' }))
     const view = await mountCard()
     await selectFolder(view)
+    await view.get('input[value=false]').setValue()
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(view.find('[role="alert"]').text()).toContain('Folder changed')
@@ -359,8 +362,10 @@ describe('Shared brain routing', () => {
     expect(view.get('.projects input').attributes('disabled')).toBeDefined()
     await view.findAll('.projects input')[1].setValue(false)
     expect(view.get('.projects input').attributes('disabled')).toBeUndefined()
-    await view.get('input[type=radio]').setValue()
+    await view.get('input[value=false]').setValue()
     await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(askConfirm).toHaveBeenCalledWith(expect.stringContaining('future projects'), expect.anything())
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
       shared_brains_if: 'rev-1',
       shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true, project_ids: [] }],
@@ -373,13 +378,13 @@ describe('Shared brain routing', () => {
     const view = await mountCard()
     await selectFolder(view)
     await view.get('input[type=checkbox]').setValue(true)
-    await view.get('.routing input[type=checkbox]').setValue(true)
+    await view.get('.routing > label input').setValue(true)
     await view.get('.shared-brain-sync input').setValue(false)
-    expect(view.find('.routing input[type=checkbox]').exists()).toBe(false)
+    expect(view.find('.routing > label input').exists()).toBe(false)
     await view.get('.shared-brain-sync input').setValue(true)
-    expect((view.get('.routing input[type=checkbox]').element as HTMLInputElement).checked).toBe(false)
-    await view.get('.routing input[type=checkbox]').setValue(true)
-    await view.findAll('input[type=radio]')[1].setValue()
+    expect((view.get('.routing > label input').element as HTMLInputElement).checked).toBe(false)
+    await view.get('.routing > label input').setValue(true)
+    expect((view.get('input[value=true]').element as HTMLInputElement).checked).toBe(true)
     expect(view.get('.projects').text()).toBe('Design')
     await view.get('form').trigger('submit')
     expect(updateWorkspace).not.toHaveBeenCalled()
@@ -392,11 +397,36 @@ describe('Shared brain routing', () => {
     })
   })
 
+  it('identifies duplicate names, searches without dropping choices and confirms newly included projects', async () => {
+    projectStore.projects = ['p1', 'p2'].map((project_id, order) => ({
+      name: 'Studio', project_id, workspace: 'personal', order, created_at: '', context: '', vault_folder: '',
+    }))
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, project_ids: ['p1', 'gone'] }] })
+    const view = await mountCard()
+    expect(view.get('.shared-brain-scope').text()).toContain('Studio · p1, Unavailable project · gone')
+    await button(view, 'Edit')!.trigger('click')
+    await view.get('input[value=gone]').setValue(false)
+    const search = view.get('input[type=search]')
+    await search.setValue('missing')
+    expect(view.get('.projects').text()).toBe('No matching projects')
+    await search.setValue('P2')
+    expect(view.get('.projects').text()).toBe('Studio · p2')
+    await view.get('input[value=p2]').setValue(true)
+    askConfirm.mockResolvedValueOnce(false)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(askConfirm).toHaveBeenCalledWith(expect.stringContaining('Studio · p2'), expect.anything())
+    expect(updateWorkspace).not.toHaveBeenCalled()
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(updateWorkspace.mock.calls[0][1].shared_brains[0].project_ids).toEqual(['p1', 'p2'])
+  })
+
   it('keeps unknown projects, preserves other rows and retries a failed edit without losing the draft', async () => {
     apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, ...scoped }, { ...LOCAL, purpose: 'Study' }] })
     const view = await mountCard()
     await button(view, 'Edit')!.trigger('click')
-    expect(view.get('.projects').text()).toBe('p1')
+    expect(view.get('.projects').text()).toBe('Unavailable project · p1')
     await view.get('textarea').setValue('Design')
     updateWorkspace.mockRejectedValueOnce(new Error('offline'))
     await view.get('form').trigger('submit')
@@ -561,8 +591,10 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
+    await view.get('input[value=false]').setValue()
     void view.find('form').trigger('submit')
     await flushPromises()
+    expect(updateWorkspace).toHaveBeenCalledOnce()
 
     apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [OTHER] })
     projectStore.activeWorkspace = 'other'
@@ -578,6 +610,7 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
+    await view.get('input[value=false]').setValue()
     apiGet.mockRejectedValueOnce(apiError('engine blip'))
     await view.find('form').trigger('submit')
     await flushPromises()

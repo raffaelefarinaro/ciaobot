@@ -62,7 +62,8 @@
           </p>
           <p v-if="brain.kind === 'git'" class="shared-brain-identity">{{ brain.identity }}</p>
           <p class="shared-brain-path">{{ brain.path }}</p>
-          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }} · {{ scopeLabel(brain) }}</p>
+          <p class="shared-brain-scope"><strong>{{ t('Chat scope') }}</strong> · {{ scopeLabel(brain) }}</p>
+          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }}</p>
           <p
             class="shared-brain-status"
             :class="`shared-brain-status--${statusOf(brain).tone}`"
@@ -84,18 +85,18 @@
                 :aria-label="`${t('Project')} · ${brain.name}`"
                 @change="selections[brain.path] = ($event.target as HTMLSelectElement).value">
                 <option v-for="project in setupProjects(brain)" :key="project.project_id" :value="project.project_id">
-                  {{ project.name }}
+                  {{ projectLabel(project.project_id) }}
                 </option>
               </select>
             </label>
-            <span v-else>{{ t('Project') }} · {{ setupProject(brain)?.name }}</span>
+            <span v-else>{{ t('Project') }} · {{ projectLabel(setupProject(brain)!.project_id) }}</span>
             <button type="button" class="btn-secondary btn-small" :disabled="busy"
               :aria-label="`${t('Open setup draft')} · ${brain.name}`" @click="openSetup(brain)">
               {{ opening === brain.path ? t('Opening…') : t('Open setup draft') }}
             </button>
           </div>
           <form v-if="editing === brain.path" class="shared-brain-review" @submit.prevent="saveEdit">
-            <SharedBrainRoutingFields ref="editor" v-model="draft" v-model:limited="limited"
+            <SharedBrainRoutingFields ref="editor" v-model="draft" v-model:limited="limited" :project-label="projectLabel"
               :disabled="saving || listStale"
               :push-origin="brain.kind === 'git' && !brain.problem && !brain.origin_changed && !brain.missing ? brain.push_origin : undefined" />
             <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
@@ -130,7 +131,7 @@
             {{ candidate.kind === 'git' ? t('Git checkout') : candidate.kind === 'git_metadata' ? t('Git metadata found') : t('Folder') }} · {{ t('Local only.') }}
             {{ candidate.sync_unavailable }}
           </p>
-          <SharedBrainRoutingFields v-model="draft" v-model:limited="limited" :disabled="saving || listStale"
+          <SharedBrainRoutingFields v-model="draft" v-model:limited="limited" :project-label="projectLabel" :disabled="saving || listStale"
             :push-origin="automaticUpdates ? candidate.sync?.origin : undefined" />
           <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
           <div class="action-row settings-actions">
@@ -224,7 +225,7 @@ const automaticUpdates = ref(false)
 const editing = ref('')
 const editor = ref<InstanceType<typeof SharedBrainRoutingFields>[]>([])
 let editButton: HTMLButtonElement | null = null
-const limited = ref(false)
+const limited = ref(true)
 const draft = ref<SharedBrainRouting>({ project_ids: [] })
 const opening = ref('')
 const selections = ref<Record<string, string>>({})
@@ -289,9 +290,20 @@ async function openSetup(brain: SharedBrainState) {
   }
 }
 
+const projectLabels = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of projectStore.workspaceProjects) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return new Map(projectStore.workspaceProjects.map(({ project_id, name }) =>
+    [project_id, counts.get(name)! > 1 ? `${name} · ${project_id}` : name]))
+})
+
+function projectLabel(id: string) {
+  return projectLabels.value.get(id) ?? `${t('Unavailable project')} · ${id}`
+}
+
 function scopeLabel(brain: SharedBrainState): string {
   return brain.project_ids?.length
-    ? brain.project_ids.map(id => projectStore.workspaceProjects.find(p => p.project_id === id)?.name ?? id).join(', ')
+    ? brain.project_ids.map(projectLabel).join(', ')
     : t('Entire workspace')
 }
 
@@ -320,11 +332,28 @@ async function closeEdit() {
   editButton?.focus()
 }
 
+async function confirmExpansion(name: string, added?: string[]) {
+  const audience = added ? added.map(projectLabel).join(', ') : t('All projects in this workspace, including future projects.')
+  return askConfirm(t('Chats in these projects will receive “{name}” as a reference:').replace('{name}', () => name)
+    + '\n' + audience, { title: t('Expand chat scope?'), confirmLabel: t('Confirm') })
+}
+
 async function saveEdit() {
   if (!editing.value || cannotSubmit.value) return
-  const rows = currentRows().map(row => row.path === editing.value ? { ...row, ...draftRouting() } : row)
-  if (!await save(rows)) return
+  const brain = brains.value?.find(row => row.path === editing.value)
+  if (!brain) return
   const epoch = workspaceEpoch
+  const expected = revision.value
+  const changes = draftRouting()
+  if (brain.project_ids?.length) {
+    const added = changes.project_ids?.filter(id => !brain.project_ids!.includes(id))
+    if (!limited.value || added?.length) {
+      if (!await confirmExpansion(brain.name, limited.value ? added : undefined)) return
+      if (epoch !== workspaceEpoch || editing.value !== brain.path || cannotSubmit.value) return
+    }
+  }
+  const rows = currentRows().map(row => row.path === brain.path ? { ...row, ...changes } : row)
+  if (!await save(rows, expected)) return
   resetPicker()
   await load()
   await nextTick()
@@ -403,7 +432,7 @@ function resetPicker(): void {
   ++pickerTicket
   editing.value = ''
   draft.value = { project_ids: [] }
-  limited.value = false
+  limited.value = true
   picking.value = false
   folderListing.value = null
   directPath.value = ''
@@ -425,7 +454,7 @@ async function closePicker(): Promise<void> {
 
 async function openPicker(): Promise<void> {
   draft.value = { project_ids: [] }
-  limited.value = false
+  limited.value = true
   if (hasNativeFolderPicker()) {
     const mine = ++pickerTicket
     let path: string | null | undefined
@@ -513,6 +542,8 @@ async function linkFolder(): Promise<void> {
     row.kind = 'git'
     row.sync_approval = selected.sync.approval
   }
+  if (!limited.value && !await confirmExpansion(selected.name)) return
+  if (epoch !== workspaceEpoch || candidate.value !== selected || cannotSubmit.value) return
   const ok = await save([...currentRows(), row], reviewedRevision)
   if (!ok) return
   resetPicker()
@@ -582,6 +613,7 @@ watch(workspace, () => {
   overflow-wrap: anywhere;
 }
 .shared-brain-path { font-family: var(--font-mono); }
+.shared-brain-scope { margin: var(--space-2) 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .shared-brain-kind { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .shared-brain-row .shared-brain-review { margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-3); }
 .shared-brain-status { margin: var(--space-2) 0 0; font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }

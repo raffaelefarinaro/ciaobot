@@ -34,7 +34,70 @@ async function select(panel: Locator, folder: string): Promise<void> {
 async function link(panel: Locator, folder: string, updates = false): Promise<void> {
   await select(panel, folder)
   if (updates) await panel.getByRole('checkbox', { name: /Automatically pull Git updates/ }).check()
+  await panel.getByLabel('Entire workspace').check()
   await panel.getByRole('button', { name: 'Link folder' }).click()
+  await panel.page().getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+}
+
+for (const phone of [false, true]) {
+  const device = phone ? 'phone' : 'desktop'
+  test.describe(`Project access on ${device}`, () => {
+    test.use({
+      viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: phone, hasTouch: phone,
+    })
+
+    test('reviews project additions before saving and removes access without a prompt', async ({ page }, info) => {
+      await isolate(page, `scope-${info.testId}`)
+      await page.addInitScript(theme => localStorage.setItem('ciao-theme', theme), phone ? 'dark' : 'light')
+      const panel = await openCard(page)
+      await select(panel, 'Reading Notes')
+      await expect(panel.getByLabel('Selected projects')).toBeChecked()
+      await expect(panel.getByRole('button', { name: 'Link folder' })).toBeDisabled()
+      const general = panel.getByRole('checkbox', { name: 'General' })
+      await general.check()
+      await panel.getByRole('button', { name: 'Link folder' }).click()
+      const scope = panel.locator('.shared-brain-scope')
+      await expect(scope).toHaveText('Chat scope · General')
+      const edit = panel.getByRole('button', { name: 'Edit reading-notes' })
+      const save = panel.getByRole('button', { name: 'Save changes' })
+      async function capture(state: string) {
+        await quiesce(page)
+        expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+        await page.screenshot({ path: info.outputPath(`${device}-${state}.png`), animations: 'disabled' })
+      }
+      await capture('overview')
+      await edit.click()
+      const search = panel.getByRole('searchbox')
+      await search.fill('notes')
+      await expect(general).toBeHidden()
+      await panel.getByRole('checkbox', { name: /alpha-notes/ }).check()
+      await search.clear()
+      await expect(general).toBeChecked()
+      await save.scrollIntoViewIfNeeded()
+      await capture('edit')
+      await save.click()
+      const dialog = page.getByRole('dialog', { name: 'Expand chat scope?' })
+      await expect(dialog).toContainText('alpha-notes')
+      await capture('confirm')
+      if (phone) {
+        await page.setViewportSize({ width: 320, height: 180 })
+        await expect(dialog).toBeInViewport({ ratio: 0.99 })
+        await dialog.getByRole('button', { name: 'Cancel' }).scrollIntoViewIfNeeded()
+        await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeInViewport()
+        await page.setViewportSize({ width: 390, height: 844 })
+      }
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
+      await expect(scope).toHaveText('Chat scope · General')
+      await save.click()
+      await dialog.getByRole('button', { name: 'Confirm' }).click()
+      await expect(scope).toContainText('General, alpha-notes')
+      await edit.click()
+      await general.uncheck()
+      await save.click()
+      await expect(scope).toHaveText(/^Chat scope · alpha-notes/)
+    })
+  })
 }
 
 test.describe('shared brains card', () => {
@@ -57,7 +120,8 @@ test.describe('shared brains card', () => {
     await folder.click()
     await panel.getByRole('button', { name: 'Use this folder' }).click()
     await expect(panel.getByText('Name from folder: reading-notes')).toBeVisible()
-    await expect(panel.getByRole('checkbox')).toHaveCount(0)
+    await expect(panel.getByRole('checkbox', { name: /Automatically pull/ })).toHaveCount(0)
+    await panel.getByLabel('General', { exact: true }).check()
     await panel.getByRole('button', { name: 'Link folder' }).click()
 
     await select(panel, 'team-notes')
@@ -65,6 +129,7 @@ test.describe('shared brains card', () => {
     await expect(updates).not.toBeChecked()
     await panel.screenshot({ path: testInfo.outputPath('mobile-git-review.png') })
     await updates.check()
+    await panel.getByLabel('General', { exact: true }).check()
     await panel.getByRole('button', { name: 'Link folder' }).click()
     await expect(panel.getByText('team-notes', { exact: true })).toBeVisible()
     await expect(panel.getByText('Up to date')).toHaveCount(1)
@@ -190,7 +255,7 @@ test.describe('shared brains card', () => {
 
     await select(panel, 'team-notes-copy')
     await expect(panel.getByText(/This repository already has a Git link/)).toBeVisible()
-    await expect(panel.getByRole('checkbox')).toHaveCount(0)
+    await expect(panel.getByRole('checkbox', { name: /Automatically pull/ })).toHaveCount(0)
 
     await expect(panel.getByText('team-notes', { exact: true })).toHaveCount(1)
     await expect(panel.getByText('other-notes', { exact: true })).toHaveCount(0)
@@ -225,6 +290,7 @@ test.describe('shared brains card', () => {
     await panel.getByRole('button', { name: 'Open path' }).click()
     await panel.getByRole('button', { name: 'Use this folder' }).click()
     await expect(panel.getByText('Name from folder: hidden-notes')).toBeVisible()
+    await panel.getByLabel('General', { exact: true }).check()
     const response = await page.request.patch('/api/workspaces/alpha', {
       data: { shared_brains: [{ path: '/synthetic/local-folder', kind: 'folder' }] },
     })
@@ -292,18 +358,21 @@ test.describe('shared brain desktop keyboard flow', () => {
     await page.keyboard.press('Enter')
     await expect(panel.locator('form > [tabindex="-1"]')).toBeFocused()
     await page.keyboard.press('Tab')
-    await expect(panel.getByRole('checkbox')).toBeFocused()
+    await expect(panel.getByRole('checkbox', { name: /Automatically pull/ })).toBeFocused()
     await page.screenshot({ path: testInfo.outputPath('desktop-git-review.png') })
     await page.setViewportSize({ width: 720, height: 450 }) // effective CSS viewport at 200% desktop zoom
     const { overflow, culprits } = await horizontalOverflow(page)
     expect(overflow, JSON.stringify(culprits)).toBeLessThanOrEqual(0)
     await page.keyboard.press('Tab')
-    await expect(panel.getByLabel('Entire workspace')).toBeFocused()
+    await expect(panel.getByLabel('Selected projects')).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(panel.getByLabel('Entire workspace')).toBeChecked()
     await page.keyboard.press('Tab')
     await expect(panel.locator('summary')).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(panel.getByRole('button', { name: 'Link folder' })).toBeFocused()
     await page.keyboard.press('Enter')
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
     await expect(panel.getByText('Folder is locally available. Read in place, never updated.', { exact: true })).toBeVisible()
   })
 })
