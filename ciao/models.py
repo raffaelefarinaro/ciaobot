@@ -315,6 +315,8 @@ class ToolUseEvent(StreamEvent):
     # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
     # ``{"id", "action", "title"}`` read from the result. None for every other call.
     schedule: dict[str, str] | None = None
+    # Successful managed artifact write; never the HTML, data or revision history.
+    artifact: dict[str, str] | None = None
     # A Workflow child is background activity internally, but has its own card on the wire.
     workflow_tool_use_id: str | None = None
     # Private drain boundary: a journal-only batch has no native turn result.

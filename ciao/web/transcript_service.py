@@ -1235,6 +1235,17 @@ def _render_acp_journal(
             shell = shells.get(call_id)
             if shell is not None and not parent:
                 shell.settle(record)
+            artifact = record.get("artifact")
+            if (not parent and not record.get("is_error") and isinstance(artifact, dict)
+                    and isinstance(artifact.get("id"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", artifact["id"])
+                    and artifact.get("action") in ("created", "edited") and isinstance(artifact.get("title"), str)):
+                flush_text()
+                flush_tools()
+                result.append({
+                    "role": "system", "tool_name": "_filecard", "tool": "artifact",
+                    "content": artifact["title"], "action": artifact["action"],
+                    "file_path": f"Artifacts/active/{artifact['id']}/index.html",
+                })
             schedule = _schedule_card(record) if not parent else None
             if schedule is not None:
                 flush_text()

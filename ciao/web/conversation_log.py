@@ -59,7 +59,7 @@ _PRIVATE = {
 _DETAILS = {
     "phase", "workflow_tool_use_id", "parent_tool_use_id", "file_touch", "file_touches",
     "shell", "shell_background", "tool_name", "is_error", "background", "subagent_status",
-    "exit_code", "output_tail", "shell_id", "shell_pid", "output_path", "schedule",
+    "exit_code", "output_tail", "shell_id", "shell_pid", "output_path", "schedule", "artifact",
 }
 _ERROR_DETAILS = _DETAILS | {"effective_model", "sent_at", "completed_at", "duration_ms", "turn_index"}
 _WIRE_IDS = {

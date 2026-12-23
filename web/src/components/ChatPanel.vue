@@ -1720,7 +1720,9 @@ import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
 import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
-import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
+import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown, replyFileLinks } from '../lib/safeMarkdown'
+import { managedArtifactId } from '../lib/artifacts'
+import { useArtifactIndexes } from '../composables/useArtifactIndex'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
@@ -1731,6 +1733,7 @@ import {
   describeToolStep,
   buildTurnParts,
   collectToolUsage,
+  artifactOutput,
   collectTraceOutputs,
   fileCardBasename,
   fileCardDirname,
@@ -2403,9 +2406,23 @@ const outputRepoRoots = computed(() => {
   const repo = view.project?.repo
   return [inCodeMode(repo) ? repo.path : '', view.chat?.repo_location?.path ?? ''].filter(Boolean)
 })
-const railFiles = computed(() => mergeTraceOutputs(
-  renderItems.value.map(item => (item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined)).reverse(),
-))
+const artifactIndexes = useArtifactIndexes()
+const outputWorkspace = computed(() => project.value?.workspace)
+const outputIndex = computed(() => outputWorkspace.value
+  ? artifactIndexes.forWorkspace(outputWorkspace.value) : undefined)
+const chatArtifacts = computed(() => {
+  const id = chat.value?.chat_id
+  const owned = outputIndex.value?.items.value?.filter(item => id && item.origin_chat_id === id) ?? []
+  return new Map(owned.map(item => [item.id, item]))
+})
+const railFiles = computed(() => {
+  const lists = renderItems.value.map(item =>
+    item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined).reverse()
+  // Before save results were recorded, the library may be the only evidence.
+  // Don't invent a turn for those outputs or replace a newer publication.
+  lists.push(Array.from(chatArtifacts.value.values(), item => artifactOutput(item)))
+  return mergeTraceOutputs(lists)
+})
 // Every activity line this chat has produced: its turns and the turn in
 // flight. The rail reads skills and MCP tools from it.
 const chatActivityLines = computed<string[]>(() => {
@@ -2501,6 +2518,11 @@ const isWidePane = ref(false)
 const railOpen = ref(!props.filePinned && !chatDetailsClosed())
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
+const needsArtifactIndex = computed(() => railShown.value || drawerShown.value || view.activeMessages.some(m =>
+  m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content)))
+watch([outputIndex, needsArtifactIndex], ([index, needed]) => {
+  if (needed) void index?.load(true)
+}, { immediate: true })
 let panelObserver: ResizeObserver | null = null
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !panelEl.value) return
@@ -4716,6 +4738,11 @@ function toggleLiveUpdate(): void {
 // through to `open`, which will 415 and show a clear error.
 function openFileCard(filePath: string): void {
   if (!filePath) return
+  const artifactId = managedArtifactId(filePath)
+  if (artifactId && railFiles.value.some(row => row.artifactId === artifactId)) {
+    if (outputWorkspace.value === store.activeWorkspace) void router.push(`/artifacts/${artifactId}`)
+    return
+  }
   const cid = chat.value?.chat_id || ''
   if (isImageFilePath(filePath)) {
     fileViewer.openImage(filePath, cid)
@@ -4781,6 +4808,17 @@ function attachTurnMeta(items: RenderItem[], meta: TurnMeta | null): void {
   if (last && last.kind === 'assistant') last.meta = meta
 }
 
+// History prepends and index refreshes rebuild the list. Lex each unchanged
+// reply only once, and release the cached paths when its row leaves memory.
+const replyLinks = new WeakMap<ChatMessage, { text: string; paths: string[] }>()
+function deliveredLinks(message: ChatMessage) {
+  const cached = replyLinks.get(message)
+  if (cached?.text === message.content) return cached.paths
+  const paths = replyFileLinks(message.content)
+  replyLinks.set(message, { text: message.content, paths })
+  return paths
+}
+
 const renderItems = computed<RenderItem[]>(() => {
   const items: RenderItem[] = []
   let buffer: ChatMessage[] = []
@@ -4794,13 +4832,15 @@ const renderItems = computed<RenderItem[]>(() => {
     // Accumulated before any early return below, so a turn split across two
     // flushes still ends with one complete footer on its last bubble.
     turnMeta = turnMetaFrom(buffer, turnMeta)
-    const turnOutputs = collectTraceOutputs(buffer, outputRepoRoots.value)
     // Prefer the last non-progress assistant text as the final reply so Claude
     // "Now let me…" narration folds into Activity; fall back to the last text
     // so a short clarifying question still surfaces. Matches buildTurnParts.
     const finalIdx = findFinalAnswerIndex(buffer)
     const finalMsg = finalIdx >= 0 ? buffer[finalIdx] : null
     const trailing = finalIdx >= 0 ? buffer.slice(finalIdx + 1) : []
+    const interrupted = finalMsg && isInterruptedTail(finalMsg, trailing)
+    const links = finalMsg && !finalMsg.is_error && !interrupted ? deliveredLinks(finalMsg) : []
+    const turnOutputs = collectTraceOutputs(buffer, outputRepoRoots.value, links, chatArtifacts.value)
 
     // If narration is followed by `_thinking` blocks, the turn was interrupted
     // mid-thought. Fold everything into a trace so the user doesn't see a
@@ -4813,7 +4853,7 @@ const renderItems = computed<RenderItem[]>(() => {
     // text. In that case the answer text is the real reply and must render as
     // a normal assistant bubble; the trailing tools just join the trace.
 
-    if (finalMsg && isInterruptedTail(finalMsg, trailing)) {
+    if (interrupted) {
       items.push(withKey({
         kind: 'trace',
         steps: buffer.slice(),

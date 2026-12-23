@@ -694,13 +694,24 @@ describe('Code mode outputs', () => {
   it('retains deliverables outside the checkout and discards scratch paths', () => {
     const paths = [
       '/projects/repo/docs/readme.md', '/tree/public/logo.png', 'src/app.ts', '/tmp/test.pdf',
-      'projects/repo/docs/overview.md',
+      'projects/repo/docs/overview.md', '/other/checkout/main.py',
       'Workspace/chart.html', '/repo-other/data.csv', 'Sales/report.pdf', 'Budget.xlsx', 'cover.png',
     ]
     const cards = paths.map(content => ({ tool_name: '_filecard', content, action: 'written' }))
     expect(collectTraceOutputs(cards, ['/projects/repo', '/tree']).map(f => f.file_path))
-      .toEqual(paths.slice(5).reverse())
+      .toEqual(paths.slice(6).reverse())
     expect(collectTraceOutputs(cards).map(f => f.file_path)).toContain('src/app.ts')
+  })
+
+  it('uses explicit deliverable links only to fill missing cards', () => {
+    expect(collectTraceOutputs([
+      { tool_name: '_filecard', action: 'created', content: 'Workspace/plan.pdf' },
+    ], ['/src/app'], [
+      './Workspace/plan.pdf', 'app/docs/shot.png', 'src/main.ts', 'docs/readme.md', 'Workspace/chart.png',
+    ])).toEqual([
+      { file_path: 'Workspace/plan.pdf', action: 'created' },
+      { file_path: 'Workspace/chart.png', action: 'surfaced' },
+    ])
   })
 
   it('moves a repeat to the front without merging distinct same-name files', () => {
