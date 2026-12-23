@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Companion tools · Ciaobot</title>
-  <meta name="description" content="Ciaobot stays focused on your personal agent and second brain. For dictation, keeping the computer awake, giving the agent a browser and checking your usage, here are the open-source tools I use, and how to have your agent install them.">
+  <meta name="description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Companion tools · Ciaobot">
-  <meta property="og:description" content="Ciaobot stays focused on your personal agent and second brain. For dictation, keeping the computer awake, giving the agent a browser and checking your usage, here are the open-source tools I use, and how to have your agent install them.">
+  <meta property="og:description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Companion tools · Ciaobot">
-  <meta name="twitter:description" content="Ciaobot stays focused on your personal agent and second brain. For dictation, keeping the computer awake, giving the agent a browser and checking your usage, here are the open-source tools I use, and how to have your agent install them.">
+  <meta name="twitter:description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -50,7 +50,6 @@
       <ul class="toc" aria-label="On this page">
         <li><a href="#why">Why use companion tools?</a></li>
         <li><a href="#dictation">Dictation</a></li>
-        <li><a href="#awake">Keeping the computer awake</a></li>
         <li><a href="#browser">A browser for the agent</a></li>
         <li><a href="#usage">How much usage is left</a></li>
         <li><a href="#google">Google Workspace</a></li>
@@ -71,18 +70,6 @@
         <p>On-device speech-to-text for macOS, so what you say isn't sent to a server to be transcribed. An open-source alternative to Wispr Flow.</p>
         <p class="note ask">Ask Ciaobot: <code>Install FluidVoice from https://github.com/altic-dev/FluidVoice</code></p>
       </div>
-    </section>
-
-    <section id="awake">
-      <h2>Keeping the computer awake</h2>
-      <p>Schedules, automations and long background runs only happen while the computer running Ciaobot is awake. If it sleeps, a morning briefing doesn't arrive and a phone can't reach it.</p>
-      <p>In Ciaobot for Mac, open Settings → Advanced → This Mac and turn on <strong>Keep this Mac awake</strong>. It prevents idle sleep while the app runs, even on battery. The screen can turn off, and closing the lid or choosing Sleep still works. If you connect to a different computer, set its power preferences there.</p>
-      <div class="card">
-        <h3><a href="https://github.com/newmarcel/KeepingYouAwake">KeepingYouAwake</a> for timed sessions</h3>
-        <p>A small menu-bar app that stops your Mac from going to sleep, for as long as you choose or indefinitely. Closing a laptop's lid can still put it to sleep.</p>
-        <p class="note ask">Ask Ciaobot: <code>Install KeepingYouAwake from https://github.com/newmarcel/KeepingYouAwake and start it at login</code></p>
-      </div>
-      <p>On Linux, set the computer's own power settings to never sleep.</p>
     </section>
 
     <section id="browser">

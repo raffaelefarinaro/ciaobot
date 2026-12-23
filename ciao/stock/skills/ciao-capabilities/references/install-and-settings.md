@@ -7,6 +7,7 @@
 - **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser.
 - **Search Settings** by section or control name. On a phone, use Back to return to the filtered list.
   - **Preferences**: Appearance & language, Notifications, Keyboard shortcuts, Voice where supported and This Mac in the Mac app.
+    - **This Mac → Keep this Mac awake** is off by default. Turn it on to prevent idle sleep while the Mac app runs, even on battery. The display can still turn off. Closing the lid or choosing Sleep can still put the Mac to sleep.
   - **AI & tools**: Providers (connections, model defaults, Session insights and Claude context trimming), Skills, Connections (MCP), Subagents and Slash commands.
   - **Workspace**: Open Settings → General to change the workspace name or colour, or to archive it. Chats & models holds workspace defaults. Shared brains manages linked folders.
   - **System**: Manage workspaces (create, reorder, archive or restore), Devices & access, Backup, Workspace health, Updates and Server. Backup and Workspace health cover all workspaces.
