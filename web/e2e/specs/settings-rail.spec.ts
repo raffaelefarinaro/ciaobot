@@ -2,16 +2,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 const pages = [
-  ['/settings', 'This install'],
-  ['/settings/devices', 'Access'],
-  ['/settings/providers', 'Provider status'],
-  ['/settings/advanced', 'System status'],
-  ['/settings/workspace', 'Workspaces'],
-  ['/settings/extensions', 'Where they live'],
   ['/schedules/alpha-daily-brief', 'Status'],
 ] as const
 
-const pane = (page: Page) => page.locator('.page-grid').filter({ has: page.locator('.settings-rail, .schedule-status-rail') })
+const pane = (page: Page) => page.locator('.page-grid').filter({ has: page.locator('.schedule-status-rail') })
 
 async function expectReflow(grid: Locator, layout: 'docked' | 'stacked') {
   await expect.poll(async () => grid.evaluate(el => {
@@ -26,13 +20,105 @@ test.beforeEach(async ({ page }, testInfo) => {
   await isolate(page, `settings-rail-${testInfo.workerIndex}`)
 })
 
-test('every Settings page and Schedule detail dock at desktop and reflow at 200% zoom', async ({ page }) => {
+test('remote Mac keeps global and shared bindings separate and opens the local preferences', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.addInitScript(() => {
+    const snapshot = {
+      v: 1, notifications: null, startAtSignIn: { enabled: true, retry: null, detail: '' },
+      keepAwake: true, showInMenuBar: true, hideDockIcon: false,
+      widgetWorkspace: { choices: ['Personal', 'Work'], selected: null },
+      updates: { available: true, automatic: true, canCheck: true, reason: '' },
+      newChatShortcut: {
+        selected: 'option-command-k', available: true,
+        choices: [{ id: 'option-command-k', title: '⌥⌘K' }, { id: 'option-command-j', title: '⌥⌘J' }, { id: 'off', title: 'Off' }],
+      },
+    }
+    Object.assign(window, {
+      __CIAOBOT_DESKTOP__: true,
+      ciaobotNative: { serverLabel: async () => 'Office Mac mini' },
+      webkit: { messageHandlers: { ciaobotAppSettings: {
+        postMessage: async ({ op, id }: { op: string; id: string }) => {
+          if (op === 'setNewChatShortcut') snapshot.newChatShortcut.selected = id
+          return structuredClone(snapshot)
+        },
+      } } },
+    })
+  })
+  await boot(page, '/settings#settings-keyboard-shortcuts', '#mac-global-shortcut')
+  const local = page.getByRole('group', { name: 'New chat from anywhere' })
+  await expect(local).toBeVisible()
+  await local.getByText('⌥⌘J').click()
+  await expect(local.getByText('⌥⌘J')).toHaveAttribute('aria-pressed', 'true')
+  await page.screenshot({ path: info.outputPath('remote-mac-shortcuts.png') })
+  const search = page.getByRole('searchbox')
+  await search.fill('new chat')
+  await expect(page.locator('.settings-nav-item')).toHaveCount(2)
+  await page.getByRole('link', { name: /^New chat\s*Preferences/ }).click()
+  await expect(page.locator('#shortcut-newChat button').first()).toBeFocused()
+  await expect(page.locator('#shortcut-newChat')).toHaveClass(/settings-found/)
+  await page.screenshot({ path: info.outputPath('remote-mac-search.png') })
+  await search.clear()
+  await page.evaluate(() => window.dispatchEvent(new Event('ciaobot-open-mac-settings')))
+  await expect(page.locator('.settings-heading h1')).toHaveText('This Mac')
+  await expect(page.locator('#mac-global-shortcut, #restart-host')).toHaveCount(0)
+  await expect(page.locator('.widget-row')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('remote-mac-device.png') })
+  await page.getByRole('link', { name: 'Updates', exact: true }).click()
+  await expect(page.locator('#updates')).toContainText('Connected server · Office Mac mini')
+  await expect(page.locator('.mac-updates')).toContainText('Ciaobot for Mac')
+  await page.screenshot({ path: info.outputPath('remote-mac-updates.png') })
+  await search.fill('source checkout')
+  await page.getByRole('link', { name: /Source checkout.*System.*Server/ }).click()
+  await expect(page.locator('.checkout-field input')).toBeFocused()
+  await expect(page.locator('#settings-this-mac')).toHaveCount(0)
+})
+
+test('search opens the correct workspace asset without starting an edit', async ({ page }) => {
+  await page.route('**/api/admin/skills?*', route => route.fulfill({ json: {
+    skills: [{ name: 'monthly-summary', label: 'custom', content: 'Read the previous month.' }],
+  } }))
+  await boot(page, '/settings', '.settings-main')
+  const search = page.getByRole('searchbox')
+  await search.fill('monthly-summary')
+  await page.getByRole('link', { name: /monthly-summary.*Skills/ }).click()
+  await expect(page.locator('.skill-row.expanded')).toBeFocused()
+  await expect(page.locator('.skill-row.expanded')).toContainText('Read the previous month.')
+})
+
+test('search expands Developer for a checkout action without executing it', async ({ page }) => {
+  await page.route('**/api/local/status', route => route.fulfill({
+    json: { restart_only: false, git_repo: true, dirty: false, branch: 'main' },
+  }))
+  await boot(page, '/settings', '.settings-main')
+  await page.getByRole('searchbox').fill('sync with remote')
+  await page.getByRole('link', { name: /Sync with Remote.*Server/ }).click()
+  await expect(page.locator('.developer-toggle')).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('#program-sync')).toBeFocused()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('desktop shows one copy of the resources and groups language with appearance', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await boot(page, '/settings#interface-language', '#interface-language')
+  await expect(page.locator('#appearance')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('desktop-appearance.png') })
+  await page.getByRole('link', { name: 'About Ciaobot', exact: true }).click()
+  for (const path of ['features.html', 'companions.html', '/releases']) {
+    await expect(page.locator(`a[href$="${path}"]`)).toHaveCount(1)
+  }
+  await page.getByRole('searchbox').fill('workspace 7')
+  await page.getByRole('link', { name: /Switch to workspace 7/ }).click()
+  await expect(page.locator('#shortcut-workspace7 button').first()).toBeFocused()
+  await expect(page.locator('#shortcut-workspace7')).toHaveClass(/settings-found/)
+})
+
+test('Schedule detail docks at desktop and reflow at 200% zoom', async ({ page }) => {
   // Resizing an already-open desktop page to half its CSS viewport exercises
   // the reflow that Chromium page zoom triggers (see browser-zoom.spec.ts).
   for (const [route, title] of pages) {
     await test.step(route, async () => {
       await page.setViewportSize({ width: 1440, height: 900 })
-      await boot(page, route, '.settings-rail .docked-window, .schedule-status-rail .docked-window')
+      await boot(page, route, '.schedule-status-rail .docked-window')
       const grid = pane(page)
       const rail = grid.locator('aside')
       await expect(rail.getByRole('region', { name: title, exact: true })).toBeVisible()
@@ -47,30 +133,32 @@ test('every Settings page and Schedule detail dock at desktop and reflow at 200%
   }
 })
 
-test('the table of contents is keyboard operable and follows pane width', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('ciao:sidebar-width', '500'))
-  await page.setViewportSize({ width: 1540, height: 900 })
+test('search finds a control and keyboard activation opens just its section', async ({ page }) => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/auth/settings', async route => {
+    await held
+    await route.fulfill({ json: { on_host: false, password_configured: true } })
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await boot(page, '/settings', '.settings-main')
-  const grid = pane(page)
-  const nav = grid.getByRole('navigation', { name: 'Sections on this page' })
-  await expect(nav).toBeVisible()
-  const first = nav.getByRole('button').first()
-  const second = nav.getByRole('button').nth(1)
-  await expect(first).toHaveAttribute('aria-current', 'location')
-  await expect(first.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'underline')
-  await expect(second.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'none')
-  await first.focus()
+  await expect(page.locator('h1')).toHaveText('Appearance & language')
+  await expect(page.locator('.settings-rail')).toHaveCount(0)
+  const search = page.getByRole('searchbox', { name: 'Search settings' })
+  await search.fill('password')
   await page.keyboard.press('Tab')
-  await expect(second).toBeFocused()
-  expect(await second.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+  const link = page.getByRole('link', { name: /Password.*Devices & access/ })
+  await expect(link).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(grid.locator('.settings-main .card:focus')).toContainText(await second.innerText())
-
-  // Only the pane crosses the breakpoint; the viewport stays desktop-sized.
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await expectReflow(grid, 'stacked')
-  await expect(nav).toBeHidden()
-  await expect(grid.getByRole('region', { name: 'This install' })).toBeVisible()
+  await expect(page.locator('#password')).toBeVisible()
+  await expect(page.locator('.settings-heading h1')).toBeFocused()
+  release()
+  await expect(page.locator('#auth-current-password')).toBeFocused()
+  await expect(page.locator('#auth-current-password')).toBeInViewport()
+  await expect(page.locator('#appearance')).toHaveCount(0)
+  await page.setViewportSize({ width: 720, height: 450 })
+  await expect(page.locator('.settings-back')).toBeVisible()
+  expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 })
 
 test('the workspace health signal opens and focuses the shared report', async ({ page }) => {
@@ -82,7 +170,7 @@ test('the workspace health signal opens and focuses the shared report', async ({
     },
   }))
   await boot(page, '/settings', '.settings-main')
-  const healthLink = page.getByRole('link', { name: '1 health issue' })
+  const healthLink = page.getByRole('link', { name: /1 health issue/ })
   await healthLink.focus()
   await page.keyboard.press('Enter')
   const health = page.getByRole('region', { name: 'Workspace health' })
@@ -111,7 +199,9 @@ test('Home opens an unsent troubleshooting draft only after Check errors', async
     } })
   })
   await boot(page, '/', '.home-review-summary')
-  const rail = page.locator('.home-rail')
+  const rail = page.locator('.home-review-summary')
+  const glanceToggle = page.getByRole('button', { name: 'At a glance', exact: true })
+  if (await glanceToggle.isVisible()) await glanceToggle.press('Enter')
   await expect(rail.getByText('1 engine error')).toBeVisible()
   expect(reportReads).toBe(0)
   expect(chatCreates).toBe(0)
@@ -130,7 +220,7 @@ test('a keyboard-activated provider link focuses the card after it loads', async
     await held
     await route.continue()
   })
-  await boot(page, '/settings/extensions', '.settings-rail-extensions')
+  await boot(page, '/settings/extensions', '#skills')
   const link = page.getByRole('link', { name: /Review provider status/ })
   await link.focus()
   await page.keyboard.press('Enter')
@@ -144,20 +234,23 @@ test('a keyboard-activated provider link focuses the card after it loads', async
 })
 
 test.describe('touch layout', () => {
-  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' })
 
-  test('keeps contextual links and the last result reachable below the main content', async ({ page }) => {
-    await boot(page, '/settings/workspace', '.settings-rail')
-    await expectReflow(pane(page), 'stacked')
-    const rail = page.locator('.settings-rail')
-    await expect(rail.getByRole('navigation', { name: 'Sections on this page' })).toBeHidden()
-    const extensions = rail.getByRole('region', { name: 'Workspaces' }).getByRole('link', { name: /^Extensions/ })
-    await expect(extensions).toBeVisible()
-    const box = await extensions.boundingBox()
-    expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-    expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-    await extensions.tap()
-    await expect(page).toHaveURL(/\/settings\/extensions$/)
+  test('returns to filtered Settings and keeps the schedule result reachable', async ({ page }, info) => {
+    await boot(page, '/settings', '.settings-nav-list.mobile')
+    await expect(page.getByRole('link', { name: /Keyboard shortcuts|This Mac/ })).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('phone-index.png') })
+    const search = page.getByRole('searchbox', { name: 'Search settings' })
+    await search.fill('font')
+    const entry = page.getByRole('link', { name: /Font size.*Appearance/ })
+    expect((await entry.boundingBox())?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    await entry.tap()
+    await expect(page.locator('#appearance')).toBeVisible()
+    await page.screenshot({ path: info.outputPath('phone-appearance.png') })
+    await page.locator('.settings-back').tap()
+    await expect(search).toHaveValue('font')
+    await expect(entry).toBeFocused()
+    expect(await page.evaluate(() => history.state.back)).not.toBe('/settings')
 
     await page.route('**/api/schedules', async route => {
       const response = await route.fetch()

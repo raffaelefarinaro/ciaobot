@@ -119,6 +119,7 @@ async function mountPanel(): Promise<VueWrapper> {
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
         ItemTitleRow: false,
+        DictationField: false,
         TitleRail: false,
         PopoverRoot: { props: ['open'], emits: ['update:open'], template: '<slot />' },
         PopoverTrigger: { template: '<button type="button"><slot /></button>' },
@@ -181,6 +182,19 @@ describe('ChatPanel header rename', () => {
     expect(wrapper.get('.chat-title-row').classes()).not.toContain('chat-title-row--editing')
     expect(rename).not.toHaveBeenCalled()
     expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('openRecentChats asks the rail to open recents, and declines while renaming', async () => {
+    const wrapper = await mountPanel()
+    const panel = wrapper.vm as unknown as { openRecentChats: () => boolean }
+    expect(panel.openRecentChats()).toBe(true)
+
+    await wrapper.get('.chat-title').trigger('dblclick')
+    await flushPromises()
+
+    expect(panel.openRecentChats()).toBe(false)
+    expect(wrapper.find('input.title-input').exists()).toBe(true)
     wrapper.unmount()
   })
 })

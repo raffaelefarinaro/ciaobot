@@ -57,6 +57,8 @@ jobs:
           pattern = rf"^## v{re.escape(version)} -.*?(?=^## v|\Z)"
           match = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
           notes = match.group(0).strip() if match else f"Release v{version}"
+          anchor = "v" + version.replace(".", "-")
+          notes += f"\n\n[Visual release notes](https://www.raffaelefarinaro.com/ciaobot/releases.html#{anchor})"
           Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
           PY
 

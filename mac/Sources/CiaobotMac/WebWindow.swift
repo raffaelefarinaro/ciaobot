@@ -1,4 +1,5 @@
 import SwiftUI
+import CiaobotWidgetData
 import Combine
 import WebKit
 import AppKit
@@ -9,6 +10,8 @@ typealias ExternalOpener = (URL) -> Void
 enum WebWindowNavigationProfile: Equatable {
     case main
     case hostChat
+    /// The New Chat panel: `<origin>/quick` only.
+    case quickPanel
 }
 
 /// One trusted click opens at most one new window or external link. WebKit has
@@ -91,24 +94,53 @@ typealias FilePanelHandler = (FilePanelRequest, @escaping ([URL]?) -> Void) -> V
 final class FilePanelPresenter {
     static let shared = FilePanelPresenter()
 
+    /// Runs one open panel and calls back once with its selection (nil when
+    /// cancelled). A test seam: production builds and begins an `NSOpenPanel`.
+    typealias Runner = (OpenPanelConfiguration, NSWindow?, @escaping ([URL]?) -> Void) -> Void
+
+    private let run: Runner
     private var active = false
 
+    /// One picker at a time, shared by the main window and the New Chat panel.
+    var isActive: Bool { active }
+
+    init(run: @escaping Runner = FilePanelPresenter.runOpenPanel) {
+        self.run = run
+    }
+
     func present(_ request: FilePanelRequest, completion: @escaping ([URL]?) -> Void) {
+        present(request, attachedTo: nil, completion: completion)
+    }
+
+    /// With a window, the open panel is a sheet on it (the New Chat panel);
+    /// without one it is the main window's free-standing panel.
+    func present(_ request: FilePanelRequest, attachedTo window: NSWindow?, completion: @escaping ([URL]?) -> Void) {
         guard !active else {
             completion(nil)
             return
         }
         active = true
-        let configuration = OpenPanelConfiguration(request)
+        run(OpenPanelConfiguration(request), window) { urls in
+            self.active = false
+            completion(urls)
+        }
+    }
+
+    static func runOpenPanel(_ configuration: OpenPanelConfiguration, attachedTo window: NSWindow?,
+                             finish: @escaping ([URL]?) -> Void) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = configuration.allowsMultipleSelection
         panel.canChooseDirectories = configuration.canChooseDirectories
         panel.canChooseFiles = configuration.canChooseFiles
         panel.canCreateDirectories = false
         panel.resolvesAliases = true
-        panel.begin { response in
-            self.active = false
-            completion(response == .OK ? panel.urls : nil)
+        let done: (NSApplication.ModalResponse) -> Void = { response in
+            finish(response == .OK ? panel.urls : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: done)
+        } else {
+            panel.begin(completionHandler: done)
         }
     }
 }
@@ -706,6 +738,9 @@ struct WebWindow: NSViewRepresentable {
     /// app's own local engine is given one; every other window gets no
     /// `ciaobotNativeDrop` handler, so its page offers only "Attach a copy".
     var nativeDrop: NativeDropBridge? = nil
+    /// Fires when the main frame finishes loading. The connected window uses it
+    /// to lift its loading cover after the server's first page is ready.
+    var onLoadFinished: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -719,7 +754,8 @@ struct WebWindow: NSViewRepresentable {
             navigationProfile: navigationProfile,
             appSettings: appSettings,
             tlsIdentity: tlsIdentity,
-            nativeDrop: nativeDrop
+            nativeDrop: nativeDrop,
+            onLoadFinished: onLoadFinished
         )
     }
 
@@ -767,6 +803,9 @@ struct WebWindow: NSViewRepresentable {
         static let trustedClickMessageName = "ciaobotTrustedClick"
         static let appSettingsMessageName = "ciaobotAppSettings"
         static let nativeDropMessageName = "ciaobotNativeDrop"
+        static let folderPickerMessageName = "ciaobotFolderPicker"
+        /// One-way page messages from the New Chat panel's `/quick` page.
+        static let quickPanelMessageName = "ciaobotQuickPanel"
         /// The one rejection string the page ever sees.
         static let appSettingsRefusal = "refused"
         static let appSettingsChangedScript = "window.dispatchEvent(new Event('ciaobot-app-settings-changed'))"
@@ -856,6 +895,7 @@ struct WebWindow: NSViewRepresentable {
         let tlsIdentity: LocalEngineTLSIdentity?
         var cookieRuleList: WKContentRuleList?
         let onFailure: ((String) -> Void)?
+        let onLoadFinished: (() -> Void)?
         let filePanel: FilePanelHandler
         let downloadDestination: DownloadDestination
         let downloadFailure: DownloadFailureHandler
@@ -864,8 +904,9 @@ struct WebWindow: NSViewRepresentable {
         let viewTracker: SessionViewTracker?
         let navigationProfile: WebWindowNavigationProfile
         let gestureGate = UserGestureGate()
-        /// Authorizes the Settings bridge's `notifications` op only.
+        /// Shared one-shot authorization for Settings and native pickers.
         let clickGesture = DocumentClickGesture()
+        private var voiceBridge: VoiceBridge?
 
         private(set) var children: [ChildWindowController] = []
         private(set) var trustedActivationCount = 0
@@ -880,7 +921,29 @@ struct WebWindow: NSViewRepresentable {
         /// still accepts the current document; the first real navigation makes
         /// them differ until WebKit commits.
         private var documentGeneration = 0
-        private var committedDocumentGeneration = 0
+        private(set) var committedDocumentGeneration = 0
+        private var voiceModels: VoiceModelBridge?
+        private var dictationModel: DictationModelBridge?
+        // A provisional load obscures, but does not replace, the document.
+        // Cancellation restores its token under a *new* generation, so an
+        // activation from before the attempted navigation stays invalid.
+        private var lastCommittedNavigation: AnyObject?
+        var committedNavigation: AnyObject? {
+            currentGeneration == nil ? nil : lastCommittedNavigation
+        }
+        func committedNavigation(for generation: Int) -> AnyObject? {
+            currentGeneration == generation ? lastCommittedNavigation : nil
+        }
+        var currentGeneration: Int? {
+            guard !isReleased, navigationProfile == .main, hasNativeVoice,
+                  committedDocumentGeneration == documentGeneration else { return nil }
+            return documentGeneration
+        }
+
+        @MainActor
+        func activateQuickAction(_ action: QuickAction, whileCurrent: @escaping () -> Bool) {
+            voiceBridge?.activateQuickAction(action, whileCurrent: whileCurrent)
+        }
         /// The provisional navigation currently in flight, as the identity
         /// WebKit handed us at `didStartProvisionalNavigation`. Commit and
         /// failure callbacks act only when they belong to this navigation and
@@ -895,9 +958,21 @@ struct WebWindow: NSViewRepresentable {
         private(set) var isReleased = false
         /// The Settings bridge, nil for every window but the connected main one.
         private(set) var appSettings: AppSettingsBridge?
+        private var settingsNavigationReady = false
+        var canOpenMacSettings: Bool {
+            settingsNavigationReady && !isReleased && committedDocumentGeneration == documentGeneration
+                && documentIsOnOrigin(currentDocumentURL())
+        }
         /// The "Use in place" bridge, nil for every window but the local
         /// engine's main one.
         private(set) var nativeDrop: NativeDropBridge?
+        // The app-owned TLS endpoint exists even before workspace setup.
+        var supportsFolderPicker: Bool {
+            navigationProfile == .main && tlsIdentity?.origin == origin
+        }
+        var pickFolder: (@escaping (URL?) -> Void) -> Void = NativeFolderPicker.present
+        /// The New Chat panel bridge, nil for every view but the panel's.
+        private(set) var quickPanel: QuickPanelBridge?
         private var appSettingsSubscription: AnyCancellable?
         /// Test/observability hook: called before the file-panel origin check.
         var filePanelFrameOriginObserver: ((String, String, Int) -> Void)?
@@ -914,11 +989,13 @@ struct WebWindow: NSViewRepresentable {
         var testCrossOriginFrameObserver: ((WKFrameInfo) -> Void)?
         #endif
 
-        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil) {
+        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil, quickPanel: QuickPanelBridge? = nil, onLoadFinished: (() -> Void)? = nil) {
             self.origin = origin
             self.nativeDrop = nativeDrop
+            self.quickPanel = quickPanel
             self.tlsIdentity = tlsIdentity
             self.onFailure = onFailure
+            self.onLoadFinished = onLoadFinished
             self.downloadFailure = downloadFailure
             self.filePanel = filePanel
             self.downloadDestination = downloadDestination
@@ -981,17 +1058,40 @@ struct WebWindow: NSViewRepresentable {
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
+            // A page-world handler would let JavaScript forge the click itself.
+            let gestureWorld = WKContentWorld.world(name: "CiaobotGestures")
             controller.addUserScript(WKUserScript(
                 source: trustedClickScript,
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
+                forMainFrameOnly: false,
+                in: gestureWorld
             ))
-            controller.add(coordinator, name: trustedClickMessageName)
+            controller.add(coordinator, contentWorld: gestureWorld, name: trustedClickMessageName)
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
+                #if canImport(CiaoPhonon)
+                if coordinator.navigationProfile == .main {
+                    coordinator.voiceModels = VoiceModelBridge(controller: controller, coordinator: coordinator)
+                }
+                #endif
+            }
+            if coordinator.hasNativeVoice {
+                coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
+                if coordinator.navigationProfile == .main {
+                    coordinator.dictationModel = DictationModelBridge.install(in: controller) { [weak coordinator] view, origin in
+                        coordinator?.acceptsVoice(view: view, main: true, scheme: origin.protocol,
+                                                  host: origin.host, port: origin.port) == true
+                    }
+                }
             }
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
+            }
+            if coordinator.supportsFolderPicker {
+                controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: folderPickerMessageName)
+            }
+            if coordinator.quickPanel != nil, coordinator.navigationProfile == .quickPanel {
+                controller.add(coordinator, contentWorld: .page, name: quickPanelMessageName)
             }
             #if DEBUG
             controller.add(coordinator, name: "ciaobotCrossOriginProbe")
@@ -1047,6 +1147,11 @@ struct WebWindow: NSViewRepresentable {
         /// remove its store.
         func prepareForRelease() {
             isReleased = true
+            lastCommittedNavigation = nil
+            resetVoice()
+            voiceBridge = nil
+            voiceModels = nil
+            dictationModel = nil
             if let modelPickerKeyMonitor {
                 NSEvent.removeMonitor(modelPickerKeyMonitor)
                 self.modelPickerKeyMonitor = nil
@@ -1059,12 +1164,16 @@ struct WebWindow: NSViewRepresentable {
             clearProvisionalNavigation()
             appSettings = nil
             nativeDrop = nil
+            quickPanel = nil
             appSettingsSubscription = nil
             webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         }
 
         func attach(_ webView: WKWebView) {
             if self.webView !== webView {
+                clickGesture.clear()
+                lastCommittedNavigation = nil
+                resetVoice()
                 documentGeneration = 0
                 committedDocumentGeneration = 0
                 provisionalNavigation = nil
@@ -1092,6 +1201,39 @@ struct WebWindow: NSViewRepresentable {
 
         /// Test seam: the main-frame document URL the change dispatch checks.
         lazy var currentDocumentURL: () -> URL? = { [weak self] in self?.webView?.url }
+
+        /// Native voice (`ciaoVoice`) belongs to the connected main window and
+        /// to the New Chat panel's `/quick` page; never to a host chat or child.
+        var hasNativeVoice: Bool {
+            switch navigationProfile {
+            case .main: appSettings != nil
+            case .quickPanel: quickPanel != nil
+            case .hostChat: false
+            }
+        }
+
+        func acceptsVoice(view: WKWebView?, main: Bool, scheme: String, host: String, port: Int) -> Bool {
+            guard let view, webView === view, main, !isReleased, hasNativeVoice,
+                  committedDocumentGeneration == documentGeneration,
+                  documentIsOnOrigin(view.url) else { return false }
+            // The panel may only ever show `/quick`; refuse anything else.
+            if navigationProfile == .quickPanel, !QuickPanelLink.isQuickURL(view.url, origin: origin) { return false }
+            return origin.matches(scheme: scheme, host: host, port: port)
+        }
+
+        private func resetVoice() {
+            if let dictationModel { MainActor.assumeIsolated { dictationModel.reset() } }
+            if let voiceModels { MainActor.assumeIsolated { voiceModels.reset() } }
+            guard let voiceBridge else { return }
+            MainActor.assumeIsolated { voiceBridge.reset() }
+        }
+
+        /// Ends this view's voice session and tells its page (the New Chat
+        /// panel is hiding).
+        @MainActor
+        func stopVoice(_ text: String) {
+            voiceBridge?.stop(text)
+        }
 
         /// Whether the main-frame document's URL is on the selected origin.
         func documentIsOnOrigin(_ url: URL?) -> Bool {
@@ -1124,7 +1266,33 @@ struct WebWindow: NSViewRepresentable {
                 && origin.navigation(url, userInitiated: false) == .inWindow
         }
 
-        var permitsPopupCreation: Bool { navigationProfile != .hostChat }
+        var permitsPopupCreation: Bool { navigationProfile == .main }
+
+        /// The New Chat panel loads exactly `<origin>/quick` as a main-frame
+        /// GET and nothing else: no subframes, popups or downloads.
+        func quickPanelActionAllowed(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
+                                     shouldPerformDownload: Bool = false, httpMethod: String = "GET") -> Bool {
+            navigationProfile == .quickPanel && targetFrameIsMain == true && !shouldPerformDownload
+                && httpMethod.uppercased() == "GET" && QuickPanelLink.isQuickURL(url, origin: origin)
+        }
+
+        func quickPanelResponseAllowed(url: URL, canShowMIMEType: Bool, isAttachment: Bool) -> Bool {
+            navigationProfile == .quickPanel && canShowMIMEType && !isAttachment
+                && QuickPanelLink.isQuickURL(url, origin: origin)
+        }
+
+        /// A refused main-frame move to the same origin's `/login` means the
+        /// page lost its session; the panel shows its native sign-in line.
+        func decideQuickPanelAction(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
+                                    shouldPerformDownload: Bool, httpMethod: String,
+                                    decision: (WKNavigationActionPolicy) -> Void) {
+            let allowed = quickPanelActionAllowed(url: url, targetFrameIsMain: targetFrameIsMain, navigationType: navigationType,
+                                                  shouldPerformDownload: shouldPerformDownload, httpMethod: httpMethod)
+            if !allowed, targetFrameIsMain == true, QuickPanelLink.isSignInURL(url, origin: origin) {
+                MainActor.assumeIsolated { quickPanel?.receive(.needsSignIn) }
+            }
+            decision(allowed ? .allow : .cancel)
+        }
 
         func decideHostChatAction(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
                                   shouldPerformDownload: Bool, httpMethod: String,
@@ -1155,7 +1323,25 @@ struct WebWindow: NSViewRepresentable {
                 return
             }
             #endif
+            if message.name == Self.quickPanelMessageName {
+                let frameOrigin = message.frameInfo.securityOrigin
+                MainActor.assumeIsolated {
+                    if let parsed = handleQuickPanelMessage(
+                        isMainFrame: message.frameInfo.isMainFrame,
+                        scheme: frameOrigin.protocol,
+                        host: frameOrigin.host,
+                        port: frameOrigin.port,
+                        view: message.webView,
+                        documentURL: message.webView?.url,
+                        body: message.body
+                    ) {
+                        quickPanel?.receive(parsed)
+                    }
+                }
+                return
+            }
             guard message.name == Self.trustedClickMessageName else { return }
+            guard let view = message.webView, view === webView else { return }
             let frameOrigin = message.frameInfo.securityOrigin
             MainActor.assumeIsolated {
                 handleTrustedActivationMessage(
@@ -1196,6 +1382,15 @@ struct WebWindow: NSViewRepresentable {
             didReceive message: WKScriptMessage,
             replyHandler: @escaping (Any?, String?) -> Void
         ) {
+            if message.name == Self.folderPickerMessageName {
+                let source = message.frameInfo.securityOrigin
+                MainActor.assumeIsolated {
+                    handleFolderPickerMessage(isMainFrame: message.frameInfo.isMainFrame,
+                                              scheme: source.protocol, host: source.host, port: source.port,
+                                              view: message.webView, body: message.body, reply: replyHandler)
+                }
+                return
+            }
             if message.name == Self.nativeDropMessageName {
                 let frameOrigin = message.frameInfo.securityOrigin
                 MainActor.assumeIsolated {
@@ -1238,13 +1433,40 @@ struct WebWindow: NSViewRepresentable {
 
         struct RefusedError: Error {}
 
+        /// Validates one `ciaobotQuickPanel` message like the Settings bridge:
+        /// the coordinator's current view, the main frame of the exact origin,
+        /// the committed document, a document URL of exactly `/quick`, and a
+        /// body with the exact key set. Anything else is nil and dropped.
+        @MainActor
+        func handleQuickPanelMessage(
+            isMainFrame: Bool,
+            scheme: String,
+            host: String,
+            port: Int,
+            view: WKWebView?,
+            documentURL: URL?,
+            body: Any
+        ) -> QuickPanelMessage? {
+            guard !isReleased,
+                  quickPanel != nil,
+                  navigationProfile == .quickPanel,
+                  let view,
+                  self.webView === view,
+                  isMainFrame,
+                  committedDocumentGeneration == documentGeneration,
+                  origin.matches(scheme: scheme, host: host, port: port),
+                  QuickPanelLink.isQuickURL(documentURL, origin: origin) else { return nil }
+            return QuickPanelMessage.decode(body)
+        }
+
         /// Validates one `ciaobotAppSettings` request. Every field is untrusted:
         /// the sending view must be the coordinator's current view, the frame
         /// the main frame of the exact selected origin, the document the
         /// committed one, and the body a dictionary with a string `op`. `get`
         /// reads the snapshot and takes no other key. The actions
-        /// (`notifications`, `checkForUpdates`, and the setters with a strict
-        /// boolean `on`) each take exactly their keys, spend a trusted
+        /// (`notifications`, `checkForUpdates`, the setters with a strict
+        /// boolean `on`, and `setNewChatShortcut` with a 1…40-byte string
+        /// `id`) each take exactly their keys, spend a trusted
         /// click made in this committed document, and perform exactly the tray
         /// row's action. The click is spent only once the action ran. Anything
         /// else is refused with no side effect.
@@ -1273,12 +1495,24 @@ struct WebWindow: NSViewRepresentable {
                 guard clickGesture.isPending(generation: committedDocumentGeneration, now: now),
                       action() else { return .failure(RefusedError()) }
                 clickGesture.clear()
-                return .success(appSettings.snapshot())
+                return .success(appSettings.snapshot(for: origin))
             }
             switch op {
             case "get":
                 guard payload.count == 1 else { return .failure(RefusedError()) }
-                return .success(appSettings.snapshot())
+                return .success(appSettings.snapshot(for: origin))
+            case "setWidgetWorkspace":
+                guard payload.count == 2, payload["name"] is NSNull || payload["name"] is String else {
+                    return .failure(RefusedError())
+                }
+                return spendingClick { appSettings.setWidgetWorkspace(payload["name"] as? String, for: origin) }
+            case "settingsNavigation":
+                // Readiness only. No preference changes or native actions.
+                guard payload.count == 2, let on = Self.strictBool(payload["on"]) else {
+                    return .failure(RefusedError())
+                }
+                settingsNavigationReady = on
+                return .success([:])
             case "notifications":
                 guard payload.count == 1 else { return .failure(RefusedError()) }
                 return spendingClick { appSettings.perform(op) }
@@ -1290,13 +1524,46 @@ struct WebWindow: NSViewRepresentable {
                     return .failure(RefusedError())
                 }
                 return spendingClick { appSettings.setAutomaticUpdates(on) }
-            case "setStartAtSignIn", "setShowInMenuBar":
+            case "setStartAtSignIn", "setShowInMenuBar", "setKeepAwake", "setHideDockIcon":
                 guard payload.count == 2, let on = Self.strictBool(payload["on"]) else {
                     return .failure(RefusedError())
                 }
                 return spendingClick { appSettings.setDevicePreference(op, on: on) }
+            case "setNewChatShortcut":
+                guard payload.count == 2, let id = payload["id"] as? String, (1...40).contains(id.utf8.count) else {
+                    return .failure(RefusedError())
+                }
+                return spendingClick { appSettings.setNewChatShortcut(id) }
             default:
                 return .failure(RefusedError())
+            }
+        }
+
+        @MainActor
+        func handleFolderPickerMessage(
+            isMainFrame: Bool, scheme: String, host: String, port: Int,
+            view: WKWebView?, body: Any, now: Date = Date(),
+            reply: @escaping (Any?, String?) -> Void
+        ) {
+            let generation = committedDocumentGeneration
+            guard supportsFolderPicker, !isReleased, let view, webView === view,
+                  isMainFrame, origin.matches(scheme: scheme, host: host, port: port),
+                  lastCommittedNavigation != nil, generation == documentGeneration,
+                  documentIsOnOrigin(currentDocumentURL()),
+                  body as? [String: String] == ["op": "pick"],
+                  clickGesture.isPending(generation: generation, now: now) else {
+                return reply(nil, Self.appSettingsRefusal)
+            }
+            clickGesture.clear()
+            pickFolder { [weak self, weak view] url in
+                guard let self, !self.isReleased, let view, self.webView === view,
+                      self.documentGeneration == generation,
+                      self.documentIsOnOrigin(self.currentDocumentURL()) else {
+                    return reply(nil, Self.appSettingsRefusal)
+                }
+                guard let url else { return reply(NSNull(), nil) }
+                guard url.isFileURL, url.path.hasPrefix("/") else { return reply(nil, Self.appSettingsRefusal) }
+                reply(url.path, nil)
             }
         }
 
@@ -1374,6 +1641,13 @@ struct WebWindow: NSViewRepresentable {
                 decideHostChatAction(url: url, targetFrameIsMain: action.targetFrame?.isMainFrame,
                                      navigationType: action.navigationType, shouldPerformDownload: action.shouldPerformDownload,
                                      httpMethod: action.request.httpMethod ?? "GET", decision: decisionHandler)
+                return
+            }
+
+            if navigationProfile == .quickPanel {
+                decideQuickPanelAction(url: url, targetFrameIsMain: action.targetFrame?.isMainFrame,
+                                       navigationType: action.navigationType, shouldPerformDownload: action.shouldPerformDownload,
+                                       httpMethod: action.request.httpMethod ?? "GET", decision: decisionHandler)
                 return
             }
 
@@ -1504,6 +1778,13 @@ struct WebWindow: NSViewRepresentable {
                                        isAttachment: disposition?.contains("attachment") == true, decision: decisionHandler)
                 return
             }
+            if navigationProfile == .quickPanel {
+                let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
+                let allowed = quickPanelResponseAllowed(url: url, canShowMIMEType: response.canShowMIMEType,
+                                                        isAttachment: disposition?.contains("attachment") == true)
+                decisionHandler(allowed ? .allow : .cancel)
+                return
+            }
             #if DEBUG
             if testAllowsCrossOriginFrames, !response.isForMainFrame {
                 decisionHandler(.allow)
@@ -1567,8 +1848,19 @@ struct WebWindow: NSViewRepresentable {
             handleCommit(from: webView, navigation: navigation)
         }
 
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            handleFinish(from: webView)
+        }
+
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             handleProvisionalFailure(from: webView, navigation: navigation, error: error)
+        }
+
+        /// A finished load belongs to this live view only. A late callback from
+        /// a replaced view must not lift the loaded state of its successor.
+        func handleFinish(from view: WKWebView) {
+            guard !isReleased, self.webView === view else { return }
+            onLoadFinished?()
         }
 
         /// The testable bodies of the navigation callbacks. Each one is tied to
@@ -1579,6 +1871,7 @@ struct WebWindow: NSViewRepresentable {
         /// identity.
         func handleProvisionalStart(from view: WKWebView, navigation: AnyObject?) {
             guard self.webView === view else { return }
+            resetVoice()
             documentGeneration += 1
             // A nil token is never an identity. Store a unique sentinel so two
             // nil-token starts cannot match each other or any nil callback.
@@ -1589,7 +1882,9 @@ struct WebWindow: NSViewRepresentable {
 
         func handleCommit(from view: WKWebView, navigation: AnyObject?) {
             guard isCurrentProvisionalNavigation(from: view, navigation: navigation) else { return }
+            settingsNavigationReady = false
             committedDocumentGeneration = provisionalNavigationGeneration
+            lastCommittedNavigation = navigation
             clearProvisionalNavigation()
         }
 
@@ -1622,6 +1917,7 @@ struct WebWindow: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if self.webView === webView { resetVoice() }
             reportFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown))
         }
 

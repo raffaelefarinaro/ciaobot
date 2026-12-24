@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, horizontalOverflow, isolate, quiesce } from '../support/app'
 
@@ -26,9 +27,9 @@ const markdown = `| Description | Details |
 
 async function openTables(page: Page, session: string) {
   await isolate(page, session)
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'assistant', content: markdown, turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await expect(page.locator('.message-content .markdown-table-scroll')).toHaveCount(5)
   await quiesce(page)
@@ -41,9 +42,9 @@ test('wide user-message tables stay inside the bubble and scroll with the keyboa
   const wide = `| One | Two | Three | Four | Five | Six | Seven | Eight | Nine | Ten |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Last column |`
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: wide, turn_index: 0 },
-  ] }))
+  ]) }))
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   const region = page.locator('.message.user .markdown-table-scroll')
   await expect(region).toBeVisible()

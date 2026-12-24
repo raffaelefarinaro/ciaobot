@@ -1,14 +1,37 @@
-import { describe, expect, it } from 'vitest'
-import { EXTENSION_SECTIONS, SETTINGS_NAV, SETTINGS_NAV_GROUPS, settingsTabLabel } from './settingsNav'
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+import { computed, createApp } from 'vue'
+import { installI18n, languagePreference } from '../i18n'
+import { EXTENSION_SECTIONS, SETTINGS_NAV, SETTINGS_NAV_GROUPS, settingsTabLabel, settingsSection } from './settingsNav'
 
 describe('settingsTabLabel', () => {
+  it('updates existing navigation and tab headings when the language changes', async () => {
+    const app = createApp({ render: () => null })
+    installI18n(app)
+    app.mount(document.createElement('div'))
+    const previous = languagePreference.value
+    const heading = computed(() => settingsTabLabel('/settings/workspace'))
+    try {
+      languagePreference.value = 'en'
+      expect(heading.value).toBe('General')
+      languagePreference.value = 'it'
+      await vi.dynamicImportSettled()
+      expect(heading.value).toBe('Generale')
+      expect(SETTINGS_NAV.find(item => item.id === 'commands')?.label).toBe('Comandi con barra')
+      expect(EXTENSION_SECTIONS[2].label).toBe('Comandi')
+    } finally {
+      languagePreference.value = previous
+      app.unmount()
+    }
+  })
+
   it('names every settings tab by its sidebar label', () => {
     for (const item of SETTINGS_NAV) {
       expect(settingsTabLabel(item.to)).toBe(item.label)
     }
-    expect(settingsTabLabel('/settings')).toBe('General')
+    expect(settingsTabLabel('/settings')).toBe('Appearance & language')
     expect(settingsTabLabel('/settings/providers')).toBe('Providers')
-    expect(settingsTabLabel('/settings/workspace')).toBe('Workspace')
+    expect(settingsTabLabel('/settings/workspace')).toBe('General')
   })
 
   it('falls back to Settings for an unknown or retired tab', () => {
@@ -18,22 +41,15 @@ describe('settingsTabLabel', () => {
 })
 
 describe('SETTINGS_NAV_GROUPS', () => {
-  it('has six pages: four for Ciaobot, two for the active workspace', () => {
-    expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['engine', 'workspace'])
-    const [engine, workspace] = SETTINGS_NAV_GROUPS
-    expect(engine.label).toBe('Ciaobot')
-    expect(engine.items.map(i => [i.label, i.to])).toEqual([
-      ['General', '/settings'],
-      ['Devices', '/settings/devices'],
-      ['Providers', '/settings/providers'],
-      ['Advanced', '/settings/advanced'],
-    ])
-    expect(workspace.label).toBeNull()
-    expect(workspace.items.map(i => [i.label, i.to])).toEqual([
-      ['Workspace', '/settings/workspace'],
-      ['Extensions', '/settings/extensions'],
-    ])
-    expect(SETTINGS_NAV).toHaveLength(6)
+  it('resolves every destination and legacy parent path to its focused section', () => {
+    expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['preferences', 'tools', 'workspace', 'system', 'help'])
+    for (const entry of SETTINGS_NAV) {
+      const url = new URL(entry.to, 'https://example.test')
+      expect(settingsSection(url.pathname, url.hash)).toBe(entry)
+    }
+    expect(settingsSection('/settings/workspace', '#new-workspace').id).toBe('workspaces')
+    expect(settingsSection('/settings/extensions').id).toBe('skills')
+    expect(settingsSection('/settings', '#install-app').id).toBe('devices')
     const targets = SETTINGS_NAV.map(i => i.to)
     expect(new Set(targets).size).toBe(targets.length)
   })

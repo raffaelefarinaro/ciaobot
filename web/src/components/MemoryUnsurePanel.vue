@@ -1,6 +1,6 @@
 <template>
   <section ref="root" class="mu rq-page" :class="{ 'mu--deck': deck }" aria-labelledby="mu-title" :aria-busy="showSkeleton">
-    <h2 id="mu-title" class="sr-only" tabindex="-1">Unsure</h2>
+    <h2 id="mu-title" class="sr-only" tabindex="-1">{{ t('Unsure') }}</h2>
     <!-- Every change is said here once: what was done and what is showing now. -->
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-unsure-live>{{ live }}</p>
 
@@ -11,24 +11,37 @@
         <span class="rq-skeleton-bar rq-skeleton-bar--sub"></span>
       </li>
     </ul>
-    <p v-if="showSkeleton" class="sr-only" role="status">Reading the list…</p>
+    <p v-if="showSkeleton" class="sr-only" role="status">{{ t('Reading the list…') }}</p>
 
     <div v-else-if="unsure.error && !list" class="rq-state rq-state--error" role="alert">
-      <p class="rq-state-text">Could not read the list. {{ unsure.error }}</p>
-      <button type="button" class="btn-small mu-retry" @click="unsure.refresh()">Try again</button>
+      <p class="rq-state-text">{{ t('Could not read the list.') }} {{ unsure.error }}</p>
+      <button type="button" class="btn-small mu-retry" @click="unsure.refresh()">{{ t('Try again') }}</button>
     </div>
 
     <template v-else>
-      <p v-if="unsure.error && list" class="rq-care-note" role="status">Could not refresh the list; the displayed items may be out of date.</p>
+      <p v-if="unsure.error && list && !followDiscussion" class="rq-care-note" role="status">{{ t('Could not refresh the list; the displayed items may be out of date.') }}</p>
       <p v-if="questionsError" class="rq-care-note" role="status">
-        Could not refresh Queue questions. <button type="button" class="rq-link" @click="refreshQuestions()">Try again</button>
+        {{ t('Could not refresh Queue questions.') }} <button type="button" class="rq-link" @click="refreshQuestions()">{{ t('Try again') }}</button>
       </p>
       <p v-if="questionLinkError" class="rq-care-note" role="status">{{ questionLinkError }}</p>
-      <p v-if="bindingState === 'error'" class="rq-care-note" role="status">
-        Could not check whether this finding is waiting for an answer.
-        <button type="button" class="rq-link" @click="verifySelectedBinding()">Try again</button>
+      <p v-if="followDiscussion && !selected" class="rq-care-note" role="status">
+        <template v-if="discussionWorkspaceMismatch">
+          {{ discussionWorkspaceAvailable ? t('The original finding belongs to another workspace.') : t('The discussion’s workspace is unavailable.') }}
+          <button v-if="discussionWorkspaceAvailable && discussionWorkspace" type="button" class="rq-link" @click="openDiscussionWorkspace">{{ t('Switch to') }} {{ workspaceLabel(discussionWorkspace) }}</button>
+        </template>
+        <template v-else-if="checkingDiscussion">{{ t('Checking the original finding…') }}</template>
+        <template v-else-if="unsure.error">
+          {{ t('Could not check the original finding.') }}
+          <button type="button" class="rq-link" @click="unsure.refresh()">{{ t('Try again') }}</button>
+        </template>
+        <template v-else>{{ t('Original finding no longer linked.') }}</template>
+        <button v-if="!checkingDiscussion && items.length" type="button" class="rq-link" @click="browseOtherFindings">{{ t('Browse other findings') }}</button>
       </p>
-      <section v-if="standaloneQuestions.length" class="mu-questions" aria-label="Questions from Ciaobot">
+      <p v-if="bindingState === 'error'" class="rq-care-note" role="status">
+        {{ t('Could not check whether this finding is waiting for an answer.') }}
+        <button type="button" class="rq-link" @click="verifySelectedBinding()">{{ t('Try again') }}</button>
+      </p>
+      <section v-if="standaloneQuestions.length" class="mu-questions" :aria-label="t('Questions from Ciaobot')">
         <details v-for="question in standaloneQuestions" :key="question.id" :open="question.id === questionId">
           <summary>{{ questionStatus(question) }} · {{ question.question }}</summary>
           <MemoryQueueQuestion
@@ -38,7 +51,7 @@
         </details>
       </section>
       <button v-if="nextQuestionsAfter" type="button" class="rq-btn" :disabled="loadingQuestions" @click="refreshQuestions(nextQuestionsAfter)">
-        {{ loadingQuestions ? 'Loading questions…' : 'Load more questions' }}
+        {{ loadingQuestions ? t('Loading questions…') : t('Load more questions') }}
       </button>
       <!-- What the last action did, with its Undo, sits where the eye already is:
            over the open item's buttons, under the card, or here once nothing is left. -->
@@ -50,28 +63,28 @@
           class="rq-link rq-undo"
           :disabled="undoing || careRunning"
           @click="undo"
-        >Undo</button>
+        >{{ t('Undo') }}</button>
       </div>
       <p v-if="careRunning" class="rq-care-note">
-        Workspace care is running and may change this list. Approve, Dismiss and Undo wait until it finishes.
+        {{ t('Workspace care is running and may change this list. Approve, Dismiss and Undo wait until it finishes.') }}
       </p>
 
       <p v-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1">
-        {{ standaloneQuestions.length ? 'No other findings are waiting.' : 'Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.' }}
+        {{ standaloneQuestions.length ? t('No other findings are waiting.') : t('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.') }}
       </p>
 
       <!-- Phone: one card at a time, swiped or decided with the buttons under it. -->
       <div v-else-if="deck" class="rq-deck">
         <template v-if="selected && !selected.checked">
           <div class="rq-deck-top">
-            <p class="rq-count" data-unsure-count>{{ position }} of {{ waiting.length }}</p>
+            <p class="rq-count" data-unsure-count>{{ t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(waiting.length)) }}</p>
             <button
               type="button"
               class="rq-link rq-skip-link"
               :disabled="waiting.length < 2"
-              :aria-label="`Skip: ${selected.title}`"
+              :aria-label="`${t('Skip')}: ${selected.title}`"
               @click="skip"
-            >Skip</button>
+            >{{ t('Skip') }}</button>
           </div>
           <ReviewDeck
             ref="deckRef"
@@ -91,21 +104,22 @@
             />
             <MemoryUnsureDetail
               v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" compact
+              @recording="recordingContext = $event"
               :context="commentDrafts[selected.id] ?? ''"
               @update:context="commentDrafts[selected.id] = $event"
             />
           </ReviewDeck>
           <p v-if="!selectedQuestion" class="rq-swipe-hint" aria-hidden="true">
-            <span>← swipe left to dismiss</span><span>swipe right to {{ isDiscussionOnly(selected) ? primaryAction(selected).toLowerCase() : 'approve' }} →</span>
+            <span>{{ t('← swipe left to dismiss') }}</span><span>{{ isDiscussionOnly(selected) ? t('swipe right to {action} →').replace('{action}', primaryAction(selected).toLowerCase()) : t('swipe right to approve →') }}</span>
           </p>
           <div v-if="!selectedQuestion" class="rq-deck-actions">
             <button
               type="button"
               class="rq-btn"
               :disabled="locked(selected)"
-              :aria-label="`Dismiss: ${selected.title}`"
+              :aria-label="`${t('Dismiss')}: ${selected.title}`"
               @click="fling('dismiss')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>Dismiss</button>
+            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Dismiss') }}</button>
             <button
               type="button"
               class="rq-btn rq-btn--primary"
@@ -122,21 +136,21 @@
           class="rq-link rq-undo"
           :disabled="undoing || careRunning"
           @click="undo"
-        >Undo</button>
+        >{{ t('Undo') }}</button>
       </div>
         </template>
-        <p v-else class="rq-state rq-state-text" tabindex="-1" data-unsure-done>
-          Nothing else is waiting.
+        <p v-else-if="!followDiscussion" class="rq-state rq-state-text" tabindex="-1" data-unsure-done>
+          {{ t('Nothing else is waiting.') }}
         </p>
         <details v-if="approved.length" class="mu-history">
           <summary>
-            Previously checked <span class="mu-group-count">{{ approved.length }}</span>
+            {{ t('Previously checked') }} <span class="mu-group-count">{{ approved.length }}</span>
           </summary>
-          <p class="mu-approved-text">Workspace Care may still act on checked items.</p>
+          <p class="mu-approved-text">{{ t('Workspace Care may still act on checked items.') }}</p>
           <ul class="mu-sublist">
             <li v-for="item in approved" :key="item.id">
-              <span>{{ item.title }}</span>
-              <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`Undo approval: ${item.title}`" @click="unapprove(item)">Undo approval</button>
+              <MemoryUnsureDetail :item="item" :list-path="listPath" :title-id="`mu-history-${item.id}`" compact />
+              <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`${t('Undo approval')}: ${item.title}`" @click="unapprove(item)">{{ t('Undo approval') }}</button>
             </li>
           </ul>
           <button
@@ -145,47 +159,45 @@
             class="rq-link"
             :disabled="care.starting || careRunning"
             @click="applyNow"
-          >{{ careRunning ? 'Care is running' : care.starting ? 'Starting…' : 'Apply now' }}</button>
+          >{{ careRunning ? t('Care is running') : care.starting ? t('Starting…') : t('Apply now') }}</button>
         </details>
       </div>
 
       <!-- Desktop: the queue on the left, the open item in full on the right. -->
-      <div v-else class="rq-queue">
+      <div v-else class="rq-queue" :class="{ 'mu-collapsed': !waiting.length && !selected && !historyOpen }">
         <div class="rq-list-pane">
           <div class="rq-list-head">
-            <h3 id="mu-list-title" class="rq-list-title">Waiting for you</h3>
-            <span class="rq-count" data-unsure-count>{{ selected && !selected.checked ? `${position} of ${waiting.length}` : waiting.length }}</span>
+            <h3 id="mu-list-title" class="rq-list-title">{{ t('Waiting for you') }}</h3>
+            <span class="rq-count" data-unsure-count>{{ selected && !selected.checked ? t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(waiting.length)) : waiting.length }}</span>
           </div>
-          <ul
-            ref="listEl"
-            class="rq-list"
-            role="listbox"
-            aria-labelledby="mu-list-title"
-            @keydown="onListKeydown"
-          >
-            <li v-if="!waiting.length" class="rq-list-empty" role="presentation">Nothing else is waiting.</li>
-            <li
-              v-for="entry in waitingRows"
-              :id="entry.optionId"
-              :key="entry.key"
-              class="rq-row"
-              :class="{ 'rq-row--current': entry.item === selected, 'rq-row--busy': unsure.busy.has(entry.item.id) }"
-              role="option"
-              :aria-selected="entry.item === selected"
-              :tabindex="entry.item === selected ? 0 : -1"
-              data-unsure-row
-              @click="select(entry.item)"
-            >
-              <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? 'Answered' : 'Question' }}</span>
-              <span v-else class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? 'conflict' : entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
-              <span class="rq-row-title">{{ entry.question?.question ?? entry.title }}</span>
-              <span v-if="!entry.question && entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
-            </li>
-            <li v-if="approvedRows.length" class="mu-group" role="group" aria-labelledby="mu-approved-title">
-              <div id="mu-approved-title" class="mu-group-title" role="presentation">
-                Previously checked <span class="mu-group-count">{{ approvedRows.length }}</span>
-              </div>
-              <ul class="mu-sublist" role="presentation">
+          <div class="rq-list">
+            <p v-if="!waiting.length" class="rq-list-empty">{{ t('Nothing else is waiting.') }}</p>
+            <ul v-else class="mu-sublist" role="listbox" aria-labelledby="mu-list-title">
+              <li
+                v-for="entry in waitingRows"
+                :id="entry.optionId"
+                :key="entry.key"
+                class="rq-row"
+                :class="{ 'rq-row--current': entry.item === selected, 'rq-row--busy': unsure.busy.has(entry.item.id) }"
+                role="option"
+                :aria-selected="entry.item === selected"
+                :tabindex="entry.item === (selected?.checked ? waiting[0] : selected) ? 0 : -1"
+                data-unsure-row
+                @keydown="onListKeydown($event, entry.item)"
+                @click="select(entry.item)"
+              >
+                <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? t('Answered') : t('Question') }}</span>
+                <span v-else class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? t('conflict') : entry.item.malformed ? t('line') : t(kindLabel(entry.item.kind)) }}</span>
+                <span class="rq-row-title">{{ entry.question?.question ?? entry.title }}</span>
+                <span v-if="!entry.question && entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
+              </li>
+            </ul>
+            <template v-if="approvedRows.length">
+              <button id="mu-approved-title" type="button" class="mu-group-title" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+                <AppIcon name="chevron" :size="16" />
+                {{ t('Previously checked') }} <span class="mu-group-count">{{ approvedRows.length }}</span>
+              </button>
+              <ul v-if="historyOpen" class="mu-sublist" role="listbox" aria-labelledby="mu-approved-title">
                 <li
                   v-for="entry in approvedRows"
                   :id="entry.optionId"
@@ -194,16 +206,17 @@
                   :class="{ 'rq-row--current': entry.item === selected }"
                   role="option"
                   :aria-selected="entry.item === selected"
-                  :tabindex="entry.item === selected ? 0 : -1"
+                  :tabindex="entry.item === (selected?.checked ? selected : approved[0]) ? 0 : -1"
                   data-unsure-row
+                  @keydown="onListKeydown($event, entry.item)"
                   @click="select(entry.item)"
                 >
-                  <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
+                  <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? t('line') : t(kindLabel(entry.item.kind)) }}</span>
                   <span class="rq-row-title">{{ entry.title }}</span>
                 </li>
               </ul>
-            </li>
-          </ul>
+            </template>
+          </div>
         </div>
 
         <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
@@ -217,6 +230,7 @@
             />
             <MemoryUnsureDetail
               v-else :item="selected" :list-path="listPath" :title-id="detailTitleId"
+              @recording="recordingContext = $event"
               :context="commentDrafts[selected.id] ?? ''"
               @update:context="commentDrafts[selected.id] = $event"
             />
@@ -230,29 +244,29 @@
           class="rq-link rq-undo"
           :disabled="undoing || careRunning"
           @click="undo"
-        >Undo</button>
+        >{{ t('Undo') }}</button>
       </div>
           <div v-if="!selectedQuestion" class="rq-detail-actions">
             <template v-if="selected.checked">
               <p class="mu-approved-text">
-                {{ isDiscussionOnly(selected) ? 'Previously checked. Workspace Care skips this finding because it has no supported change to apply.' : 'Approved: saved by the next Workspace care run.' }}
+                {{ isDiscussionOnly(selected) ? t('Previously checked. Workspace Care skips this finding because it has no supported change to apply.') : t('Approved: saved by the next Workspace care run.') }}
               </p>
               <button
                 v-if="!effectOf(selected).chat && approved.every(appliesUnattended)"
                 type="button"
                 class="rq-btn"
                 :disabled="care.starting || careRunning"
-                :aria-label="`Apply now: run care to save ${selected.title}`"
+                :aria-label="t('Apply now: run care to save {title}').split('{title}').join(selected.title)"
                 @click="applyNow"
-              >{{ careRunning ? 'Care is running' : care.starting ? 'Starting…' : 'Apply now' }}</button>
+              >{{ careRunning ? t('Care is running') : care.starting ? t('Starting…') : t('Apply now') }}</button>
               <button
                 v-if="!selected.malformed"
                 type="button"
                 class="rq-btn"
                 :disabled="locked(selected)"
-                :aria-label="`Undo approval: ${selected.title}`"
+                :aria-label="`${t('Undo approval')}: ${selected.title}`"
                 @click="unapprove(selected)"
-              >Undo approval</button>
+              >{{ t('Undo approval') }}</button>
             </template>
             <template v-else>
               <button
@@ -267,48 +281,49 @@
                 type="button"
                 class="rq-btn"
                 :disabled="locked(selected)"
-                :aria-label="`Dismiss: ${selected.title}`"
+                :aria-label="`${t('Dismiss')}: ${selected.title}`"
                 aria-keyshortcuts="D"
-                title="Remove this line from the list"
+                :title="t('Remove this line from the list')"
                 @click="decide('dismiss', selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>Dismiss <kbd aria-hidden="true">D</kbd></button>
+              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Dismiss') }} <kbd aria-hidden="true">D</kbd></button>
               <button
                 type="button"
                 class="rq-btn rq-btn--ghost"
                 :disabled="waiting.length < 2"
-                :aria-label="`Skip: ${selected.title}`"
+                :aria-label="`${t('Skip')}: ${selected.title}`"
                 aria-keyshortcuts="S"
-                title="Leave it for later and show the next one"
+                :title="t('Leave it for later and show the next one')"
                 @click="skip"
-              >Skip <kbd aria-hidden="true">S</kbd></button>
+              >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
             </template>
-            <span class="rq-hint" aria-hidden="true">↑ ↓ move · acting moves to the next</span>
+            <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
           </div>
           <div v-else class="rq-detail-actions">
-            <button type="button" class="rq-btn rq-btn--ghost" :disabled="waiting.length < 2" @click="skip">Skip</button>
+            <button type="button" class="rq-btn rq-btn--ghost" :disabled="waiting.length < 2" @click="skip">{{ t('Skip') }}</button>
           </div>
           </div>
           <button
-            v-if="!selectedQuestion && !isDiscussionOnly(selected)"
+            v-if="!selected.checked && !selectedQuestion && !isDiscussionOnly(selected)"
             type="button"
             class="rq-link mu-discuss"
-            :aria-label="`Discuss: ${selected.title}`"
-            title="Open a new chat about this item"
+            :aria-label="`${t('Discuss')}: ${selected.title}`"
+            :title="t('Open a new chat about this item')"
             @click="discussItem(selected)"
-          >Discuss it with Ciaobot</button>
+          >{{ t('Discuss it with Ciaobot') }}</button>
         </div>
       </div>
     </template>
 
     <div class="rq-actions">
-      <button type="button" class="rq-link" :disabled="!list?.found" :title="list ? `Open ${list.path}` : 'Open Unsure.md'" @click="openList">Open Unsure.md</button>
+      <button type="button" class="rq-link" :disabled="!list?.found" :title="list ? `${t('Open')} ${list.path}` : t('Open Unsure.md')" @click="openList">{{ t('Open Unsure.md') }}</button>
       <span aria-hidden="true">·</span>
-      <button type="button" class="rq-link" :disabled="!items.length" title="Start a chat about the whole list" @click="discussAll">Go through it with Ciaobot</button>
+      <button type="button" class="rq-link" :disabled="!items.length" :title="t('Start a chat about the whole list')" @click="discussAll">{{ t('Go through it with Ciaobot') }}</button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { useFileViewerStore } from '../stores/fileViewer'
@@ -316,6 +331,7 @@ import { useUnsureStore } from '../stores/unsure'
 import { useCareReportStore } from '../stores/careReport'
 import { useMemoryQueueQuestions, type QueueQuestion } from '../composables/useMemoryQueueQuestions'
 import { startFileDiscussion } from '../lib/fileDiscussion'
+import AppIcon from './AppIcon.vue'
 import MemoryQueueQuestion from './MemoryQueueQuestion.vue'
 import MemoryUnsureDetail from './MemoryUnsureDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
@@ -324,6 +340,7 @@ import {
   type UnsureItem,
 } from '../lib/unsureList'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
+import { workspaceLabel } from '../lib/workspaceLabel'
 
 /**
  * Memory · Unsure as a review queue over the lines of `Workspace/Unsure.md`.
@@ -340,7 +357,12 @@ import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
  * Every write goes through `/api/memory/unsure`, which names the line by a
  * hash of its text, so a stale page changes nothing.
  */
-const props = withDefaults(defineProps<{ active?: boolean; questionId?: string }>(), { active: true })
+const props = withDefaults(defineProps<{
+  active?: boolean
+  questionId?: string
+  discussionChatId?: string
+  discussionWorkspace?: string
+}>(), { active: true })
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const unsure = useUnsureStore()
@@ -356,8 +378,8 @@ const questionsByItem = computed(() => new Map(questions.value.flatMap(question 
 )))
 
 function questionStatus(question: QueueQuestion) {
-  if (question.answer) return 'Answered'
-  return question.binding_current === false ? 'Finding changed' : 'Needs an answer'
+  if (question.answer) return t('Answered')
+  return question.binding_current === false ? t('Finding changed') : t('Needs an answer')
 }
 
 function questionCard(question: QueueQuestion) {
@@ -376,7 +398,7 @@ async function discussAnswer(question: QueueQuestion) {
   const workspace = store.activeWorkspace
   const project = store.generalProject(workspace)
   if (!store.workspaceScopeReady || !project || !questions.value.some(row => row.id === question.id && row.answer)) {
-    throw new Error('This answer is no longer available in the current workspace.')
+    throw new Error(t('This answer is no longer available in the current workspace.'))
   }
   await store.createChat(
     project.project_id,
@@ -400,13 +422,12 @@ const listPath = computed(() => list.value?.path ?? '')
 const items = computed(() => list.value?.items ?? [])
 const waiting = computed(() => items.value.filter(i => !i.checked))
 const approved = computed(() => items.value.filter(i => i.checked))
-/** The order the arrows move in: the waiting items, then the approved ones. */
-const ordered = computed(() => [...waiting.value, ...approved.value])
+const historyOpen = ref(false)
+const ordered = computed(() => historyOpen.value && !deck.value ? [...waiting.value, ...approved.value] : waiting.value)
 const showSkeleton = computed(() => !list.value && !unsure.error)
 const careRunning = computed(() => !!care.report?.running)
 
 const root = ref<HTMLElement | null>(null)
-const listEl = ref<HTMLElement | null>(null)
 const emptyEl = ref<HTMLElement | null>(null)
 const deckRef = ref<InstanceType<typeof ReviewDeck> | null>(null)
 const detailTitleId = 'mu-detail-title'
@@ -426,7 +447,39 @@ function measure(width: number): void {
 const selectedId = ref('')
 const selectedRaw = ref('')
 const selectedPlace = ref(0)
+const followDiscussion = ref(false)
+const discussionReadPending = ref(false)
+const discussionWorkspaceMismatch = computed(() => props.discussionWorkspace !== store.activeWorkspace)
+const discussionWorkspaceAvailable = computed(() => store.workspaceRegistryStatus === 'ready'
+  && store.workspaceOptions.some(workspace => workspace.name === props.discussionWorkspace))
+const checkingDiscussion = computed(() => !discussionWorkspaceMismatch.value && (discussionReadPending.value || unsure.loading))
+
+async function openDiscussionWorkspace(): Promise<void> {
+  const { discussionWorkspace, discussionChatId } = props
+  if (!discussionWorkspace || !discussionWorkspaceAvailable.value) return
+  await store.switchWorkspace(discussionWorkspace, {
+    transition: false,
+    isCurrent: () => props.active && followDiscussion.value && props.discussionWorkspace === discussionWorkspace
+      && props.discussionChatId === discussionChatId,
+  })
+}
+
+watch(() => [props.active, props.discussionChatId, props.discussionWorkspace, store.activeWorkspace] as const, async ([active, chatId], _, onCleanup) => {
+  followDiscussion.value = Boolean(active && chatId)
+  discussionReadPending.value = followDiscussion.value && !discussionWorkspaceMismatch.value
+  if (!discussionReadPending.value) return
+  let current = true
+  onCleanup(() => { current = false })
+  await unsure.refresh()
+  if (current) discussionReadPending.value = false
+}, { immediate: true })
 const selected = computed<UnsureItem | null>(() => {
+  if (followDiscussion.value) {
+    // A fresh engine-proven binding is the only way to follow a discussion.
+    // Never fall back to an identical line or a neighbouring card.
+    if (discussionWorkspaceMismatch.value || checkingDiscussion.value || unsure.error) return null
+    return items.value.find(item => item.discussion_chat_id === props.discussionChatId) ?? null
+  }
   const all = ordered.value
   if (!all.length) return null
   const exact = all.find(i => i.id === selectedId.value) ?? all.find(i => i.raw === selectedRaw.value)
@@ -434,8 +487,9 @@ const selected = computed<UnsureItem | null>(() => {
   if (waiting.value.length) return waiting.value[Math.min(selectedPlace.value, waiting.value.length - 1)]
   return all[0]
 })
-const selectedQuestion = computed(() => selected.value && questionsByItem.value.get(selected.value.id))
+const selectedQuestion = computed(() => selected.value && !selected.value.checked && questionsByItem.value.get(selected.value.id))
 const commentDrafts = ref<Record<string, string>>({})
+const recordingContext = ref(false)
 const bindingState = ref<'pending' | 'ready' | 'error'>('pending')
 let bindingRead = 0
 
@@ -475,10 +529,13 @@ const position = computed(() => (selected.value ? waiting.value.indexOf(selected
 
 /** Show `item`, or the line with this text once the list has it. */
 function pick(raw: string): void {
+  followDiscussion.value = false
   selectedId.value = ''
   selectedRaw.value = raw
 }
 function select(item: UnsureItem): void {
+  followDiscussion.value = false
+  if (item.checked) historyOpen.value = true
   selectedId.value = item.id
   selectedRaw.value = item.raw
   const at = waiting.value.indexOf(item)
@@ -503,16 +560,17 @@ function effectOf(item: UnsureItem) {
 }
 /** A write is in flight for this line, or care is running and may be editing the file. */
 function locked(item: UnsureItem): boolean {
+  if (recordingContext.value) return true
   const uncheckedBinding = !item.checked && item.id === selected.value?.id && bindingState.value !== 'ready'
   return uncheckedBinding || unsure.busy.has(item.id) || careRunning.value || acting.value
 }
 /** Approve opens a chat for what care cannot apply, so only a tick waits on care. */
 function approveLocked(item: UnsureItem): boolean {
-  return openingDiscussion.value || (appliesUnattended(item) && locked(item))
+  return recordingContext.value || openingDiscussion.value || (appliesUnattended(item) && locked(item))
 }
 function primaryAction(item: UnsureItem): string {
-  if (isDiscussionOnly(item)) return item.discussion_chat_id ? 'Open discussion' : 'Discuss'
-  return appliesUnattended(item) ? 'Approve' : 'Approve in a chat'
+  if (isDiscussionOnly(item)) return item.discussion_chat_id ? t('Open discussion') : t('Discuss')
+  return appliesUnattended(item) ? t('Approve') : t('Approve in a chat')
 }
 function approveLabel(item: UnsureItem): string {
   return `${primaryAction(item)}: ${item.title}`
@@ -535,7 +593,7 @@ function say(text: string): void {
 }
 function where(): string {
   const item = selected.value
-  if (!item) return 'Nothing else is waiting.'
+  if (!item) return t('Nothing else is waiting.')
   if (item.checked) return `Showing an approved item: “${item.title}”.`
   return `Now ${position.value} of ${waiting.value.length}: “${item.title}”.`
 }
@@ -563,10 +621,19 @@ async function settleFocus(): Promise<void> {
 function focusCurrent(): void {
   const el = root.value
   if (!el) return
-  const target = deck.value
-    ? el.querySelector<HTMLElement>(`#${detailTitleId}`) ?? el.querySelector<HTMLElement>('[data-unsure-done]')
-    : el.querySelector<HTMLElement>('[data-unsure-row][aria-selected="true"]')
-  ;(target ?? emptyEl.value ?? el.querySelector<HTMLElement>('#mu-title'))?.focus()
+  const current = deck.value ? `#${detailTitleId}` : '[data-unsure-row][aria-selected="true"]'
+  const target = el.querySelector<HTMLElement>(current)
+    ?? el.querySelector<HTMLElement>('.mu-history summary, #mu-approved-title')
+    ?? emptyEl.value
+    ?? el.querySelector<HTMLElement>('[data-unsure-done]')
+    ?? el.querySelector<HTMLElement>('#mu-title')
+  target?.focus()
+}
+
+async function browseOtherFindings(): Promise<void> {
+  followDiscussion.value = false
+  await nextTick()
+  focusCurrent()
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
@@ -583,12 +650,12 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   // A destination the engine refuses is never approved, by a swipe, a key or a click.
   if (op === 'approve' && approveEffect(item).blocked) {
     deckRef.value?.reset()
-    say('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.')
+    say(t('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.'))
     return
   }
   if (locked(item)) {
     deckRef.value?.reset()
-    if (careRunning.value) say('Workspace care is running; try again when it finishes.')
+    if (careRunning.value) say(t('Workspace care is running; try again when it finishes.'))
     return
   }
   const place = Math.max(0, waiting.value.indexOf(item))
@@ -629,7 +696,7 @@ function fling(op: 'approve' | 'dismiss'): void {
   const item = selected.value
   if (!item) return
   if (locked(item)) {
-    if (careRunning.value) say('Workspace care is running; try again when it finishes.')
+    if (careRunning.value) say(t('Workspace care is running; try again when it finishes.'))
     return
   }
   if (deckRef.value) void deckRef.value.fling(op)
@@ -664,7 +731,7 @@ async function undo(): Promise<void> {
   let problem = ''
   if (action.op === 'approve') {
     const now = items.value.find(i => i.raw === ticked(action.raw))
-    problem = now ? await unsure.act('untick', now) : 'That line is no longer on the list, so there is nothing to undo.'
+    problem = now ? await unsure.act('untick', now) : t('That line is no longer on the list, so there is nothing to undo.')
   } else {
     problem = await unsure.restore(action.raw, action.before, action.after, action.section)
   }
@@ -680,23 +747,31 @@ async function undo(): Promise<void> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-function move(step: 1 | -1): boolean {
-  // The deck shows only what waits; the desktop list also holds the approved.
-  const all = deck.value ? waiting.value : ordered.value
+function move(step: 1 | -1, from = selected.value): boolean {
+  const all = ordered.value
   if (!all.length) return false
-  const at = selected.value ? all.indexOf(selected.value) : -1
+  const at = from ? all.indexOf(from) : -1
   const next = all[Math.max(0, Math.min(all.length - 1, at + step))]
   if (!next || next === selected.value) return true
   select(next)
   return true
 }
 
-/** Arrows on a focused row move the selection and focus with it; the row announces itself. */
-function onListKeydown(event: KeyboardEvent): void {
+/** Tab can cross the other listbox without replacing the open decision. */
+function onListKeydown(event: KeyboardEvent, row: UnsureItem): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    select(row)
+    return
+  }
   const key = queueKey(event)
-  if (key !== 'next' && key !== 'previous') return
+  if (key !== 'next' && key !== 'previous') {
+    // A review shortcut must never act on a different row behind focus.
+    if (key && row !== selected.value) event.preventDefault()
+    return
+  }
   event.preventDefault()
-  move(key === 'next' ? 1 : -1)
+  move(key === 'next' ? 1 : -1, row)
   void nextTick(focusCurrent)
 }
 
@@ -718,9 +793,13 @@ function onWindowKeydown(event: KeyboardEvent): void {
     return
   }
   event.preventDefault()
-  if (key === 'skip') { skip(); return }
+  if (key === 'skip') {
+    skip()
+    if (selected.value !== item) void nextTick(focusCurrent)
+    return
+  }
   if (questionsByItem.value.has(item.id)) return
-  if (item.checked) { say('This one is already approved.'); return }
+  if (item.checked) { say(t('This one is already approved.')); return }
   if (key === 'approve') {
     if (!appliesUnattended(item)) { void discussItem(item); return }
     fling('approve')
@@ -733,7 +812,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 const openingDiscussion = ref(false)
 async function discussItem(item: UnsureItem): Promise<void> {
   const path = list.value?.path
-  if (!path || openingDiscussion.value) return
+  if (!path || openingDiscussion.value || recordingContext.value) return
   const token = list.value?.discussion_token
   const title = unsureHeading(item.title, path).title
   const short = title.length > 60 ? `${title.slice(0, 57)}…` : title
@@ -762,7 +841,7 @@ async function discussItem(item: UnsureItem): Promise<void> {
       if (current) current.discussion_chat_id = chat.chat_id
     }
   } catch (error) {
-    store.pushErrorToast('Could not open discussion', error instanceof Error ? error.message : String(error))
+    store.pushErrorToast(t('Could not open discussion'), error instanceof Error ? error.message : String(error))
   } finally {
     openingDiscussion.value = false
   }
@@ -791,7 +870,7 @@ onMounted(() => {
   releaseCare = care.attach()
   // Opening the page always reads the list again: `show` keeps what it has
   // for the same workspace, and the file may have changed since.
-  if (mountedOnWorkspace) void unsure.refresh()
+  if (mountedOnWorkspace && !props.discussionChatId) void unsure.refresh()
   document.addEventListener('visibilitychange', refreshVisibleQuestions)
   window.addEventListener('keydown', onWindowKeydown)
   if (root.value) {
@@ -814,13 +893,15 @@ function refreshVisibleQuestions() {
 watch(() => props.active, active => {
   if (active) {
     void refreshQuestions()
-    void unsure.refresh()
+    if (!props.discussionChatId) void unsure.refresh()
   }
 })
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
+  historyOpen.value = false
   commentDrafts.value = {}
-  pick('')
+  selectedId.value = ''
+  selectedRaw.value = ''
   selectedPlace.value = 0
   notice.value = null
   lastAction.value = null
@@ -848,16 +929,34 @@ watch(() => store.activeWorkspace, () => {
 .mu-sublist { margin: 0; padding: 0; list-style: none; }
 .mu-kind--chat { border-style: dashed; }
 .mu-row--approved .rq-row-title { color: var(--fg3); font-weight: 500; }
+.mu .rq-queue.mu-collapsed {
+  flex: none;
+  min-height: 0;
+  grid-template-columns: 1fr;
+  grid-template-rows: auto;
+}
+.mu-collapsed .rq-list-pane { border: 0; }
 .mu-group-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
-  padding: 14px 16px 6px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg3);
+  width: 100%;
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-4);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--fg2);
+  font-family: var(--font);
   font-size: var(--text-sm);
   font-weight: 600;
 }
+.mu-group-title:hover { background: var(--bg3); }
+.mu-group-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mu-group-title[aria-expanded="true"] {
+  border-bottom: 1px solid var(--border);
+}
+.mu-group-title[aria-expanded="true"] svg { transform: rotate(90deg); }
 .mu-group-count { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .mu-discuss { align-self: flex-start; }
 .mu-approved-text { flex: 1 1 100%; margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.45; }

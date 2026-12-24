@@ -140,6 +140,15 @@ def _no_installed_opencode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_installed_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Settings probes from running the developer's own `agy models`."""
+    from ciao.providers.acp import agents
+
+    resolve = agents.resolve_tool
+    monkeypatch.setattr(agents, "resolve_tool", lambda name: None if name == "agy" else resolve(name))
+
+
+@pytest.fixture(autouse=True)
 def _no_installed_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the developer's own ``codex`` on ``PATH``.
 
@@ -490,3 +499,14 @@ def rebuild_search_index(install_root, workspaces, *, db_path=None):
     finally:
         conn.close()
     return result
+
+
+@pytest.fixture(autouse=True)
+def _patient_brain_git(monkeypatch):
+    """A timed-out Git read refuses the action, as it should. On a loaded runner
+    a healthy local read can outlast the app's 5 s, which tests must not take
+    for a refusal. A test about timeouts sets its own limit."""
+    from ciao import shared_brain
+
+    monkeypatch.setattr(shared_brain, "GIT_TIMEOUT_S", 60.0)
+    monkeypatch.setitem(shared_brain._git_async.__kwdefaults__, "timeout", 60.0)

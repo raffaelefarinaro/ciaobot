@@ -22,6 +22,10 @@ vi.mock('../../lib/api', () => {
     if (path === '/api/workspaces') return state.workspaceRead ?? (state.failWorkspaces ? Promise.reject(new Error('offline')) : Promise.resolve(state.workspaces))
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
     if (path === '/api/projects') return Promise.resolve([])
+    if (path === '/api/settings/providers') return Promise.resolve({ connections: {
+      opencode: { label: 'OpenCode', state: 'disabled' },
+      claude: { label: 'Claude Code', state: 'ready', ok: true, auth: 'oauth' },
+    } })
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -430,7 +434,6 @@ describe('Settings > Providers Claude context trimming card', () => {
     const wrapper = await mountWorkspacesTab()
     try {
       const card = wrapper.get('.trim-card')
-      expect(card.get('.section-title').text()).toBe('Claude context trimming')
       expect(wrapper.findAll('.trim-group')).toHaveLength(5)
       const titles = wrapper.findAll('.trim-group-title').map(t => t.text())
       expect(titles).toEqual(expect.arrayContaining(['Scheduling', 'Features', 'Review', 'Connectors']))
@@ -453,19 +456,24 @@ describe('Settings > Providers Claude context trimming card', () => {
     const wrapper = await mountWorkspacesTab()
     try {
       expect(wrapper.find('.trim-card').exists()).toBe(false)
+      expect(wrapper.find('.provider-advanced').exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }
   })
 
-  it('lists the card in the On this page rail', async () => {
+  it('folds trimming under Claude Code only and omits it from the page rail', async () => {
     state.workspaces = workspaces()
     const wrapper = await mountWorkspacesTab()
     try {
       const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
-      const at = labels.indexOf('Claude context trimming')
-      expect(at).toBeGreaterThan(-1)
-      expect(labels[at - 1]).toBe('Chat providers')
+      expect(labels).not.toContain('Claude context trimming')
+      expect(wrapper.findAll('.provider-advanced')).toHaveLength(1)
+      const menu = wrapper.get('details.provider-advanced')
+      expect(menu.element.closest('.credential-row')?.querySelector('.set-row-title')?.textContent).toBe('Claude Code')
+      expect(menu.get('summary').text()).toBe('Advanced · Claude context trimming')
+      expect(menu.attributes('open')).toBeUndefined()
+      expect(menu.find('.trim-card').exists()).toBe(true)
     } finally {
       wrapper.unmount()
     }

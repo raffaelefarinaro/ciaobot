@@ -12,6 +12,20 @@ import { boot, isolate } from '../support/app'
 const CURRENT = '.project-view .title-rail-item[aria-current="page"]'
 const NOTES = 'alpha-notes'
 
+test('project automations keep the project selected until opening workspace Automations', async ({ page }) => {
+  await isolate(page, 'project-automations-scope')
+  await boot(page, '/project/alpha-general', '.project-tabs')
+  const project = page.locator('.project-name[aria-current="page"]')
+  const workspace = page.locator('.nav-links a[href="/schedules"]')
+  await page.getByRole('tab', { name: 'Project automations' }).click()
+  await expect(page.getByRole('heading', { name: 'Automations for General' })).toBeVisible()
+  await expect(project).toContainText('General')
+  await expect(page.locator('.nav-links .nav-item--active')).toHaveCount(0)
+  await workspace.click()
+  await expect(workspace).toHaveClass(/nav-item--active/)
+  await expect(project).toHaveCount(0)
+})
+
 async function touchDrag(page: Page, from: { x: number; y: number }, d: { x: number; y: number }, hold?: () => Promise<void>) {
   const cdp = await page.context().newCDPSession(page)
   const point = (i: number) => ({ x: from.x + d.x * i / 10, y: from.y + d.y * i / 10, id: 1 })
@@ -65,6 +79,7 @@ test.describe('project title rail, phone', () => {
 
   test('a pull with an unsaved context draft asks first; refused, the page and the draft stay', async ({ page }) => {
     await boot(page, '/project/alpha-general', CURRENT)
+    await page.getByRole('tab', { name: 'Details' }).click()
     await page.locator('.project-context').getByRole('button', { name: 'Edit' }).click()
     const field = page.locator('.project-context textarea')
     await field.fill('A draft to keep')
@@ -99,6 +114,45 @@ test.describe('project title rail, desktop', () => {
 
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `project-rail-desktop-${testInfo.workerIndex}-${testInfo.title.length}`)
+  })
+
+  test('a narrow desktop project pane gives the title room and folds actions into the menu', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao:sidebar-width', '500'))
+    await page.route('**/api/projects', async route => {
+      const response = await route.fetch()
+      const projects = await response.json()
+      await route.fulfill({
+        response,
+        json: projects.map((project: { project_id: string }) => project.project_id === NOTES
+          ? { ...project, name: 'Kitchen renovation', vault_folder: 'projects/active/kitchen' }
+          : project),
+      })
+    })
+    await boot(page, `/project/${NOTES}`, CURRENT)
+    const header = page.locator('.project-view .pane-header')
+    const title = page.locator(`${CURRENT} .title-rail-title`)
+    const newChat = header.getByRole('button', { name: 'New chat' })
+    const complete = header.getByRole('button', { name: 'Complete', exact: true })
+    const actions = header.getByRole('button', { name: 'Project actions' })
+
+    await expect(newChat).toBeVisible()
+    await expect(complete).toBeVisible()
+    await page.setViewportSize({ width: 1100, height: 800 })
+    await expect.poll(() => title.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)).toBe(true)
+    await expect(header.getByRole('button', { name: 'Close project' })).toBeVisible()
+    await expect(newChat).toBeHidden()
+    await expect(complete).toBeHidden()
+    await actions.focus()
+    await page.keyboard.press('Enter')
+    await expect(header.getByRole('menuitem', { name: 'New chat' })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(header.getByRole('menuitem', { name: 'Complete', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(actions).toBeFocused()
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect(newChat).toBeVisible()
+    await expect(complete).toBeVisible()
   })
 
   test('arrow keys on the title and Option+arrows step along the rail, with no wrap-around', async ({ page }) => {
@@ -145,6 +199,7 @@ test.describe('project title rail, desktop', () => {
     await expect(confirm).toHaveCount(0)
 
     // The context editor: the draft survives, from the field and from outside it.
+    await page.getByRole('tab', { name: 'Details' }).click()
     await page.locator('.project-context').getByRole('button', { name: 'Edit' }).click()
     const field = page.locator('.project-context textarea')
     await field.fill('A draft to keep')

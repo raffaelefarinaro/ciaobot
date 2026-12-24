@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from ciao.mcp_server import OPERATIONS
+from ciao.mcp_domains import domain_tools
+from ciao.mcp_server import CiaoMcpService
 from ciao.skills_inventory import MAX_SKILL_BYTES
 
 
@@ -175,12 +176,12 @@ def test_pyproject_packages_stock_data() -> None:
 
 _CARE_REFERENCES = "skills/ciao-capabilities/references/memory-operations/references/"
 _MCP_CARE_REFERENCE_TOOLS = {
-    "step-preamble.md": ("memory_update",),
-    "unsure-and-proposals.md": ("memory_update",),
-    "curation-pass-1-unsure.md": ("memory_status",),
-    "curation-pass-2-regions.md": ("memory_status", "memory_update"),
-    "curation-pass-3-stale-notes.md": ("note_related",),
-    "curation-pass-6-hygiene.md": ("note_related", "vault_search"),
+    "step-preamble.md": ("memory", "add", "replace", "remove"),
+    "unsure-and-proposals.md": ("memory", "add", "replace", "remove"),
+    "curation-pass-1-unsure.md": ("memory {action:'status'}",),
+    "curation-pass-2-regions.md": ("memory {action:'status'}", "memory", "replace", "remove"),
+    "curation-pass-3-stale-notes.md": ("vault {action:'related'}",),
+    "curation-pass-6-hygiene.md": ("vault {action:'related'}", "vault {action:'search'}"),
 }
 _MCP_CARE_PREFIX = "In Managed MCP Care,"
 
@@ -198,15 +199,16 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
 
 #: Backticked data fields that share a managed tool's prefix but are not tools.
 _FIELD_NAMES = {
-    "chat_id", "note_exists", "note_staleness_scan_failed", "note_type", "project_closure",
+    "artifact_id", "chat_id", "note_exists", "note_staleness_scan_failed", "note_type", "project_closure",
     "project_id", "repo_path", "task_completion", "task_id", "vault_hygiene", "vault_root",
 }
 #: A stock file may say a command does not exist.
 _DENIED_COMMANDS = {("skills/ciao-capabilities/references/terminal.md", "terminal")}
 
 
-def test_stock_instructions_name_only_real_commands_and_tools() -> None:
+def test_stock_instructions_name_only_real_commands_and_tools(tmp_path: Path) -> None:
     """A `ciao …` command must be one `ciao/cli.py` parses; a managed operation is named by its MCP tool."""
+    from types import SimpleNamespace
     from ciao.cli import build_parser
 
     commands = {
@@ -214,17 +216,21 @@ def test_stock_instructions_name_only_real_commands_and_tools() -> None:
         for action in build_parser()._actions if isinstance(getattr(action, "choices", None), dict)
         for name in action.choices
     }
-    tools = {op.name for op in OPERATIONS}
-    assert "task-rules" in commands and "vault_search" in tools
-    prefixes = "|".join(sorted({name.split("_")[0] for name in tools}))
-    tool_like = re.compile(rf"`((?:{prefixes})_[a-z_]+)`")
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state"))
+    tools = {tool.name: tool for tool in domain_tools(service)}
+    assert "task-rules" in commands and "vault" in tools
+    prefixes = "|".join(sorted({name.split("_")[0] for name in service.operation_table}))
+    tool_like = re.compile(rf"`((?:{prefixes})_[a-z_*]+)`")
     problems = []
-    for relative, text in _stock_instruction_files():
+    for relative, text in [*_stock_instruction_files(), ("system_prompt.md", (_REPO / "ciao/system_prompt.md").read_text())]:
         for command in set(re.findall(r"`ciao ([a-z][a-z-]*)", text)) - commands:
             if (relative, command) not in _DENIED_COMMANDS:
                 problems.append(f"{relative}: `ciao {command}` is not a command")
-        for name in set(tool_like.findall(text)) - tools - _FIELD_NAMES:
+        for name in set(tool_like.findall(text)) - tools.keys() - _FIELD_NAMES:
             problems.append(f"{relative}: `{name}` is not an MCP tool")
+        for name, action in re.findall(r"`(\w+) \{action:'(\w+)'", text):
+            if name not in tools or action not in tools[name].inputSchema["properties"].get("action", {}).get("enum", []):
+                problems.append(f"{relative}: unknown MCP action {name} {action}")
         if "agent CLI" in text and "open-source agent CLI" not in text:
             problems.append(f"{relative}: names the removed agent CLI")
     assert not problems, problems
@@ -342,7 +348,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
     for placeholder in ("{{DURABLE_MEMORY_GUIDE_PATH}}", "{{DURABLE_MEMORY_PROCEDURES_PATH}}", "{{ENGINE_PATH}}"):
         assert placeholder in prompt, placeholder
     assert "Care-Report.md" in prompt and "step-preamble.md" in prompt
-    assert len(prompt) < 5900
+    assert len(prompt) < 6200
     for retired in (
         "curation-begin", "curation-progress", "curation-end", "curation-log-append",
         "memory-proposal-predict", "memory-proposal-escalate",
@@ -367,7 +373,7 @@ def _step_files() -> dict[str, Path]:
 def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     prompt = _curation_prompt()
     steps = _step_files()
-    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules"}
+    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules", "opportunities", "projects"}
     for step, path in steps.items():
         assert f"{step} `{path.name}`" in prompt, f"the prompt does not pair {step} with {path.name}"
         text = path.read_text(encoding="utf-8")
@@ -377,6 +383,16 @@ def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     # Every bare `file.md` the prompt names ships next to the step files.
     for name in re.findall(r"`([a-z0-9-]+\.md)`", prompt):
         assert (_memory_operations_dir() / "references" / name).is_file(), name
+
+
+def test_daily_stale_batch_keeps_its_per_note_budget() -> None:
+    prompt = _curation_prompt()
+    assert "stale: every daily run" in prompt
+    step = _reference("curation-pass-3-stale-notes.md")
+    scoped_audit = 'ciao memory-audit --with-vault --json --vault-root "<absolute path to V>"'
+    assert scoped_audit in prompt and scoped_audit in step
+    assert "at most 10 notes, oldest first" in step
+    assert "about 80 tool calls" in step
 
 
 def test_retired_step_files_are_short_stubs_the_prompt_never_names() -> None:
@@ -606,6 +622,6 @@ def test_the_example_lists_steps_in_the_prompt_order() -> None:
     prompt = _curation_prompt()
     ids = re.findall(r"^- \[[x!]\] ([a-z-]+):", sample, re.M)
     weekly = prompt.split("- Weekly, when", 1)[1]
-    order = [s for s in ("unsure", "regions", "stale") if f"- {s}:" in prompt]
-    order += sorted(("hygiene", "guide-review", "rules"), key=weekly.index)
+    order = [s for s in ("unsure", "regions", "stale", "projects") if f"- {s}:" in prompt]
+    order += sorted(("hygiene", "guide-review", "rules", "opportunities"), key=weekly.index)
     assert ids == [s for s in order if s in ids]

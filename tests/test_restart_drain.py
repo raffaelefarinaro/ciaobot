@@ -47,6 +47,7 @@ def _bare_manager() -> ProjectChatManager:
     manager._retry_generations = {}
     manager._restart_draining = False
     manager._background_followup_owners = {}
+    manager._reload_continuations = {}
     manager._events = EventsHub()
     return manager
 
@@ -132,6 +133,7 @@ async def test_cancel_restart_drain_reopens_admission(admission_case, driver_pro
         "server_restarting",
         "server_restart_cancelled",
         "chat_streaming_started",
+        "chat_result_pending",
     ]
     await asyncio.wait_for(probe.entered.wait(), 5)
     assert len(probe.calls) == 1

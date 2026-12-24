@@ -13,7 +13,7 @@ const context = { target: { kind: 'workspace' as const, name: 'personal' }, work
 function payloads() {
   vi.mocked(api.get).mockImplementation((url: string) => {
     if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal', provider_overrides: { claude: { model: 'opus' } } }] }) as never
-    if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+    if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
     if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: { has_repo: true, has_commits: true, has_remote: true } }) as never
     if (url === '/api/settings/providers') return Promise.resolve({ connections: { claude: { ok: true, auth: 'signed in' } } }) as never
     if (url === '/api/schedules') return Promise.resolve([{ schedule_id: 'system-memory-curation@personal', scope: 'system', enabled: true, daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }]) as never
@@ -31,15 +31,15 @@ describe('OnboardingFinishStage', () => {
     const text = wrapper.text()
     expect(text).toContain('A backup remote is set; not checked yet')
     expect(text).toContain('attention')
-    // A chosen model is not proof that it can reply.
-    expect(text).toContain('Ciaobot checks this on your first chat')
+    // A chosen model is listed as set, not flagged for attention.
+    expect(text).not.toContain('Ciaobot checks this on your first chat')
   })
 
   it('leaves out the first task on a short journey', async () => {
     payloads()
     const wrapper = mount(OnboardingFinishStage, { props: { context: { ...context, journey: 'short' as const }, busy: false } })
     await flushPromises()
-    expect(wrapper.text()).toContain('Model')
+    expect(wrapper.text()).toContain('Git and backup')
     expect(wrapper.find('#first-task').exists()).toBe(false)
   })
 
@@ -60,7 +60,13 @@ describe('OnboardingFinishStage', () => {
     const wrapper = mount(OnboardingFinishStage, { props: { context, busy: false } })
     await flushPromises()
     expect(create).not.toHaveBeenCalled()
+    const field = wrapper.getComponent({ name: 'DictationField' })
+    field.vm.$emit('recording', true)
+    await wrapper.get('textarea').setValue('Do a real')
+    await wrapper.get('form').trigger('submit')
+    expect(create).not.toHaveBeenCalled()
     await wrapper.get('textarea').setValue('Do a real task')
+    field.vm.$emit('recording', false)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Do a real task')
@@ -78,7 +84,7 @@ describe('OnboardingFinishStage', () => {
     expect(wrapper.get('video source').attributes('src')).toContain('archive.mp4')
     expect(wrapper.html()).toContain('companions.html')
     expect(wrapper.text()).toContain('Dictation')
-    expect(wrapper.text()).toContain('KeepingYouAwake')
+    expect(wrapper.text()).toContain('Keep this Mac awake in Settings → Preferences → This Mac')
   })
 })
 
@@ -88,7 +94,7 @@ describe('OnboardingFinishStage focus on what needs attention', () => {
     const wrapper = mount(OnboardingFinishStage, { props: { context, busy: false } })
     await flushPromises()
     const rows = wrapper.findAll('.summary-row')
-    expect(rows.map(row => row.find('.summary-label').text()).sort()).toEqual(['Git and backup', 'Model'])
+    expect(rows.map(row => row.find('.summary-label').text()).sort()).toEqual(['Git and backup'])
     expect(rows.every(row => row.findAll('a').length === 1)).toBe(true)
     expect(wrapper.text()).not.toContain('File access')
     expect(wrapper.text()).not.toContain('Care timing')
@@ -97,7 +103,7 @@ describe('OnboardingFinishStage focus on what needs attention', () => {
   it('says nothing needs attention and counts what was left for later', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: {} }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       if (url === '/api/schedules') return Promise.resolve([]) as never
@@ -145,7 +151,7 @@ describe('OnboardingFinishStage refusals and unknowns', () => {
   it('reports unknown, not deferred, when the workspace read fails', async () => {
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/workspaces') return Promise.reject(new Error('offline')) as never
-      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot', ready: true }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/private/app', vault_root: '/srv/ciaobot', ready: true }) as never
       if (url === '/api/local/backup/setup-prompt') return Promise.resolve({ context: {} }) as never
       if (url === '/api/settings/providers') return Promise.resolve({ connections: {} }) as never
       return Promise.resolve([]) as never

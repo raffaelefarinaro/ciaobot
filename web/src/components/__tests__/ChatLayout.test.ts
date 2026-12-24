@@ -23,6 +23,7 @@ const toggleModelPicker = vi.fn()
 const handleSendShortcut = vi.fn(() => true)
 const archiveActiveChat = vi.fn()
 const selectAdjacentChat = vi.fn(() => true)
+const openRecentChats = vi.fn(() => true)
 const handleQuestionShortcut = vi.fn(() => false)
 const handlePermissionShortcut = vi.fn(() => false)
 
@@ -30,7 +31,7 @@ const ChatPanelStub = defineComponent({
   name: 'ChatPanel',
   emits: ['close', 'pull', 'pull-end'],
   setup(_, { emit, expose, slots }) {
-    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, handleQuestionShortcut, handlePermissionShortcut })
+    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut })
     return () => h('div', [
       h('button', {
         'data-testid': 'close-chat',
@@ -80,6 +81,8 @@ describe('ChatLayout', () => {
     archiveActiveChat.mockReset()
     selectAdjacentChat.mockReset()
     selectAdjacentChat.mockReturnValue(true)
+    openRecentChats.mockReset()
+    openRecentChats.mockReturnValue(true)
     handleQuestionShortcut.mockReset().mockReturnValue(false)
     handlePermissionShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
@@ -133,7 +136,7 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     expect(wrapper.find('.home-lane-status-text').text()).toBe('1 chat needs your attention. no agents working.')
     // The greeting face is the first-run only header; with activity it stays
@@ -198,10 +201,8 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
-    // The strip renders once per home branch. Only the no-pinned-file branch
-    // is mounted here (no pinned file), so exactly one strip is on screen.
     expect(wrapper.findAll('.needs-you')).toHaveLength(1)
     expect(wrapper.find('.needs-you').text()).toContain('A condition needs you')
     wrapper.unmount()
@@ -283,27 +284,27 @@ describe('ChatLayout', () => {
           },
         },
       })
-      await flushPromises()
+      await vi.dynamicImportSettled()
       return wrapper
     }
 
     it.each([1200, 941, 940, 600, null])(
-      'lists what needs you in the main column, above the composer, at pane width %s',
+      'lists what needs you in the main column, below the composer, at pane width %s',
       async (width) => {
         const wrapper = await mountHome(width)
         expect(wrapper.find('.home-main .needs-you').exists()).toBe(true)
         expect(wrapper.find('.home-rail .needs-you').exists()).toBe(false)
         const main = wrapper.get('.home-main').html()
         expect(main.indexOf('class="needs-you"')).toBeGreaterThan(-1)
-        expect(main.indexOf('class="needs-you"')).toBeLessThan(main.indexOf('home-intake'))
+        expect(main.indexOf('class="needs-you"')).toBeGreaterThan(main.indexOf('home-intake'))
         wrapper.unmount()
       },
     )
 
-    it('keeps only At a glance in the rail', async () => {
+    it('keeps one review summary with Today in the rail', async () => {
       const wrapper = await mountHome(1200)
       const rail = wrapper.get('.home-rail')
-      expect(rail.find('.home-review-summary').exists()).toBe(true)
+      expect(wrapper.findAll('.home-review-summary')).toHaveLength(1)
       expect(rail.find('.home-review-summary .home-today').exists()).toBe(true)
       expect(rail.find('.needs-you').exists()).toBe(false)
       expect(rail.find('.home-notice-reopen').exists()).toBe(false)
@@ -331,7 +332,7 @@ describe('ChatLayout', () => {
     })
   })
 
-  it('reports post-archive memory work in the home attention summary', async () => {
+  it('reports the last chat being archived in the review links', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/', component: EmptyStub }],
@@ -345,9 +346,6 @@ describe('ChatLayout', () => {
       name: 'General',
       workspace: 'personal',
     }] as unknown as typeof store.projects
-    // The status line renders next to the compact face even when the archived
-    // chat is the only thing left. It counts neither as attention nor as a
-    // working agent — only in the in-flight memory fragment.
     store.chats = [{
       chat_id: 'tidy-chat',
       project_id: 'project-1',
@@ -366,8 +364,6 @@ describe('ChatLayout', () => {
     vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
 
     const { default: ChatLayout } = await import('../ChatLayout.vue')
-    // HomeRecentChats is NOT stubbed: the glanceable status now lives inside
-    // its lane header, under the workspace line, not in ChatLayout.
     const wrapper = mount(ChatLayout, {
       global: {
         plugins: [router],
@@ -383,9 +379,10 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
-    expect(wrapper.find('.home-lane-status-text').text()).toBe('nothing needs your attention. no agents working. 1 updating memory.')
+    expect(wrapper.get('.home-review-summary .home-archiving').text()).toBe('Archiving 1 chat')
+    expect(wrapper.find('.home-chat-item').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -826,7 +823,7 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     const event = new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', altKey: true, cancelable: true })
     window.dispatchEvent(event)
@@ -1401,6 +1398,205 @@ describe('ChatLayout', () => {
     expect(archiveActiveChat).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
     wrapper.unmount()
+  })
+
+  it('leaves Option+R alone when no chat is open', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: EmptyStub }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+
+    const taskStore = useTaskStore()
+    vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub,
+          ProjectSidebar: EmptyStub,
+          ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub,
+          SettingsView: EmptyStub,
+          FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub,
+          PaneHeader: EmptyStub,
+          HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const event = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true })
+    window.dispatchEvent(event)
+
+    expect(openRecentChats).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+    wrapper.unmount()
+  })
+
+  describe('Recently opened chord', () => {
+    const chord = (init: KeyboardEventInit = {}) =>
+      new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true, ...init })
+    function recentsLayer(): HTMLElement {
+      const layer = document.createElement('div')
+      layer.setAttribute('data-dismissable-layer', '')
+      layer.setAttribute('data-recent-chats', '')
+      layer.appendChild(document.createElement('button'))
+      document.body.appendChild(layer)
+      return layer
+    }
+
+    it('Option+R opens recently opened chats from a focused composer and consumes the chord', async () => {
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      textarea.value = 'draft text'
+      document.body.appendChild(textarea)
+      try {
+        textarea.focus()
+        const event = chord()
+        textarea.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+      } finally {
+        textarea.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R is not consumed when the title declines (rename mode)', async () => {
+      openRecentChats.mockReturnValue(false)
+      const wrapper = await mountOpenChat()
+      try {
+        const event = chord()
+        window.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R steps through an open recently opened popover', async () => {
+      const wrapper = await mountOpenChat()
+      const layer = recentsLayer()
+      try {
+        const row = layer.querySelector('button')!
+        row.focus()
+        const event = chord()
+        row.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+        const picker = new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', altKey: true, bubbles: true, cancelable: true })
+        row.dispatchEvent(picker)
+        expect(toggleModelPicker).not.toHaveBeenCalled()
+        expect(picker.defaultPrevented).toBe(false)
+      } finally {
+        layer.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('another open layer still blocks Option+R', async () => {
+      const wrapper = await mountOpenChat()
+      const other = document.createElement('div')
+      other.setAttribute('data-dismissable-layer', '')
+      document.body.appendChild(other)
+      let recents: HTMLElement | null = null
+      try {
+        const event = chord()
+        other.dispatchEvent(event)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(event.defaultPrevented).toBe(false)
+        recents = recentsLayer()
+        const again = chord()
+        window.dispatchEvent(again)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(again.defaultPrevented).toBe(false)
+      } finally {
+        other.remove()
+        recents?.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('a held Option+R is ignored, and swallowed only while the popover is open', async () => {
+      const wrapper = await mountOpenChat()
+      let layer: HTMLElement | null = null
+      try {
+        const held = chord({ repeat: true })
+        window.dispatchEvent(held)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(held.defaultPrevented).toBe(false)
+        layer = recentsLayer()
+        const heldOpen = chord({ repeat: true })
+        window.dispatchEvent(heldOpen)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(heldOpen.defaultPrevented).toBe(true)
+      } finally {
+        layer?.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R during IME composition is left alone', async () => {
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      document.body.appendChild(textarea)
+      try {
+        textarea.focus()
+        const event = chord({ isComposing: true })
+        textarea.dispatchEvent(event)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(event.defaultPrevented).toBe(false)
+      } finally {
+        textarea.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('the Mac app opens recently opened chats with Command+R only', async () => {
+      vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+      vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
+      let wrapper: Awaited<ReturnType<typeof mountOpenChat>> | null = null
+      try {
+        wrapper = await mountOpenChat()
+        const command = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', metaKey: true, bubbles: true, cancelable: true })
+        window.dispatchEvent(command)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(command.defaultPrevented).toBe(true)
+        const control = new KeyboardEvent('keydown', { code: 'KeyR', ctrlKey: true, bubbles: true, cancelable: true })
+        window.dispatchEvent(control)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(control.defaultPrevented).toBe(false)
+      } finally {
+        wrapper?.unmount()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('the browser leaves Command+R and Ctrl+R to reload', async () => {
+      const wrapper = await mountOpenChat()
+      try {
+        for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+          const event = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true, ...init })
+          window.dispatchEvent(event)
+          expect(event.defaultPrevented).toBe(false)
+        }
+        expect(openRecentChats).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   // Cmd/Ctrl+Enter has to reach the composer from outside it. Attaching an
@@ -2792,10 +2988,35 @@ describe('ChatLayout home arrow navigation', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
     await nextTick()
     return wrapper
   }
+
+  it('advertises Mac settings navigation only while mounted and uses the router for tray requests', async () => {
+    setDesktopClientForStory(true)
+    const postMessage = vi.fn().mockRejectedValue(new Error('Unsupported on older Macs'))
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage } } })
+    try {
+      const wrapper = await mountHome()
+      const push = vi.spyOn(router, 'push')
+      try {
+        expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: true })
+        window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#settings-this-mac')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(postMessage).toHaveBeenCalledWith({ op: 'settingsNavigation', on: false })
+      push.mockClear()
+      window.dispatchEvent(new Event('ciaobot-open-mac-settings'))
+      expect(push).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      setDesktopClientForStory(false)
+    }
+  })
 
   it('renders the recent-chat lane of the selected workspace on home', async () => {
     const wrapper = await mountHome()
@@ -2860,6 +3081,31 @@ describe('ChatLayout home arrow navigation', () => {
     await flushPromises()
     expect(store.activeWorkspace).toBe('work')
     wrapper.unmount()
+  })
+
+  it('leaves the artifact filter and creation form only after a workspace shortcut succeeds', async () => {
+    const wrapper = await mountHome('/schedules?artifact_id=report')
+    const store = useProjectStore()
+    const panel = () => wrapper.findAllComponents(EmptyStub).find(c => 'showNew' in c.vm.$attrs || 'show-new' in c.vm.$attrs)!
+    const creating = () => panel().vm.$attrs.showNew ?? panel().vm.$attrs['show-new']
+    const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValueOnce(false)
+    const shortcut = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true }))
+    try {
+      panel().vm.$emit('new')
+      await nextTick()
+      shortcut()
+      await flushPromises()
+      expect(switchWorkspace).toHaveBeenCalledWith('work', { transition: false })
+      expect(router.currentRoute.value.fullPath).toBe('/schedules?artifact_id=report')
+      expect(creating()).toBe(true)
+      shortcut()
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(router.currentRoute.value.fullPath).toBe('/schedules')
+      expect(creating()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['/', '/memory', '/tasks', '/schedules'])('does not switch sections or roam the home grid with Option+Arrow from %s', async (path) => {
@@ -3751,6 +3997,13 @@ describe('ChatLayout chat route without a catalog entry', () => {
       for (const notify of observers) notify(width)
     }
 
+    it('keeps chat visible beside a terminal in a 739px desktop pane', async () => {
+      const wrapper = await mountSlot(739)
+      try {
+        expect(wrapper.find('.chat-split-side .terminal-pane--tile').exists()).toBe(true)
+      } finally { wrapper.unmount() }
+    })
+
     it('gives the tile to the terminal when no file is pinned and the pane has room', async () => {
       const wrapper = await mountSlot(1200)
       // The tile is the slot's window, and the terminal is in it.
@@ -3765,16 +4018,21 @@ describe('ChatLayout chat route without a catalog entry', () => {
       wrapper.unmount()
     })
 
-    it('gives the tile to a pinned file and the terminal the drawer over the pane', async () => {
+    it('temporarily covers a pinned file in the tile and restores the same viewer', async () => {
       const wrapper = await mountSlot(1200, { pinned: true })
       const tile = wrapper.find('.chat-split-side')
-      expect(tile.exists()).toBe(true)
-      // The file keeps the slot: the tile is the file panel's window.
-      expect(tile.find('[data-testid="pinned-file-panel"]').exists()).toBe(true)
-      // And the terminal is the drawer, out of the tile, over the pane.
-      expect(tile.find('.terminal-pane').exists()).toBe(false)
-      expect(wrapper.find('.terminal-pane--drawer').exists()).toBe(true)
-      wrapper.unmount()
+      const file = tile.get('[data-testid="pinned-file-panel"]')
+      try {
+        expect(tile.find('.terminal-pane--tile').exists()).toBe(true)
+        expect((file.element as HTMLElement).style.display).toBe('none')
+        expect(useFileViewerStore().dockTarget).toBe('')
+        await tile.get('.tp-close').trigger('click')
+        await flushPromises()
+        expect(tile.get('[data-testid="pinned-file-panel"]').element).toBe(file.element)
+        expect((file.element as HTMLElement).style.display).toBe('')
+        expect(useFileViewerStore().dockTarget).toBe('chat-1')
+        expect(tile.classes()).not.toContain('chat-split-side--terminal')
+      } finally { wrapper.unmount() }
     })
 
     it('leaves the terminal the drawer when the pane is too narrow for both columns', async () => {
@@ -3789,14 +4047,14 @@ describe('ChatLayout chat route without a catalog entry', () => {
     })
 
     it('needs room for the chat column, the tile and the slot chrome before the tile is used', async () => {
-      // 360 chat + 360 tile + 24 of chrome = 744. A pane one pixel short of
+      // 360 chat + 320 tile + 24 of chrome = 704. A pane one pixel short of
       // that cannot hold both, so the terminal is the drawer.
-      const narrow = await mountSlot(730)
+      const narrow = await mountSlot(703)
       expect(narrow.find('.chat-split-side--closed').exists()).toBe(true)
       expect(narrow.find('.terminal-pane--drawer').exists()).toBe(true)
       narrow.unmount()
 
-      const exact = await mountSlot(744)
+      const exact = await mountSlot(704)
       expect(exact.find('.chat-split-side--terminal').exists()).toBe(true)
       expect(exact.find('.terminal-pane--tile').exists()).toBe(true)
       exact.unmount()
@@ -3873,12 +4131,14 @@ describe('ChatLayout chat route without a catalog entry', () => {
 
     /** Calls the pane stubs received through their exposed methods, in order. */
     const panelCalls: string[] = []
+    const confirmDictationExit = vi.fn<() => Promise<boolean> | undefined>()
     const SplitChatPanelStub = defineComponent({
       name: 'ChatPanel',
       props: { chatId: String, beside: Boolean, inactive: Boolean, filePinned: Boolean },
       emits: ['close', 'pull', 'pull-end', 'select-chat'],
       setup(props, { emit, expose }) {
         expose({
+          confirmDictationExit,
           toggleModelPicker: () => panelCalls.push(`model:${props.chatId}`),
           focusComposer: () => panelCalls.push(`focus:${props.chatId}`),
           selectAdjacentChat: (direction: -1 | 1) => {
@@ -4035,6 +4295,23 @@ describe('ChatLayout chat route without a catalog entry', () => {
         window.dispatchEvent(right())
         expect(panelCalls.filter(call => call.startsWith('step:'))).toEqual(['step:chat-1:1', 'step:chat-2:1'])
       } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('refusing to stop dictation keeps the side pane open, focused and on its original chat', async () => {
+      const wrapper = await mountSplit(1200, { beside: 'chat-2' })
+      try {
+        await wrapper.get('.chat-split-side--chat').trigger('pointerdown')
+        confirmDictationExit.mockResolvedValue(false)
+        await wrapper.get('[data-testid="select-beside-3"]').trigger('click')
+        await wrapper.get('[data-testid="close-chat-2"]').trigger('click')
+        await wrapper.get('.chat-body').trigger('pointerdown')
+        await flushPromises()
+        expect(wrapper.get('[data-chat-id="chat-2"]').attributes('data-inactive')).toBe('false')
+        expect(storedBeside().personal).toBe('chat-2')
+      } finally {
+        confirmDictationExit.mockReset()
         wrapper.unmount()
       }
     })

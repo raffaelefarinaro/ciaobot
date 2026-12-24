@@ -4,8 +4,7 @@
  * `components/needs-you/CommandBody.vue` — the body of a `command` card.
  *
  * The command is shown as literal text. Typing goes through the terminal
- * composable in paste mode for this chat, and the engine only hears the
- * `typed` and `ran` steps. Nothing on the body runs a command.
+ * composable in paste mode for this chat. The card handles confirmation.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -70,6 +69,21 @@ describe('CommandBody', () => {
     expect(startChatAction).toHaveBeenCalledWith('c1', 'a1', { step: 'typed' })
   })
 
+  it('keeps the command opener focusable and rejects duplicate clicks during startup', async () => {
+    let finish!: (value: string) => void
+    run.mockReturnValue(new Promise<string>(resolve => { finish = resolve }))
+    const wrapper = mount(CommandBody, { props: { chatId: 'c1', action: action() } })
+    const opener = button(wrapper, 'Type it in a terminal')
+    await opener.trigger('click')
+    expect(opener.attributes('disabled')).toBeUndefined()
+    expect(opener.attributes('aria-disabled')).toBe('true')
+    await opener.trigger('click')
+    expect(run).toHaveBeenCalledTimes(1)
+    finish('typed')
+    await flushPromises()
+    expect(opener.attributes('aria-disabled')).toBe('false')
+  })
+
   it('a multi-line refusal explains itself and records nothing', async () => {
     run.mockResolvedValue('copied_multiline')
     const wrapper = mount(CommandBody, { props: { chatId: 'c1', action: action() } })
@@ -84,7 +98,7 @@ describe('CommandBody', () => {
     const wrapper = mount(CommandBody, { props: { chatId: 'c1', action: action({ state: 'working' }) } })
     await button(wrapper, 'I ran it').trigger('click')
     await flushPromises()
-    expect(startChatAction).toHaveBeenCalledWith('c1', 'a1', { step: 'ran' })
+    expect(wrapper.emitted('ran')).toHaveLength(1)
   })
 
   it('done renders no body buttons', () => {

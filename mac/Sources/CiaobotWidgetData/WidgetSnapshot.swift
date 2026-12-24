@@ -66,6 +66,7 @@ public struct WidgetSnapshot: Codable {
     public let content: WidgetContent
     public let routeKey: UUID?
     public let updatedAt: Date
+    public var quickActionServer: WidgetServerChoice?
 
     public init(content: WidgetContent, routeKey: UUID?, updatedAt: Date) {
         self.content = content

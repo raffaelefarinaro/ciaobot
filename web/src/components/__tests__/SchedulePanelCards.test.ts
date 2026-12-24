@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import type { Schedule } from '../../lib/types'
+import { api } from '../../lib/api'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import { useWebhookStore } from '../../stores/webhooks'
@@ -91,6 +92,7 @@ async function mountPanel(
       { path: '/', component: Stub },
       { path: '/chat/:chatId?', name: 'chat-detail', component: Stub },
       { path: '/schedules/:scheduleId?', name: 'schedules', component: Stub },
+      { path: '/artifacts/:artifactId', component: Stub },
     ],
   })
   await router.push(`/schedules/${schedule.schedule_id}`)
@@ -127,6 +129,109 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('scopes the list and new weekly routine to one artifact, keeping paused siblings visible', async () => {
+    const row = makeSchedule({ artifact_id: 'report', web_project_id: null, context_label: 'Revenue' })
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue', archived: false },
+      { id: 'old', title: 'Archived', archived: true },
+    ] })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ ...row, schedule_id: 'created' })
+    const wrapper = await mountPanel(row, false, store => {
+      store.schedules.push({ ...row, schedule_id: 'second', title: 'Month end', enabled: false },
+        makeSchedule({ schedule_id: 'other', title: 'Unrelated', missed: true }))
+    })
+    await wrapper.vm.$router.push('/schedules?artifact_id=report')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/artifacts?workspace=work')
+    expect(wrapper.findAll('.automation-row').map(r => r.attributes('href'))).toEqual([
+      '/schedules/sched-1?artifact_id=report', '/schedules/second?artifact_id=report',
+    ])
+    expect(wrapper.text()).toContain('Month end')
+    expect(wrapper.text()).not.toContain('Unrelated')
+    expect(wrapper.find('.ov-run-all').exists()).toBe(false)
+    await wrapper.get('.automations-new').trigger('click')
+    expect(wrapper.emitted('new')).toHaveLength(1)
+    await wrapper.setProps({ showNew: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#nsf-target').element.value).toBe('artifact:report')
+    expect(wrapper.get('#nsf-target').text()).not.toContain('Archived')
+    expect(wrapper.get<HTMLTextAreaElement>('#nsf-prompt').element.value).toContain('Refresh this artifact')
+    await wrapper.get('#nsf-time').setValue('08:00')
+    await wrapper.get('.nsf-day[aria-label="Monday"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/api/schedules', expect.objectContaining({
+      artifact_id: 'report', workspace: 'work', frequency: 'weekly', days_of_week: ['mon'], time: '08:00',
+    }))
+    for (const key of ['web_project_id', 'web_chat_id', 'chat_id', 'thread_id']) {
+      expect(post.mock.calls[0]?.[1]).not.toHaveProperty(key)
+    }
+    await wrapper.setProps({ showNew: false })
+    await flushPromises()
+    expect(wrapper.findAll('.automation-row')).toHaveLength(3)
+  })
+
+  it('keeps the artifact when editing time and exclusively targets the new artifact when retargeting', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue' }, { id: 'other', title: 'Forecast' },
+    ] })
+    const wrapper = await mountPanel(makeSchedule({ artifact_id: 'report', web_project_id: null, context_label: 'Revenue' }))
+    expect(card(wrapper, 'Where it runs').get('a').attributes('href')).toBe('/schedules?artifact_id=report')
+    await card(wrapper, 'When').get('.card-edit').trigger('click')
+    await card(wrapper, 'When').get('input[type="time"]').setValue('09:15')
+    await card(wrapper, 'When').get('.btn-primary').trigger('click')
+    await flushPromises()
+    await card(wrapper, 'Where it runs').get('.card-edit').trigger('click')
+    await flushPromises()
+    const select = card(wrapper, 'Where it runs').get<HTMLSelectElement>('select[aria-label="Deliver to"]')
+    expect(select.element.value).toBe('artifact:report')
+    await select.setValue('artifact:other')
+    await card(wrapper, 'Where it runs').get('.btn-primary').trigger('click')
+    await flushPromises()
+    const calls = vi.mocked(useTaskStore().updateSchedule).mock.calls
+    expect(calls[0]?.[1]).toMatchObject({ artifact_id: 'report', time: '09:15' })
+    expect(calls[1]?.[1]).toMatchObject({ artifact_id: 'other' })
+    for (const [, body] of calls) {
+      for (const key of ['web_project_id', 'web_chat_id', 'chat_id', 'thread_id']) expect(body).not.toHaveProperty(key)
+    }
+  })
+
+  it.each([
+    ['artifact:other', 'other', '?artifact_id=other'],
+    ['proj:general', '', ''],
+  ])('returns to the correct list after retargeting a filtered routine to %s', async (target, artifactId, query) => {
+    vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [
+      { id: 'report', title: 'Revenue' }, { id: 'other', title: 'Forecast' },
+    ] })
+    const row = makeSchedule({ artifact_id: 'report', web_project_id: null })
+    const wrapper = await mountPanel(row)
+    const router = wrapper.vm.$router
+    await router.replace('/schedules/sched-1?artifact_id=report')
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'general', name: 'General', workspace: 'work' }] as typeof projects.projects
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async () => {
+      const saved = { ...row, artifact_id: artifactId, web_project_id: artifactId ? null : 'general' }
+      store.schedules = [saved]
+      return saved
+    })
+    await card(wrapper, 'Where it runs').get('.card-edit').trigger('click')
+    await flushPromises()
+    const delivery = card(wrapper, 'Where it runs')
+    await delivery.get('select[aria-label="Deliver to"]').setValue(target)
+    await delivery.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/schedules/sched-1?artifact_id=report')
+    await delivery.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(`/schedules/sched-1${query}`)
+    await wrapper.get('.close-btn').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(`/schedules${query}`)
+    expect(wrapper.findAll('.automation-row')).toHaveLength(1)
   })
 
   it('joins a schedule read already in flight instead of starting another on mount', async () => {
@@ -236,6 +341,31 @@ describe('SchedulePanel property cards', () => {
   it('shows no command block when the schedule has none', async () => {
     const wrapper = await mountPanel()
     expect(wrapper.find('.full-command').exists()).toBe(false)
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('.schedule-command').element.value).toBe('')
+    await wrapper.get('.content-form textarea[id$="-prompt"]').setValue('Review pull requests.')
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    const changes = vi.mocked(useTaskStore().updateSchedule).mock.calls[0]?.[1]
+    expect(changes).toMatchObject({ prompt: 'Review pull requests.' })
+    expect(changes).not.toHaveProperty('command')
+  })
+
+  it('adds a command to an automation that had none', async () => {
+    const wrapper = await mountPanel()
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    await wrapper.get('.schedule-command').setValue('./scripts/check.sh')
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ command: './scripts/check.sh' }))
+  })
+
+  it.each(['./scripts/check.sh', ''])('lets the operator change or clear an existing command to "%s"', async command => {
+    const wrapper = await mountPanel(makeSchedule({ command: './scripts/sync.sh' }))
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    const field = wrapper.get<HTMLInputElement>('.schedule-command')
+    expect(field.element.value).toBe('./scripts/sync.sh')
+    await field.setValue(command)
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ command }))
   })
 
   it('groups the properties into When, Where it runs, Model and Results sections', async () => {
@@ -568,6 +698,76 @@ describe('SchedulePanel property cards', () => {
     expect(rows.some(r => r.includes('when the chat is free'))).toBe(true)
   })
 
+  it.each(['error', 'retrying'] as const)('opens the existing %s run without dispatching, including from the phone menu', async last_status => {
+    useProjectStore().chats = [{ chat_id: 'result' }] as never
+    const wrapper = await mountPanel(makeSchedule({
+      last_status, last_run_chat_id: 'result', scope: 'system',
+    }))
+    const run = vi.spyOn(useTaskStore(), 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    const push = vi.spyOn(wrapper.vm.$router, 'push').mockResolvedValue()
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    await wrapper.get('.header-run').trigger('click')
+    expect(push).toHaveBeenCalledWith('/chat/result')
+    const menu = async () => {
+      await wrapper.get('[aria-label^="More automation actions"]').trigger('click')
+      await flushPromises()
+      return Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+    }
+    const primary = (await menu()).find(b => b.textContent === 'Open run chat')!
+    primary.click()
+    await flushPromises()
+    expect(push).toHaveBeenCalledTimes(2)
+    expect(run).not.toHaveBeenCalled()
+    const fresh = (await menu()).find(b => b.textContent === 'Start new run')!
+    if (last_status === 'retrying') {
+      expect(fresh).toBeUndefined()
+      return
+    }
+    fresh.click()
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+  })
+
+  it.each(['interval', 'weekly'] as const)('uses Run now for a failed fixed %s target but opens its pending retry', async frequency => {
+    useProjectStore().chats = [{ chat_id: 'fixed' }] as never
+    const wrapper = await mountPanel(makeSchedule({
+      frequency, web_chat_id: 'fixed', web_project_id: null, last_run_chat_id: 'fixed',
+      last_status: 'error', missed: frequency === 'weekly', missed_reason: frequency === 'weekly' ? 'failed' : null,
+    }))
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
+    expect(wrapper.text()).not.toContain('retry in the same chat')
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+
+    Object.assign(store.schedules[0], { last_status: 'retrying', missed: false, missed_reason: null })
+    await flushPromises()
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$route.path).toBe('/chat/fixed')
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops result links on archive and offers a confirmed fresh run from detail', async () => {
+    const projects = useProjectStore()
+    projects.chats = [{ chat_id: 'result', archived: false }] as never
+    const wrapper = await mountPanel(makeSchedule({ last_status: 'error', last_run_chat_id: 'result' }))
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    projects.chats[0].archived = true
+    await flushPromises()
+    expect(wrapper.find('a[href="/chat/result"]').exists()).toBe(false)
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
+    const run = vi.spyOn(useTaskStore(), 'runScheduleNow')
+    confirmMock.mockResolvedValueOnce(false)
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringMatching(/may duplicate/i))
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('shows a status row for a wall-clock entry whose last dispatch failed', async () => {
     // A dispatch failure stamps last_status on the row (issue #407). The
     // missed badge says a slot went unserved; this row says why, and without
@@ -579,6 +779,7 @@ describe('SchedulePanel property cards', () => {
     }))
     const rows = card(wrapper, 'When').findAll('.prop-row').map(r => r.text())
     expect(rows.some(r => r.includes('last run failed'))).toBe(true)
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
   })
 
   it('shows a retrying status row and state for a wall-clock entry', async () => {
@@ -588,7 +789,7 @@ describe('SchedulePanel property cards', () => {
       last_status: 'retrying',
     }))
     const rows = card(wrapper, 'When').findAll('.prop-row').map(r => r.text())
-    expect(rows.some(r => r.includes('retrying — a service was unreachable'))).toBe(true)
+    expect(rows.some(r => r.includes('retrying automatically'))).toBe(true)
     expect(wrapper.text()).toContain('Retrying')
   })
 
@@ -846,6 +1047,16 @@ describe('SchedulePanel property cards', () => {
     expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1')
   })
 
+  it('keeps a superseded loop failure in history without flagging the current status', async () => {
+    const wrapper = await mountPanel(loopSchedule({
+      last_status: 'error', last_run_chat_id: 'chat-a', loop_error_superseded: true,
+    }))
+    expect(wrapper.text()).toContain('last run failed')
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.find('.docked-attention').exists()).toBe(false)
+    expect(rail.text()).toContain('Scheduled')
+  })
+
   it('does not delete a loop when the Stop confirm is declined', async () => {
     confirmMock.mockResolvedValue(false)
     const wrapper = await mountPanel(loopSchedule())
@@ -857,6 +1068,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('shows the automation\'s own state in a docked status window, and flags a failed run', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-9' }] as never
     const wrapper = await mountPanel(makeSchedule({
       last_status: 'error',
       last_dispatched_at: '2026-08-14T00:30:00Z',
@@ -874,6 +1086,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('says a missed slot whose run failed ran and failed, not that it never ran', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-9' }] as never
     const failed = await mountPanel(makeSchedule({
       missed: true,
       missed_reason: 'failed',
@@ -885,6 +1098,8 @@ describe('SchedulePanel property cards', () => {
     const failedRail = failed.get('.page-rail .docked-window')
     expect(failedRail.text()).toContain('Last run failed')
     expect(failedRail.text()).toContain('started but failed')
+    expect(failedRail.text()).toContain('retry in the same chat')
+    expect(failedRail.text()).not.toContain('Run now')
     expect(failedRail.text()).not.toContain("didn't happen")
     expect(failedRail.text()).not.toContain('Missed a run')
     failed.unmount()
@@ -935,6 +1150,7 @@ describe('SchedulePanel Automations pages', () => {
         { path: '/', component: Stub },
         { path: '/chat/:chatId?', component: Stub },
         { path: '/schedules/:scheduleId?', component: Stub },
+        { path: '/automations/drafts/:draftId', name: 'schedule-draft', component: Stub },
         { path: '/automations/loops', component: Stub },
         { path: '/automations/webhooks', component: Stub },
       ],
@@ -981,7 +1197,7 @@ describe('SchedulePanel Automations pages', () => {
     expect(sections).toEqual(['ov-system-title', 'ov-routines-title'])
     expect(wrapper.get('#ov-system-title').text()).toBe('System routines')
     const system = wrapper.get('[aria-labelledby="ov-system-title"]')
-    expect(system.text()).toContain("Ciaobot's own upkeep. They run on their own and never need you.")
+    expect(system.text()).toContain("Ciaobot's own upkeep.")
     expect(rowTitles(system)).toEqual(['Workspace care'])
     const yours = wrapper.get('[aria-labelledby="ov-routines-title"]')
     expect(rowTitles(yours)).toEqual(['Morning brief', 'Call the bank', 'Late brief', 'Old sweep'])
@@ -1014,7 +1230,27 @@ describe('SchedulePanel Automations pages', () => {
     expect(quiet.find('.automation-state-word').exists()).toBe(false)
   })
 
-  it('keeps a slot whose run failed in Missed for Run all, but words it as a failed run', async () => {
+  it('keeps failed runs with a chat out of bulk dispatch', async () => {
+    useProjectStore().chats = [{ chat_id: 'result' }] as never
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'failed', missed: true, missed_reason: 'failed', last_status: 'error', last_run_chat_id: 'result' }),
+      makeSchedule({ schedule_id: 'missed', missed: true, missed_reason: 'not_run' }),
+    ])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'missed' })
+    vi.spyOn(useProjectStore(), 'fetchAll').mockResolvedValue()
+    const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
+    expect(notice.get('button').text()).toBe('Run missed')
+    await notice.get('button').trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('missed')
+    store.schedules = [store.schedules[0]]
+    await flushPromises()
+    expect(notice.get('button').text()).toBe('Run again')
+    expect(notice.get('a').attributes('href')).toBe('/chat/result')
+  })
+
+  it('keeps failed slots without a chat out of bulk starts too', async () => {
     const { wrapper } = await mountPage([
       makeSchedule({
         schedule_id: 'care', title: 'Workspace care (Personal)', missed: true, missed_reason: 'failed',
@@ -1023,10 +1259,107 @@ describe('SchedulePanel Automations pages', () => {
       makeSchedule({ schedule_id: 'm', title: 'Morning brief', missed: true, missed_reason: 'not_run', last_expected_run: '2026-08-14T07:00:00Z' }),
     ])
     const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
-    expect(notice.text()).toContain('Morning brief did not run when it was due. Workspace care (Personal) ran but failed.')
-    expect(notice.get('button').text()).toBe('Run all')
+    expect(notice.text()).toContain('Morning brief did not run when it was due.')
+    expect(notice.text()).toContain('Last run failed')
+    expect(notice.findAll('button').map(b => b.text())).toEqual(['Run missed', 'Run again'])
     const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Workspace care'))!
     expect(row.get('.automation-state-word').text()).toBe('failed')
+  })
+
+  it.each(['archived', 'deleted'])('confirms one fresh run with a %s result and clears attention on refresh', async state => {
+    const projects = useProjectStore()
+    if (state === 'archived') projects.chats = [{ chat_id: 'gone', archived: true }] as never
+    const { wrapper } = await mountPage([makeSchedule({
+      missed: true, missed_reason: 'failed', last_status: 'error', last_run_chat_id: 'gone',
+      last_dispatched_at: '2026-08-14T07:00:00Z',
+    })])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    store.fetchSchedules = vi.fn(async () => {
+      if (run.mock.calls.length) store.schedules = [makeSchedule({ last_status: 'ok' })]
+    })
+    expect(wrapper.find('a[href="/chat/gone"]').exists()).toBe(false)
+    const button = wrapper.get('.automations-missed button')
+    expect(button.text()).toBe('Run again')
+    confirmMock.mockResolvedValueOnce(false)
+    await button.trigger('click')
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringMatching(/may duplicate/i))
+    expect(run).not.toHaveBeenCalled()
+    confirmMock.mockResolvedValueOnce(true)
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+    expect(wrapper.find('.automations-missed').exists()).toBe(false)
+  })
+
+  it.each(['archived', 'deleted'])('allows re-homing when the fixed chat is %s and context is available', async state => {
+    if (state === 'archived') useProjectStore().chats = [{ chat_id: 'gone', archived: true }] as never
+    const { wrapper } = await mountPage([
+      makeSchedule({
+        web_project_id: null, web_chat_id: 'gone', last_run_chat_id: 'gone',
+        last_status: 'error', context_available: true,
+      }),
+      loopSchedule({ schedule_id: 'loop', last_status: 'error', context_available: true }),
+    ])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    const buttons = wrapper.findAll('.automations-missed button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].attributes('disabled')).toBeUndefined()
+    confirmMock.mockResolvedValueOnce(true)
+    await buttons[0].trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+    store.schedules[0].context_available = false
+    await flushPromises()
+    expect(buttons[0].attributes('disabled')).toBeDefined()
+  })
+
+  it('blocks busy runs and rechecks the failed dispatch after confirmation', async () => {
+    const { wrapper } = await mountPage([makeSchedule({
+      last_status: 'error', last_run_chat_id: 'result', last_dispatch_id: 'first',
+    })])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow')
+    const button = wrapper.get('.automations-missed button')
+    const projects = useProjectStore()
+    projects.streaming.result = true
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    projects.streaming.result = false
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    confirmMock.mockImplementationOnce(async () => {
+      store.schedules[0].last_dispatch_id = 'second'
+      return true
+    })
+    await button.trigger('click')
+    await flushPromises()
+    expect(run).not.toHaveBeenCalled()
+    store.schedules[0].last_status = 'running'
+    await flushPromises()
+    expect(wrapper.find('.automations-missed button:not(:disabled)').exists()).toBe(false)
+  })
+
+  it('keeps the failed row actionable if the engine refuses the rerun', async () => {
+    const { wrapper } = await mountPage([makeSchedule({ last_status: 'error', last_run_chat_id: 'result' })])
+    const store = useTaskStore()
+    const toast = vi.spyOn(useProjectStore(), 'pushErrorToast')
+    vi.spyOn(store, 'runScheduleNow').mockRejectedValue(new Error('Already running'))
+    confirmMock.mockResolvedValueOnce(true)
+    await wrapper.get('.automations-missed button').trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('Run not started', 'Already running', { source: { scheduleId: 'sched-1', workspace: 'work' } })
+    expect(wrapper.get('.automations-missed button').attributes('disabled')).toBeUndefined()
+  })
+
+  it('distinguishes a pending retry from a successful or failed run', async () => {
+    const { wrapper } = await mountPage([makeSchedule({ last_status: 'retrying', last_run_chat_id: 'result' })])
+    const row = wrapper.get('.automation-row')
+    expect(row.get('.automation-state-word').text()).toBe('retrying')
+    expect(row.find('.care-glyph--done').exists()).toBe(false)
+    expect(row.find('.activity-glyph--alert').exists()).toBe(false)
   })
 
   it('shows a run in progress as the working glyph, and a failed run as the alert and a word', async () => {
@@ -1071,6 +1404,7 @@ describe('SchedulePanel Automations pages', () => {
       last_dispatched_at: `2026-08-1${i}T08:00:00Z`,
       last_run_chat_id: `chat-${i}`,
     }))
+    useProjectStore().chats = runs.map(r => ({ chat_id: r.last_run_chat_id })) as never
     const { wrapper } = await mountPage(runs)
     const rail = wrapper.get('.page-rail .docked-window')
     expect(rail.get('.docked-window-head h2').text()).toBe('Recent runs')
@@ -1183,6 +1517,32 @@ describe('SchedulePanel Automations pages', () => {
     await router.push('/schedules')
     await flushPromises()
     expect(document.activeElement?.getAttribute('href')).toBe('/schedules')
+  })
+
+  it('holds the automation detail and status rail until schedules arrive', async () => {
+    const { wrapper } = await mountPage([], '/schedules/sched-1', { loaded: false })
+    const loading = wrapper.get('[aria-label="Loading automations"] .schedule-grid')
+    expect(loading.findAll('.page-rail .docked-fact')).toHaveLength(3)
+    expect(loading.find('.page-main .sk-line--title').exists()).toBe(true)
+    const store = useTaskStore()
+    store.schedules = [makeSchedule()]
+    store.schedulesLoaded = true
+    await flushPromises()
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    expect(wrapper.find('.schedule-status-rail').exists()).toBe(true)
+  })
+
+  it('holds the draft fields and preview rail while reading a draft', async () => {
+    const get = vi.spyOn(api, 'get').mockReturnValueOnce(new Promise(() => {}))
+    try {
+      const { wrapper } = await mountPage([], `/automations/drafts/${'a'.repeat(32)}`)
+      const loading = wrapper.get('[aria-label="Loading draft"] .schedule-grid')
+      expect(loading.find('.page-main .sk-block').exists()).toBe(true)
+      expect(loading.find('.page-rail').exists()).toBe(true)
+      expect(loading.find('button, input, textarea').exists()).toBe(false)
+    } finally {
+      get.mockRestore()
+    }
   })
 
   it('shows the rows\' own list skeleton, not cards, while the list first loads, with the switcher', async () => {

@@ -59,6 +59,36 @@ def test_normal_request_attaches_a_fresh_managed_mcp_grant(tmp_path: Path) -> No
     assert probe.managed_mcp is None
 
 
+def test_archive_offer_and_dismissal_reach_resumed_turns_only_as_current_context(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Party", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    _commit_first_turn(manager, chat)
+    stream = ChatStream(prompt_text="No, not now")
+    manager._broker.register(chat.chat_id, stream)
+    offered = "An archive suggestion was offered"
+    dismissed = "Archive suggestion dismissed for this chat"
+    reminder = "Before replying: if the user’s final deliverable"
+    assert reminder in manager._build_prompt_prefix(chat)
+    assert "proposals or recommendations the user has not decided on" in manager._build_prompt_prefix(chat)
+    assert reminder not in manager._build_prompt_prefix(chat, unattended=True)
+    stream.background = True
+    assert reminder not in manager._build_prompt_prefix(chat)
+    stream.background = False
+    assert offered not in manager._build_prompt_prefix(chat)
+    stream.previous_archive_suggestion = True
+    assert offered in manager._build_prompt_prefix(chat)
+    assert reminder not in manager._build_prompt_prefix(chat)
+    assert offered not in manager._build_prompt_prefix(chat, unattended=True)
+    chat.archive_suggestion_dismissed = True
+    prefix = manager._build_prompt_prefix(chat)
+    assert dismissed in prefix and offered not in prefix
+    assert reminder not in prefix
+    assert "honor explicit archive requests" in prefix
+    assert not manager._needs_stable_context(chat)
+    assert dismissed not in manager._stable_context_prefix(chat)
+
+
 def test_candidate_core_changes_restored_session_guidance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -78,7 +108,7 @@ def test_candidate_core_changes_restored_session_guidance(
     assert "ciao task list" not in prefix
     assert "Only the user marks a task done" in prefix
     assert "Never route around permission checks" in prefix
-    assert "schedule_draft" in prefix
+    assert "schedule {action:'draft'}" in prefix
     assert "A prompt update does not run the routine" in prefix
     assert "regardless of how the turn started" in prefix
     assert "<ciaobot_managed_tools>" in manager._stable_context_prefix(chat)

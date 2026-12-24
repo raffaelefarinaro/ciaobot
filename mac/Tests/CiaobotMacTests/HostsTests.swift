@@ -161,4 +161,39 @@ final class HostsTests: XCTestCase {
         XCTAssertEqual(store.hosts, [], "The migrated last origin is not offered again")
         XCTAssertNil(lastServer.savedOrigin)
     }
+
+    func testEveryAnsweringServerStaysSavedAfterTheNextOneConnects() throws {
+        let defaults = try isolatedDefaults()
+        let (store, lastServer) = makeStore(defaults: defaults)
+        let first = try XCTUnwrap(Origin("https://first.example:8443"))
+        let second = try XCTUnwrap(Origin("https://second.example:8443"))
+
+        // The old remember-then-add order on purpose: the store must not
+        // depend on the caller's order.
+        lastServer.remember(first)
+        store.add(first)
+        lastServer.remember(second)
+        store.add(second)
+
+        XCTAssertEqual(store.hosts.map(\.origin), ["https://first.example:8443", "https://second.example:8443"],
+                       "Connecting to a second server dropped the first saved server")
+        XCTAssertNotNil(defaults.data(forKey: UserDefaultsHostListStore.defaultKey),
+                        "A successful connect never wrote the saved host list")
+    }
+
+    func testPruningTheOldEngineKeepsARemoteServerSavedBeforeIt() throws {
+        let defaults = try isolatedDefaults()
+        let (store, lastServer) = makeStore(defaults: defaults)
+        let remote = try XCTUnwrap(Origin("https://remote.example:8443"))
+        let oldEngine = try XCTUnwrap(Origin("http://127.0.0.1:8445"))
+
+        lastServer.remember(remote)
+        store.add(remote)
+        lastServer.remember(oldEngine)
+        store.add(oldEngine)
+        store.removeLoopbackHosts(ports: [8445])
+
+        XCTAssertEqual(store.hosts.map(\.origin), ["https://remote.example:8443"],
+                       "Pruning the taken-over engine also lost the remote server")
+    }
 }

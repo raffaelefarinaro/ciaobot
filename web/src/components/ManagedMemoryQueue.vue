@@ -2,98 +2,124 @@
   <section class="managed-queue" aria-labelledby="managed-queue-heading" :aria-busy="busy">
     <header class="managed-queue-header">
       <div>
-        <h2 id="managed-queue-heading">Memory proposals</h2>
-        <p>Draft a proposal from recent activity yourself or with Ciaobot in a chat.</p>
+        <h2 id="managed-queue-heading">{{ t('Captured activity') }}</h2>
+        <p>{{ t('Open an item to draft a memory proposal yourself or with Ciaobot.') }}</p>
       </div>
-      <button type="button" class="btn-small" :disabled="busy" @click="refresh()">Refresh</button>
+      <button type="button" class="rq-btn" :disabled="busy" @click="refresh()">{{ t('Refresh') }}</button>
     </header>
 
     <p v-if="error" role="alert" class="managed-queue-error">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <p v-if="busy && !page" role="status">Reading the Queue…</p>
-    <p v-else-if="page && !page.captures.length && !page.proposals.length">No managed proposals or captured activity to review.</p>
+    <SkeletonLoader v-if="busy && !page" variant="custom" :label="t('Reading the Queue…').replace(/…$/, '')">
+      <div class="managed-queue-group">
+        <h3><span class="sk-line sk-line--title"></span></h3>
+        <ul class="managed-queue-list">
+          <li v-for="width in ['76%', '58%', '68%']" :key="width">
+            <p class="managed-queue-text"><span class="sk-line" :style="{ width }"></span></p>
+            <p class="managed-queue-source"><span class="sk-line sk-line--sub"></span></p>
+            <div class="managed-queue-actions"><span class="sk-btn"></span><span class="sk-btn"></span></div>
+          </li>
+        </ul>
+      </div>
+    </SkeletonLoader>
+    <p v-else-if="page && !page.captures.length && !page.proposals.length">{{ t('No managed proposals or captured activity to review.') }}</p>
     <template v-if="page">
       <div v-for="[groupId, proposals] in proposalGroups" :key="groupId" class="managed-queue-group">
-        <h3>{{ sourceLabel[proposals[0].kind] }} <span v-if="proposals.length > 1">· {{ proposals.length }} proposals</span></h3>
+        <h3>{{ t(sourceLabel[proposals[0].kind]) }} <span v-if="proposals.length > 1">· {{ proposals.length }} {{ t('proposals') }}</span></h3>
         <ul class="managed-queue-list">
           <li v-for="proposal in proposals" :key="proposal.id">
             <p class="managed-queue-text">{{ proposal.statement }}</p>
             <p class="managed-queue-source">
-              <span v-if="proposal.basis === 'inferred'" class="rq-kind managed-queue-tag">Inferred</span>
-              {{ proposal.outcome === 'applied' ? 'Note created'
-                : proposal.kind === 'external_care' && proposal.status === 'approved_unapplied' ? 'Approved · review only'
-                : statusLabel[proposal.status] }}
-              <span v-if="proposal.status === 'pending' && proposal.care_review === 'keep'"> · Kept by Care</span>
-              <span v-for="id in proposal.evidence_ids" :key="id" :title="id"> · Evidence {{ id.slice(0, 8) }}</span>
+              <span v-if="proposal.basis === 'inferred'" class="rq-kind managed-queue-tag">{{ t('Inferred') }}</span>
+              {{ proposal.outcome === 'applied' ? t('Note created')
+                : proposal.kind === 'external_care' && proposal.status === 'approved_unapplied' ? t('Approved · review only')
+                : t(statusLabel[proposal.status]) }}
+              <span v-if="proposal.status === 'pending' && proposal.care_review === 'keep'"> {{ t('· Kept by Care') }}</span>
+              <span v-for="id in proposal.evidence_ids" :key="id" :title="id"> · {{ t('Evidence') }} {{ id.slice(0, 8) }}</span>
             </p>
-            <p v-if="proposal.note_path" class="managed-queue-source">{{ proposal.note_path }} · Undo unavailable</p>
-            <form v-if="noteId === proposal.id && proposal.status === 'approved_unapplied' && !proposal.application_title" class="managed-queue-form" @submit.prevent="createNote(proposal, noteTitle)">
-              <label :for="`managed-note-${proposal.id}`">Note title</label>
-              <input :id="`managed-note-${proposal.id}`" v-model="noteTitle" required :maxlength="MAX_TITLE" :disabled="busy" />
-              <p class="managed-queue-source">Use the approved statement above to create a new note in this workspace’s vault.</p>
+            <p v-if="proposal.note_path" class="managed-queue-source">{{ proposal.note_path }} · {{ t('Undo unavailable') }}</p>
+            <form v-if="noteId === proposal.id && proposal.status === 'approved_unapplied' && !proposal.application_title" class="managed-queue-form" @submit.prevent="!recordingTitle && createNote(proposal, noteTitle)">
+              <label :for="`managed-note-${proposal.id}`">{{ t('Note title') }}</label>
+              <DictationField @recording="recordingTitle = $event">
+                <input :id="`managed-note-${proposal.id}`" v-model="noteTitle" required :maxlength="MAX_TITLE" :disabled="busy" />
+              </DictationField>
+              <p class="managed-queue-source">{{ t('Use the approved statement above to create a new note in this workspace’s vault.') }}</p>
               <div class="managed-queue-actions">
-                <button type="submit" class="btn-small" :disabled="busy || !noteTitle.trim()">Confirm and create note</button>
-                <button type="button" class="btn-small" :disabled="busy" @click="noteId = ''">Cancel</button>
+                <button type="submit" class="btn-small" :disabled="busy || recordingTitle || !noteTitle.trim()">{{ t('Confirm and create note') }}</button>
+                <button type="button" class="btn-small" :disabled="busy" @click="noteId = ''">{{ t('Cancel') }}</button>
               </div>
             </form>
             <div v-else-if="proposal.status === 'approved_unapplied' && proposal.application_title" class="managed-queue-actions">
-              <p class="managed-queue-source">Publication unconfirmed: {{ proposal.application_title }}</p>
-              <button v-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="createNote(proposal, proposal.application_title)">Check publication</button>
-              <p v-else class="managed-queue-source">Check this note on the device running Ciaobot.</p>
+              <p class="managed-queue-source">{{ t('Publication unconfirmed:') }} {{ proposal.application_title }}</p>
+              <button v-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="createNote(proposal, proposal.application_title)">{{ t('Check publication') }}</button>
+              <p v-else class="managed-queue-source">{{ t('Check this note on the device running Ciaobot.') }}</p>
             </div>
             <div v-else-if="proposal.status !== 'reviewed' && proposal.status !== 'archived'" class="managed-queue-actions">
               <template v-if="proposal.status === 'approved_unapplied'">
-                <p v-if="proposal.kind === 'external_care'" class="managed-queue-source">Review only · the source stays in the linked brain.</p>
-                <button v-else-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">Review note to create</button>
-                <p v-else class="managed-queue-source">Create this note on the device running Ciaobot.</p>
+                <p v-if="proposal.kind === 'external_care'" class="managed-queue-source">{{ t('Review only · the source stays in the linked brain.') }}</p>
+                <button v-else-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">{{ t('Review note to create') }}</button>
+                <p v-else class="managed-queue-source">{{ t('Create this note on the device running Ciaobot.') }}</p>
               </template>
               <button v-if="proposal.status === 'pending'" type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'approve')">
-                Approve
+                {{ t('Approve') }}
               </button>
-              <button v-else type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'reopen')">Reopen</button>
-              <button type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'dismiss')">Dismiss</button>
+              <button v-else type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'reopen')">{{ t('Reopen') }}</button>
+              <button type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'dismiss')">{{ t('Dismiss') }}</button>
             </div>
           </li>
         </ul>
       </div>
       <details v-for="capture in page.captures" :key="capture.id" class="managed-queue-capture" @toggle="closeLinkedOnCollapse(capture, $event)">
-        <summary>{{ sourceLabel[capture.kind] }} <span class="managed-queue-source">· Evidence {{ capture.id.slice(0, 8) }}</span></summary>
+        <summary>
+          <AppIcon name="chevron" :size="16" />
+          <span class="managed-queue-label">
+            <strong>{{ t(sourceLabel[capture.kind]) }}</strong>
+            <span class="rq-count" :title="capture.id">{{ t('Evidence') }} {{ capture.id.slice(0, 8) }}</span>
+          </span>
+          <span class="managed-queue-preview" aria-hidden="true">{{ capture.evidence }}</span>
+        </summary>
         <p class="managed-queue-text">{{ capture.evidence }}</p>
         <div v-if="linkedExcerpt?.id === capture.id" class="managed-queue-form">
-          <p class="managed-queue-source">Linked evidence · read only</p>
+          <p class="managed-queue-source">{{ t('Linked evidence · read only') }}</p>
           <p class="managed-queue-text">{{ linkedExcerpt.excerpt }}</p>
           <div class="managed-queue-actions">
-            <button type="button" class="btn-small" @click="linkedExcerpt = null">Close excerpt</button>
+            <button type="button" class="btn-small" @click="linkedExcerpt = null">{{ t('Close excerpt') }}</button>
           </div>
         </div>
-        <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="stage(capture)">
-          <label :for="`managed-draft-${capture.id}`">Proposal statement</label>
-          <p :id="`managed-draft-hint-${capture.id}`" class="managed-queue-source">Write the fact, decision or preference to remember. Leave unanswered questions as evidence.</p>
-          <textarea
-            :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy"
-            :aria-describedby="`managed-draft-hint-${capture.id}`"
-          />
+        <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="!recordingDraft && stage(capture)">
+          <label :for="`managed-draft-${capture.id}`">{{ t('Proposal statement') }}</label>
+          <p :id="`managed-draft-hint-${capture.id}`" class="managed-queue-source">{{ t('Write the fact, decision or preference to remember. Leave unanswered questions as evidence.') }}</p>
+          <DictationField @recording="recordingDraft = $event">
+            <textarea
+              :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy"
+              :aria-describedby="`managed-draft-hint-${capture.id}`"
+            />
+          </DictationField>
           <div class="managed-queue-actions">
-            <button type="submit" class="btn-small" :disabled="busy || !draft.trim()">Save proposal</button>
-            <button type="button" class="btn-small" :disabled="busy" @click="draftId = ''">Cancel</button>
+            <button type="submit" class="btn-small" :disabled="busy || recordingDraft || !draft.trim()">{{ t('Save proposal') }}</button>
+            <button type="button" class="btn-small" :disabled="busy" @click="draftId = ''">{{ t('Cancel') }}</button>
           </div>
         </form>
         <div v-else class="managed-queue-actions">
-          <button type="button" class="btn-small" :disabled="busy" @click="startDraft(capture)">Draft proposal</button>
-          <button v-if="capture.kind === 'external_care'" type="button" class="btn-small" :disabled="busy" @click="readLinked(capture, $event)">Read linked evidence</button>
-          <button v-else type="button" class="btn-small" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
-          <button type="button" class="btn-small" :disabled="busy" @click="discard(capture)">Discard evidence</button>
+          <button type="button" class="rq-btn rq-btn--primary" :disabled="busy" @click="startDraft(capture)">{{ t('Draft proposal') }}</button>
+          <button v-if="capture.kind === 'external_care'" type="button" class="rq-btn" :disabled="busy" @click="readLinked(capture, $event)">{{ t('Read linked evidence') }}</button>
+          <button v-else type="button" class="rq-btn" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">{{ t('Draft in chat') }}</button>
+          <button type="button" class="rq-btn rq-btn--ghost managed-queue-discard" :disabled="busy" @click="discard(capture)">{{ t('Discard evidence') }}</button>
         </div>
       </details>
-      <button v-if="page.next_after" type="button" class="btn-small" :disabled="busy" @click="refresh(page.next_after)">Load more</button>
+      <button v-if="page.next_after" type="button" class="btn-small" :disabled="busy" @click="refresh(page.next_after)">{{ t('Load more') }}</button>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
+import DictationField from './DictationField.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
+import AppIcon from './AppIcon.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 
 type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure' | 'external_care'
 type Capture = { id: string; kind: SourceKind; evidence: string }
@@ -138,6 +164,8 @@ const error = ref('')
 const notice = ref('')
 const linkedExcerpt = ref<LinkedExcerpt | null>(null)
 const draftId = ref('')
+const recordingDraft = ref(false)
+const recordingTitle = ref(false)
 const draft = ref('')
 const noteId = ref('')
 const noteTitle = ref('')
@@ -165,7 +193,7 @@ async function refresh(after?: string | null) {
       ...next, captures: [...prior.captures, ...next.captures], proposals: [...prior.proposals, ...next.proposals],
     } : next
   } catch (failure) {
-    if (current === generation) error.value = failure instanceof Error ? failure.message : 'Could not read the Queue.'
+    if (current === generation) error.value = failure instanceof Error ? failure.message : t('Could not read the Queue.')
   } finally {
     if (current === generation) busy.value = false
   }
@@ -187,7 +215,7 @@ async function submit(change: Change, success: string) {
     notice.value = success
   } catch (failure) {
     if (current !== generation) return
-    error.value = failure instanceof Error ? failure.message : 'Could not save the Queue decision.'
+    error.value = failure instanceof Error ? failure.message : t('Could not save the Queue decision.')
     return
   } finally {
     if (current === generation) busy.value = false
@@ -218,7 +246,7 @@ async function readLinked(capture: Capture, event: MouseEvent) {
     const result = await api.post<LinkedExcerpt>(queuePath(workspace), { action: 'read_linked', capture_id: capture.id })
     if (current === generation && details?.open && result.id === capture.id) linkedExcerpt.value = result
   } catch (failure) {
-    if (current === generation) error.value = failure instanceof Error ? failure.message : 'Could not read linked evidence.'
+    if (current === generation) error.value = failure instanceof Error ? failure.message : t('Could not read linked evidence.')
   } finally {
     if (current === generation) busy.value = false
   }
@@ -230,7 +258,7 @@ async function draftInChat(capture: Capture) {
   const current = generation
   const project = store.generalProject(workspace)
   if (!project) {
-    error.value = 'No General project is available in this workspace.'
+    error.value = t('No General project is available in this workspace.')
     return
   }
   const shouldOpen = () => current === generation && store.workspaceScopeReady && store.activeWorkspace === workspace
@@ -241,7 +269,7 @@ async function draftInChat(capture: Capture) {
       requireNew: true, shouldOpen, memoryCaptureId: capture.id,
     })
   } catch (failure) {
-    if (shouldOpen()) error.value = failure instanceof Error ? failure.message : 'Could not open the chat draft.'
+    if (shouldOpen()) error.value = failure instanceof Error ? failure.message : t('Could not open the chat draft.')
   } finally {
     if (current === generation) busy.value = false
   }
@@ -249,17 +277,17 @@ async function draftInChat(capture: Capture) {
 
 function stage(capture: Capture) {
   if (draftId.value === capture.id && draft.value.trim()) {
-    void submit({ action: 'stage', capture_id: capture.id, statement: draft.value }, 'Proposal saved for review.')
+    void submit({ action: 'stage', capture_id: capture.id, statement: draft.value }, t('Proposal saved for review.'))
   }
 }
 
 function discard(capture: Capture) {
-  void submit({ action: 'discard', capture_id: capture.id }, 'Captured evidence discarded.')
+  void submit({ action: 'discard', capture_id: capture.id }, t('Captured evidence discarded.'))
 }
 
 function decide(proposal: Proposal, action: Decision) {
-  const message = action === 'approve' ? 'Approved. No memory was changed.'
-    : action === 'dismiss' ? 'Proposal dismissed.' : 'Proposal reopened.'
+  const message = action === 'approve' ? t('Approved. No memory was changed.')
+    : action === 'dismiss' ? t('Proposal dismissed.') : t('Proposal reopened.')
   void submit({ action, proposal_id: proposal.id, revision: proposal.revision }, message)
 }
 
@@ -273,7 +301,7 @@ function createNote(proposal: Proposal, title: string) {
   void submit({
     action: 'create_note', proposal_id: proposal.id, revision: proposal.revision,
     title: title.trim(), body: proposal.statement,
-  }, 'Note publication confirmed.')
+  }, t('Note publication confirmed.'))
 }
 
 watch(() => store.activeWorkspace, () => {
@@ -294,42 +322,66 @@ onBeforeUnmount(() => { generation++ })
 
 <style scoped>
 .managed-queue {
-  display: grid;
-  gap: 0.75rem;
-  padding-block: 1rem;
+  min-width: 0;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
+.managed-queue > :not(details) { margin: var(--space-4); }
 .managed-queue-header,
 .managed-queue-actions {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: var(--space-2);
 }
-.managed-queue-header { justify-content: space-between; }
-.managed-queue-header h2 { margin: 0; font-size: 1rem; }
+.managed-queue-header { align-items: center; }
+.managed-queue-header > div { flex: 1 1 16em; }
+.managed-queue-header h2 { margin: 0; font-size: var(--text-base); }
 .managed-queue-group h3 { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
 .managed-queue-header p,
-.managed-queue-source { color: var(--fg2); }
+.managed-queue-source { color: var(--fg2); font-size: var(--text-sm); }
 .managed-queue-error { color: var(--error-text); }
 /* The shared squared tag (.rq-kind), set apart from the status text. */
 .managed-queue-tag { margin-inline-end: 0.25rem; }
 .managed-queue-list { padding: 0; margin: 0; list-style: none; }
-.managed-queue-list li,
-.managed-queue-capture { border-block-start: 1px solid var(--border); padding-block: 0.75rem; }
-.managed-queue-capture summary { cursor: pointer; }
-.managed-queue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.managed-queue-form { display: grid; gap: 0.5rem; }
+.managed-queue-list li { border-block-start: 1px solid var(--border); padding-block: var(--space-3); }
+.managed-queue-capture { border-block-start: 1px solid var(--border); }
+.managed-queue-capture summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-height: var(--touch);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+}
+.managed-queue-capture summary::-webkit-details-marker { display: none; }
+.managed-queue-capture summary:hover { background: var(--bg3); }
+.managed-queue-capture summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.managed-queue-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1); }
+.managed-queue-preview { grid-column: 2; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.managed-queue-capture[open] .managed-queue-preview { display: none; }
+.managed-queue-capture[open] svg { transform: rotate(90deg); }
+.managed-queue-capture > :not(summary) { margin: 0 var(--space-4) var(--space-4); }
+@container chat-pane (min-width: 640px) {
+  .managed-queue-capture > :not(summary) { margin-inline-start: calc(var(--space-4) + var(--space-5)); }
+}
+.managed-queue-text { white-space: pre-wrap; max-width: 72ch; }
+.managed-queue-actions, .managed-queue-form { margin-top: var(--space-3); }
+.managed-queue-discard { color: var(--error-text); margin-inline-start: auto; }
+.managed-queue-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 .managed-queue-form textarea,
 .managed-queue-form input {
   color: var(--fg);
-  background: var(--bg2);
+  background: var(--bg);
+  border-radius: var(--radius);
   border: 1px solid var(--border-strong);
-  padding: 0.5rem;
+  padding: var(--space-2);
   font: inherit;
+  font-size: max(16px, var(--text-base));
 }
-@media (pointer: coarse) {
-  .managed-queue button,
-  .managed-queue-form input,
-  .managed-queue-capture summary { min-height: var(--touch); }
-}
+.managed-queue button, .managed-queue-form input { min-height: var(--touch); }
 </style>

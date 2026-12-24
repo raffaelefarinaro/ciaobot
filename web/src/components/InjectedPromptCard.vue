@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * A user turn the engine wrote (a finished background run, lost background
  * tasks, an automation run, a resumed task, a webhook event,
@@ -51,7 +52,7 @@ const ICONS: Record<InjectedPrompt['kind'], AppIconName> = {
   handover: 'activity',
 }
 
-const summary = computed(() => summarizeInjectedPrompt(props.prompt, props.chatTitle))
+const summary = computed(() => summarizeInjectedPrompt(props.prompt, props.chatTitle, t))
 const icon = computed(() => ICONS[props.prompt.kind])
 // A notice the engine did not write (a provider's own shell) has no prompt to show.
 const hasRawToggle = computed(() =>
@@ -75,7 +76,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <AppIcon :name="icon" :size="14" />
         <span class="injected-card-kind">{{ summary.label }}</span>
         <span v-if="summary.facts" class="injected-card-facts">· {{ summary.facts }}</span>
-        <span v-if="summary.tone && prompt.kind !== 'background_run'" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
+        <span v-if="summary.tone && prompt.kind !== 'background_run'" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ t(summary.tone) }}</span>
         <svg class="injected-card-chevron" :class="{ open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
       </button>
       <router-link
@@ -92,45 +93,45 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
     <div v-if="$slots.actions" class="injected-card-actions"><slot name="actions" /></div>
 
     <div v-if="open" :id="bodyId" class="injected-card-body">
-      <div v-if="prompt.kind === 'compaction'" class="injected-card-prose" tabindex="0" role="region" aria-label="Conversation summary" v-html="md(prompt.text)"></div>
+      <div v-if="prompt.kind === 'compaction'" class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Conversation summary')" v-html="md(prompt.text)"></div>
       <template v-if="prompt.kind === 'background_run'">
         <ul class="injected-card-runs">
           <li v-for="(run, idx) in prompt.runs" :key="`${run.runId}-${idx}`">
             <div class="injected-card-run-head">
-              <span v-if="run.verdict !== 'unknown'" class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
+              <span v-if="run.verdict !== 'unknown'" class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ t(run.verdict) }}</span>
               <strong>{{ run.label }}</strong>
               <code class="injected-card-id">{{ run.runId }}</code>
-              <span v-if="run.exitCode !== null" class="injected-card-muted">exit {{ run.exitCode }}</span>
+              <span v-if="run.exitCode !== null" class="injected-card-muted">{{ t('exit {code}').replace('{code}', String(run.exitCode)) }}</span>
             </div>
             <p v-if="run.error" class="injected-card-error">{{ run.error }}</p>
             <p v-if="run.logPath" class="injected-card-log">
-              Log: <a class="file-link" href="#" :data-file-path="run.logPath">{{ run.logPath }}</a>
+              {{ t('Log:') }} <a class="file-link" href="#" :data-file-path="run.logPath">{{ run.logPath }}</a>
             </p>
             <pre
               v-if="run.tail.length"
               class="injected-card-tail"
               tabindex="0"
               role="region"
-              :aria-label="`Last ${run.tail.length} lines of ${run.label}`"
+              :aria-label="t('Last {n} lines of {label}').replace('{n}', String(run.tail.length)).replace('{label}', () => run.label)"
             >{{ run.tail.join('\n') }}</pre>
-            <p v-else-if="run.logPath" class="injected-card-muted">No output.</p>
+            <p v-else-if="run.logPath" class="injected-card-muted">{{ t('No output.') }}</p>
           </li>
         </ul>
       </template>
 
       <template v-else-if="prompt.kind === 'cli_task_wake'">
         <ul class="injected-card-runs">
-          <li v-for="t in prompt.tasks" :key="t.taskId">
-            <strong>{{ t.type }}</strong>: {{ t.description }}
-            <code class="injected-card-id">{{ t.taskId }}</code>
-            <div v-if="t.command"><code>{{ t.command }}</code></div>
+          <li v-for="task in prompt.tasks" :key="task.taskId">
+            <strong>{{ task.type }}</strong>: {{ task.description }}
+            <code class="injected-card-id">{{ task.taskId }}</code>
+            <div v-if="task.command"><code>{{ task.command }}</code></div>
           </li>
         </ul>
       </template>
 
       <template v-else-if="prompt.kind === 'schedule'">
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(prompt.prompt)"></div>
+        <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Injected request')" v-html="md(prompt.prompt)"></div>
         <template v-if="prompt.command">
           <button
             type="button"
@@ -139,28 +140,28 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
             :aria-controls="detailId"
             @click="detailOpen = !detailOpen"
           >
-            Command output
+            {{ t('Command output') }}
             <span
               class="injected-pill"
               :class="`injected-pill--${summary.tone}`"
-            >{{ prompt.command.timedOut ? 'timed out' : `exit ${prompt.command.exitCode}` }}</span>
+            >{{ prompt.command.timedOut ? t('timed out') : t('exit {code}').replace('{code}', String(prompt.command.exitCode)) }}</span>
             <code class="injected-card-command">{{ prompt.command.command }}</code>
           </button>
-          <pre v-if="detailOpen" :id="detailId" class="injected-card-output" tabindex="0" role="region" aria-label="Command output">{{ prompt.command.output }}</pre>
+          <pre v-if="detailOpen" :id="detailId" class="injected-card-output" tabindex="0" role="region" :aria-label="t('Command output')">{{ prompt.command.output }}</pre>
         </template>
       </template>
 
       <template v-else-if="prompt.kind === 'loop'">
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Loop prompt" v-html="md(prompt.prompt)"></div>
+        <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Loop prompt')" v-html="md(prompt.prompt)"></div>
         <!-- A loop's wake is not stamped onto its chat, so the card links the
              Loops page rather than one entry. -->
-        <p class="injected-card-note"><router-link class="injected-card-link" to="/automations/loops">Open Loops</router-link></p>
+        <p class="injected-card-note"><router-link class="injected-card-link" to="/automations/loops">{{ t('Open Loops') }}</router-link></p>
       </template>
 
       <template v-else-if="prompt.kind === 'webhook'">
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected instructions" v-html="md(prompt.instructions)"></div>
+        <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Injected instructions')" v-html="md(prompt.instructions)"></div>
         <template v-if="prompt.event">
           <button
             type="button"
@@ -168,15 +169,15 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
             :aria-expanded="detailOpen ? 'true' : 'false'"
             :aria-controls="detailId"
             @click="detailOpen = !detailOpen"
-          >Event</button>
-          <pre v-if="detailOpen" :id="detailId" class="injected-card-output" tabindex="0" role="region" aria-label="Webhook event">{{ prompt.event }}</pre>
+          >{{ t('Event') }}</button>
+          <pre v-if="detailOpen" :id="detailId" class="injected-card-output" tabindex="0" role="region" :aria-label="t('Webhook event')">{{ prompt.event }}</pre>
         </template>
       </template>
 
       <template v-else-if="prompt.kind === 'task_resume'">
-        <p v-if="prompt.previousState">The previous attempt ended as {{ prompt.previousState }}.</p>
+        <p v-if="prompt.previousState">{{ t('The previous attempt ended as {state}.').replace('{state}', prompt.previousState) }}</p>
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(raw)"></div>
+        <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Injected request')" v-html="md(raw)"></div>
       </template>
 
       <!-- A retry repeats the request that is already in the transcript, so
@@ -184,24 +185,24 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
            away. The generic full-prompt toggle stays out: it would show the
            same words a second time. -->
       <template v-else-if="prompt.kind === 'retry'">
-        <p class="injected-card-note">This turn repeats the request above unchanged.</p>
+        <p class="injected-card-note">{{ t('This turn repeats the request above unchanged.') }}</p>
         <details class="injected-card-original">
-          <summary>Show original request</summary>
+          <summary>{{ t('Show original request') }}</summary>
           <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-          <div class="injected-card-prose" tabindex="0" role="region" aria-label="Original request" v-html="md(raw)"></div>
+          <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Original request')" v-html="md(raw)"></div>
         </details>
       </template>
 
       <template v-else-if="prompt.kind === 'restart_resume'">
-        <p class="injected-card-note">Ciaobot restarted while the previous turn was running, so it asked the agent to continue where it left off.</p>
+        <p class="injected-card-note">{{ t('Ciaobot restarted while the previous turn was running, so it asked the agent to continue where it left off.') }}</p>
       </template>
 
       <template v-else-if="prompt.kind === 'retry_scheduled'">
-        <p class="injected-card-note">A retry is scheduled.</p>
+        <p class="injected-card-note">{{ t('A retry is scheduled.') }}</p>
       </template>
 
       <template v-else-if="prompt.kind === 'chat_action'">
-        <p class="injected-card-note">You finished what this chat was waiting for, so Ciaobot asked the agent to continue.</p>
+        <p class="injected-card-note">{{ t('You finished what this chat was waiting for, so Ciaobot asked the agent to continue.') }}</p>
       </template>
 
       <template v-else-if="prompt.kind === 'loop_stop'">
@@ -211,17 +212,17 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
       <!-- The pack is the exact text the new provider received, kept one
            disclosure away so the reader can check what it was given. -->
       <template v-else-if="prompt.kind === 'handover'">
-        <p class="injected-card-note">{{ prompt.sent ? 'The new agent starts a fresh session with the recent messages above as context.' : 'This handover recorded no copy of what was sent.' }}</p>
+        <p class="injected-card-note">{{ prompt.sent ? t('The new agent starts a fresh session with the recent messages above as context.') : t('For privacy, chat history omits the context sent to the new agent.') }}</p>
         <details v-if="prompt.sent" class="injected-card-original">
-          <summary>Show what the agent received</summary>
-          <pre class="injected-card-raw" tabindex="0" role="region" aria-label="What the agent received">{{ prompt.sent }}</pre>
+          <summary>{{ t('Show what the agent received') }}</summary>
+          <pre class="injected-card-raw" tabindex="0" role="region" :aria-label="t('What the agent received')">{{ prompt.sent }}</pre>
         </details>
       </template>
 
       <template v-else-if="prompt.kind === 'error'">
         <p class="injected-card-note">{{ prompt.copy }}</p>
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Error message" v-html="md(prompt.text)"></div>
+        <div class="injected-card-prose" tabindex="0" role="region" :aria-label="t('Error message')" v-html="md(prompt.text)"></div>
       </template>
 
       <template v-if="hasRawToggle">
@@ -231,8 +232,8 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
           :aria-expanded="rawOpen ? 'true' : 'false'"
           :aria-controls="rawId"
           @click="rawOpen = !rawOpen"
-        >{{ rawOpen ? 'Hide full prompt' : 'Show full prompt' }}</button>
-        <pre v-if="rawOpen" :id="rawId" class="injected-card-raw" tabindex="0" role="region" aria-label="Full prompt">{{ raw }}</pre>
+        >{{ rawOpen ? t('Hide full prompt') : t('Show full prompt') }}</button>
+        <pre v-if="rawOpen" :id="rawId" class="injected-card-raw" tabindex="0" role="region" :aria-label="t('Full prompt')">{{ raw }}</pre>
       </template>
     </div>
   </section>

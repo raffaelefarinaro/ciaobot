@@ -26,12 +26,10 @@ export interface MemoryGraphNode {
   /** Frontmatter `updated:` (YYYY-MM-DD) — when the facts were last verified. */
   updated: string
   /**
-   * True when the note's age passes its type's staleness horizon, computed
-   * server-side by the same detector the audit and daily curation consume.
-   * Event types (logs, journals) never go stale and are never flagged.
+   * Eligible for daily Care after age, exemptions and the review cooldown.
    */
   stale: boolean
-  /** Days since last verification; null when the note carries no usable date. */
+  /** Age from updated or file mtime, independent of the most recent Care attempt. */
   ageDays: number | null
   /** The note type's staleness horizon in days, from the server's table;
    * null when the note has no usable date or the server is older. */
@@ -46,8 +44,7 @@ export interface MemoryGraphNode {
    * employer's name in it was last checked in 2019, and a map that could only
    * answer the file-level question would show that note as clean.
    *
-   * It never *raises* `stale` — the flag is the whole-note verdict, and the
-   * care run's `stale_entry` worklist is where an overdue bullet becomes a plan.
+   * It never *raises* `stale` — the flag is the whole-note verdict.
    * It reports beside it, so a mixed note is visibly mixed.
    */
   entryCoverage?: MemoryGraphEntryCoverage | null
@@ -107,6 +104,8 @@ export interface MemoryGraphEntryCoverage {
 
 /** One overdue entry, named in a map node. */
 export interface MemoryGraphEntryFinding {
+  /** Revision-bound token, present only when the server can stamp this fact. */
+  fact_id?: string
   identity: string
   excerpt: string
   /** `aged` | `no-stamp` | `unusable-stamp`. */
@@ -218,9 +217,8 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     set: (v: boolean) => { orphanFilter.value = v ? 'hide' : 'all' },
   })
   /**
-   * The toolbar's "unchecked" figure is the door to the notes behind it: on,
-   * the drawing and the list keep only notes past their type's review
-   * horizon. Off by default, and the count itself is computed before this
+   * The toolbar's "due for review" filter keeps eligible notes in both
+   * views. Off by default, and the count itself is computed before this
    * filter so the button keeps saying how many there are while it is on.
    */
   const staleFilter = ref(false)
@@ -336,31 +334,17 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       .filter(n => mapDegreeOf(n) === 0 && activeCats.has(catKeyFor(n)))
       .sort((a, b) => b.mtime - a.mtime),
   )
-  /**
-   * Notes whose facts have gone unverified past the review horizon. Same
-   * to-do-list shape as orphans: each one is worth re-checking, correcting,
-   * or deleting — and the daily curation routine works from the same list,
-   * so what shows here is exactly what that run will touch.
-   */
+  /** Eligible notes in active categories, before Care's daily batch limit. */
   const staleNotes = computed(() =>
     nodes.value
       .filter(n => n.stale && activeCats.has(catKeyFor(n)))
       .sort((a, b) => (b.ageDays ?? 0) - (a.ageDays ?? 0)),
   )
   // The button that turns the filter off only exists while some note is
-  // unchecked; with none left (categories removed, another workspace loaded)
+  // due; with none left (categories removed, another workspace loaded)
   // an on filter would hide every note with nothing on screen to clear it.
   watch(() => staleNotes.value.length, (n) => { if (n === 0) staleFilter.value = false }, { flush: 'sync' })
-  /**
-   * Notes holding at least one *fact* nobody has re-checked, which is not the
-   * same list and is the reason this view cannot stop at `staleNotes`.
-   *
-   * A person note re-stamped last week is absent from `staleNotes` and belongs
-   * here with a fact from 2019 in it. Listed rather than counted for the same
-   * reason orphans are: each one is a bullet somebody has to go and decide
-   * about, and the care run's `stale_entry` worklist is built from exactly these
-   * entries.
-   */
+  /** A recently reviewed note may still contain overdue or unverified facts. */
   const entryStaleNotes = computed(() =>
     nodes.value
       .filter(
@@ -436,7 +420,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     const nodePart = ns.map(n => {
       const cov = n.entryCoverage
       const covPart = cov
-        ? `${cov.stale}/${cov.unverified}/${cov.uncovered}/${cov.fully_verified ? 1 : 0}`
+        ? `${cov.stale}/${cov.unverified}/${cov.uncovered}/${cov.fully_verified ? 1 : 0}/${cov.stale_entries.map(e => e.fact_id || e.identity).join(',')}`
         : '-'
       return `${n.id}|${n.updated}|${n.degree}|${n.stale ? 1 : 0}|${covPart}`
     }).join('\n')
@@ -540,13 +524,16 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         // mostly new notes at random coordinates is not.
         warm: Boolean(previous?.warm) && carried >= incoming.length * 0.5,
       }
+      const hidden = background && loadedWorkspace.value === workspace
+        ? categoryList.value.filter(c => !activeCats.has(c.key))
+        : []
       graphCache.set(workspace, snap)
       nodes.value = snap.nodes
       edges.value = snap.edges
       loadedWorkspace.value = workspace
       graphIsWarm.value = snap.warm
-      activeCats.clear()
-      categoryList.value.forEach(c => activeCats.add(c.key))
+      resetCategories()
+      for (const category of hidden) activeCats.delete(category.key)
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
@@ -554,6 +541,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       if (!background && seq === graphRequestSeq) {
         loadError.value = err instanceof Error ? err.message : 'Failed to load the vault graph.'
       }
+      return false
     } finally {
       // The newest load owns the spinner; clearing it from an older one would
       // drop the skeleton while its request is still in flight.

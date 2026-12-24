@@ -661,6 +661,7 @@ class TranscriptStore:
         is_partial: bool = False,
         origin: str = "",
         foreground_origin: str = "",
+        warning: str = "",
     ) -> None:
         # Appended, not rewritten: the record says how to build the transcript
         # when it is the first turn, and what to update on the existing one.
@@ -716,6 +717,7 @@ class TranscriptStore:
                 # A force-stopped turn is durable but incomplete; renderers
                 # already treat this flag as "the reply was cut short".
                 **({"is_partial": True} if is_partial else {}),
+                **({"warning": warning} if warning else {}),
                 **({"origin": origin} if origin else {}),
             }
         )
@@ -1032,6 +1034,8 @@ class TranscriptStore:
                     "turn_index": index,
                     "sent_at": timestamp,
                 }
+                if turn.get("foreground_origin") == "loop":
+                    user_row.update(origin="loop", unattended=True)
                 rows.append(user_row)
             if response:
                 row: dict[str, Any] = {
@@ -1055,7 +1059,27 @@ class TranscriptStore:
                 if effective:
                     row["effective_model"] = effective
                 rows.append(row)
+            warning = str(turn.get("warning") or "").strip()
+            if warning:
+                rows.append({
+                    "role": "system",
+                    "content": warning,
+                    "sent_at": timestamp,
+                })
         return rows
+
+    def has_failed_turn(
+        self, ctx: ChatContext, provider: str = "claude"
+    ) -> bool:
+        """Whether any recorded turn failed (error or kept-answer warning)."""
+        transcript = self._load_current(ctx, provider)
+        turns = transcript.get("turns") if isinstance(transcript, dict) else None
+        if not isinstance(turns, list):
+            return False
+        return any(
+            isinstance(turn, dict) and bool(turn.get("is_error") or turn.get("warning"))
+            for turn in turns
+        )
 
     # ── Global reads (for curation / weekly review) ───────────────────────
 
@@ -1369,6 +1393,9 @@ class TranscriptStore:
                     "",
                 ]
             )
+            warning = str(turn.get("warning") or "").strip()
+            if warning:
+                lines.extend([f"> {warning}", ""])
             calls = turn.get("tool_calls") or []
             if calls:
                 lines.append("### Tools")

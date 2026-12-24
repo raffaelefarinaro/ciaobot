@@ -65,7 +65,7 @@ it('installer mode shows re-run guidance and no update button', async () => {
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab', component: stub }] })
-  await router.push('/settings')
+  await router.push('/settings#updates')
   await router.isReady()
   // An engine installed by the 1.x installer no longer updates itself, and the
   // card offers no in-app update button for it: the copy names the move to the
@@ -114,10 +114,10 @@ it('fails closed when the server type cannot be determined', async () => {
 
 it.each([
   // A packaged install: restart only, no sync.
-  { restartOnly: true, copy: 'Restart the engine to reload the Ciaobot program', syncShown: false },
+  { restartOnly: true, syncShown: false },
   // A developer's checkout: the sync copy and button.
-  { restartOnly: false, copy: 'send pending changes to its repository', syncShown: true },
-])('gates the sync controls on an editable install (restart_only=$restartOnly)', async ({ restartOnly, copy, syncShown }) => {
+  { restartOnly: false, syncShown: true },
+])('gates the sync controls on an editable install (restart_only=$restartOnly)', async ({ restartOnly, syncShown }) => {
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab', component: stub }] })
@@ -131,10 +131,10 @@ it.each([
   try {
     await flushPromises()
     const host = wrapper.get('#restart-host')
-    expect(host.text()).toContain(copy)
-    expect(host.text().includes('Sync with Remote')).toBe(syncShown)
-    expect(host.text().includes('Restart')).toBe(true)
-    expect(host.text().includes('restart to update it')).toBe(syncShown)
+    expect(host.text()).toContain('Restart the connected server')
+    expect(wrapper.find('#program-sync').exists()).toBe(false)
+    await wrapper.get('.developer-toggle').trigger('click')
+    expect(wrapper.get('#developer-panel').text().includes('Sync with Remote')).toBe(syncShown)
   } finally {
     wrapper.unmount()
   }

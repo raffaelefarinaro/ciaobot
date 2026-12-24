@@ -76,8 +76,13 @@ def _section(text: str, heading: str) -> str:
 def _settings_tab_labels() -> set[str]:
     """The labels the settings sidebar renders."""
     nav = (REPO / "web" / "src" / "lib" / "settingsNav.ts").read_text(encoding="utf-8")
-    labels = set(re.findall(r"label: '([^']+)'", nav))
-    assert labels, "settingsNav.ts no longer parses into tab labels"
+    # Read the English source strings of route entries, excluding group names,
+    # extension anchors and external resources that also have labels.
+    groups = nav.split("export const SETTINGS_NAV_GROUPS =")[1].split("export const SETTINGS_NAV =")[0]
+    labels = set(re.findall(r"\bitem\('[^']+',\s*[^,]+,\s*'([^']+)'", groups))
+    assert len(labels) == len(re.findall(r"\bitem\(", groups)) > 0, (
+        "each settings route must expose its English label"
+    )
     return labels
 
 
@@ -86,9 +91,9 @@ def _terminal_button_label() -> str:
     button = (REPO / "web" / "src" / "components" / "BrowserTerminalButton.vue").read_text(
         encoding="utf-8"
     )
-    labels = re.findall(r">([^<>{}]*?)</button>", button)
-    assert labels, "BrowserTerminalButton.vue no longer carries a button label"
-    return str(labels[0]).strip()
+    labels = re.findall(r">\{\{ t\('([^']+)'\) \}\}</button>", button)
+    assert len(labels) == 1, "expected one translated terminal button label"
+    return str(labels[0])
 
 
 def _inventory_command_names(monkeypatch: pytest.MonkeyPatch) -> set[str]:
@@ -97,7 +102,7 @@ def _inventory_command_names(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     Taken from the backend constants the buttons use, so a command the
     buttons start typing has to be documented.
     """
-    # Settings -> Extensions -> MCP servers and Chat details render one button per agent that
+    # Settings -> MCP servers and Chat details render one button per agent that
     # types the agent's launch command (`mcp_command` in /api/settings/providers)
     # and then the follow-up input `mcp_slash`.
     from ciao import setup_status
@@ -138,14 +143,17 @@ def test_every_settings_path_names_a_real_tab() -> None:
     Both arrow forms are checked, because the guidance is written by hand
     and the ASCII arrow has crept in before.
     """
-    first_words = {label.split()[0] for label in _settings_tab_labels()}
+    labels = _settings_tab_labels()
     guidance = "\n".join(
         path.read_text(encoding="utf-8")
         for path in sorted((CAPABILITIES / "references").glob("*.md"))
     )
-    heads = re.findall(r"(?<!System )Settings (?:→|->) ([A-Za-z][A-Za-z]*)", guidance)
+    heads = re.findall(r"(?<!System )Settings (?:→|->) (?=([A-Za-z][^\n]*))", guidance)
     assert heads, "no settings path to check"
-    unknown = sorted({head for head in heads if head not in first_words})
+    unknown = sorted({head[:40] for head in heads if not any(
+        # A label can end in punctuation, as in Connections (MCP).
+        re.match(re.escape(label) + r"(?!\w)", head) for label in labels
+    )})
     assert not unknown, f"these settings paths name no real tab: {unknown}"
 
 
@@ -198,7 +206,8 @@ def _assert_mcp_recovery_location(index: str, settings: str) -> None:
         ))
     )
     for text in (index, settings_mcp):
-        assert "Settings → Extensions → MCP servers" in text
+        visible = re.sub(r"\[([^\]]+)\]\(/settings/extensions#mcp\)", r"\1", text)
+        assert "Settings → Connections (MCP)" in visible
     for text in (index, settings_mcp):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"
@@ -228,7 +237,7 @@ def test_the_needs_action_tool_teaches_every_kind_and_its_closed_values() -> Non
     expected = {*AGENT_ACTION_KINDS, *SYSTEM_SETTINGS, *RESTART_REASONS, *_DEVICE_TOOLS, *MODE_RANK}
     missing = sorted(term for term in expected if not re.search(rf"\b{re.escape(term)}\b", doc))
     assert not missing, f"chat_needs_action never names {missing}"
-    assert "request_provider_settings" in doc
+    assert "provider_settings" in doc
 
 
 def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
@@ -236,5 +245,6 @@ def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
     prompt = (STOCK.parent / "system_prompt.md").read_text(encoding="utf-8")
     offer = _section(_reference("terminal.md"), "Asking the user to run a command")
     for text in (prompt, offer, _section(_skill(), "Connecting providers")):
-        assert "chat_needs_action" in text
+        assert "request_action" in text
+    assert "action:'command', params:" in offer
     assert "cannot currently raise" not in offer

@@ -22,9 +22,9 @@ vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ fullP
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
-vi.mock('../../lib/usageStats', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/usageStats')>()),
-  fetchUsageStats: vi.fn(() => new Promise(() => {})),
+vi.mock('../../lib/usageToday', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/usageToday')>()),
+  usagePayload: vi.fn(() => new Promise(() => {})),
 }))
 
 const get = vi.mocked(api.get)
@@ -108,20 +108,42 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the same window when there are no review rows', () => {
+  it('keeps Memory and Today in the always-open desktop summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
-    // The shared docked window (DockedWindow.vue): a title bar and no close.
     const root = wrapper.get('.home-review-summary')
-    expect(root.classes()).toContain('docked-window')
-    const title = root.get('.docked-window-head #home-review-title')
+    const title = root.get('.home-review-head #home-review-title')
     expect(title.text()).toBe('At a glance')
     expect(title.classes()).toContain('rail-title')
-    expect(root.find('.docked-window-head button').exists()).toBe(false)
+    expect(title.find('button').exists()).toBe(false)
+    expect(root.find('.dock-toggle').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
+    wrapper.unmount()
+  })
+
+  it('collapses a stacked summary by default and expands from its chevron', async () => {
+    useTaskStore().schedules = []
+    const wrapper = mountSummary({ props: { collapsible: true } })
+    const root = wrapper.get('.home-review-summary')
+    const toggle = root.get('.home-sidebar-toggle')
+    const body = root.get('.home-review-body')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
+    expect(body.attributes('hidden')).toBeDefined()
+    expect(root.classes()).toContain('home-review-summary--closed')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(body.attributes('hidden')).toBeUndefined()
+    expect(root.classes()).not.toContain('home-review-summary--closed')
+    await wrapper.setProps({ collapsible: false })
+    expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
+    expect(body.attributes('hidden')).toBeUndefined()
+    await wrapper.setProps({ collapsible: true })
+    expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
+    expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()
   })
 
@@ -146,13 +168,15 @@ describe('HomeReviewSummary', () => {
     loading.unmount()
   })
 
-  it('reads engine error status and the three workspace-scoped sources it shows', async () => {
+  it('reads engine error status and the workspace-scoped sources it shows', async () => {
     const wrapper = mountSummary()
     await flushPromises()
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/care-report?workspace=personal',
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
+      '/api/memory/proposals?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal&summary=1',
       '/api/runtime-issues',
     ])
     wrapper.unmount()
@@ -162,12 +186,13 @@ describe('HomeReviewSummary', () => {
   describe('workspace care', () => {
     function serveCare(report: CareReport) {
       get.mockImplementation((path: string) => Promise.resolve(
-        path.startsWith('/api/care-report') ? { ...report, workspace: 'personal' } : {},
+        path.startsWith('/api/care-report') ? { ...report, workspace: 'personal' }
+          : path.startsWith('/api/memory/unsure') ? { workspace: 'personal', counts: { waiting: 1, ticked: 0 }, items: [] } : {},
       ) as never)
     }
 
     it.each([
-      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps$/],
+      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps · 4 notes reviewed$/],
       ['needsYou', 'blocked', 'Care needs you', /^4 things need you$/],
       ['blocked', 'blocked', 'Care did not finish', /^4 of 6 steps · 2 blocked$/],
       ['interrupted', 'blocked', /^Care was cut off/, /^Interrupted · 2 of 6 steps$/],
@@ -230,7 +255,7 @@ describe('HomeReviewSummary', () => {
     it.each([
       ['needsYou', /^Care needs you\. 4 things need you\. Open the care report\.$/],
       ['blocked', /^Care did not finish\. 4 of 6 steps · 2 blocked\. Open the care report\.$/],
-      ['complete', /^Workspace care\. Done .* · 5 of 5 steps\. Open the care report\.$/],
+      ['complete', /^Workspace care\. Done .* · 5 of 5 steps · 4 notes reviewed\. Open the care report\.$/],
     ] as const)('names the %s state once, in the visible words, on a keyboard-reachable row', async (state, label) => {
       serveCare(careReports[state])
       const wrapper = mountSummary({ attachTo: document.body })
@@ -245,13 +270,13 @@ describe('HomeReviewSummary', () => {
       wrapper.unmount()
     })
 
-    it('keeps a single Care row alongside the Memory links', async () => {
+    it('keeps a single Care row alongside a populated Queue', async () => {
       serveCare(careReports.blocked)
       useTaskStore().schedules = []
       const wrapper = mountSummary()
       await flushPromises()
       expect(wrapper.findAll('.home-review-item--care')).toHaveLength(1)
-      expect(wrapper.find('[data-glance="queue"]').exists()).toBe(true)
+      expect(wrapper.get('[data-glance="queue"]').text()).toContain('1 waiting in Unsure.')
       wrapper.unmount()
     })
 
@@ -345,6 +370,61 @@ describe('HomeReviewSummary', () => {
       expect(wrapper.get('.home-review-detail').text().startsWith('Summarise the inbox · ')).toBe(true)
       wrapper.unmount()
     })
+  })
+
+  it('acknowledges fast archives even if Home opens after capture finishes', async () => {
+    vi.useFakeTimers()
+    const store = useProjectStore()
+    store.chats = ['one', 'two'].map(chat_id => ({
+      chat_id, project_id: 'personal-general', archived: false, created_at: '',
+    })) as typeof store.chats
+    try {
+      await store.archiveChat('one')
+      const wrapper = mountSummary()
+      expect(wrapper.get('.home-archiving').text()).toBe('1 chat archived')
+      let finish!: () => void
+      vi.mocked(api.post).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+      const pending = store.archiveChat('two')
+      await nextTick()
+      expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')
+      finish()
+      await pending
+      await nextTick()
+      expect(wrapper.get('.home-archiving').text()).toBe('2 chats archived')
+      store.activeWorkspace = 'work'
+      await nextTick()
+      expect(wrapper.find('.home-archiving').exists()).toBe(false)
+      store.activeWorkspace = 'personal'
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(wrapper.find('.home-archiving').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts each archive once through extraction, scoped to the current workspace', async () => {
+    const store = useProjectStore()
+    const pass = (id: string, state: string) => ({
+      chat_id: `pass-${id}`, project_id: 'personal-general', archived: false,
+      helper: { kind: 'memory_pass', source_chat_id: id, state, source_title: id },
+    })
+    store.chats = [
+      { chat_id: 'one', project_id: 'personal-general', archived: true },
+      { chat_id: 'other', project_id: 'work-general', archived: true },
+      pass('one', 'running'), pass('two', 'queued'), pass('three', 'done'), pass('four', 'attention'),
+    ].map(chat => ({ ...chat, created_at: '2026-09-21T10:00:00Z' })) as unknown as typeof store.chats
+    store.archivingChats = { one: true, other: true }
+    const wrapper = mountSummary()
+    expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
+    expect(wrapper.get('.home-today').element.nextElementSibling?.getAttribute('role')).toBe('status')
+    store.activeWorkspace = 'work'
+    await nextTick()
+    expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')
+    store.archivingChats = {}
+    await nextTick()
+    expect(wrapper.find('.home-archiving').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('never links a memory pass from this rail', async () => {

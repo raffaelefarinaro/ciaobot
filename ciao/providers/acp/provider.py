@@ -14,11 +14,14 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
+import stat
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -36,7 +39,7 @@ from ciao.models import (
     SystemStatusEvent,
     linked_repo_of,
 )
-from ciao import adapter_install
+from ciao import adapter_install, claude_sessions
 from ciao.adapter_install import AdapterNotReady
 from ciao.providers import reachability
 from ciao.providers.connect_errors import classify_connection_error
@@ -55,6 +58,7 @@ from ciao.providers.acp.session import (
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
+from ciao.turn_stall import QuietTurn
 from ciao.providers.base import (
     ActiveHandle,
     BaseProvider,
@@ -77,6 +81,7 @@ _CATALOG_REQUEST_TIMEOUT_S = 45.0
 _MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
+_MANAGED_MCP_DISCOVERY_ERROR = "Managed MCP discovery failed."
 # Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _catalog_probes: dict[
@@ -206,6 +211,11 @@ _DESCRIPTION_MAX = 80
 _ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
 
 
+# OpenCode uses ACP's `auth_required` code for both authentication timeouts
+# and expired sign-ins (#4034), with no detail distinguishing them.
+_ACP_AUTH_REQUIRED = -32000
+
+
 def _error_kind(exc: BaseException) -> str:
     """Name a failure for the log without its message, which can carry private text."""
     kind = type(exc).__name__
@@ -217,6 +227,8 @@ def _error_kind(exc: BaseException) -> str:
                 name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
                 if name:
                     return f"{kind}:{name}"
+    if isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+        return f"{kind}:auth_required"
     return kind
 
 
@@ -224,22 +236,283 @@ def _error_kind(exc: BaseException) -> str:
 # tells the person, as a fixed sentence: the error message itself can carry
 # private text and never reaches the chat. A kind not listed adds nothing.
 _FAILURE_REASONS = {
+    "server_error": "The provider reported a server error.",
+    "overloaded": "The provider is overloaded.",
+    "invalid_request": "The provider rejected the request.",
+    "model_not_found": "The provider could not find the requested model.",
+    "billing_error": "The provider reported a billing error.",
+    "max_output_tokens": "The response was truncated at the maximum output length.",
     "transport_lost": "The agent process stopped during the turn.",
     "worker_shutdown": "The agent process was shut down during the turn.",
     "no_result": "The agent ended the turn without a reply.",
     "incomplete_tool_call": "The agent stopped in the middle of a tool call.",
 }
 
+_AUTH_REQUIRED_REASON = (
+    "Provider authentication failed. Try again. If the error persists, reconnect the provider."
+)
 
-def _failure_reason(exc: BaseException) -> str | None:
+# Safe result/terminal markers from the Claude native session tail, used only
+# when an adapter error carries no recognized kind. They are protocol tokens,
+# never message text.
+_RESULT_SUBTYPES = frozenset({
+    "success",
+    "error_during_execution",
+    "error_max_turns",
+    "error_max_budget_usd",
+    "error_max_structured_output_retries",
+})
+_TERMINAL_REASONS = frozenset({
+    "blocking_limit",
+    "rapid_refill_breaker",
+    "prompt_too_long",
+    "image_error",
+    "model_error",
+    "api_error",
+    "malformed_tool_use_exhausted",
+    "aborted_streaming",
+    "aborted_tools",
+    "stop_hook_prevented",
+    "hook_stopped",
+    "tool_deferred",
+    "max_turns",
+    "background_requested",
+    "completed",
+    "budget_exhausted",
+    "structured_output_retry_exhausted",
+    "tool_deferred_unavailable",
+    "turn_setup_failed",
+})
+_LOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _safe_log_token(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    token = value.strip()
+    return token if _LOG_TOKEN_RE.fullmatch(token) else ""
+
+
+def _has_error_kind(exc: BaseException) -> bool:
+    """True when the adapter classified the error with a known kind or auth code."""
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        for key in _ERROR_KIND_KEYS:
+            if _safe_log_token(data.get(key)):
+                return True
+    return isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED
+
+
+def _error_marker_fields(exc: BaseException) -> tuple[str, str, str]:
+    """Safe result subtype / terminal reason / stop reason carried by an error, if any."""
+    subtype = terminal = stop = ""
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        fields = (
+            ("subtype", "subtype"),
+            ("resultSubtype", "subtype"),
+            ("result_subtype", "subtype"),
+            ("terminalReason", "terminal"),
+            ("terminal_reason", "terminal"),
+            ("stopReason", "stop"),
+            ("stop_reason", "stop"),
+        )
+        for key, slot in fields:
+            token = _safe_log_token(data.get(key))
+            if not token:
+                continue
+            if slot == "subtype" and not subtype:
+                subtype = token
+            elif slot == "terminal" and not terminal:
+                terminal = token
+            elif slot == "stop" and not stop:
+                stop = token
+    if isinstance(exc, RequestError) and exc.args and isinstance(exc.args[0], str):
+        # A failed result with no errors is sent as its subtype token alone.
+        first = exc.args[0].strip().splitlines()[0].strip() if exc.args[0].strip() else ""
+        if first in _RESULT_SUBTYPES and not subtype:
+            subtype = first
+        elif first in _TERMINAL_REASONS and not terminal:
+            terminal = first
+    return subtype, terminal, stop
+
+
+def _adapter_cli_exit(exc: BaseException) -> tuple[bool, int | None]:
+    """Whether a known adapter message says its CLI exited, and its code if named."""
+    if isinstance(exc, RequestError) and exc.args and isinstance(exc.args[0], str):
+        message = exc.args[0][:256]
+        match = re.match(r"Claude Code process exited with code (-?[0-9]{1,3})\b", message)
+        if match:
+            return True, int(match.group(1))
+        if "process exited unexpectedly" in message or "The Claude Code process exited" in message:
+            return True, None
+    return False, None
+
+
+async def _unclassified_failure_details(
+    exc: BaseException,
+    *,
+    connection: AcpConnection | None,
+    session_id: str,
+    workspace_root: Path,
+    phase: str,
+    stream_ended: bool = False,
+    connection_alive: bool,
+) -> str:
+    """Private-text-free diagnostics for a managed failure with no adapter kind."""
+    data_subtype, data_terminal, data_stop = _error_marker_fields(exc)
+    tail = claude_sessions.SessionTurnTail()
+    if session_id:
+        tail = await asyncio.to_thread(
+            claude_sessions.session_turn_tail, session_id, str(workspace_root)
+        )
+    subtype = tail.result_subtype or data_subtype
+    terminal = tail.terminal_reason or data_terminal
+    stop = tail.stop_reason or data_stop
+    exit_code = connection.exit_code if connection is not None else None
+    adapter_exit, adapter_code = _adapter_cli_exit(exc)
+    cli_exited = (
+        connection is None
+        or not connection_alive
+        or exit_code is not None
+        or adapter_exit
+    )
+    if exit_code is None:
+        exit_code = adapter_code
+    stderr = "-"
+    if connection is not None:
+        tail_text = redact_text(connection.stderr_tail(5))
+        tail_text = tail_text.replace("\r", "").replace("\n", " | ").strip()[:2000]
+        stderr = tail_text or "-"
+    parts: list[str] = []
+    if subtype:
+        parts.append(f"result_subtype={subtype}")
+    if terminal:
+        parts.append(f"terminal_reason={terminal}")
+    if stop:
+        parts.append(f"stop_reason={stop}")
+    stream_state = (
+        "not_started"
+        if phase != "prompt"
+        else "ended"
+        if stream_ended
+        else "interrupted"
+    )
+    parts.append(f"stream={stream_state}")
+    parts.append(f"cli={'exited' if cli_exited else 'running'}")
+    if exit_code is not None:
+        parts.append(f"cli_exit_code={exit_code}")
+    if tail.hook_prevented:
+        parts.append("hooks=prevented")
+    if tail.hook_failed:
+        parts.append("hooks=failed")
+    parts.append(f"stderr={stderr}")
+    return " ".join(parts)
+
+
+def _after_answer_warning(spec_id: str, reason: str | None) -> str:
+    notice = (
+        f"Warning: {spec_id} reported an error after the answer had finished "
+        "streaming. The answer is kept."
+    )
+    return f"{notice} {reason}" if reason else notice
+
+
+def _rpc_code(exc: BaseException) -> int | None:
+    if isinstance(exc, RequestError) and type(exc.code) is int and -(2**31) <= exc.code < 2**31:
+        return exc.code
+    return None
+
+
+_OPENCODE_LOG_TAIL_BYTES = 64 * 1024
+_OPENCODE_LOCK_WINDOW_S = 5
+
+
+def _opencode_session_locked(session_id: str, started: float, failed: float) -> bool:
+    """OpenCode 2.6.6 strips the SQLite cause from ACP. Match only this prompt's server error."""
+    if not re.fullmatch(r"ses_[A-Za-z0-9_-]{1,128}", session_id) or not started:
+        return False
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    path = base / "opencode/log/opencode.log"
+    try:
+        if not path.is_absolute() or os.path.realpath(path) != str(path) or not path.is_file():
+            return False
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return False
+            cap = _OPENCODE_LOG_TAIL_BYTES
+            raw = os.pread(fd, cap, max(0, info.st_size - cap))
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    # The log is shared by unrelated chats. Never return or log any of its text.
+    session = session_id.encode()
+    for line in reversed(raw.splitlines()):
+        if b"SQLiteError: database is locked" not in line:
+            continue
+        match = re.match(
+            rb'timestamp=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) level=ERROR run=[\da-f]+ '
+            rb'message="(Failed to drain Session|request failed)" cause="effect/sql/SqlError:', line,
+        )
+        if not match:
+            continue
+        if match[2] == b"request failed":
+            if not line.endswith(b' route="POST /api/session/' + session + b'/prompt"'):
+                continue
+        elif not line.endswith(b'" role=server sessionID=' + session):
+            continue
+        try:
+            stamp = datetime.fromisoformat(match[1].decode()).timestamp()
+        except ValueError:
+            continue
+        if max(started - 0.001, failed - _OPENCODE_LOCK_WINDOW_S) <= stamp <= failed:
+            return True
+    return False
+
+
+def _prompt_error_reason(exc: RequestError) -> str | None:
+    """Some adapters send only a message. Recognize prefixes, never echo free text."""
+    if exc.code == -32603 and exc.args and isinstance(exc.args[0], str):
+        message = exc.args[0][:256]
+        if match := re.match(r"API Error: (429|5[0-9]{2})\b", message):
+            status = match[1]
+            if status == "429":
+                return "The provider rate-limited the request (HTTP 429)."
+            if status == "529":
+                return "The provider is overloaded (HTTP 529)."
+            return f"The provider reported a server error (HTTP {status})."
+        if message.startswith("API Error: Request timed out."):
+            return "The provider request timed out."
+        if match := re.match(r"Claude Code process exited with code (-?[0-9]{1,3})\b", message):
+            return f"Claude Code exited with code {match[1]}."
+    return None
+
+
+def _unclassified_prompt_error(exc: RequestError) -> str:
+    code = _rpc_code(exc)
+    suffix = f" (ACP {code})" if code is not None else ""
+    return f"The adapter reported an unclassified error{suffix}."
+
+
+def _failure_reason(exc: BaseException, *, provider: str = "") -> str | None:
     """A fixed sentence naming why a turn failed, when the adapter said, else None."""
     if isinstance(exc, TimeoutError):
         return "The turn timed out."
     data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
     if isinstance(data, Mapping):
         kind = data.get("errorKind")
-        if isinstance(kind, str):
-            return _FAILURE_REASONS.get(kind)
+        if isinstance(kind, str) and kind in _FAILURE_REASONS:
+            return _FAILURE_REASONS[kind]
+    if isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+        from ciao import provider_registry
+
+        descriptor = provider_registry.get(provider)
+        if descriptor and descriptor.login_hint:
+            return f"Provider authentication failed. Run `{descriptor.login_hint}` to sign in."
+        return _AUTH_REQUIRED_REASON
     return None
 
 
@@ -365,8 +638,10 @@ def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[s
 class AcpHandle(ActiveHandle):
     session: AcpSession | None
     attachment: ManagedMcpAttachment | None = None
+    stopped: bool = False
 
     async def stop(self) -> None:
+        self.stopped = True
         attachment = self.attachment
         if attachment is not None and attachment.registry is not None:
             attachment.registry.stop_execution(attachment.bearer)
@@ -461,6 +736,7 @@ def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
 
 class AcpProvider(BaseProvider):
     spec: ClassVar[AgentSpec]  # set by each subclass
+    auth_required_may_timeout: ClassVar[bool] = False
     capabilities = ProviderCapabilities(
         resume=True,
         images=True,
@@ -480,8 +756,10 @@ class AcpProvider(BaseProvider):
         self._connection: AcpConnection | None = None
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
-        self._key: tuple[bool, str, str] | None = None
+        self._key: tuple[bool, str, str, tuple[str, ...]] | None = None
         self._managed_attachment: ManagedMcpAttachment | None = None
+        self._late_managed_attachment: ManagedMcpAttachment | None = None
+        self._managed_unattended = True
         # The managed MCP credential this process was started with, and the
         # registry it is linked in. Each turn links its own grant to it, so a
         # turn reuses the process instead of respawning it.
@@ -535,14 +813,19 @@ class AcpProvider(BaseProvider):
         # The managed grant is not part of the key: a new turn's grant is linked
         # to the live process's credential, so the process (and the background
         # shells and subagents it owns) outlives the turn that started them.
-        key = (attachment is not None, linked_repo_of(request), str(self.workspace_root))
+        extra_args = self.spec.bypass_args if request.mode == "bypass" else ()
+        key = (attachment is not None, linked_repo_of(request), str(self.workspace_root), extra_args)
         registry = attachment.registry if attachment is not None else None
         managed_started = False
         managed_completed = False
         notified = False
         phase = "grant"
         discovery_outcome: str | None = None
+        stream_ended = False
+        preserve_on_discovery_timeout = False
         started_at = time.monotonic()
+        turn_session: AcpSession | None = None
+        prompt_started_wall = 0.0
 
         def set_phase(value: str) -> None:
             nonlocal phase
@@ -561,11 +844,11 @@ class AcpProvider(BaseProvider):
             link = self._mcp_link
             if (
                 attachment is not None and self._connection is not None and link is not None
-                and link[0].link_rejected(link[1]) and not self.background_work_outstanding
+                and link[0].link_rejected(link[1])
+                and not (self.background_work_outstanding or self.native_followups_unsettled)
             ):
-                # The agent was refused between turns and may have dropped the
-                # Ciaobot server. Nothing runs in the background, so a fresh
-                # process re-attaches it instead of trusting earlier discovery.
+                # Nothing is running or unread, so a fresh process can
+                # re-attach the server after the earlier refusal.
                 await self.disconnect()
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
@@ -605,36 +888,82 @@ class AcpProvider(BaseProvider):
                         result = f"{self.spec.id} agent did not start: {exc.__cause__}"
                     yield ResultEvent(type="result", is_error=True, result=result, prompt_not_sent=True)
                     return
-            connection = self._connection
-            assert connection is not None
-            if attachment is not None:
-                assert registry is not None and self._mcp_link is not None
-                self._mcp_link[0].link(self._mcp_link[1], attachment.bearer)
-            previous_session = self._session
-            phase = "session_open"
-            if attachment is None:
-                session, replaced = await self._session_for(connection, request)
-            else:
-                # Enter session setup on this task. A spawned waiter would
-                # leave a gap before setup detaches the checked old session.
-                timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
-                async with asyncio.timeout(timeout):
-                    session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
-            if attachment is not None:
+            reconnected = False
+            while True:
+                connection = self._connection
+                assert connection is not None
+                previous_session = self._session
+                phase = "session_open"
+                if attachment is None:
+                    session, replaced = await self._session_for(connection, request)
+                else:
+                    assert registry is not None and self._mcp_link is not None
+                    credential = self._mcp_link[1]
+                    registry.link(credential, attachment.bearer)
+                    # Enter setup on this task so the checked session cannot change.
+                    timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
+                    async with asyncio.timeout(timeout):
+                        session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
+                turn_session = handle.session = session
+                if handle.stopped:
+                    await session.cancel()
+                request.replacement_session_id = session.session_id if replaced else None
+                if session is not previous_session:
+                    # Only a successful prompt write establishes attendance.
+                    self._managed_unattended = True
+                if attachment is None:
+                    break
                 phase = "discovery"
-                assert registry is not None and self._mcp_link is not None
+                assert registry is not None
                 if session is previous_session:
                     # The agent listed this session's tools on an earlier turn.
-                    registry.adopt_discovery(self._mcp_link[1], attachment.bearer)
+                    registry.adopt_discovery(credential, attachment.bearer)
                 deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 while not registry.is_discovered(attachment.bearer):
                     if not connection.alive:
                         discovery_outcome = "disconnected"
-                        raise ManagedMcpError("Managed MCP discovery failed.")
+                        break
                     if asyncio.get_running_loop().time() >= deadline:
                         discovery_outcome = "timeout"
-                        raise ManagedMcpError("Managed MCP discovery failed.")
+                        preserve_on_discovery_timeout = (
+                            session is previous_session is self._session
+                            and connection is self._connection
+                            and self._managed_attachment is attachment
+                            and registry.link_rejected(credential)
+                            and (self.background_work_outstanding or self.native_followups_unsettled)
+                        )
+                        break
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
+                if discovery_outcome is None:
+                    break
+                # Claude can leave a live adapter without a tool list. Replace
+                # only an idle process, once, before config or prompt dispatch.
+                # Keep the original single-use grant and Stop handle throughout.
+                if (
+                    self.spec.id != "claude" or reconnected or handle.stopped
+                    or self._connection is not connection or self._session is not session
+                    or self._managed_attachment is not attachment or self._late_managed_attachment is not None
+                    or self.background_work_outstanding or session.late_followups_pending or self.result_work_pending
+                    or registry.link_rejected(credential) or registry.resolve(credential) != attachment.bearer
+                    or not registry.clear_discovery(attachment.bearer)
+                ):
+                    raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
+                logger.warning("Claude managed MCP discovery outcome=%s; reconnecting before dispatch.", discovery_outcome)
+                reconnected = True
+                discovery_outcome = None
+                turn_session = handle.session = None
+                request.replacement_session_id = None
+                phase = "connection_start"
+                await self._close_transport()
+                if (
+                    handle.stopped or self._managed_attachment is not attachment
+                    or not registry.clear_discovery(attachment.bearer)
+                ):
+                    raise ManagedMcpError("Managed MCP grant is unavailable.")
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    yield refusal
+                    return
+                await self._start(request, key)
             if replaced:
                 prepend_stable_context(request)
             try:
@@ -671,12 +1000,33 @@ class AcpProvider(BaseProvider):
                 return
             for event in applied:
                 yield self._seen(event)
+
+            def defer_prompt(refused: StreamEvent | None = None) -> None:
+                # Keep the session for the native drain. Close the grant before
+                # yielding: background calls can arrive during the refusal.
+                if attachment is not None:
+                    assert registry is not None
+                    if (
+                        isinstance(refused, PromptNotStartedEvent) and refused.reason == "native_work_resumed"
+                        and session.own_late_turn_open and self.late_turn_hook is not None
+                        and registry.release_for_late_reply(credential, attachment.bearer)
+                    ):
+                        self._arm_late_managed_turn()
+                    else:
+                        registry.complete_linked_turn(credential, attachment.bearer, completed=False)
+                    if (
+                        isinstance(refused, PromptNotStartedEvent) and refused.reason == "scope_changed"
+                        and session is not previous_session
+                    ):
+                        # Let finally disconnect the unclaimed session. Its
+                        # native events must never drain into the new owner.
+                        return
+                self._managed_attachment = None
+
             phase = "prepare_prompt"
             if attachment is not None:
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    # The grant is revoked in finally. Keep the native session
-                    # alive so its already-started work can finish and drain.
-                    self._managed_attachment = None
+                    defer_prompt(refusal)
                     yield refusal
                     return
             try:
@@ -684,7 +1034,7 @@ class AcpProvider(BaseProvider):
             except FileNotFoundError:
                 if request.prompt_entry_check is None or not request.images:
                     raise
-                self._managed_attachment = None
+                defer_prompt()
                 yield PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
                 return
 
@@ -693,7 +1043,7 @@ class AcpProvider(BaseProvider):
                 phase = "begin_execution"
                 assert attachment is not None and registry is not None
                 if (refusal := self._managed_entry_refusal(request)) is not None:
-                    self._managed_attachment = None  # Keep the native session alive for the late drain.
+                    defer_prompt(refusal)
                     raise PromptDispatchRefused(refusal)
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended
@@ -703,6 +1053,7 @@ class AcpProvider(BaseProvider):
                 try:
                     phase = "prompt"
                     write()
+                    self._managed_unattended = bool(request.unattended)
                 except BaseException:
                     # A write error need not prove the peer received no bytes.
                     # Close the grant immediately and keep the normal error path.
@@ -710,47 +1061,160 @@ class AcpProvider(BaseProvider):
                     registry.revoke(attachment.bearer)
                     managed_started = False
                     raise
+                if request.on_prompt_written is not None:
+                    request.on_prompt_written()
 
-            handle.session = session
             if attachment is None:
                 register_handle(handle)
             try:
                 phase = "prompt"
+                prompt_started_wall = time.time()
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
                     dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ResultEvent):
+                            stream_ended = True
                         if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
+                            completed = not event.is_error and not event.stopped
                             if attachment.on_turn_end is not None:
-                                attachment.on_turn_end(not event.is_error and not event.stopped)
+                                attachment.on_turn_end(completed)
                                 notified = True
-                            registry.end_execution(attachment.bearer)
-                            registry.revoke(attachment.bearer)
+                            if connection.alive:
+                                registry.complete_linked_turn(credential, attachment.bearer, completed=completed)
+                            else:
+                                # A crashed process has no session to reuse.
+                                registry.revoke(attachment.bearer)
                             managed_started = False
                             managed_completed = True
                         yield self._seen(event)
+                    stream_ended = True
             finally:
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged (managed turns: kind only; others: with traceback); the PWA
-            # gets a fixed sentence, never exception text.
-            connection_alive = self._connection is not None and self._connection.alive
+            # gets a safe diagnosis, never raw adapter text on managed turns.
+            connection = self._connection
+            connection_alive = connection is not None and connection.alive
+            # The chat error may be the only evidence left after log rotation.
+            # Report only facts observed before dispatch, never adapter output.
+            reason: str | None
+            if discovery_outcome == "disconnected":
+                reason = "The adapter disconnected during managed MCP discovery. The prompt was not sent."
+            elif preserve_on_discovery_timeout:
+                reason = (
+                    "Managed MCP discovery timed out after a refused request. "
+                    "The session was kept open for background work. The prompt was not sent."
+                )
+            elif discovery_outcome == "timeout":
+                reason = "Managed MCP discovery timed out while the adapter was connected. The prompt was not sent."
+            else:
+                reason = _failure_reason(exc, provider=self.spec.id)
             if attachment is not None:
+                if not reason and phase == "prompt" and isinstance(exc, RequestError):
+                    reason = _prompt_error_reason(exc)
+                    if (
+                        not reason and self.spec.id == "opencode" and exc.code == -32603 and turn_session is not None
+                        and await asyncio.to_thread(
+                            _opencode_session_locked, turn_session.session_id, prompt_started_wall, time.time()
+                        )
+                    ):
+                        reason = (
+                            "OpenCode’s session database was locked. Check what finished, then "
+                            "retry any remaining work once other OpenCode sessions are idle."
+                        )
+                    reason = reason or _unclassified_prompt_error(exc)
+                diagnostics = ""
+                if not _has_error_kind(exc):
+                    diagnostics = " " + await _unclassified_failure_details(
+                        exc,
+                        connection=connection,
+                        session_id=turn_session.session_id if turn_session is not None else "",
+                        workspace_root=self.workspace_root,
+                        phase=phase,
+                        stream_ended=stream_ended,
+                        connection_alive=connection_alive,
+                    )
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s "
+                    "utc=%s rpc_code=%s reason=%s%s",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
                     _error_kind(exc),
                     int((time.monotonic() - started_at) * 1000),
                     str(connection_alive).lower(),
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    _rpc_code(exc),
+                    reason or "-",
+                    diagnostics,
                 )
-                await self.disconnect()
+                if preserve_on_discovery_timeout:
+                    # The live session can still finish or drain its earlier work.
+                    assert registry is not None
+                    registry.revoke(attachment.bearer)
+                    self._managed_attachment = None
+                else:
+                    await self.disconnect()
+            elif isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+                logger.warning("%s turn failed: authentication required", self.spec.id)
             else:
                 logger.exception("%s turn failed", self.spec.id)
             unsent = phase not in _PROMPT_PHASES
+            # A failure after the final answer had streamed is a warning, not a
+            # discarded turn. Only a complete native answer (Claude's end_turn
+            # or a successful result marker written for this prompt) qualifies;
+            # a partial stream stays the ordinary error path.
+            streamed_answer = (
+                turn_session.streamed_answer
+                if phase == "prompt" and turn_session is not None and not unsent
+                else ""
+            )
+            if streamed_answer.strip():
+                tail = await asyncio.to_thread(
+                    claude_sessions.session_turn_tail,
+                    turn_session.session_id if turn_session is not None else "",
+                    str(self.workspace_root),
+                )
+                complete = True
+                if tail.found and not (
+                    tail.result_subtype or tail.terminal_reason or tail.stop_reason
+                ):
+                    complete = False
+                if prompt_started_wall and tail.assistant_timestamp:
+                    started_iso = time.strftime(
+                        "%Y-%m-%dT%H:%M:%S", time.gmtime(prompt_started_wall)
+                    )
+                    if tail.assistant_timestamp[:19] < started_iso:
+                        complete = False
+                if tail.result_subtype and tail.result_subtype != "success":
+                    complete = False
+                if tail.terminal_reason and tail.terminal_reason != "completed":
+                    complete = False
+                if tail.stop_reason and tail.stop_reason != "end_turn":
+                    complete = False
+                if tail.hook_prevented:
+                    complete = False
+                if complete and turn_session is not None:
+                    warning = _after_answer_warning(
+                        self.spec.id,
+                        reason or (
+                            _prompt_error_reason(exc) or _unclassified_prompt_error(exc)
+                            if phase == "prompt" and isinstance(exc, RequestError)
+                            else None
+                        ),
+                    )
+                    kept = ResultEvent(
+                        type="result",
+                        result=streamed_answer,
+                        session_id=turn_session.session_id,
+                        final_text=streamed_answer,
+                        warning=warning,
+                    )
+                    turn_session.journal_result(kept)
+                    yield kept
+                    return
             network = unsent and await self._network_unavailable(exc, request, connection_alive=connection_alive)
             if network:
                 logger.warning(
@@ -762,13 +1226,20 @@ class AcpProvider(BaseProvider):
                 result=(
                     f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
                     if network else " ".join(filter(None, (
-                        f"{self.spec.id} could not complete the turn.", _failure_reason(exc),
+                        f"{self.spec.id} could not complete the turn.",
+                        reason,
                     )))
                 ),
                 prompt_not_sent=unsent,
                 network_unavailable=network,
+                retryable_setup_auth=(
+                    self.auth_required_may_timeout and unsent and discovery_outcome is None
+                    and isinstance(exc, RequestError)
+                    and exc.code == _ACP_AUTH_REQUIRED
+                ),
             )
         finally:
+            handle.session = None  # Also detach on early exits from setup.
             register_handle(None)
             if attachment is not None and registry is not None:
                 if not notified and attachment.on_turn_end is not None:
@@ -832,10 +1303,11 @@ class AcpProvider(BaseProvider):
         self._last_activity = time.monotonic()
         return event
 
-    async def _start(self, request: AgentRequest, key: tuple[bool, str, str]) -> None:
+    async def _start(self, request: AgentRequest, key: tuple[bool, str, str, tuple[str, ...]]) -> None:
         self._client.connection = None
+        extra_args = key[-1]
         self._connection = await AcpConnection.open(
-            self.spec,
+            replace(self.spec, args=self.spec.args + extra_args) if extra_args else self.spec,
             cwd=self.workspace_root,
             env=type(self).process_env(request),
             client=self._client,
@@ -854,6 +1326,7 @@ class AcpProvider(BaseProvider):
         if self._connection is connection:
             if self._session is not None:
                 self._session.on_agent_exit()
+                self._session.finish_late_reader()
             self._shells_changed()
 
     async def _session_for(
@@ -865,17 +1338,17 @@ class AcpProvider(BaseProvider):
         session = self._session
         if session is not None and resume and session.session_id == resume:
             # A changed ``_meta`` takes effect by reloading the same session, but
-            # never under an open late turn: that waits for the next turn.
+            # never under an open late turn or a workflow reader: wait for a later prompt.
             if session.meta_key == json.dumps(meta, sort_keys=True):
                 return session, False
-            if session.late_turn_open:
+            if session.late_turn_open or session.workflow_open:
                 return session, False
             if request.managed_mcp is not None:
                 logger.info("Reloading %s managed MCP session: options changed", self.spec.id)
             else:
                 logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
-        broker = PermissionBroker(lambda _event: None)
+        broker = PermissionBroker(lambda _event: None, adapter=self.spec.permission_adapter)
         self._client.broker = broker
         linked = linked_repo_of(request)
         try:
@@ -898,6 +1371,8 @@ class AcpProvider(BaseProvider):
             self._client.broker = None
             raise
         opened.continuation_hook = self._continuation_notice
+        opened.late_turn_hook = self._arm_late_managed_turn
+        opened.late_turn_close_hook = self._close_late_managed_turn
         opened.shells_hook = self._shells_changed
         self._session = opened
         self._broker = broker
@@ -989,6 +1464,58 @@ class AcpProvider(BaseProvider):
         if hook is not None:
             hook()
 
+    def _arm_late_managed_turn(self) -> None:
+        if self._late_managed_attachment is not None:
+            self._close_late_managed_turn()
+        hook = self.late_turn_hook
+        link = self._mcp_link
+        if hook is None or link is None:
+            return
+        registry, credential = link
+        # Issuing a fresh grant supersedes the current one. Wait for the
+        # guarded refusal to relinquish a pending foreground grant first.
+        if self._managed_attachment is not None and registry.resolve(credential) == self._managed_attachment.bearer:
+            return
+        attachment = hook()
+        if attachment is None:
+            return
+        attachment_registry = attachment.registry
+        if attachment_registry is None or attachment_registry is not registry:
+            if attachment_registry is not None:
+                attachment_registry.revoke(attachment.bearer)
+            return
+        if not attachment_registry.begin_late_execution(
+            credential, attachment.bearer, unattended=self._managed_unattended,
+        ):
+            attachment_registry.revoke(attachment.bearer)
+            return
+        self._late_managed_attachment = attachment
+
+    def _close_late_managed_turn(self) -> None:
+        attachment, self._late_managed_attachment = self._late_managed_attachment, None
+        link = self._mcp_link
+        if attachment is None or link is None:
+            if attachment is not None and attachment.registry is not None:
+                attachment.registry.revoke(attachment.bearer)
+            return
+        link_registry, credential = link
+        attachment_registry = attachment.registry
+        if attachment_registry is not None and attachment_registry is link_registry:
+            attachment_registry.finish_late_execution(credential, attachment.bearer)
+        elif attachment_registry is not None:
+            attachment_registry.revoke(attachment.bearer)
+
+    @property
+    def late_managed_attachment(self) -> ManagedMcpAttachment | None:
+        return self._late_managed_attachment
+
+    @property
+    def late_turn_open(self) -> bool:
+        session = self._session
+        # Between Monitor updates the foreground handle is gone. Stop must
+        # still reach the session through the background cancellation path.
+        return session is not None and (session.late_turn_open or session.monitor_open)
+
     @property
     def running_shells(self) -> int:
         # A dead agent process runs no shells we can still see end: count none rather than a stale set.
@@ -1017,9 +1544,19 @@ class AcpProvider(BaseProvider):
         return session is not None and (session.late_turn_open or session.background_shells_running)
 
     @property
+    def result_work_pending(self) -> bool:
+        session = self._session
+        return session is not None and session.result_work_pending
+
+    @property
     def native_followups_unsettled(self) -> bool:
         session = self._session
         return session is not None and self.is_connected and session.late_followups_pending
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        session = self._session
+        return session.quiet_turn if session is not None else None
 
     @property
     def seconds_since_activity(self) -> float:
@@ -1069,6 +1606,13 @@ class AcpProvider(BaseProvider):
         if attachment is not None and attachment.registry is not None:
             attachment.registry.end_execution(attachment.bearer)
             attachment.registry.revoke(attachment.bearer)
+        late, self._late_managed_attachment = self._late_managed_attachment, None
+        if late is not None and late.registry is not None:
+            late.registry.revoke(late.bearer)
+        await self._close_transport()
+
+    async def _close_transport(self) -> None:
+        """Retire the process credential before awaiting any session cleanup."""
         link, self._mcp_link = self._mcp_link, None
         if link is not None:
             link[0].unlink(link[1])

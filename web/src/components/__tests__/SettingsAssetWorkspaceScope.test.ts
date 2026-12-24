@@ -7,8 +7,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick } from 'vue'
+import { flushPromises } from '@vue/test-utils'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
+import { detailControls } from '../../lib/settingsSearch'
 
 const responses: Record<string, unknown> = {
   '/api/workspaces': {
@@ -68,7 +70,7 @@ async function mountSettings(tab = 'extensions') {
     ],
   })
   // The home tab is the bare `/settings` route: it has no tab segment.
-  await router.push(tab === 'home' ? '/settings' : `/settings/${['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? 'extensions' : tab}`)
+  await router.push(tab === 'home' ? '/settings' : `/settings/${['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? `extensions#${tab}` : tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -102,7 +104,7 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
       }
       return (responses[raw.split('?')[0]] ?? {}) as never
     })
-    const { app, host } = await mountSettings('workspace')
+    const { app, host } = await mountSettings('workspace#workspace-health')
     try {
       await vi.waitFor(() => expect(healthCard(host).textContent).toContain('Vault is not writable'))
       store.activeWorkspace = 'work'
@@ -123,11 +125,11 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
 
     const { app, host } = await mountSettings()
     try {
-      // The Extensions page shows all four kinds, so it reads all of them.
+      // The four inventories share a workspace-scoped load.
       for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=personal`)
       }
-      expect(host.textContent).toContain('MCP servers')
+      expect(host.querySelector('#skills')).toBeTruthy()
     } finally {
       app.unmount()
       host.remove()
@@ -154,7 +156,32 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
       for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=work`)
       }
-      expect(host.textContent).toContain('MCP servers')
+      expect(host.querySelector('#skills')).toBeTruthy()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('rejects an old search inventory after returning to the same workspace before the next read', async () => {
+    const store = useProjectStore()
+    await store.fetchWorkspaces()
+    store.activeWorkspace = 'personal'
+    let release!: (value: unknown) => void
+    const slow = new Promise(resolve => { release = resolve })
+    vi.mocked(api.get).mockImplementation(async (raw: string) => {
+      if (raw === '/api/admin/skills?workspace=personal') return slow as never
+      return (responses[raw.split('?')[0]] ?? {}) as never
+    })
+    const { app, host } = await mountSettings('home')
+    try {
+      detailControls.value!.load()
+      expect(api.get).toHaveBeenCalledWith('/api/admin/skills?workspace=personal')
+      store.activeWorkspace = 'work'
+      store.activeWorkspace = 'personal'
+      release({ skills: [{ name: 'obsolete', label: 'custom' }] })
+      await flushPromises()
+      expect(detailControls.value!.rows().skills).toEqual([])
     } finally {
       app.unmount()
       host.remove()

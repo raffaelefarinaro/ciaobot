@@ -11,6 +11,7 @@ import { api } from '../../lib/api'
 import type { ChangesFeed } from '../../lib/changesFeed'
 import { CHANGES_WORKSPACE, changesFeed, emptyChangesFeed } from '../../lib/changesFeedFixture'
 import { useProjectStore } from '../../stores/projects'
+import { useChangesStore } from '../../stores/changes'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn(async () => ({ chat_id: 'undo-chat' })))
 vi.mock('../../lib/fileDiscussion', () => ({ startFileDiscussion }))
@@ -69,6 +70,7 @@ describe('MemoryChangesPanel', () => {
     const rail = mount(MemoryChangesRail, { global: { plugins: [wrapper.router] } })
     expect(rail.find('[role="status"][aria-label="Loading this week"]').exists()).toBe(true)
     expect(rail.findAll('[data-sk-week-row]')).toHaveLength(5)
+    expect(rail.findAll('.learning .docked-fact .sk-line')).toHaveLength(16)
     expect(rail.find('[data-sk-week-row] .changes-rail-value .sk-line').exists()).toBe(true)
   })
 
@@ -237,5 +239,49 @@ describe('MemoryChangesRail', () => {
       'Lines replaced or removed3', 'In always-loaded memory1', 'In notes2', 'Skill suggestions1', 'Chats read for memory2',
     ])
     expect(rail.text()).toContain('Lines Ciaobot adds are not logged')
+  })
+
+  it('shows measured zeros, omits unknown counts and keeps the summary through a failed refresh', async () => {
+    const get = serve(changesFeed)
+    await mountPanel()
+    const rail = await mountPanel(MemoryChangesRail)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(rail.get('.learning .rail-note').text()).toBe('Last 30 days')
+    expect(rail.findAll('.learning .docked-fact').map(row => row.text())).toEqual([
+      'Tasks examined42', 'Repeated patterns6', 'Skill edits proposed3', 'Skill edits applied2',
+      'Skill edits rejected0', 'Automations proposed2', 'Automation changes applied1', 'Automations dismissed1',
+    ])
+    get.mockRejectedValueOnce(new Error('offline'))
+    await useChangesStore().refresh()
+    expect(rail.get('.learning').text()).toContain('Tasks examined42')
+    useProjectStore().activeWorkspace = 'another'
+    await flushPromises()
+    expect(rail.text()).not.toContain('Tasks examined42')
+  })
+
+  it('shows zero applied automation changes but omits unknown counts', async () => {
+    const learning = { ...changesFeed.learning! }
+    delete learning.automation_applied
+    serve({ ...changesFeed, learning })
+    await mountPanel()
+    const rail = await mountPanel(MemoryChangesRail)
+    expect(rail.text()).not.toContain('Automation changes applied')
+    serve({ ...changesFeed, learning: { ...learning, automation_applied: 0 } })
+    await useChangesStore().refresh()
+    expect(rail.text()).toContain('Automation changes applied0')
+    serve({ ...changesFeed, learning: { ...learning, automation_applied: null } })
+    await useChangesStore().refresh()
+    expect(rail.text()).not.toContain('Automation changes applied')
+  })
+
+  it('omits an unavailable summary and shows confirmed reuse when known', async () => {
+    serve(emptyChangesFeed)
+    await mountPanel()
+    const rail = await mountPanel(MemoryChangesRail)
+    expect(rail.find('.learning').exists()).toBe(false)
+    serve({ ...changesFeed, learning: { ...changesFeed.learning!, window_days: 1, reuse_confirmed: 4 } })
+    await useChangesStore().refresh()
+    expect(rail.get('.learning').text()).toContain('Last day')
+    expect(rail.get('.learning').text()).toContain('Confirmed reuses4')
   })
 })

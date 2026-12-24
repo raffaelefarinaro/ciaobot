@@ -13,9 +13,11 @@ from typing import Any
 
 from ciao.models import (
     AgentRequest,
+    ManagedMcpAttachment,
     ResultEvent,
     StreamEvent,
 )
+from ciao.turn_stall import QuietTurn
 
 
 # One cap for background work (agents, shells, monitors): a watcher keeps
@@ -141,6 +143,8 @@ class BaseProvider(ABC):
     # (``running_shells``) changes. Providers that track no shells never call it.
     shells_hook: Callable[[], None] | None = None
     idle_checkpoint_hook: Callable[[], None] | None = None
+    # Set by the host: a fresh grant for a provider-native late turn.
+    late_turn_hook: Callable[[], ManagedMcpAttachment | None] | None = None
 
     def __init__(self, workspace_root: Path, *, config: object | None = None) -> None:
         self.workspace_root = workspace_root
@@ -316,6 +320,24 @@ class BaseProvider(ABC):
         return False
 
     @property
+    def result_work_pending(self) -> bool:
+        """Work that can still replace a reply. Independent shells never hold it."""
+        return bool(
+            self.running_agents or self.native_followups_unsettled
+            or (self.background_work_outstanding and not self.running_shells)
+        )
+
+    @property
+    def late_managed_attachment(self) -> ManagedMcpAttachment | None:
+        """The current late turn's managed grant, when it has one."""
+        return None
+
+    @property
+    def late_turn_open(self) -> bool:
+        """True while a provider-native late turn is open."""
+        return False
+
+    @property
     def native_followups_unsettled(self) -> bool:
         """Whether a managed session has native work or unread late events."""
         return False
@@ -356,6 +378,11 @@ class BaseProvider(ABC):
         Returns the partial result of a late turn the abort stopped, when it had text, so the
         caller can keep it in the transcript. Nothing is returned for a session with none.
         """
+        return None
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        """The running prompt's silence, or None when no prompt runs or the adapter cannot tell."""
         return None
 
     @property

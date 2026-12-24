@@ -1,10 +1,32 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { installI18n, languagePreference } from '@/i18n'
 import { mount } from '@vue/test-utils'
 import StartupView from '../StartupView.vue'
 
 describe('StartupView', () => {
+  it('updates labels in place while preserving messages from the engine', async () => {
+    const previous = languagePreference.value
+    const wrapper = mount(StartupView, {
+      global: { plugins: [installI18n] },
+      props: {
+        overallReady: false,
+        phases: [{ name: 'update_skills', status: 'done', message: 'Ready', started_at: null, finished_at: null }],
+      },
+    })
+    try {
+      expect(wrapper.get('.startup-phase-status').text()).toBe('Ready')
+      languagePreference.value = 'it'
+      await vi.dynamicImportSettled()
+      expect(wrapper.get('.startup-phase-status').text()).toBe('Pronto')
+      expect(wrapper.get('.startup-phase-message').text()).toBe('Ready')
+    } finally {
+      languagePreference.value = previous
+      wrapper.unmount()
+    }
+  })
+
   it('names the connection without inventing boot progress before a status arrives', async () => {
     const wrapper = mount(StartupView, { props: { phases: [], overallReady: false } })
     expect(wrapper.get('h1').text()).toBe('Connecting to Ciaobot')

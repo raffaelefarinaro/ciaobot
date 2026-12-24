@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from starlette.applications import Starlette
@@ -81,6 +82,8 @@ def test_injects_comment_bridge(workspace: Path) -> None:
     resp = client.get("/api/workspace-html", params={"path": "Workspace/dashboard.html"})
     assert "data-ciao-artifact-bridge" in resp.text
     assert "ciao:artifact-comment" in resp.text
+    assert "X-Artifact-Template" not in resp.headers
+    assert "data-template=" not in resp.text
 
 
 def test_bridge_tag_is_syntactically_valid_javascript() -> None:
@@ -100,8 +103,17 @@ def test_bridge_tag_is_syntactically_valid_javascript() -> None:
     assert "\\" not in body.replace(BRIDGE_SCRIPT, "")
 
 
+def _state_tag(prefix: str, suffix: str) -> str:
+    import hashlib
+
+    from ciao.web.artifact_bridge import BRIDGE_TAG
+
+    digest = hashlib.sha256((prefix + BRIDGE_TAG + suffix).encode()).hexdigest()
+    return BRIDGE_TAG.replace(">", f' data-state-template="{digest}">', 1)
+
+
 def test_bridge_injection_is_idempotent() -> None:
-    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge
 
     once = inject_bridge("<html><head></head><body></body></html>")
     assert once.count("data-ciao-artifact-bridge") == 1
@@ -109,7 +121,7 @@ def test_bridge_injection_is_idempotent() -> None:
     # A bare fragment (no doctype, no structural tags) is still prepended
     # rather than dropped.
     fragment = inject_bridge("<p>hello</p>")
-    assert fragment.startswith(BRIDGE_TAG[:40])
+    assert fragment.startswith(_state_tag("", "<p>hello</p>"))
     assert "<p>hello</p>" in fragment
 
 
@@ -133,13 +145,39 @@ def test_bridge_never_precedes_the_doctype() -> None:
 
 
 def test_bridge_placement_prefers_head_then_body() -> None:
-    from ciao.web.artifact_bridge import BRIDGE_TAG, inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge
 
     head = inject_bridge("<!DOCTYPE html><html><head><title>t</title></head><body></body></html>")
-    assert head.startswith("<!DOCTYPE html><html><head>" + BRIDGE_TAG)
+    prefix = "<!DOCTYPE html><html><head>"
+    assert head.startswith(prefix + _state_tag(prefix, "<title>t</title></head><body></body></html>"))
 
     body = inject_bridge("<!DOCTYPE html><html><body><p>x</p></body></html>")
-    assert body.startswith("<!DOCTYPE html><html><body>" + BRIDGE_TAG)
+    prefix = "<!DOCTYPE html><html><body>"
+    assert body.startswith(prefix + _state_tag(prefix, "<p>x</p></body></html>"))
+
+
+def test_bridge_precedes_scripts_in_implicit_head() -> None:
+    from ciao.web.artifact_bridge import inject_bridge
+
+    prefix = '<!-- <head> --><!doctype html><html lang="x>y">'
+    script = '<script>ciao.send("<head>")</script><body></body>'
+    assert inject_bridge(prefix + script) == prefix + _state_tag(prefix, script) + script
+
+
+def test_managed_template_excludes_only_first_data_contents() -> None:
+    import hashlib
+
+    from ciao.web.artifact_bridge import inject_managed_bridge
+
+    opener = '<script type="application/json" id="artifact-data">'
+    suffix = f'</script><script>ciao.onUpdate(draw)</script>{opener}42</script><img src="data:,a">'
+    expected = hashlib.sha256((opener + suffix).encode()).hexdigest()
+    for data in ("{}", r'"\u003c/script>"'):
+        page, digest = inject_managed_bridge(opener + data + suffix)
+        assert digest == expected
+        assert page.index(f'data-template="{digest}"') < page.index("ciao.onUpdate(draw)")
+    for change in (suffix.replace("42", "43"), suffix.replace("data:,a", "data:,b")):
+        assert inject_managed_bridge(opener + "{}" + change)[1] != expected
 
 
 def test_bridge_defers_its_ready_handshake_to_the_parsed_dom() -> None:
@@ -272,14 +310,80 @@ def test_non_html_is_rejected(workspace: Path, name: str) -> None:
     assert resp.status_code == 415
 
 
-def test_over_cap_is_rejected(workspace: Path) -> None:
-    # Same 2 MB cap as the text viewer and the snapshot store, so a file cannot
-    # end up renderable but unreadable (or vice versa).
-    big = workspace / "Workspace" / "huge.html"
-    big.write_text("<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8")
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-html", params={"path": "Workspace/huge.html"})
+_LIMIT = 10 * 1024 * 1024
+
+
+@pytest.mark.parametrize("size", [int(4.1 * 1024 * 1024), _LIMIT])
+def test_preview_through_normal_display_limit(workspace: Path, size: int) -> None:
+    page = workspace / "Workspace/dashboard.html"
+    page.write_bytes(_ARTIFACT.encode().ljust(size - 5) + b"final")
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": "dashboard.html"})
+    assert resp.status_code == 200
+    assert resp.content.endswith(b"final")
+    assert b"data-ciao-artifact-bridge" in resp.content
+
+
+@pytest.mark.parametrize("size,status", [(_LIMIT, 200), (_LIMIT + 1, 413)])
+def test_head_checks_size_without_reading_or_rendering(workspace, monkeypatch, size, status):
+    page = workspace / "Workspace/dashboard.html"
+    with page.open("wb") as stream:
+        stream.truncate(size)
+    client = _make_client(workspace, with_middleware=True)
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: pytest.fail("opened file"))
+    monkeypatch.setattr("ciao.web.artifact_bridge.inject_bridge", lambda *_: pytest.fail("rendered"))
+    resp = client.head("/api/workspace-html", params={"path": "Workspace/dashboard.html"})
+    assert resp.status_code == status
+    assert resp.content == b""
+    assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+    assert "sandbox" in resp.headers["content-security-policy"]
+    if status == 413:
+        assert resp.headers["x-ciao-file-size"] == str(size)
+        assert resp.headers["x-ciao-display-path"] == quote(page.resolve().as_posix(), safe="")
+
+
+def test_preview_bounds_read_if_file_grows_after_stat(workspace, monkeypatch):
+    page = workspace / "Workspace/dashboard.html"
+    original_open = Path.open
+    reads = []
+
+    def grow_then_open(path, *args, **kwargs):
+        with original_open(path, "ab") as writer:
+            writer.truncate(_LIMIT + 100)
+        stream = original_open(path, *args, **kwargs)
+        read = stream.read
+
+        def record_read(size=-1):
+            reads.append(size)
+            return read(size)
+
+        stream.read = record_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", grow_then_open)
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": str(page)})
+    assert reads == [_LIMIT + 1]
     assert resp.status_code == 413
+    assert resp.headers["x-ciao-file-size"] == str(_LIMIT + 100)
+
+
+def test_managed_head_skips_render_and_ordinary_size_limit(workspace, monkeypatch):
+    page = workspace / "Workspace/dashboard.html"
+    with page.open("wb") as stream:
+        stream.truncate(_LIMIT + 1)
+    monkeypatch.setattr("ciao.web.routes_api._managed_html_store", lambda *_: object())
+    resp = _make_client(workspace).head("/api/workspace-html", params={"path": str(page)})
+    assert resp.status_code == 200
+    assert resp.content == b""
+
+
+def test_over_cap_is_rejected(workspace: Path) -> None:
+    big = workspace / "Workspace" / "café #1.htm"
+    with big.open("wb") as stream:
+        stream.truncate(_LIMIT + 1)
+    resp = _make_client(workspace).get("/api/workspace-html", params={"path": big.name})
+    assert resp.status_code == 413
+    assert resp.headers["x-ciao-file-size"] == str(_LIMIT + 1)
+    assert resp.headers["x-ciao-display-path"] == quote(big.resolve().as_posix(), safe="")
 
 
 def test_missing_path_returns_400(workspace: Path) -> None:
@@ -351,7 +455,7 @@ def test_error_pages_are_frameable_under_middleware(
     # instead of the reason. Every error must stay frameable by the PWA.
     if setup == "huge":
         (workspace / "Workspace" / "huge.html").write_text(
-            "<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8"
+            "<p>" + "x" * _LIMIT, encoding="utf-8"
         )
     elif setup == "notes":
         (workspace / "Workspace" / "notes.txt").write_text("plain\n", encoding="utf-8")
@@ -371,14 +475,14 @@ def test_error_pages_are_frameable_under_middleware(
 
 def test_over_cap_error_page_explains_size_and_download(workspace: Path) -> None:
     (workspace / "Workspace" / "huge.html").write_text(
-        "<p>" + "x" * (2 * 1024 * 1024 + 1), encoding="utf-8"
+        "<p>" + "x" * _LIMIT, encoding="utf-8"
     )
     client = _make_client(workspace)
 
     resp = client.get("/api/workspace-html", params={"path": "Workspace/huge.html"})
 
     assert resp.status_code == 413
-    assert "MB, over the 2 MB preview limit" in resp.text
+    assert "MiB, over the 10 MiB preview limit" in resp.text
     assert "Download" in resp.text
     assert "<script" not in resp.text
 

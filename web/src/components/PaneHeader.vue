@@ -16,7 +16,7 @@
          pair is out of sight): the menu button, then Back when there is
          in-app history to go back to. -->
     <div class="header-lead">
-      <button class="header-hamburger touch-hit" aria-label="Open sidebar" @click="$emit('open-sidebar')">
+      <button class="header-hamburger touch-hit" :aria-label="t('Open sidebar')" @click="$emit('open-sidebar')">
         <!-- 18px at stroke 2, the size and weight every other icon in this header
              and in the sidebar uses (see the .btn-icon block below). At 22px and
              stroke 2.2 it read as a heavier glyph than the actions it shares the
@@ -50,11 +50,11 @@
            the automations list) so those pages keep the one heading their pane
            header used to give them, and a plain <span> where a title already
            names the page. -->
-      <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ pageTag }}</component>
+      <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ t(pageTag) }}</component>
       <!-- The iOS app has no bar of its own: the server chip takes the middle
            of the header. On a phone a titled view needs that row, so there the
            compact tile in the lead stands in for it. -->
-      <NativeServerChip v-if="showServerChip" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
+      <NativeServerChip v-if="showServerChip" :home-picker="homePicker" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
     </div>
     <div class="header-trail">
       <div v-if="$slots.actions" class="header-actions">
@@ -69,12 +69,12 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
-import { nativeServer } from '../lib/pwaPlatform'
+import { hasNativeServerSwitcher, nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
-// Only older iOS clients publish the in-page switcher.
 const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
 
 const props = withDefaults(defineProps<{
@@ -82,6 +82,7 @@ const props = withDefaults(defineProps<{
   pageTag?: string
   /** Keep the accessible page heading without desktop header chrome. */
   compactDesktop?: boolean
+  homeServerSwitcher?: boolean
   /** A side panel beside a pane that already shows the iOS app's server chip. */
   noServerChip?: boolean
   /** Phones only: Back and the bell move into the view's own overflow menu, so
@@ -98,7 +99,8 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const showServerChip = nativeServer() !== null && !props.noServerChip
+const homePicker = props.homeServerSwitcher && hasNativeServerSwitcher()
+const showServerChip = !props.noServerChip && (homePicker || nativeServer() !== null)
 const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 
@@ -236,6 +238,20 @@ const hasCenter = computed(() => !!props.pageTag || showServerChip)
     border-bottom: 1px solid var(--border);
     grid-template-columns: minmax(0, 1fr) auto 1fr;
     grid-template-rows: auto;
+  }
+}
+/* Home has no trailing actions. Keep the picker centred even when the iPad
+   sidebar is open or a phone has both menu and Back on the left. */
+.pane-header--compact-desktop.pane-header--native .header-center {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
+  max-width: min(48vw, 320px);
+  min-height: 44px;
+}
+@media (min-width: 769px) {
+  .pane-header--compact-desktop.pane-header--native .header-trail {
+    display: none;
   }
 }
 @media (max-width: 768px) {

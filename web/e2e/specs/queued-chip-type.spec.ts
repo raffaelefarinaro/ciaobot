@@ -1,3 +1,4 @@
+import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 
@@ -109,6 +110,36 @@ test('a parked queued message is set in the composer type scale', async ({ page 
   await page.screenshot({ path: testInfo.outputPath('queued-parked-scaled.png') })
 })
 
+test('Send now targets one message and Send all now targets the whole queue', async ({ page }, testInfo) => {
+  await isolate(page, `queued-send-${testInfo.workerIndex}`)
+  const requests: string[][] = []
+  await page.routeWebSocket(`**/ws/chat/${CHAT_ID}`, socket => {
+    socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [
+        { id: 'first', text: 'First queued message', waiting: true },
+        { id: 'second', text: 'Second queued message', waiting: true },
+      ] } }))
+    socket.onMessage(raw => {
+      const frame = JSON.parse(String(raw))
+      if (frame.type !== 'queue_send_now') return
+      requests.push(frame.entry_ids)
+      if (frame.entry_ids.length === 1) {
+        socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_send_error', value: { message: 'Try again once the chat is ready.' } }))
+      } else {
+        socket.send(JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [] } }))
+      }
+    })
+  })
+  await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+  await page.locator(COMPOSER).fill('Keep this draft')
+  await page.getByRole('button', { name: 'Send now', exact: true }).last().tap()
+  await expect(page.getByText('Queued messages not sent', { exact: true })).toBeVisible()
+  await expect(page.locator('.queued-chip')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Send all now', exact: true }).tap()
+  await expect(page.locator('.queued-chip')).toHaveCount(0)
+  await expect(page.locator(COMPOSER)).toHaveValue('Keep this draft')
+  expect(requests).toEqual([['second'], ['first', 'second']])
+})
+
 test('a queued message keeps readable controls on a phone', async ({ page }, testInfo) => {
   await isolate(page, `queued-type-live-${testInfo.workerIndex}`)
   const sentFrames: unknown[] = []
@@ -117,13 +148,9 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
     socket.on('framesent', ({ payload }) => sentFrames.push(JSON.parse(String(payload))))
   })
   await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
-  await page.evaluate(async (chatId) => {
-    await fetch('/__fixture__/chat-frame', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, frames: [{ type: 'tool_use', tool_use_id: 't1', tool_name: 'shell', tool_input: 'sleep 300' }] }),
-    })
-  }, CHAT_ID)
+  await page.request.post('/__fixture__/chat-frame', {
+    data: { chat_id: CHAT_ID, frames: toolCall('shell', 'sleep 300', 't1') },
+  })
   await expect(page.locator('.send-btn.is-stop')).toBeVisible({ timeout: 8_000 })
 
   await page.locator('textarea.chat-input').fill('second thing that has to wait')
@@ -169,13 +196,46 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
 
 for (const width of [320, 1280]) {
   test.describe(`queue at ${width}px`, () => {
-    test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320 })
+    test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320, serviceWorkers: 'block' })
+    test('a queued message needs no send action during a reply', async ({ page }, testInfo) => {
+      await isolate(page, `queued-single-${width}-${testInfo.workerIndex}`)
+      const sends: unknown[] = []
+      page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+        const frame = JSON.parse(String(payload))
+        if (frame.type === 'queue_send_now') sends.push(frame)
+      }))
+      await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+      await page.request.post('/__fixture__/chat-frame', {
+        data: { chat_id: CHAT_ID, frames: toolCall('shell', 'sleep 300', 't1') },
+      })
+      await expect(page.locator('.send-btn.is-stop')).toBeVisible()
+      const trigger = page.getByRole('button', { name: 'More queued message actions' })
+      for (const [name, state] of Object.entries({
+        live: { waiting: false }, parked: { waiting: true }, held: { waiting: true, held: true },
+      })) {
+        const queue = [{ id: 'q1', text: 'Include the notes from Monday.', ...state }]
+        await page.request.post('/__fixture__/chat-frame', { data: {
+          chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue } }],
+        } })
+        await expect(page.locator('.queued-state')).toHaveText(name === 'held' ? 'Waiting for you' : 'Sends after this reply')
+        await expect(page.locator('.queued-send-now')).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath(`${name}.png`), scale: 'css' })
+      }
+      await trigger.press('ArrowDown')
+      await expect(page.getByRole('menuitem')).toHaveText(['Edit message', 'Stop reply & send now', 'Remove message'])
+      await page.screenshot({ path: testInfo.outputPath('menu.png'), scale: 'css' })
+      expect(sends).toEqual([])
+    })
+
     test('keyboard reorders and removes the selected message', async ({ page }, testInfo) => {
       await isolate(page, `queued-order-${width}-${testInfo.workerIndex}`)
       await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+      // A queue arriving after a deploy still needs all its controls when
+      // the previous build's lazy chunks are no longer available.
+      await page.route('**/assets/*.js', route => route.abort())
       const entries = ['First', 'Second'].map((text, index) => ({ id: `q${index}`, text, waiting: true }))
       await page.request.post('/__fixture__/chat-frame', { data: {
-        chat_id: CHAT_ID, frames: [{ type: 'queue_state', queue: entries }],
+        chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: entries } }],
       } })
       const rows = page.locator('.queued-chip')
       const trigger = rows.first().getByRole('button', { name: 'More queued message actions' })

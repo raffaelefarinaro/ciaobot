@@ -31,6 +31,339 @@ from tests.test_task_delegation import (
 )
 
 
+@pytest.mark.parametrize("case", ["wake", "host", "host_multiple", "host_stop", "host_queue", "host_error",
+                                  "host_new_send", "host_early",
+                                  "immediate", "error", "stop", "queue_removed", "workspace", "plan",
+                                  "provider", "session", "question", "timeout", "new_turn", "wake_origin", "idle"])
+async def test_managed_archive_check_after_background(tmp_path, monkeypatch, case):
+    from ciao.models import ResultEvent, ShellFinishedEvent
+    from ciao.web.chat_broker import ChatStream
+
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    config.persist_workspace_registry()
+    project, chat = _chat(pcm)
+    chat.session_id = "session"
+    chat_id = chat.chat_id
+    plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
+    pcm._mcp_service.bind(plane)
+    attachment = pcm._mcp_service.attachment_for_chat(chat, project)
+    principal = replace(_principal(), chat_id=chat_id, project_id=project.project_id,
+                        token_id=attachment.generation)
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "original"
+    stream = ChatStream()
+    stream.managed_mcp = attachment
+    stream.start_execution(chat.turn_reference(0))
+    pcm._broker.register(chat_id, stream)
+
+    async def drain():
+        yield ResultEvent(type="result", result="CI has finished")
+
+    provider = SimpleNamespace(background_work_outstanding=case != "idle", cli_connected=True,
+                               current_session_id=chat.session_id, background_activity_age=0, drain_events=drain)
+    pcm._providers[chat_id] = provider
+    starts = []
+    monkeypatch.setattr(pcm._streaming, "start_drive", lambda **kwargs: starts.append(kwargs))
+    if case == "wake_origin":
+        stream.foreground_origin = "background_run"
+        chat.user_turn_origin["0"] = "background_run"
+    if case == "timeout":
+        monkeypatch.setattr("ciao.web.chat_service.SCHEDULE_FOLLOW_UP_MAX_S", 0)
+
+    def request():
+        return plane.request_managed_chat_archive(principal, after_background=case != "immediate")
+
+    if case in {"idle", "wake_origin"}:
+        with pytest.raises(ControlPlaneError):
+            request()
+        assert not plane._deferred_actions
+        return
+    receipt = request()["data"]
+    if case != "immediate":
+        assert receipt["action"] == "chat_archive_check"
+        with pytest.raises(ControlPlaneError):
+            request()
+    assert len(plane._deferred_actions) == 1
+    action = plane._deferred_actions[receipt["action_id"]]
+    if case in {"queue_removed", "host_queue"}:
+        assert pcm.queue_message(chat_id, "New request", entry_id="msg")
+        assert pcm.remove_queue(chat_id, "msg")
+    async def finish_shell(call_id):
+        pcm._note_shell_finished(chat_id, ShellFinishedEvent(
+            type="shell_finished", tool_use_id=call_id, command="check-ci", exit_code=0,
+        ))
+        await pcm._shell_finished_flushes[chat_id]
+
+    monkeypatch.setattr("ciao.web.project_chats.SHELL_FINISHED_WINDOW_S", 0)
+    if case == "host_early":
+        provider.background_work_outstanding = False
+        await finish_shell("final")
+        assert not stream.has_pending and not starts
+    if case not in {"error", "host_error"}:
+        stream.completed_execution = stream.execution
+    stream.finish()
+    pcm._broker.clear(chat_id, stream)
+    if case != "immediate":
+        await asyncio.sleep(0)
+    assert not starts
+    if case.startswith("host"):
+        if case == "host_new_send":
+            newer = pcm.start_stream(chat_id, "New request")
+            assert starts.pop()["prompt"] == "New request"
+            newer.completed_execution = newer.start_execution(newer.admitted_turn)
+            newer.finish()
+            pcm._broker.clear(chat_id, newer)
+        if case == "host_multiple":
+            await finish_shell("first")
+            first, = starts
+            assert "archive" not in first["prompt"]
+            earlier = first["stream"]
+            earlier.completed_execution = earlier.start_execution(earlier.admitted_turn)
+            earlier.finish()
+            pcm._broker.clear(chat_id, earlier)
+        if case == "host_stop":
+            pcm._stop_counts[chat_id] = 1
+        provider.background_work_outstanding = False
+        if case == "host_early":
+            pcm._background_followup_terminal(chat_id, park=False)
+            await pcm._shell_finished_flushes[chat_id]
+        else:
+            await finish_shell("final")
+        assert "check-ci" in starts[-1]["prompt"]
+    elif case in {"wake", "immediate"}:
+        await pcm._drain_between_turns(chat_id, project.project_id)
+        assert chat.last_response == "CI has finished"
+        provider.background_work_outstanding = False
+    elif case == "stop":
+        pcm._stop_counts[chat_id] = 1
+    elif case == "workspace":
+        config.workspace(project.workspace).lifetime_id = "replaced"
+        config.persist_workspace_registry()
+    elif case == "plan":
+        chat.mode = "plan"
+    elif case == "provider":
+        pcm._providers.pop(chat_id)
+    elif case == "session":
+        provider.current_session_id = "different"
+    elif case == "question":
+        chat.pending_question = {"question": "Continue?"}
+    elif case == "new_turn":
+        chat.user_turn_count += 1
+    async with asyncio.timeout(2):
+        while not action["completed_at"]:
+            await asyncio.sleep(0.01)
+    assert not chat.archived
+    assert chat.archive_review is None
+    if case in {"wake", "host", "host_multiple", "host_early"}:
+        assert action["status"] == "completed", action
+        assert len(starts) == (2 if case == "host_multiple" else 1)
+        wake = starts[-1]
+        assert wake["chat_id"] == chat_id and wake["stream"].foreground_origin == "background_run"
+        assert chat.user_turn_count == len(starts) + 1 and chat.user_turn_origin["1"] == "background_run"
+        assert not wake["stream"].background and wake["stream"].followup_scope is not None
+        prompt = wake["prompt"]
+        assert "archive" in prompt and "only if" in prompt
+    elif case == "immediate":
+        assert action["status"] == "failed" and not starts
+        assert "chat changed" in action["error"]
+    else:
+        assert action["status"] == "cancelled", action
+        if case.startswith("host"):
+            wake, = starts
+            assert "archive" not in wake["prompt"]
+        else:
+            assert not starts
+
+
+@pytest.mark.parametrize("case", ["success", "queued", "active", "review", "revoked", "foreign", "higher_mode"])
+async def test_sdk_archive_another_chat(tmp_path, monkeypatch, case):
+    from unittest.mock import AsyncMock
+    from ciao.models import AgentRequest, ChatContext
+    from ciao.web.chat_broker import ChatStream
+    from tests.test_managed_chat_tools import _world, _session, _call
+
+    world = _world(tmp_path, monkeypatch)
+    pcm, caller, target = world.pcm, world.caller, world.target
+    service = pcm._mcp_service
+    caller.mode = target.mode = "auto"
+    caller.user_turn_count = 1
+    caller.user_turn_ids["0"] = "request"
+    stream = ChatStream()
+    stream.start_execution(caller.turn_reference(0))
+    pcm._broker.register(caller.chat_id, stream)
+    attachment = service.attachment_for_chat(caller, world.caller_project)
+    stream.managed_mcp = attachment
+    monkeypatch.setattr(service, "attachment_for_chat", lambda *_: attachment)
+    postprocess = AsyncMock()
+    monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="Brief", model="sonnet", mode="auto", resume_session=None, images=[]),
+        ctx=ChatContext.for_web(target.chat_id), response_text="Finished", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text", provider=target.provider,
+    )
+    read = pcm._read_archive_inputs
+
+    def render(*args, **kwargs):
+        result = read(*args, **kwargs)
+        if case == "revoked":
+            service.registry.stop_execution(attachment.bearer)
+        return result
+
+    monkeypatch.setattr(pcm, "_read_archive_inputs", render)
+    if case == "queued":
+        target.pending_queue.append({"id": "queued", "prompt": "New work"})
+    if case == "active":
+        pcm._broker.register(target.chat_id, ChatStream())
+    if case == "review":
+        # Native work drained but the managed follow-up hasn't been delivered yet.
+        target.archive_review = lambda *_: True
+    if case == "higher_mode":
+        target.mode = "bypass"
+    async with _session(world, execution="unattended") as session:
+        result = await _call(session, "chat", {
+            "action": "archive", "chat_id": world.foreign_chat.chat_id if case == "foreign" else target.chat_id,
+        })
+    assert not caller.archived and not world.foreign_chat.archived
+    if case == "success":
+        assert result["ok"] and result["data"]["chat_id"] == target.chat_id
+        assert target.archived and "Finished" in (tmp_path / target.archive_path).read_text()
+        postprocess.assert_awaited_once()
+    else:
+        assert result["error"]["code"] == {
+            "queued": "chat_busy", "active": "chat_busy", "review": "chat_busy", "revoked": "execution_unverified",
+            "foreign": "chat_not_found", "higher_mode": "mode_ceiling_refused",
+        }[case]
+        assert not target.archived
+        postprocess.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["success", "error", "stopped", "queue_removed", "automation", "refusal",
+                                  "opt_out", "later_opt_out", "temporary", "broken_schedule"])
+async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
+    from ciao.models import ResultEvent
+    from ciao.schedules import ScheduleStore
+    from ciao.task_board import TaskBoardStore
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    pcm.schedule_store = ScheduleStore(config.state_path.parent)
+    if case == "broken_schedule":
+        pcm.schedule_store.path.write_text("{")
+    owner = threading.get_ident()
+    board_list = TaskBoardStore.list
+    scans = []
+
+    def read_board(store):
+        scans.append(threading.get_ident())
+        return board_list(store)
+
+    monkeypatch.setattr(TaskBoardStore, "list", read_board)
+    config.persist_workspace_registry()
+    project, chat = _chat(pcm)
+    other = pcm.create_chat(project.project_id, title="Untouched")
+    service = pcm._mcp_service
+    plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
+    service.bind(plane)
+    app = create_app(config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+
+    async def flags():
+        row = chat.to_dict()
+        await pcm.add_archive_flags([row])
+        return row["archive_suggested"], row["archive_eligible"]
+
+    async def run(prompt, *, refusal=False, permanent=False, skip=False):
+        attachment = service.attachment_for_chat(chat, project)
+        token = attachment.bearer
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def provider_turn(chat_id, prompt, **kwargs):
+            pcm._broker.get(chat_id).managed_mcp = attachment
+            entered.set()
+            await finish.wait()
+            yield ResultEvent(type="result", result="Done", is_error=case == "error", stopped=case == "stopped")
+
+        monkeypatch.setattr(pcm, "stream_chat", provider_turn)
+        unattended = case == "automation"
+        stream = pcm.start_stream(chat.chat_id, prompt, unattended=unattended)
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert await flags() == (False, False)
+            async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        await session.list_tools()
+                        assert service.registry.begin_execution(token, unattended=unattended)
+                        context = await session.call_tool("context", {"action": "get"})
+                        assert context.structuredContent["ok"], context
+
+                        async def call(action, **args):
+                            result = await session.call_tool("chat", {"action": action, **args})
+                            return result.structuredContent or {}
+
+                        dismiss = "dismiss_archive_suggestion"
+                        for action in ("suggest_archive", dismiss):
+                            with pytest.raises(McpError, match="Tool request rejected"):
+                                await call(action, chat_id=other.chat_id)
+                        if permanent:
+                            assert not stream.previous_archive_suggestion
+                            assert not (await call(dismiss)).get("ok")
+                            assert (await call(dismiss, permanent=True))["data"]["archive_suggestion_dismissed"]
+                        elif refusal:
+                            assert stream.previous_archive_suggestion
+                            for _ in range(2):
+                                assert (await call(dismiss))["data"]["archive_suggestion_dismissed"]
+                            assert not (await call("suggest_archive"))["data"]["suggestion_pending"]
+                        elif skip:
+                            if case == "temporary":
+                                assert not (await call(dismiss)).get("ok")
+                        else:
+                            assert not (await call(dismiss)).get("ok")
+                            if unattended:
+                                assert not (await call(dismiss, permanent=True)).get("ok")
+                            result = await call("suggest_archive")
+                            assert result["ok"] is (not unattended), result
+                        assert await flags() == (False, False)
+                        if case == "queue_removed":
+                            assert pcm.queue_message(chat.chat_id, "Wait", entry_id="wait")
+                            assert pcm.remove_queue(chat.chat_id, "wait")
+        finally:
+            service.registry.end_execution(token)
+            finish.set()
+            async with asyncio.timeout(5):
+                while not stream.done:
+                    await asyncio.sleep(0.01)
+        assert not chat.archived and not other.archived and not other.archive_suggestion_dismissed
+        assert not plane._deferred_actions
+
+    async with app.router.lifespan_context(app):
+        if case == "temporary":
+            await run("Keep this chat open for now", skip=True)
+            assert not chat.archive_suggestion_dismissed
+            return
+        if case == "opt_out":
+            await run("Never ask me to archive this chat again", permanent=True)
+            assert chat.archive_suggestion_dismissed
+            return
+        await run("Finish the work")
+        offered = case in {"success", "refusal", "later_opt_out"}
+        if offered:
+            assert scans and owner not in scans
+        assert (await flags())[0] is offered
+        if case == "later_opt_out":
+            await run("One more thing", skip=True)
+            await run("Never ask me to archive this chat again", permanent=True)
+            assert chat.archive_suggestion_dismissed
+        if case == "refusal":
+            await run("No, keep chatting", refusal=True)
+            assert await flags() == (False, False)
+            assert _make_manager(tmp_path).get_chat(chat.chat_id).archive_suggestion_dismissed
+
+
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
                                   "send_during_render", "queue_then_remove", "schedule", "webhook", "loop",
                                   "request_during_turn", "approved_watcher",
@@ -180,31 +513,32 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                         await session.list_tools()
 
                         async def archive_error(args=None):
-                            result = await session.call_tool("chat_archive", args or {})
+                            result = await session.call_tool("chat", {"action": "archive", **(args or {})})
                             return result.structuredContent["error"]["code"]
 
                         assert await archive_error() == "execution_unverified"
                         assert service.registry.begin_execution(token, unattended=unattended)
                         if case == "success":
+                            assert await archive_error({"after_background": True}) == "chat_busy"
                             chat.mode = "plan"
                             assert await archive_error() == "plan_mode_read_only"
                             chat.mode = "auto"
-                            assert await archive_error({"chat_id": "foreign-chat"}) == "managed_write_forbidden"
+                            assert await archive_error({"chat_id": "foreign-chat"}) == "chat_not_found"
                             first.managed_mcp = None
                             assert await archive_error() == "execution_unverified"
                             first.managed_mcp = attachment
                             assert pcm.queue_message(chat_id, "Waiting message", entry_id="waiting-entry")
                             assert await archive_error() == "chat_busy"
                             assert pcm.remove_queue(chat_id, "waiting-entry")
-                        result = await session.call_tool("chat_archive", {"chat_id": "this chat"})
+                        result = await session.call_tool("chat", {"action": "archive", "chat_id": "this chat"})
                         assert result.structuredContent["ok"] is True, result.structuredContent
                         receipt = result.structuredContent["data"]
                         assert receipt["deferred"] and receipt["status"] == "queued"
                         assert not chat.archived and live_transcript() == live_bytes
                         action = plane._deferred_actions[receipt["action_id"]]
                         if case == "request_during_turn":
-                            result = await session.call_tool("chat_needs_action", {
-                                "kind": "command", "params": {"command": "git status"},
+                            result = await session.call_tool("request_action", {
+                                "action": "command", "params": {"command": "git status"},
                             })
                             assert result.structuredContent["ok"] is True
         if case == "queue_then_remove":
@@ -445,12 +779,13 @@ def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
                 task_revision="rev", relative_path="task.md", body="Work")
     for prompt in (build_prompt(**args),
                    build_resume_prompt(title="Task", state="stopped", task_id="abc")):
-        assert "task_report" in prompt
+        assert "`task` tool with action `report`" in prompt
         assert "Markdown" in prompt
         assert "ciao task report" not in prompt
         assert "ciao task add-update" not in prompt
-        assert "task_get" in prompt
-        assert "task_add_update" in prompt
+        assert "`task` tool with action `get`" in prompt
+        assert "`task` with action `add_update`" in prompt
+        assert all(old not in prompt for old in ("task_report", "task_get", "task_add_update"))
         assert "expected_revision" in prompt
 
 
@@ -589,43 +924,75 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()
-                    assert {tool.name for tool in listed.tools} == set(service.operation_table)
+                    tools = {tool.name: tool for tool in listed.tools}
+                    assert len(listed.tools) == 13
+                    assert set(tools) == {
+                        "chat", "task", "project", "schedule", "loop", "webhook", "memory",
+                        "vault", "artifact", "context", "request_action", "request_input", "file_surface",
+                    }
                     for item in listed.tools:
-                        source = service.tool_for(service.operation_table[item.name])
-                        assert item.inputSchema == source.parameters
-                        if item.name == "task_action":
-                            assert 'action="complete"' in item.description
-                            assert "Linked or delegated tasks require board approval" in item.description
-                        elif item.name == "task_delete":
-                            assert "does not delete the task" in item.description
-                            assert set(item.inputSchema["properties"]) == {"task_id", "expected_revision"}
-                        elif item.name not in {"schedule", "schedule_action"}:
+                        if item.name in {"request_input", "file_surface"}:
+                            source = service.tool_for(service.operation_table[item.name])
+                            assert item.inputSchema == source.parameters
                             assert item.description == source.description
-                        assert item.annotations == source.annotations
-                        # Only chat_needs_action asks Claude Code to load it upfront.
-                        expected_meta = {"anthropic/alwaysLoad": True} if item.name == "chat_needs_action" else None
+                            assert item.annotations == source.annotations
+                        else:
+                            schema = item.inputSchema
+                            assert schema["additionalProperties"] is False
+                            assert schema["required"] == ["action"]
+                            actions = schema["properties"]["action"]["enum"]
+                            assert actions and all(action in item.description for action in actions)
+                        expected_meta = {"anthropic/alwaysLoad": True} if item.name == "request_action" else None
                         assert item.meta == expected_meta
-                    result = await session.call_tool("context_get", {})
+                    properties = {name: tool.inputSchema["properties"] for name, tool in tools.items()}
+                    assert {"retry_action", "chat_id", "prompt"} <= properties["chat"].keys()
+                    assert {"task_id", "expected_revision", "attempt_id"} <= properties["task"].keys()
+                    assert {"link", "complete", "detach", "delete"} <= set(properties["task"]["action"]["enum"])
+                    assert "repo_candidates" in properties["project"]["action"]["enum"]
+                    assert {"params", "destination"} <= properties["request_action"].keys()
+                    assert "kind" not in properties["request_action"]
+                    assert "provider_settings" in properties["request_action"]["action"]["enum"]
+                    assert set(properties["context"]["action"]["enum"]) == {"get", "logs", "usage", "workspaces"}
+                    assert set(properties["vault"]["action"]["enum"]) == {
+                        "search", "create_note", "related", "brain_setup", "brain_find", "brain_template", "brain_sync",
+                        "brain_list", "brain_create", "brain_link", "brain_scope", "brain_unlink",
+                    }
+                    assert set(properties["artifact"]["action"]["enum"]) == {"list", "get", "create", "publish"}
+                    assert "artifact_id" in properties["schedule"]
+                    assert set(properties["memory"]["action"]["enum"]) == {
+                        "status", "add", "replace", "remove", "ask", "get_question",
+                    }
+                    result = await session.call_tool("context", {"action": "get"})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
-                    idle = await session.call_tool("memory_update", {
+                    idle = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "idle"
                     })
                     assert idle.structuredContent["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
-                    changed = await session.call_tool("memory_update", {
+                    changed = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
                     assert changed.structuredContent["error"]["code"] == "chat_not_found"
                     service.registry.end_execution(token)
-                    late = await session.call_tool("memory_update", {
+                    late = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "late"
                     })
                     assert late.structuredContent["error"]["code"] == "execution_unverified"
-                    refused = await session.call_tool("project", {"action": "not-a-valid-action"})
-                    assert refused.structuredContent["error"]["code"] == "invalid_action"
+                    for name, arguments in (
+                        ("project", {}),
+                        ("project", {"action": "not-a-valid-action"}),
+                        ("context", {"action": "get", "extra": "SECRET_SENTINEL"}),
+                        ("task", {"action": "get", "task_id": "x", "title": "SECRET_SENTINEL"}),
+                        ("request_action", {"kind": "command", "params": {"command": "ls"}}),
+                        ("context_get", {}),
+                    ):
+                        with pytest.raises(McpError) as error:
+                            await session.call_tool(name, arguments)
+                        assert error.value.error.code == types.INVALID_PARAMS
+                        assert "SECRET_SENTINEL" not in str(error.value)
                     assert service.registry.is_discovered(token)
                     with pytest.raises(McpError) as error:
-                        await session.call_tool("vault_search", {"query": "x", "limit": "SECRET_SENTINEL"})
+                        await session.call_tool("vault", {"action": "search", "query": "x", "limit": "SECRET_SENTINEL"})
                     assert "SECRET_SENTINEL" not in str(error.value)
                     with pytest.raises(McpError) as error:
                         await session.call_tool("SECRET_UNKNOWN_TOOL", {})
@@ -713,6 +1080,287 @@ def managed_question_turn(managed_memory_turn):
 
 
 @pytest.mark.asyncio
+async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypatch) -> None:
+    from ciao.web.auth import SESSION_COOKIE
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    project.to_dict = lambda: {"project_id": chat.project_id}
+    service.control_plane.pcm.is_session_local = lambda _: True
+    service.control_plane.pcm.active_chat_ids = lambda: [chat.chat_id]
+    token = stream.managed_mcp.bearer
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(service.config, mcp_service=service)
+    project.project_id = chat.project_id
+    app.state.project_chat_manager = service.control_plane.pcm
+    app.state.project_chat_manager.list_projects = lambda _: [project]
+    folder = service.config.workspace_root.parent / "synthetic-sdk-brain"
+    folder.mkdir()
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        await session.list_tools()
+        await session.send_roots_list_changed()
+        context = await session.call_tool("context", {"action": "get"})
+        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+        assert service.registry.begin_execution(token, unattended=False)
+        review = await session.call_tool("vault", {"action": "brain_link", "brain": "example", "path": str(folder)})
+        assert review.structuredContent["data"]["project_ids"] == [chat.project_id]
+        result = await session.call_tool("vault", {"action": "brain_list"})
+        assert result.structuredContent["data"]["brains"] == []
+        key = review.structuredContent["data"]["href"].split("brainReview=")[1].split("#")[0]
+        endpoint = service.mcp_url.split("/agent/mcp")[0] + "/api/workspaces/personal"
+        url = endpoint + "/shared-brains?review=" + key
+        assert (await http.get(url)).status_code == 401
+        async with httpx.AsyncClient(transport=transport) as browser:
+            browser.cookies.set(SESSION_COOKIE, app.state.serializer.dumps({"user": "owner"}))
+            draft = (await browser.get(url)).json()
+            assert draft["path"] == str(folder)
+            body = {"brain_review": key, "confirmation": draft["confirmation"]}
+            assert (await http.patch(endpoint, json=body)).status_code == 401
+            assert (await browser.patch(endpoint, json=body)).status_code == 200
+        result = await session.call_tool("vault", {"action": "brain_list"})
+        assert result.structuredContent["data"]["brains"] == [{"name": "example", "scope": "selected"}]
+
+
+@pytest.mark.asyncio
+async def test_brain_registration_reviews_never_grant_access(managed_question_turn) -> None:
+    from ciao.config import SharedBrainLink
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    projects = {chat.project_id: project, "second": project, "foreign": SimpleNamespace(workspace="work")}
+    service.control_plane.pcm.get_project = projects.get
+    workspace = service.config.workspace("personal")
+    link = SharedBrainLink(name="team", path="/synthetic/team", identity="folder:/synthetic/team",
+                           kind="folder", project_ids=(chat.project_id, "second"))
+    workspace.shared_brains = [
+        link, replace(link, name="all", project_ids=()),
+        replace(link, name="hidden", project_ids=("second",)), replace(link, name="off", enabled=False),
+    ]
+    service.config.persist_workspace_registry()
+    before = service.config._workspace_registry_bytes
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **kwargs):
+        return (await dispatcher.dispatch(token, action, kwargs))[1]
+
+    visible = [{"name": "team", "scope": "selected"}, {"name": "all", "scope": "workspace"}]
+    assert (await call("brain_list"))["data"] == {"brains": visible}
+    for action in ("brain_create", "brain_link"):
+        draft = (await call(action, brain="example", path="/synthetic"))["data"]
+        assert draft.pop("href").startswith("/settings/workspace?brainReview=")
+        assert draft == {
+            "state": "review_required", "action": action, "workspace": "personal", "brain": "example",
+            "scope": "selected",
+            "project_ids": [chat.project_id], "enabled": True,
+        }
+        for args in ({"confirmed": True}, {"path": "/synthetic/../other"}, {"project_ids": []},
+                     {"project_ids": ["second", "second"]}, {"project_ids": ["foreign"]},
+                     {"scope": "workspace", "project_ids": []}, {"scope": "other"}):
+            assert not (await call(action, brain="example", **{"path": "/synthetic", **args}))["ok"]
+        disabled = (await call(action, brain="example", path="/synthetic", scope="disabled"))["data"]
+        assert not disabled["enabled"] and disabled["project_ids"] == [chat.project_id]
+    for brain in ("hidden", "off", "unknown"):
+        for action in ("brain_scope", "brain_unlink"):
+            assert (await call(action, brain=brain))["error"]["code"] == "brain_unavailable"
+    for args in ({"scope": "workspace"}, {"project_ids": [chat.project_id, "second"]}, {"scope": "disabled"}):
+        assert (await call("brain_scope", brain="team", **args))["data"]["state"] == "review_required"
+    assert (await call("brain_unlink", brain="team"))["data"]["state"] == "review_required"
+    assert service.config._workspace_registry_bytes == before
+    assert (await call("brain_list"))["data"] == {"brains": visible}
+    chat.mode = "plan"
+    assert (await call("brain_link", brain="team", path="/synthetic"))["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "bypass"
+    chat.user_turn_hops["0"] = 1
+    assert not (await call("brain_scope", brain="team", scope="workspace"))["ok"]
+    chat.user_turn_hops.clear()
+    chat.user_turn_unattended["0"] = True
+    assert not (await call("brain_unlink", brain="team"))["ok"]
+    chat.queue_care = True
+    assert not (await call("brain_list"))["ok"]
+    chat.queue_care = False
+    service.registry.stop_execution(token)
+    assert not (await call("brain_list"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_brain_setup_resumes_only_matching_unfinished_starters(managed_question_turn, monkeypatch):
+    from ciao import brain_management
+    from ciao.config import SharedBrainLink
+    from tests.test_shared_brain_graph import approved_identity
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "resume-setup"
+    root.mkdir()
+    config.workspace("personal").shared_brains = [
+        SharedBrainLink(name="team", path=str(root), identity=f"folder:{root}", kind="folder",
+                        directory_identity=approved_identity(root), project_ids=(chat.project_id,)),
+    ]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def setup(purpose="Delivery decisions"):
+        return (await dispatcher.dispatch(token, "brain_setup", {
+            "brain": "team", "public_purpose": purpose, "categories": ["decision"],
+        }))[1]
+
+    original = brain_management.publish_new_from_fd
+
+    def stop_at_template(fd, parent, name):
+        if name == "decision.md":
+            raise OSError("interrupted")
+        original(fd, parent, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_management, "publish_new_from_fd", stop_at_template)
+        assert (await setup())["error"]["code"] == "brain_setup_failed"
+    readme = root / "README.md"
+    before = (readme.stat().st_ino, readme.read_bytes())
+    assert (await setup("Different purpose"))["data"]["status"] == "existing"
+    assert not (root / "INDEX.md").exists()
+    assert (await setup())["data"]["created"] == ["Templates/decision.md", "INDEX.md"]
+    assert (readme.stat().st_ino, readme.read_bytes()) == before
+    assert (await setup())["data"]["status"] == "existing"
+
+
+@pytest.mark.asyncio
+async def test_brain_setup_and_find_are_scoped_to_the_project(managed_question_turn) -> None:
+    from ciao.config import SharedBrainLink
+    from tests.test_shared_brain_graph import approved_identity
+
+    service, chat, _, stream = managed_question_turn
+    service.control_plane.pcm.get_project(chat.project_id).kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "shared-decision-fixture"
+    root.mkdir()
+    link = SharedBrainLink(
+        name="team", path=str(root), identity=f"folder:{root}", kind="folder",
+        directory_identity=approved_identity(root), project_ids=(chat.project_id,),
+        audience="Private setting", exclude_topics="Budget",
+    )
+    workspace = config.workspace("personal")
+    workspace.shared_brains = [link]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **kwargs):
+        return (await dispatcher.dispatch(token, action, kwargs))[1]
+
+    args = dict(brain="team", public_purpose="Delivery decisions", categories=["decision"])
+    chat.mode = "plan"
+    assert (await call("brain_find"))["data"]["enabled"] == ["team"]
+    assert (await call("brain_setup", **args))["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "auto"
+    chat.user_turn_unattended["0"] = True
+    assert not (await call("brain_setup", **args))["ok"]
+    chat.user_turn_unattended.clear()
+    assert not (await call("brain_setup", **{**args, "categories": ["../invalid"]}))["ok"]
+    assert not list(root.iterdir())
+    result = await call("brain_setup", **args)
+    assert result["ok"], result
+    assert result["data"]["status"] == "initialized"
+    assert result["data"]["collections"] == ["Decisions"]
+    assert (root / "Decisions").is_dir() and not (root / "People").exists()
+    assert "Private setting" not in (root / "README.md").read_text()
+    assert (root / "Templates/decision.md").is_file()
+    assert (await call("brain_setup", **args))["data"]["status"] == "existing"
+    target = root / "Delivery.md"
+    rendered = await call("brain_template", note_type="decision", title="Delivery", aliases=["Rollout"],
+                          related=["Owner.md"])
+    assert rendered["ok"], rendered
+    target.write_text(rendered["data"]["markdown"])
+    (root / "Owner.md").write_text("# Owner\n")
+    found = await call("brain_find", brain="team", query="rollout")
+    assert found["ok"], found
+    assert found["data"]["matches"] == [
+        {"path": "Delivery.md", "exact": True, "title": "Delivery", "related": ["Owner.md"]},
+    ]
+    chat.helper = {"kind": "memory_pass", "source_chat_id": "chat-source", "archive_policy": "when_clean"}
+    assert not (await call("brain_find", brain="team", query="Rollout"))["ok"]
+    chat.helper = {}
+    chat.queue_care = True
+    assert not (await call("brain_find"))["ok"]
+    chat.queue_care = False
+    assert not (await call("brain_sync", brain="team", path="Delivery.md", expected_sha256="a"*64))["ok"]
+    workspace.shared_brains = [replace(link, project_ids=("different-project",))]
+    config.persist_workspace_registry()
+    assert (await call("brain_find"))["data"]["enabled"] == []
+    assert not (await call("brain_find", brain="team", query="rollout"))["ok"]
+    assert not (await call("brain_setup", **args))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_brain_reads_and_pushes_recheck_turn_ownership(managed_question_turn, monkeypatch) -> None:
+    from ciao import brain_git, brain_management
+    from ciao.config import SharedBrainLink
+
+    service, chat, project, stream = managed_question_turn
+    project.kind = "project"
+    config = service.config
+    root = config.workspace_root.parent / "team"
+    root.mkdir()
+    link = SharedBrainLink(
+        name="team", path=str(root), identity="github.com/example/team",
+        kind="git", git_push=True, project_ids=(chat.project_id,),
+    )
+    config.workspace("personal").shared_brains = [link]
+    config.persist_workspace_registry()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+    args = {"brain": "team", "path": "Rollout.md", "expected_sha256": "f" * 64}
+
+    async def conflict(*args, **kwargs):
+        raise brain_git.BrainGitConflict()
+
+    monkeypatch.setattr(brain_git, "sync_note", conflict)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "brain_git_conflict"
+
+    async def ahead(*args, **kwargs):
+        raise brain_git.BrainLocalCommits()
+
+    monkeypatch.setattr(brain_git, "sync_note", ahead)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "brain_local_commits"
+
+    async def stale(*args, before_push, **kwargs):
+        stream.user_stopped = True
+        before_push()
+        pytest.fail("stale push reached transport")
+
+    monkeypatch.setattr(brain_git, "sync_note", stale)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "execution_unverified"
+    stream.user_stopped = False
+
+    def revoked(*args):
+        service.registry.end_execution(token)
+        return {"title": "never return this"}
+
+    monkeypatch.setattr(brain_management, "find_notes", revoked)
+    result = (await dispatcher.dispatch(token, "brain_find", {"brain": "team", "query": "needle"}))[1]
+    assert result["error"]["code"] == "execution_unverified"
+    assert "never return this" not in str(result)
+
+
+@pytest.mark.asyncio
 async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeypatch) -> None:
     from ciao.memory_queue_intake import registered_queue
     from ciao.memory_queue_question import QuestionConflict
@@ -743,16 +1391,15 @@ async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeyp
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                    assert tools[ask].inputSchema["additionalProperties"] is False
-                    assert tools[get].inputSchema["additionalProperties"] is False
-                    idle = await session.call_tool(ask, arguments)
+                    assert {"question", "choices", "sources", "question_id"} <= tools["memory"].inputSchema["properties"].keys()
+                    idle = await session.call_tool("memory", {"action": "ask", **arguments})
                     assert idle.structuredContent["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     chat.mode = "plan"
-                    plan = await session.call_tool(ask, arguments)
+                    plan = await session.call_tool("memory", {"action": "ask", **arguments})
                     assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
                     chat.mode = "auto"
-                    created = (await session.call_tool(ask, arguments)).structuredContent
+                    created = (await session.call_tool("memory", {"action": "ask", **arguments})).structuredContent
                     assert created["ok"], created
                     question = created["data"]
                     question_id = question["id"]
@@ -768,10 +1415,10 @@ async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeyp
                         with pytest.raises(QuestionConflict):
                             store.answer_question(question_id, expected_revision=2, choice="yes")
                         answered = store.answer_question(question_id, expected_revision=1, choice="yes")
-                    answer = (await session.call_tool(get, question_args)).structuredContent
+                    answer = (await session.call_tool("memory", {"action": "get_question", **question_args})).structuredContent
                     assert answer == {"ok": True, "data": answered.model_dump(mode="json")}
                     service.registry.end_execution(token)
-                    late = await session.call_tool(get, question_args)
+                    late = await session.call_tool("memory", {"action": "get_question", **question_args})
                     assert late.structuredContent["error"]["code"] == "execution_unverified"
 
     chat.user_turn_count = 2
@@ -944,6 +1591,82 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
     }))[1]
     assert result["error"]["code"] == error
     assert guide.read_text() == original
+
+
+@pytest.mark.asyncio
+async def test_artifact_sdk_workspace_revision_and_mode(managed_memory_turn, monkeypatch) -> None:
+    from ciao.artifacts import ArtifactStore
+
+    service, chat, project, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    chat.to_dict = lambda local: {"chat_id": chat.chat_id}
+    project.to_dict = lambda: {"project_id": chat.project_id}
+    service.control_plane.pcm.is_session_local = lambda _: True
+    service.control_plane.pcm.active_chat_ids = lambda: [chat.chat_id]
+    root = service.config.workspace_vault_root("personal")
+    other = service.config.workspace_vault_root("work")
+    other.mkdir(parents=True, exist_ok=True)
+    foreign = ArtifactStore(other).create("Private", "<p>Private</p>")
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        await session.list_tools()
+        await session.send_roots_list_changed()
+        context = await session.call_tool("context", {"action": "get"})
+        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+
+        async def call(action, **kwargs):
+            return (await session.call_tool("artifact", {"action": action, **kwargs})).structuredContent
+
+        html = "<p>Sales</p><script>JSON.parse(document.getElementById('artifact-data').textContent)</script>"
+        create = {"title": "Sales", "html": html}
+        assert (await call("create", **create))["error"]["code"] == "execution_unverified"
+        assert service.registry.begin_execution(token, unattended=True)
+        chat.mode = "plan"
+        assert (await call("list"))["data"] == []
+        assert (await call("create", **create))["error"]["code"] == "plan_mode_read_only"
+        assert (await call("get", artifact_id=foreign["id"]))["error"]["code"] == "artifact_not_found"
+        chat.mode = "auto"
+        created = (await call("create", **create))["data"]
+        assert created["origin_chat_id"] == chat.chat_id and created["project_id"] == chat.project_id
+        assert created["saved"] and (await call("list"))["data"] == [created]
+        target = {"artifact_id": created["id"], "expected_revision": created["revision"]}
+        chat.schedule_artifact_id = "another-target"
+        assert (await call("publish", **target, html="wrong"))["error"]["code"] == "artifact_target_mismatch"
+        assert (await call("create", **create))["error"]["code"] == "artifact_target_mismatch"
+        chat.schedule_artifact_id = created["id"]
+        assert (await call("publish", **target))["error"]["code"] == "invalid_request"
+        for invalid in ("null", "[]oops", "NaN"):
+            assert (await call("publish", **target, data_json=invalid))["error"]["code"] == "invalid_artifact_data"
+        first = (await call("publish", **target, data_json='{"total":42}', summary="Updated"))["data"]
+        assert first["summary"] == "Updated" and first["revision"] != created["revision"]
+        assert (root / first["folder"] / "index.html").read_text() == html
+        assert (await call("publish", **target, html="stale"))["error"]["code"] == "artifact_conflict"
+        current = (await call("get", artifact_id=created["id"]))["data"]
+        target["expected_revision"] = current["revision"]
+        chat.mode = "plan"
+        assert (await call("publish", **target, html="blocked"))["error"]["code"] == "plan_mode_read_only"
+        chat.mode = "auto"
+        assert (await call("publish", **target, html="<p>New</p>"))["ok"]
+        assert json.loads((root / first["folder"] / "data.json").read_text()) == {"total": 42}
+        latest = (await call("get", artifact_id=created["id"]))["data"]
+        target["expected_revision"] = latest["revision"]
+        both = await call("publish", **target, html="<p>Both</p>", data_json="[1,2]")
+        assert both["ok"], both
+        assert json.loads((root / first["folder"] / "data.json").read_text()) == [1, 2]
+        assert (root / first["folder"] / "index.html").read_text() == "<p>Both</p>"
+        archived = ArtifactStore(root).update(created["id"], archived=True)
+        target["expected_revision"] = archived["revision"]
+        assert (await call("publish", **target, html="blocked"))["error"]["code"] == "artifact_archived"
+        assert ArtifactStore(other).get(foreign["id"]) == foreign
 
 
 @pytest.mark.asyncio
@@ -1239,6 +1962,60 @@ async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended
 
 
 @pytest.mark.asyncio
+async def test_managed_schedule_artifact_binding(tmp_path) -> None:
+    from ciao.artifacts import ArtifactStore
+    from ciao.web.project_chats import ProjectChatManager
+    from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
+
+    pcm = _work_project_pcm()
+    chat = pcm.get_chat("chat-1")
+    chat.provider, chat.archived, chat.project_id = "opencode", False, "project-1"
+    pcm.get_chat = lambda _: chat
+    pcm._config = SimpleNamespace(workspace_names=lambda: ["personal", "work"])
+    pcm._projects = pcm.projects
+    pcm.projects["project-1"].kind = ""
+    pcm._workspace_vault_root = lambda name: tmp_path / name
+    pcm.resolve_schedule_artifact = ProjectChatManager.resolve_schedule_artifact.__get__(pcm)
+    for name in ("personal", "work"):
+        (tmp_path / name).mkdir()
+    store = ArtifactStore(tmp_path / "personal")
+    first, second = [store.create(title, "<p>Data</p>", project_id="project-1")["id"] for title in ("A", "B")]
+    foreign = ArtifactStore(tmp_path / "work").create("Foreign", "<p>Private</p>")["id"]
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    service, _ = _service(tmp_path)
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+
+    async def call(action, **values):
+        op = "schedule_action" if action == "resume" else "schedule"
+        return (await dispatcher.dispatch(token, op, {"action": action, **values}))[1]
+
+    assert (await call("create", artifact_id=foreign, prompt="Refresh"))["error"]["code"] == "artifact_not_found"
+    assert not (await call("create", artifact_id=first, project_id="project-1", prompt="Refresh"))["ok"]
+    assert not schedules.list_entries()
+    preview = await call("preview", artifact_id=first, prompt="Refresh")
+    assert preview["data"]["artifact_id"] == first and not preview["data"]["web_project_id"]
+    created = (await call("create", artifact_id=first, prompt="Refresh"))["data"]
+    sid = created["schedule_id"]
+    assert created["artifact_id"] == first and created["workspace"] == "personal"
+    switched = await call("update", schedule_id=sid, project_id="project-1")
+    assert not switched["data"]["artifact_id"] and switched["data"]["web_project_id"] == "project-1"
+    rebound = await call("update", schedule_id=sid, artifact_id=second)
+    assert rebound["ok"], rebound
+    stored, _ = schedules.get_with_revision(sid)
+    assert stored.artifact_id == second and not stored.web_project_id and not stored.web_chat_id
+    store.update(second, archived=True)
+    assert (await call("resume", schedule_id=sid))["error"]["code"] == "artifact_not_found"
+    detached = await call("update", schedule_id=sid, artifact_id="")
+    assert detached["data"]["web_project_id"] == "project-1" and not detached["data"]["artifact_id"]
+
+
+@pytest.mark.asyncio
 async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> None:
     from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
 
@@ -1262,28 +2039,24 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    descriptions = {item.name: item.description for item in tools.tools}
-                    schedule = descriptions["schedule"]
-                    action = descriptions["schedule_action"]
-                    assert schedule is not None and action is not None
-                    assert schedule == service.operation_table["schedule"].description
-                    assert action == service.operation_table["schedule_action"].description
-                    assert 'call "preview"' in service.operation_table["schedule"].description
-                    tool = next(item for item in tools.tools if item.name == "schedule_draft")
+                    tool = next(item for item in tools.tools if item.name == "schedule")
+                    assert {"preview", "draft", "pause", "resume", "run"} <= set(
+                        tool.inputSchema["properties"]["action"]["enum"]
+                    )
                     assert tool.inputSchema["additionalProperties"] is False
                     assert {"command", "target_current_chat"} <= tool.inputSchema["properties"].keys()
-                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    refused = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
                     assert refused.structuredContent["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     chat.mode = "plan"
-                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    refused = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
                     assert refused.structuredContent["error"]["code"] == "plan_mode_read_only"
                     chat.mode = "auto"
-                    result = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    result = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]
                     assert schedules._store.get_draft(draft_id)["fields"] == {"title": "Proposal"}
-                    denied = await session.call_tool("schedule_draft", {"command": "git status"})
+                    denied = await session.call_tool("schedule", {"action": "draft", "target_current_chat": True})
                     assert denied.structuredContent["error"]["code"] == "invalid_schedule_draft"
     assert schedules.list_entries() == []
 
@@ -1317,6 +2090,19 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=peer)) as client:
                 response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
                 assert response.status_code in (400, 401, 403, 413)
+
+        credential = "discovered-process"
+        service.registry.link(credential, token)
+        assert service.registry.mark_discovered(credential)
+        assert service.registry.begin_execution(token, unattended=False)
+        service.registry.complete_linked_turn(credential, token)
+        headers = {"Authorization": f"Bearer {credential}"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+            response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
+            assert response.status_code == 409
+            service.registry.unlink(credential)
+            response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
+            assert response.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -1358,6 +2144,10 @@ async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
                 "params": {"secret": "SECRET_NOTIFICATION_SENTINEL"},
             })
             assert notification.status_code == 400
+            roots = {"jsonrpc": "2.0", "method": "notifications/roots/list_changed", "params": {}}
+            assert (await client.post(service.mcp_url, headers=headers, json=roots)).status_code == 202
+            roots["params"] = {"secret": "SECRET_NOTIFICATION_SENTINEL"}
+            assert (await client.post(service.mcp_url, headers=headers, json=roots)).status_code == 400
             assert "SECRET_PROTOCOL_SENTINEL" not in caplog.text
             assert "SECRET_FRAME_SENTINEL" not in caplog.text
             assert "SECRET_NOTIFICATION_SENTINEL" not in caplog.text
@@ -1384,7 +2174,7 @@ async def test_revoke_after_admission_before_dispatch(tmp_path, monkeypatch) -> 
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "memory_update", "arguments": {"region": "memory", "action": "add", "entry": "x"}
+        "name": "memory", "arguments": {"region": "memory", "action": "add", "entry": "x"}
     }}
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
@@ -1419,7 +2209,60 @@ async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_tools_list_marks_only_chat_needs_action_always_load(tmp_path, monkeypatch) -> None:
+async def test_discovery_response_only_marks_the_grant_that_admitted_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    registry = service.registry
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    first, _ = registry.issue(**scope)
+    credential = "process-credential"
+    registry.link(credential, first)
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    sending_first = asyncio.Event()
+    finish_first = asyncio.Event()
+
+    async def delayed_send_app(scope, receive, send):
+        async def delayed_send(message):
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                sending_first.set()
+                await finish_first.wait()
+            await send(message)
+
+        await app(scope, receive, delayed_send)
+
+    headers = {"Authorization": f"Bearer {credential}", "Accept": "application/json, text/event-stream"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    async with app.router.lifespan_context(app):
+        async with (
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=delayed_send_app)) as delayed,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client,
+        ):
+            async with asyncio.TaskGroup() as tasks:
+                pending = tasks.create_task(delayed.post(service.mcp_url, headers=headers, json=body))
+                try:
+                    await asyncio.wait_for(sending_first.wait(), timeout=5)
+                    assert registry.revoke(first)
+                    assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 403
+                    second, _ = registry.issue(**scope, fresh=True)
+                    registry.link(credential, second)
+                finally:
+                    finish_first.set()
+
+            assert isinstance(pending.result().json()["result"]["tools"], list)
+            assert not registry.is_discovered(second)
+            assert registry.link_rejected(credential)
+
+            response = await client.post(service.mcp_url, headers=headers, json=body)
+            assert isinstance(response.json()["result"]["tools"], list)
+            assert registry.is_discovered(second)
+            assert not registry.link_rejected(credential)
+            registry.unlink(credential)
+            assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_tools_list_marks_only_request_action_always_load(tmp_path, monkeypatch) -> None:
     """Claude Code loads a tool upfront when its wire entry carries `_meta["anthropic/alwaysLoad"]`."""
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
@@ -1435,8 +2278,8 @@ async def test_tools_list_marks_only_chat_needs_action_always_load(tmp_path, mon
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
     always = {tool["name"] for tool in tools if tool.get("_meta", {}).get("anthropic/alwaysLoad") is True}
-    assert always == {"chat_needs_action"}
-    assert all("_meta" not in tool for tool in tools if tool["name"] != "chat_needs_action")
+    assert always == {"request_action"}
+    assert all("_meta" not in tool for tool in tools if tool["name"] != "request_action")
 
 
 @pytest.mark.asyncio
@@ -1522,7 +2365,7 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
                         return original(operation)
                     monkeypatch.setattr(service, "tool_for", fail_tool)
                     with pytest.raises(McpError) as error:
-                        await session.call_tool("memory_status", {})
+                        await session.call_tool("memory", {"action": "status"})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "SCHEMA_ERROR_SENTINEL" not in str(error.value)
     rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
@@ -1564,7 +2407,7 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                     assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("mcp_only", {})
                     assert result.structuredContent == {"ok": True, "data": workspace}
-                    blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "x"})
+                    blocked = await session.call_tool("memory", {"region": "memory", "action": "add", "entry": "x"})
                     assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
@@ -1602,23 +2445,23 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
 
     async with app.router.lifespan_context(app):
         async with connect("personal") as personal, connect("work") as work:
-            created = await personal.call_tool("task_create", {"title": "Example task"})
+            created = await personal.call_tool("task", {"action": "create", "title": "Example task"})
             assert created.structuredContent["ok"] is True
             task_id = created.structuredContent["data"]["id"]
-            denied = await work.call_tool("task_get", {"task_id": task_id})
+            denied = await work.call_tool("task", {"action": "get", "task_id": task_id})
             assert denied.isError
             assert denied.structuredContent["error"]["code"] == "task_not_found"
-            own_task = await personal.call_tool("task_get", {"task_id": task_id})
+            own_task = await personal.call_tool("task", {"action": "get", "task_id": task_id})
             assert own_task.structuredContent["data"]["title"] == "Example task"
             assert own_task.structuredContent["data"]["href"] == f"/tasks/{task_id}"
             revision = own_task.structuredContent["data"]["revision"]
             edit = {"task_id": task_id, "expected_revision": revision, "title": "Changed"}
-            denied = await work.call_tool("task_update", edit)
+            denied = await work.call_tool("task", {"action": "update", **edit})
             assert denied.structuredContent["error"]["code"] == "task_not_found"
-            updated = await personal.call_tool("task_update", edit)
+            updated = await personal.call_tool("task", {"action": "update", **edit})
             assert updated.structuredContent["ok"] is True
             assert updated.structuredContent["data"]["title"] == "Changed"
-            stale = await personal.call_tool("task_update", edit)
+            stale = await personal.call_tool("task", {"action": "update", **edit})
             assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
 
             revision = updated.structuredContent["data"]["revision"]
@@ -1627,23 +2470,23 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             chat = service.control_plane.pcm.chat
             chat.user_turn_origin = {"0": "schedule"}
             background_edit = {**edit, "expected_revision": revision}
-            edited = await personal.call_tool("task_update", background_edit)
+            edited = await personal.call_tool("task", {"action": "update", **background_edit})
             assert edited.structuredContent["ok"] is True
-            done = await personal.call_tool("task_action", {
+            done = await personal.call_tool("task", {
                 **completion, "expected_revision": edited.structuredContent["data"]["revision"],
             })
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
             deletion = {"task_id": task_id, "expected_revision": revision}
-            denied = await work.call_tool("task_delete", deletion)
+            denied = await work.call_tool("task", {"action": "delete", **deletion})
             assert denied.structuredContent["error"]["code"] == "task_not_found"
-            stale = await personal.call_tool("task_delete", {**deletion, "expected_revision": edit["expected_revision"]})
+            stale = await personal.call_tool("task", {"action": "delete", **deletion, "expected_revision": edit["expected_revision"]})
             assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
-            review = await personal.call_tool("task_delete", deletion)
+            review = await personal.call_tool("task", {"action": "delete", **deletion})
             assert review.structuredContent["data"]["state"] == "review_required"
             assert review.structuredContent["data"]["href"] == f"/tasks/{task_id}?reviewDelete={revision}&reviewWorkspace=personal"
-            saved = await personal.call_tool("task_get", {"task_id": task_id})
+            saved = await personal.call_tool("task", {"action": "get", "task_id": task_id})
             assert saved.structuredContent["data"]["status"] == "done"
 
 
@@ -1660,30 +2503,30 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
-                    idle = await session.call_tool("task_create", {"title": "Idle"})
+                    idle = await session.call_tool("task", {"action": "create", "title": "Idle"})
                     assert idle.structuredContent["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
-                    created = await session.call_tool("task_create", {"title": "Attended task"})
+                    created = await session.call_tool("task", {"action": "create", "title": "Attended task"})
                     assert created.structuredContent["ok"] is True
                     task = created.structuredContent["data"]
                     assert task["href"] == f"/tasks/{task['id']}"
-                    listed = await session.call_tool("task_list", {})
+                    listed = await session.call_tool("task", {"action": "list"})
                     assert "Attended task" in json.dumps(listed.structuredContent)
-                    blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "no"})
+                    blocked = await session.call_tool("memory", {"region": "memory", "action": "add", "entry": "no"})
                     assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
-                    outside = await session.call_tool("task_create", {"title": "Outside", "project_id": "other-workspace-project"})
+                    outside = await session.call_tool("task", {"action": "create", "title": "Outside", "project_id": "other-workspace-project"})
                     assert outside.structuredContent["ok"] is False
                     service.control_plane.pcm.chat.mode = "plan"
-                    plan = await session.call_tool("task_create", {"title": "Plan"})
+                    plan = await session.call_tool("task", {"action": "create", "title": "Plan"})
                     assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
                     service.control_plane.pcm.chat.mode = "auto"
                     service.registry.end_execution(token)
-                    late = await session.call_tool("task_create", {"title": "Late"})
+                    late = await session.call_tool("task", {"action": "create", "title": "Late"})
                     assert late.structuredContent["error"]["code"] == "execution_unverified"
 
 
 @pytest.mark.asyncio
-async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path, monkeypatch) -> None:
+async def test_sdk_chat_create_with_prompt_requires_active_execution(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, plane = _service(tmp_path)
@@ -1702,14 +2545,14 @@ async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path,
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=False)
                     for prompt in (None, "", "   "):
-                        result = await session.call_tool("chat_create", {"prompt": prompt})
+                        result = await session.call_tool("chat", {"action": "create", "prompt": prompt})
                         assert result.structuredContent["ok"] is True
-                    result = await session.call_tool("chat_create", {"prompt": "launch"})
+                    result = await session.call_tool("chat", {"action": "create", "prompt": "launch"})
                     assert result.structuredContent["ok"] is True
                     assert len(calls) == 4
                     assert calls[-1]["prompt"] == "launch"
                     service.registry.stop_execution(token)
-                    result = await session.call_tool("chat_create", {"prompt": "late"})
+                    result = await session.call_tool("chat", {"action": "create", "prompt": "late"})
                     assert result.structuredContent["error"]["code"] == "execution_unverified"
                     assert len(calls) == 4
 
@@ -1735,7 +2578,7 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=False)
-                    result = await session.call_tool("chat_create", {"prompt": "  investigate  ", "mode": "bypass"})
+                    result = await session.call_tool("chat", {"action": "create", "prompt": "  investigate  ", "mode": "bypass"})
                     assert result.structuredContent["data"]["send_status"] == "started"
                     assert result.structuredContent["data"]["mode_clamped"] is True
                     assert pcm.created[-1]["mode"] == "normal"
@@ -1746,21 +2589,21 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
                     )
                     assert child_token != token
                     assert not service.registry.execution_active(child_token)
-                    foreign = await session.call_tool("chat_create", {"prompt": "no", "project_id": "project-work"})
+                    foreign = await session.call_tool("chat", {"action": "create", "prompt": "no", "project_id": "project-work"})
                     assert foreign.structuredContent["ok"] is False
                     source.mode = "plan"
-                    plan = await session.call_tool("chat_create", {"prompt": "no"})
+                    plan = await session.call_tool("chat", {"action": "create", "prompt": "no"})
                     assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
                     source.mode = "normal"
                     source.project_id = "project-2"
-                    stale = await session.call_tool("chat_create", {"prompt": "no"})
+                    stale = await session.call_tool("chat", {"action": "create", "prompt": "no"})
                     assert stale.structuredContent["ok"] is False
                     assert len(pcm.created) == 1
                     source.project_id = "project-1"
                     def fail(*args, **kwargs):
                         raise RuntimeError("private error")
                     pcm.start_stream = fail
-                    failed = await session.call_tool("chat_create", {"prompt": "failure"})
+                    failed = await session.call_tool("chat", {"action": "create", "prompt": "failure"})
                     assert failed.structuredContent["data"]["chat_id"] == "chat-new"
                     assert failed.structuredContent["data"]["send_status"] == "unknown"
                     assert "private error" not in json.dumps(failed.structuredContent)
@@ -1788,7 +2631,7 @@ async def test_sdk_prompted_chat_accepts_an_unattended_grant(tmp_path, monkeypat
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=True)
-                    result = await session.call_tool("chat_create", {"prompt": "go"})
+                    result = await session.call_tool("chat", {"action": "create", "prompt": "go"})
                     assert result.structuredContent["ok"] is True
                     assert [call["prompt"] for call in calls] == ["go"]
 
@@ -1823,8 +2666,9 @@ async def test_sdk_attended_project_create_is_a_managed_write(tmp_path, monkeypa
                     assert created == [{"name": "Kitchen renovation", "workspace": "personal", "context": "Quotes and schedule"}]
                     linked = await session.call_tool("project", {**request, "repo_path": "/tmp/elsewhere"})
                     assert linked.structuredContent["error"]["code"] == "managed_write_forbidden"
-                    restore = await session.call_tool("project", {"action": "restore", "stem": "old"})
-                    assert restore.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    with pytest.raises(McpError) as refused:
+                        await session.call_tool("project", {"action": "restore", "stem": "old"})
+                    assert refused.value.error.code == types.INVALID_PARAMS
                     service.control_plane.pcm.chat.mode = "plan"
                     plan = await session.call_tool("project", request)
                     assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"

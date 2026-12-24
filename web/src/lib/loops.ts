@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 /**
  * Chat-owned loops, for display. A loop is an interval automation whose row
  * carries `owner_chat_id`: it runs inside one chat, ends at `expires_at` or
@@ -39,9 +41,9 @@ function dayKey(d: Date, zone?: string): string {
 }
 
 /** The end in words: "14:30" when it is today, "Sun 22 Nov, 14:30" otherwise, "soon" when unknown. */
-export function loopEndsWhen(s: Partial<LoopFields>, now: number, locale?: string, zone?: string): string {
+export function loopEndsWhen(s: Partial<LoopFields>, now: number, locale = formatLocale.value, zone?: string): string {
   const end = endInstant(s)
-  if (!end) return 'soon'
+  if (!end) return t('soon')
   const time = new Intl.DateTimeFormat(locale, { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(end)
   if (dayKey(end, zone) === dayKey(new Date(now), zone)) return time
   const day = new Intl.DateTimeFormat(locale, { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(end)
@@ -50,23 +52,23 @@ export function loopEndsWhen(s: Partial<LoopFields>, now: number, locale?: strin
 
 /** "ends 14:30", "ends Sun 22 Nov, 14:30", or "ends soon". */
 export function loopEndsLabel(s: Partial<LoopFields>, now: number, locale?: string, zone?: string): string {
-  return `ends ${loopEndsWhen(s, now, locale, zone)}`
+  return t('ends {time}').replace('{time}', loopEndsWhen(s, now, locale, zone))
 }
 
 /** The cadence in words: "every 5 min". */
 export function loopCadenceLabel(s: Partial<LoopFields>): string {
-  return `every ${s.interval_minutes ?? 0} min`
+  return t('every {n} min').replace('{n}', String(s.interval_minutes ?? 0))
 }
 
 /** Narrow-composer form: "Loop · 5m". */
 export function loopShortLabel(s: Partial<LoopFields>): string {
-  return `Loop · ${s.interval_minutes ?? 0}m`
+  return t('Loop · {n}m').replace('{n}', String(s.interval_minutes ?? 0))
 }
 
 /** "7 runs left", "1 run left", "0 runs left". */
 export function loopRunsLeftLabel(s: Partial<LoopFields>): string {
   const left = loopRunsLeft(s)
-  return `${left} ${left === 1 ? 'run' : 'runs'} left`
+  return t(left === 1 ? '{n} run left' : '{n} runs left').replace('{n}', String(left))
 }
 
 /** Full summary: "every 5 min · ends 14:30 · 7 runs left". */

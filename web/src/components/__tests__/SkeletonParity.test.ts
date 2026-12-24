@@ -39,7 +39,7 @@ describe('skeleton parity', () => {
 
     expect(wrapper.findAll('.card')).toHaveLength(1)
     const providers = wrapper.findAll('[data-sk-provider]')
-    expect(providers).toHaveLength(3)
+    expect(providers).toHaveLength(4)
     for (const provider of providers) {
       expect(provider.find('[data-sk-status]').exists()).toBe(true)
       expect(provider.find('[data-sk-verify]').exists()).toBe(true)
@@ -47,12 +47,11 @@ describe('skeleton parity', () => {
       expect(provider.find('[data-sk-overflow]').exists()).toBe(true)
       expect(provider.findAll('[data-sk-default]')).toHaveLength(2)
     }
-    // provider_registry's stable order is Claude, OpenCode, Codex: the
-    // configured-provider inventory belongs under OpenCode, the second row,
-    // and not under the first or third.
+    // Only OpenCode, the second registry row, has a provider inventory.
     expect(providers[0].find('[data-sk-inventory]').exists()).toBe(false)
     const inventory = providers[1].get('[data-sk-inventory]')
     expect(providers[2].find('[data-sk-inventory]').exists()).toBe(false)
+    expect(providers[3].find('[data-sk-inventory]').exists()).toBe(false)
     expect(inventory.findAll('[data-sk-inventory-row]')).toHaveLength(3)
     for (const row of inventory.findAll('[data-sk-inventory-row]')) {
       expect(row.find('[data-sk-reconnect]').exists()).toBe(true)
@@ -63,7 +62,7 @@ describe('skeleton parity', () => {
     expect(providers[1].element.lastElementChild?.classList.contains('provider-inline-defaults')).toBe(true)
     // One head per provider row plus one per inventory row, all in the shared
     // 52px list box.
-    expect(wrapper.findAll('.set-row-head')).toHaveLength(6)
+    expect(wrapper.findAll('.set-row-head')).toHaveLength(7)
   })
 
   it('the Settings field stack is the access form panel with its action row', () => {

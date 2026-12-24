@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-/** The Settings rail is two labelled groups: Ciaobot, then the active workspace. */
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -28,6 +28,7 @@ async function mountSettingsSidebar(path: string) {
   })
   await flushPromises()
   await vi.waitFor(() => expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true))
+  await vi.dynamicImportSettled()
   return wrapper
 }
 
@@ -47,24 +48,24 @@ describe('ProjectSidebar settings nav', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders labelled engine, workspace and resource groups', async () => {
+  it('renders labelled preferences, tools, workspace, system and resource groups', async () => {
     const wrapper = await mountSettingsSidebar('/settings/providers')
     const groups = wrapper.findAll('.settings-nav-list [role="group"]')
-    expect(groups).toHaveLength(3)
+    expect(groups).toHaveLength(5)
 
     const headings = groups.map(g => g.find('h2'))
-    expect(headings[0].text()).toBe('Ciaobot')
-    expect(headings[1].text()).toContain(workspaceLabel('work'))
-    const mark = headings[1].find('.workspace-scope-mark')
+    expect(headings[0].text()).toBe('Preferences')
+    expect(headings[2].text()).toContain(workspaceLabel('work'))
+    const mark = headings[2].find('.workspace-scope-mark')
     expect(mark.exists()).toBe(true)
     expect(mark.text()).toBe('2')
-    expect(headings[1].attributes('data-workspace-color')).toBeTruthy()
+    expect(headings[2].attributes('data-workspace-color')).toBeTruthy()
     expect(headings.map(h => h.text())).not.toContain('Settings')
 
     groups.forEach((group, i) => {
       expect(group.attributes('aria-labelledby')).toBe(headings[i].attributes('id'))
       const hrefs = group.findAll('a').map(a => a.attributes('href'))
-      expect(hrefs).toEqual(i < 2 ? SETTINGS_NAV_GROUPS[i].items.map(item => item.to) : SETTINGS_RESOURCES.map(item => item.href))
+      expect(hrefs).toEqual([...SETTINGS_NAV_GROUPS[i].items.filter(item => !['voice', 'mac'].includes(item.id)).map(item => item.to), ...(i === 4 ? SETTINGS_RESOURCES.map(item => item.href) : [])])
     })
 
     const active = wrapper.findAll('a.settings-nav-item.active')
@@ -74,34 +75,59 @@ describe('ProjectSidebar settings nav', () => {
     wrapper.unmount()
   })
 
-  it('draws each section as a sidebar row, the same row as a chat', async () => {
-    const wrapper = await mountSettingsSidebar('/settings/general')
-    const links = wrapper.findAll('.settings-nav-list a')
-    expect(links.length).toBe(SETTINGS_NAV_GROUPS.flatMap(g => g.items).length + SETTINGS_RESOURCES.length)
-    for (const link of links) {
-      expect(link.classes()).toContain('sidebar-row')
-      expect(link.find('.sidebar-row-title').text()).toBeTruthy()
+  it('indexes workspace controls and omits Mac-only controls in browsers', async () => {
+    const wrapper = await mountSettingsSidebar('/settings')
+    try {
+      const search = wrapper.get('input[type="search"]')
+      for (const term of ['Default harness', 'Thinking', 'Permission mode', 'Session insights']) {
+        await search.setValue(term)
+        expect(wrapper.get('.settings-nav-list a[href="/settings/workspace#settings-chats-and-models"]').text()).toContain(term)
+      }
+      for (const term of ['Install Updates Automatically', 'Show in menu bar', 'New chat from anywhere', 'Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
+        await search.setValue(term)
+        expect(wrapper.findAll('.settings-nav-list a')).toHaveLength(0)
+      }
+    } finally {
+      wrapper.unmount()
     }
-    wrapper.unmount()
   })
 
-  it('groups the workspace links beneath their workspace heading', async () => {
-    const wrapper = await mountSettingsSidebar('/settings/extensions')
-    const group = wrapper.findAll('.settings-nav-list [role="group"]')[1]
-    const children = group.get('.settings-nav-workspace-items')
-    expect(children.findAll('a').map(link => link.text())).toEqual(
-      SETTINGS_NAV_GROUPS[1].items.map(item => item.label),
-    )
-    expect(children.get('a.active').attributes('aria-current')).toBe('page')
-    wrapper.unmount()
+  it('finds This Mac controls under Preferences in the Mac app', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage: async () => ({
+      v: 1, notifications: null, keepAwake: false, hideDockIcon: true, widgetWorkspace: { choices: ['work'], selected: null },
+    }) } } })
+    try {
+      const wrapper = await mountSettingsSidebar('/settings')
+      const search = wrapper.get('input[type="search"]')
+      await search.setValue('New chat from anywhere')
+      expect(wrapper.find('.settings-nav-list a').exists()).toBe(false)
+      await search.setValue('Install Updates Automatically')
+      expect(wrapper.find('.settings-nav-list a').exists()).toBe(false)
+      for (const term of ['Keep this Mac awake', 'Hide Dock icon', 'Widget workspace']) {
+        await search.setValue(term)
+        expect(wrapper.get('.settings-nav-list a[href="/settings/advanced#settings-this-mac"]').text()).toContain(term)
+      }
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
-  it('lists the workspace registry as part of the workspace page, not as its own link', async () => {
-    const wrapper = await mountSettingsSidebar('/settings/workspace')
-    const link = wrapper.get('a[href="/settings/workspace"]')
-    expect(link.attributes('aria-current')).toBe('page')
-    expect(link.element.closest('[role="group"]')).toBe(wrapper.findAll('.settings-nav-list [role="group"]')[1].element)
-    expect(wrapper.find('a[href="/settings/workspaces"]').exists()).toBe(false)
+  it('matches controls, shows their destination and clears an empty result', async () => {
+    const wrapper = await mountSettingsSidebar('/settings/extensions#mcp')
+    expect(wrapper.get('a.settings-nav-item.active').text()).toBe('Connections (MCP)')
+    const input = wrapper.get('input[type="search"]')
+    await input.setValue('  FoNT  ')
+    const results = wrapper.findAll('.settings-nav-list a')
+    expect(results).toHaveLength(4)
+    expect(results[1].text()).toContain('Colour themePreferences › Appearance & language')
+    expect(results[0].text()).toContain('Font size')
+    expect(results[0].text()).toContain('Appearance')
+    await input.setValue('zzz')
+    expect(wrapper.get('.settings-nav-list [role="status"]').text()).toBe('No matching settings.')
+    await input.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.findAll('.settings-nav-item.active')).toHaveLength(1)
     wrapper.unmount()
   })
 })

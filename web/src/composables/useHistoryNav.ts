@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import { computed, inject, ref, type Ref } from 'vue'
 import { getActivePinia } from 'pinia'
 import { routerKey, type Router } from 'vue-router'
@@ -42,6 +43,7 @@ const SECTION_LABELS: Record<string, string> = {
   '/automations/webhooks': 'Webhooks',
   '/tasks': 'Tasks',
   '/stats': 'Usage',
+  '/artifacts': 'Artifacts',
   '/memory': 'Memory',
   '/memory/map': 'Memory map',
   '/memory/categories': 'Categories',
@@ -66,22 +68,23 @@ export function useHistoryNav() {
     const clean = path.split(/[?#]/)[0] || '/'
     const [, first = '', id = ''] = clean.split('/')
     if (first === 'chat' && id) {
-      return store.chats.find(c => c.chat_id === decodeURIComponent(id))?.title || 'Chat'
+      return store.chats.find(c => c.chat_id === decodeURIComponent(id))?.title || t('Chat')
     }
     if (first === 'project' && id) {
-      return store.projects.find(p => p.project_id === decodeURIComponent(id))?.name || 'Project'
+      return store.projects.find(p => p.project_id === decodeURIComponent(id))?.name || t('Project')
     }
     if (first === 'schedules' && id) {
-      return tasks.schedules.find(s => s.schedule_id === decodeURIComponent(id))?.title || 'Automation'
+      return tasks.schedules.find(s => s.schedule_id === decodeURIComponent(id))?.title || t('Automation')
     }
-    if (first === 'settings') return 'Settings'
-    return SECTION_LABELS[clean] ?? null
+    if (first === 'settings') return t('Settings')
+    if (first === 'artifacts' && id) return t('Artifact')
+    return SECTION_LABELS[clean] ? t(SECTION_LABELS[clean]) : null
   }
 
   const canBack = computed(() => !!router && edges.value.back !== null)
   const canForward = computed(() => !!router && edges.value.forward !== null)
-  const backLabel = computed(() => (canBack.value ? `Back to ${describe(edges.value.back) ?? 'previous page'}` : 'Back'))
-  const forwardLabel = computed(() => (canForward.value ? `Forward to ${describe(edges.value.forward) ?? 'next page'}` : 'Forward'))
+  const backLabel = computed(() => (canBack.value ? t('Back to {page}').replace('{page}', () => describe(edges.value.back) ?? t('previous page')) : t('Back')))
+  const forwardLabel = computed(() => (canForward.value ? t('Forward to {page}').replace('{page}', () => describe(edges.value.forward) ?? t('next page')) : t('Forward')))
 
   return {
     canBack,

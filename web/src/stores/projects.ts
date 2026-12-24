@@ -1,39 +1,27 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowReactive, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
 import { api } from '../lib/api'
+import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
+  composeAttachmentBlock,
+  trimPrompt,
   parseImageUploadResults,
   postFormWithProgress,
+  type AttachedFile,
   type ImageUploadResult,
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
-import { buildFixPrompt } from '../lib/fixError'
+import type { ErrorSource, FixPromptInput } from '../lib/fixError'
+import { errorPage } from '../lib/errorPage'
+import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
-import { isPlausibleFilePath } from '../lib/filePaths'
-import { activityLines, permissionActivityLine } from '../lib/chatActivity'
-import {
-  SUBAGENT_STEP_LIMIT,
-  addSubagentStep,
-  isSubagentCallName,
-  newSubagentCard,
-  rememberSubagentCall,
-  settleSubagentCard,
-  subagentTitle,
-  type SubagentCard,
-} from '../lib/subagentCard'
-import {
-  newShellCard,
-  rememberShellCall,
-  settleShellCard,
-  shellTitle,
-  type ShellCard,
-} from '../lib/shellCard'
-import { scheduleCardFromResult, type ScheduleCardRef } from '../lib/scheduleCard'
+import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
+import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
-import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
+import { fromUsage, isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
 import {
   isRestartDrainMessage,
   reloadWhenServerReady,
@@ -45,7 +33,8 @@ import { foregroundPushDecision } from '../lib/foregroundPush'
 import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
-import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { t } from '../i18n'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
 import type {
@@ -59,7 +48,6 @@ import type {
   ChatPinState,
   ChatPostprocess,
   ChatMessage,
-  WsEvent,
   EventsWsMessage,
   InAppToast,
   PackageStatus,
@@ -71,6 +59,7 @@ import type {
   WorkspaceName,
   WorkspaceProviderOption,
   WorkspacesResponse,
+  StalledTurn,
 } from '../lib/types'
 import { isChatAction, normalizeChatActions } from '../lib/chatActions'
 import { checkingHealth, failedHealth, readyHealth, type SourceHealth } from '../lib/sourceHealth'
@@ -87,17 +76,11 @@ import {
 } from '../lib/chatWs'
 import {
   dropSupersededLiveTail,
-  hasRenderedFinalAnswer,
-  historySignature,
   isSettledHistoryRow,
   mergeMessageFields,
-  mergeMetadata,
   normalizeMessages,
   pruneOrphanOptimisticUsers,
   queuedTextAlreadyRendered,
-  toChatMessage,
-  toolIcon,
-  type ServerRow,
 } from '../lib/chatHistory'
 import {
   mirroredPendingQuestion,
@@ -108,6 +91,7 @@ import {
   type CapabilityQuestion,
 } from '../lib/chatQuestions'
 import { ChatPinConflict, createChatAnnotations, type PreparedMessage } from './chatAnnotations'
+import { spellingHints, type LiveDictation } from '../lib/liveDictation'
 
 // Moved to focused modules; re-exported so importers of this store keep
 // resolving them. `lib/chatWs.ts` owns the reconnect policy and
@@ -121,7 +105,7 @@ export { setListIndex } from '../lib/safeList'
 
 // Must match `_DEFAULT_CHAT_TITLE` on the server: `_is_empty_chat` uses it to
 // tell an abandoned draft from a chat the user deliberately named.
-const DEFAULT_CHAT_TITLE = 'New Chat'
+export const DEFAULT_CHAT_TITLE = 'New Chat'
 
 /**
  * The boot's draft candidates whose chat is gone for good.
@@ -294,6 +278,7 @@ export const useProjectStore = defineStore('projects', () => {
   })
   const messages = ref<Record<string, ChatMessage[]>>({})
   const unknownRecoveryOutcomes = ref<Record<string, boolean>>({})
+  const recoveryInFlight = ref(new Set<string>())
   const recoveryOutcomeStorageUnavailable = ref(false)
   const recoveryKeyPrefix = 'ciao-unknown-recovery:'
   function recoveryKeys(chatId?: string) {
@@ -319,7 +304,17 @@ export const useProjectStore = defineStore('projects', () => {
   // separate from `messages` so cached text can render immediately while the
   // authoritative session history is still on the way.
   const loadingMessages = ref<Record<string, boolean>>({})
-  const messageLoadGenerations = new Map<string, number>()
+  // Only this open's successful history read can confirm an empty composer.
+  // A failed request also dismisses the skeleton, revealing the local cache.
+  const confirmedEmptyHistory = ref(new Set<string>())
+  function hasConfirmedEmptyHistory(chatId: string): boolean {
+    return confirmedEmptyHistory.value.has(chatId)
+  }
+  const messageLoadGenerations = new Map<string, symbol>()
+  // One slot can expand into a whole run. Bound the first paint, then use
+  // full pages for scrollback and reconciliation with an existing timeline.
+  const OPEN_HISTORY_LIMIT = 12
+  const HISTORY_LIMIT = 50
   // The chat activity stamp (`last_activity_at`, else `created_at`) each
   // cached transcript reflects: the value the chat list held when the newest
   // applied /messages request was issued. cachedHistoryIsCurrent compares it
@@ -331,6 +326,8 @@ export const useProjectStore = defineStore('projects', () => {
   // response issued before the latest start cannot speak for that turn.
   const streamStartEpochs = new Map<string, number>()
   function noteStreamStart(chatId: string): void {
+    delete pendingFinal.value[chatId]
+    delete pendingTrace.value[chatId]
     streamStartEpochs.set(chatId, (streamStartEpochs.get(chatId) || 0) + 1)
   }
   // Chats whose cached transcript an open judged possibly stale. messagesFor()
@@ -343,13 +340,27 @@ export const useProjectStore = defineStore('projects', () => {
   // fetch); an older one must not overwrite rows a newer one already applied.
   const messageRequestsIssued = new Map<string, number>()
   const messageRequestsApplied = new Map<string, number>()
-  // Pagination state for envelope-mode history loads (see loadMessagesFromServer).
+  const conversations = new Map<string, ConversationState>()
+  function conversationState(id: string) {
+    let state = conversations.get(id)
+    if (!state) {
+      state = new ConversationState()
+      conversations.set(id, state)
+    }
+    return state
+  }
   const historyMeta = ref<Record<string, { total: number; hasMore: boolean; nextOffset: number | null; limit: number } | undefined>>({})
   const loadingOlder = ref<Record<string, boolean>>({})
   const partRequests = new Map<string, Promise<void>>()
   const sockets = ref<Record<string, WebSocket>>({})
+  // Native readyState changes do not invalidate a Vue computed.
+  const openChats = ref(new Set<string>())
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
+  // A socket answer can precede both the broker's done event and the
+  // transcript write. Track the exact row so a later turn never inherits it.
+  const pendingFinal = ref<Record<string, ChatMessage | undefined>>({})
+  const pendingTrace = ref<Record<string, StreamEntry[] | undefined>>({})
   const streamingTextPhase = ref<Record<string, ChatMessage['phase']>>({})
   // Per chat, the subagent call whose own event (text, thinking, tool call or
   // result with `parent_tool_use_id`) arrived after the main agent's last one.
@@ -383,8 +394,8 @@ export const useProjectStore = defineStore('projects', () => {
     activeChatId,
     ownerOf: (id) => (chats.value.some(c => c.chat_id === id) ? 'chat' : 'project'),
     mutateChatPin: (chatId, path, expectedRevision) => patchChatPin(chatId, path, expectedRevision),
-    notifyPinError: (_chatId, message) => {
-      pushErrorToast('Could not update pinned file', message)
+    notifyPinError: (chatId, message) => {
+      pushErrorToast('Could not update pinned file', message, { source: { chatId } })
     },
   })
   const {
@@ -410,6 +421,7 @@ export const useProjectStore = defineStore('projects', () => {
     pinFile,
     unpinFile,
     pinnedFileFor,
+    chatPinRevision,
     applyChatPinState,
     applyChatPinsSnapshot,
     dropChatPinState,
@@ -429,28 +441,11 @@ export const useProjectStore = defineStore('projects', () => {
   // 'filecard' carries a file-write tool call (Write/Edit/MultiEdit/NotebookEdit).
   // It breaks contiguous 'tool' groups so the PWA can render a standalone
   // clickable card with a preview link instead of folding it into _activity.
-  type StreamEntry =
-    // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
-    // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
-    // id sets its slot's `failed` (#1416).
-    | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[] }
-    | { kind: 'thinking'; content: string }
-    | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
-    | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string }
-    | { kind: 'status'; content: string }
-    // One subagent call; its children are in `card.steps`, not in the trace lines.
-    // `started_at` is when the live card was created (epoch ms): the running-work elapsed time.
-    | { kind: 'subagent'; card: SubagentCard; started_at?: number }
-    // One shell call; its output tail and state are on the card, not in the trace lines.
-    | { kind: 'shell'; card: ShellCard; started_at?: number }
-    // A schedule the call saved; the card reads its live state from the schedules list.
-    | { kind: 'schedule'; card: ScheduleCardRef }
   const streamingTimeline = ref<Record<string, StreamEntry[]>>({})  // per-chat interleaved tool/text entries
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
   const unread = ref<Record<string, number>>({})  // per-chat unread assistant message count
-  // Per-chat truncated text of the last assistant response, from the same
-  // `chat_result_ready` snippet already used for the toast body. Session-only
+  // Per-chat truncated text from `chat_result_ready`. Session-only
   // (not persisted, not backfilled from `/api/chats`): a chat that finished
   // before this tab loaded shows no preview until its next turn completes.
   // Each entry is stamped with the chat's activity time as of the event, so
@@ -481,7 +476,7 @@ export const useProjectStore = defineStore('projects', () => {
   // signal on the per-chat socket when a send is rejected mid-drain).
   const serverRestarting = ref(false)
   const serverRestartMessage = ref('')
-  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean }
+  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; held?: boolean }
   function makeQueuedId(): string {
     if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
       return crypto.randomUUID()
@@ -492,8 +487,24 @@ export const useProjectStore = defineStore('projects', () => {
   // streaming). Cleared when the server echoes them back as a user_echo at
   // flush time, or on result when the queue ends up empty.
   const queuedMessages = ref<Record<string, QueuedMessage[]>>({})
+  const QUEUE_HOLD_MS = 30_000
+
+  function queueChip(entry: Omit<QueuedMessage, 'id'> & { id?: string }): QueuedMessage {
+    const chip: QueuedMessage = {
+      id: entry.id || makeQueuedId(),
+      text: trimPrompt(entry.text || ''),
+      images: entry.images?.length ? [...entry.images] : undefined,
+      waiting: Boolean(entry.waiting),
+      ...(entry.held ? { held: true } : {}),
+    }
+    if (!chip.waiting || !entry.settling) return chip
+    // A lost release frame must not strand manual retry. Expire only this
+    // snapshot, never a newer hold for the same id, and never auto-send.
+    const held = reactive({ ...chip, settling: true })
+    scheduleTimer(() => { held.settling = false }, QUEUE_HOLD_MS)
+    return held
+  }
   type SendFrame = {
-    type: 'message'
     text: string
     send_id: string
     images?: string[]
@@ -516,7 +527,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: RetainedSend = { type: 'message', send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { send_id: f.send_id, text: f.text }
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
@@ -583,14 +594,14 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs(chatId)
     const ws = sockets.value[chatId]
     if (ws?.readyState !== WebSocket.OPEN) {
-      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.')
+      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.', { source: { chatId } })
       return
     }
     const { rejection, ...payload } = frame
     delete frame.rejection
     persistFrames()
     try {
-      ws.send(JSON.stringify(payload))
+      ws.send(JSON.stringify(runInput(chatId, payload)))
     } catch {
       frame.rejection = rejection
       persistFrames()
@@ -656,9 +667,24 @@ export const useProjectStore = defineStore('projects', () => {
   // removed from active lists immediately and shown in the home "archiving…"
   // queue so the chat panel can close without waiting for the server's disk
   // work (the transcript write). The map is keyed by chat_id
-  // and cleared on success (archived stays true, tidying takes over) or on
+  // and cleared on success (including Memory Queue capture) or on
   // failure (archived is rolled back, row reappears).
   const archivingChats = ref<Record<string, boolean>>({})
+  // The POST often finishes before Home mounts. Keep a short receipt per
+  // workspace, separate from real work and the double-submit guard.
+  const ARCHIVE_RECEIPT_MS = 4000
+  const archiveReceipts = reactive(new Map<string, number>())
+  const archiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const recentArchiveCount = computed(() => archiveReceipts.get(activeWorkspace.value) ?? 0)
+  function acknowledgeArchive(workspace: string) {
+    archiveReceipts.set(workspace, (archiveReceipts.get(workspace) ?? 0) + 1)
+    clearTimeout(archiveTimers.get(workspace))
+    archiveTimers.set(workspace, setTimeout(() => {
+      archiveReceipts.delete(workspace)
+      archiveTimers.delete(workspace)
+    }, ARCHIVE_RECEIPT_MS))
+  }
+  onScopeDispose(() => archiveTimers.forEach(timer => clearTimeout(timer)))
   // Chats this client has flipped to `archived: true` locally — optimistically
   // in `archiveChat`, or from a `chat_archived` event — that no `/api/chats`
   // payload has confirmed yet. Every list refresh replaces `chats.value`
@@ -671,6 +697,10 @@ export const useProjectStore = defineStore('projects', () => {
   // A Set, not a Record: the keys are chat ids straight off the websocket, and
   // `obj[id] = true` with `id === "__proto__"` walks up Object.prototype.
   const pendingArchived = ref<Set<string>>(new Set())
+  // A list read started before a permanent dismissal may finish after its PATCH.
+  const dismissedArchiveSuggestions = ref(new Set<string>())
+  // A guarded 409 invalidates consent for this activity timestamp only.
+  const rejectedArchiveVersions = ref(new Map<string, string>())
   // Not reactive UI state, just an in-flight guard: `creatingChatProjectIds`
   // is a display flag consumers can ignore (a second click landing before
   // Vue re-renders, a duplicated keyboard handler), so a second createChat()
@@ -722,6 +752,7 @@ export const useProjectStore = defineStore('projects', () => {
   const activeQuestions = ref<Record<string, ActiveQuestion[]>>({})
   const questionBlockToastIds: Record<string, number> = {}
   type QuestionResponse = {
+    home?: boolean
     requestId: string
     sessionId: string
     action: 'reply' | 'cancel'
@@ -737,7 +768,7 @@ export const useProjectStore = defineStore('projects', () => {
   // A native form blocks the turn until the server acknowledges its response.
   // Keep the complete frame outside reactive card state so a reconnect can
   // flush it without persisting potentially sensitive answers to localStorage.
-  const queuedQuestionResponses = new Map<string, QuestionResponse>()
+  const queuedQuestionResponses = shallowReactive(new Map<string, QuestionResponse>())
   const questionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const permissionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const RESPONSE_ACK_TIMEOUT_MS = 15_000
@@ -810,6 +841,7 @@ export const useProjectStore = defineStore('projects', () => {
           || (sessionId && current.sessionId !== sessionId)
           || !current.pending
         ) return
+        if (current.home) return unconfirmedHomeAnswer(chatId, current)
         queuedQuestionResponses.set(
           responseKey(chatId, requestId, current.sessionId),
           {
@@ -1083,6 +1115,7 @@ export const useProjectStore = defineStore('projects', () => {
     ]
   }
   const eventsSocket = ref<WebSocket | null>(null)
+  const awaitingActivitySnapshot = ref(false)
   const toasts = ref<InAppToast[]>([])
   let toastCounter = 0
   const packageStatus = ref<PackageStatus | null>(null)
@@ -1135,7 +1168,7 @@ export const useProjectStore = defineStore('projects', () => {
   // queue frame; neither transcript text nor a missing receipt proves delivery.
   interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry' }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { type: 'message', text: send.text, images: send.images, send_id: send.id, origin: send.origin }
+    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1228,11 +1261,26 @@ export const useProjectStore = defineStore('projects', () => {
   }
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
-  function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
+  function streamingTextFor(chatId: string): string {
+    // The panel hides the trailing historical turn while the broker is live.
+    // Keep its answer visible without feeding it into the next delta buffer.
+    const pending = pendingFinal.value[chatId]
+    if (pending && projectStreaming.value[chatId] && !streaming.value[chatId] && !wakeStreaming.value[chatId]) {
+      return pending.content
+    }
+    return streamingText.value[chatId] || ''
+  }
+  function narrationFor(chatId: string): string {
+    // ACP normally leaves phase unset. Explicit commentary uses the slower progress cues.
+    return streamingTextPhase.value[chatId] === 'commentary' ? '' : streamingTextFor(chatId)
+  }
   function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
-  function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
+  function timelineFor(chatId: string): StreamEntry[] {
+    // A retained trace is display-only: never flush it into another result.
+    return pendingTrace.value[chatId] ?? streamingTimeline.value[chatId] ?? []
+  }
   function deniedToolUseIdsFor(chatId: string): string[] { return deniedToolUseIds.value[chatId] || [] }
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
 
@@ -1373,6 +1421,25 @@ export const useProjectStore = defineStore('projects', () => {
   // This is the one per-chat source: the composer's shell chip and every chat row read it.
   const runningShells = ref<Record<string, number>>({})
   const runningAgents = ref<Record<string, number>>({})
+  // A completion may still be queued for synthesis after the last child exits.
+  // Keep this separate from streaming: a pending result never locks the composer.
+  const pendingResults = ref(new Set<string>())
+
+  // Running turns the engine reports as silent: the snapshot (sparse and complete) and
+  // `chat_stalled`. The turn's end clears the mark here, ahead of the engine's next sweep.
+  const stalledTurns = ref<Record<string, StalledTurn>>({})
+
+  function chatStalled(chatId: string): StalledTurn | null {
+    return (isChatStreaming(chatId) && stalledTurns.value[chatId]) || null
+  }
+
+  function resultOutstanding(chatId: string): boolean {
+    return chatRunningAgents(chatId) > 0 || pendingResults.value.has(chatId)
+  }
+
+  function chatReplyPending(chatId: string): boolean {
+    return chatIsWorking(chatId) || resultOutstanding(chatId)
+  }
 
   function chatRunningAgents(chatId: string): number {
     return runningAgents.value[chatId] ?? 0
@@ -1397,7 +1464,7 @@ export const useProjectStore = defineStore('projects', () => {
    * Home's Working tier uses this; attention (`chatFailed`, needs-you) still reads chatIsWorking.
    */
   function chatIsRunning(chatId: string): boolean {
-    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0 || chatRunningAgents(chatId) > 0
+    return chatReplyPending(chatId) || chatRunningShells(chatId) > 0
   }
 
   /**
@@ -1445,8 +1512,10 @@ export const useProjectStore = defineStore('projects', () => {
   function projectIsStreaming(projectId: string): boolean {
     // Same visibility rules as projectChats: a chat hidden from the sidebar
     // (archived or remote) must never light the project header dot.
+    // A silent turn is not work either: its row asks for a decision instead.
     return chats.value.some(
-      c => c.project_id === projectId && !c.archived && c.local !== false && isChatStreaming(c.chat_id),
+      c => c.project_id === projectId && !c.archived && c.local !== false
+        && isChatStreaming(c.chat_id) && !chatStalled(c.chat_id),
     )
   }
 
@@ -1474,8 +1543,33 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Toasts ──────────────────────────────────────────────────────────
 
-  function pushToast(toast: Omit<InAppToast, 'id'>): InAppToast {
+  function captureErrorSource(target: Partial<ErrorSource> = {}): ErrorSource {
+    const chat = target.chatId ? chats.value.find(c => c.chat_id === target.chatId) : undefined
+    const projectId = target.projectId || chat?.project_id
+    const project = projectId ? projects.value.find(p => p.project_id === projectId) : undefined
+    const helper = chat?.helper
+    return {
+      workspace: project?.workspace || activeWorkspace.value,
+      page: target.chatId || target.scheduleId || projectId || target.completedProject ? undefined : errorPage(window.location),
+      projectId,
+      scheduleId: chat?.schedule_id,
+      taskId: helper?.kind === 'task_delegation' ? helper.task_id : taskSignals.taskForChat(chat)?.id,
+      attemptId: helper?.kind === 'task_delegation' ? helper.attempt_id : undefined,
+      ...(helper?.kind === 'memory_pass' ? { sourceChatId: helper.source_chat_id } : {}),
+      ...target,
+    }
+  }
+
+  function pushToast(toast: Omit<InAppToast, 'id'>, target?: Partial<ErrorSource>): InAppToast {
     const t: InAppToast = { id: ++toastCounter, ...toast }
+    if (t.variant === 'error' && !t.noFix && !t.fixRoute && !t.restoreDraft) {
+      t.errorSource = captureErrorSource({
+        action: t.title,
+        chatId: t.chat_id || undefined,
+        ...(t.project_id && { projectId: t.project_id }),
+        ...target,
+      })
+    }
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
@@ -1484,8 +1578,12 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  /** Stage this occurrence for display. The caller must verify the actual
-   *  rendered toast before acknowledging it to the worker or native client. */
+  // Native and browser handoffs carry the same engine occurrence ID.
+  function isNotice(id: unknown): boolean {
+    return typeof id === 'string' && id.startsWith('notice:')
+  }
+
+  /** Only routine replies can be acknowledged without a rendered toast. */
   function presentForegroundPush(push: ForegroundNotice): boolean {
     if (typeof document === 'undefined') return false
     const eventId = push.event_id
@@ -1493,16 +1591,17 @@ export const useProjectStore = defineStore('projects', () => {
     const kind = push.kind
     if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
-    const viewed = isViewedChat(chatId)
-    // The toast stack only renders chats in this workspace. An unknown chat
-    // or another workspace's chat still needs its system notification.
+    // Unknown chats and other workspaces still need system delivery.
     if (!chatId || projectFor(chatId)?.workspace !== activeWorkspace.value) return false
+    // Ordinary replies use the transcript or unread state, even when the
+    // handoff arrives before the events socket.
+    if (kind === 'result' && !isNotice(eventId)) return document.visibilityState === 'visible' && document.hasFocus()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      viewed: viewed && kind !== 'result',
+      viewed: kind !== 'result' && isViewedChat(chatId),
       matchingToast: toasts.value.some(t => t.notificationEventId === eventId && t.notificationKind === kind && t.chat_id === chatId),
     })
     if (decision === 'toast') {
@@ -1518,16 +1617,17 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean },
+    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean; source?: Partial<ErrorSource> },
   ): InAppToast {
+    const { source, ...options } = opts || {}
     return pushToast({
       chat_id: '',
       title,
       body: errorText,
       variant: 'error',
       errorText,
-      ...opts,
-    })
+      ...options,
+    }, source)
   }
 
   function dismissToast(id: number) {
@@ -1540,8 +1640,6 @@ export const useProjectStore = defineStore('projects', () => {
   // installed yet. The Settings nav badge (ProjectSidebar.vue) is intentionally
   // not gated the same way: it just mirrors packageStatus.update_available for
   // as long as that stays true, the way the bell badge mirrors unread count.
-  const UPDATE_TOAST_SEEN_KEY = 'ciao-update-toast-seen-version'
-
   async function checkPackageStatus() {
     try {
       const status = await api.get<PackageStatus>('/api/package/status')
@@ -1568,9 +1666,6 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
-  // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
-  // (falling back to a GitHub issue if the bug is in Ciaobot itself).
   // The active workspace's auto-managed General project, or null if absent.
   // Shared by fixError and the Cmd+T "new chat in General" shortcut.
   function generalProject(workspace: WorkspaceName = activeWorkspace.value) {
@@ -1613,15 +1708,12 @@ export const useProjectStore = defineStore('projects', () => {
     return chatNeedsYou(chat.chat_id) || chatUnread(chat.chat_id) > 0
   }
 
-  // Open a fresh chat in the active workspace's auto-managed General project,
+  // Open in the originating workspace even if the user switched after the toast,
   // pre-filled with a prompt asking the agent to diagnose and fix `errorText`
   // (falling back to a GitHub issue if the bug is in Ciaobot itself).
-  async function fixError(opts: {
-    errorText: string
-    context?: string
-    title?: string
-  }): Promise<ChatInfo | undefined> {
-    const general = generalProject()
+  async function fixError(opts: FixPromptInput & { title?: string; chatId?: string }): Promise<ChatInfo | undefined> {
+    const source = opts.source || captureErrorSource({ chatId: opts.chatId })
+    const general = generalProject(source.workspace)
     if (!general) {
       pushErrorToast(
         'Cannot open fix chat',
@@ -1629,8 +1721,9 @@ export const useProjectStore = defineStore('projects', () => {
       )
       return
     }
-    const chat = await createChat(general.project_id, opts.title || 'Fix error')
-    const prompt = buildFixPrompt({ errorText: opts.errorText, context: opts.context })
+    const { buildFixPrompt } = await import('../lib/fixError')
+    const prompt = buildFixPrompt({ ...opts, source })
+    const chat = await createChat(general.project_id, opts.title || 'Fix error', undefined, undefined, { requireNew: true })
     await sendMessage(chat.chat_id, prompt)
     return chat
   }
@@ -1713,8 +1806,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!list?.length) return
     const chatMessages = messages.value[chatId] || []
     const remaining = list.filter(q => !queuedTextAlreadyRendered(chatMessages, q.text))
-    if (remaining.length) queuedMessages.value[chatId] = remaining
-    else delete queuedMessages.value[chatId]
+    replaceQueue(chatId, remaining)
   }
 
   // ── Persistence ─────────────────────────────────────────────────────
@@ -1728,7 +1820,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function persistMessages() {
-    // No-op: server (SDK session file) is the source of truth. Keeping the
+    // No-op: the server conversation log is the source of truth. Keeping the
     // function so existing call sites stay valid during the transition.
   }
 
@@ -1830,6 +1922,10 @@ export const useProjectStore = defineStore('projects', () => {
   // if set it wins. The getter returns 0 or 1 — the bell dropdown surfaces
   // the list, so an exact per-chat count isn't needed.
   function chatUnread(chatId: string): number {
+    // Activity can advance between turns, and an optimistic mark can survive
+    // reload. Neither is a finished reply while the agent or its children work.
+    // Independent shells can outlive the answer, so don't use chatIsRunning.
+    if (awaitingActivitySnapshot.value || chatReplyPending(chatId)) return 0
     // A memory pass is app housekeeping, not mail: its own activity moves while
     // it works. A declared pass's blocked state is on its memory-insight row; a
     // malformed-helper fallback stays reachable but is never unread mail.
@@ -1880,7 +1976,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function chatNeedsManualRetry(chat: ChatInfo): boolean {
-    if (chat.archived || hasAutomaticRetry(chat) || chatIsRunning(chat.chat_id)) return false
+    if (chat.archived || hasAutomaticRetry(chat) || chatIsWorking(chat.chat_id)) return false
     return Boolean(chat.retry?.status === 'pending' && chat.retry.manual_only) || chatFailed(chat.chat_id)
   }
 
@@ -1898,7 +1994,7 @@ export const useProjectStore = defineStore('projects', () => {
     // malformed-helper fallback stays reachable as a chat row but has no row to
     // announce and is intentionally not counted here.
     if (chatIsMemoryPass(chatId)) return false
-    if (chatNeedsInput(chatId)) return true
+    if (chatNeedsInput(chatId) || chatStalled(chatId)) return true
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat || chat.archived) return false
@@ -2049,6 +2145,43 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Data fetching ───────────────────────────────────────────────────
 
+  /** Fall back from a saved workspace the boot read no longer lists. Shared by
+   *  `fetchAll` and `bootstrapQuickEntry`. */
+  function settleBootWorkspace(workspaceResponse: WorkspacesResponse, registryReadEpoch: number): void {
+    if (registryReadEpoch === workspaceRegistryEpoch && workspaceRegistryStatus.value !== 'loading') {
+      const names = workspaceOptions.value.map(w => w.name)
+      if (!names.includes(activeWorkspace.value)) {
+        if (workspaceRegistryStatus.value === 'error') {
+          activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+        } else {
+          const epoch = invalidateWorkspaceRegistry()
+          if (epoch === workspaceRegistryEpoch) {
+            activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+            if (epoch === workspaceRegistryEpoch) workspaceRegistryStatus.value = 'ready'
+          }
+        }
+      }
+    }
+  }
+
+  /** The composer-only boot used by /quick: saved active workspace,
+   *  /api/workspaces, /api/projects. The quick page shares localStorage with a
+   *  live main window, so this never reads chats, never persists anything,
+   *  never opens a socket and never sets `bootstrapped`. */
+  async function bootstrapQuickEntry(): Promise<void> {
+    try {
+      const ws = localStorage.getItem('ciao-active-workspace')
+      if (ws) activeWorkspace.value = ws
+    } catch { /* ignore */ }
+    // readWorkspaceRegistry bumps the epoch synchronously: read it after, as fetchAll does.
+    const workspaceRead = readWorkspaceRegistry(true)
+    const registryReadEpoch = workspaceRegistryEpoch
+    const [workspaceResponse, p] = await Promise.all([workspaceRead, api.get<ProjectInfo[]>('/api/projects')])
+    projects.value = p
+    bumpProjectOrderEpoch()
+    settleBootWorkspace(workspaceResponse, registryReadEpoch)
+  }
+
   async function fetchAll() {
     const { router } = await import('../router')
     const routeChatId = () => (router.currentRoute.value.params.chatId as string | undefined)
@@ -2093,22 +2226,15 @@ export const useProjectStore = defineStore('projects', () => {
       })
       projects.value = p
       bumpProjectOrderEpoch()
-      if (registryReadEpoch === workspaceRegistryEpoch && workspaceRegistryStatus.value !== 'loading') {
-        const names = workspaceOptions.value.map(w => w.name)
-        if (!names.includes(activeWorkspace.value)) {
-          if (workspaceRegistryStatus.value === 'error') {
-            activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
-          } else {
-            const epoch = invalidateWorkspaceRegistry()
-            if (epoch === workspaceRegistryEpoch) {
-              activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
-              if (epoch === workspaceRegistryEpoch) workspaceRegistryStatus.value = 'ready'
-            }
-          }
-        }
-      }
+      settleBootWorkspace(workspaceResponse, registryReadEpoch)
       // Keep an archived deep link's prefetched history through reconciliation.
       if (initialDetail) await initialDetail
+      // The catalog precedes the activity snapshot on reload. Don't briefly
+      // publish its progress timestamps as unread to Home or the OS badge.
+      if (!bootstrapped.value && !eventsSocket.value) {
+        awaitingActivitySnapshot.value = true
+        scheduleTimer(() => { awaitingActivitySnapshot.value = false }, WS_STALE_MS)
+      }
       reconcileActiveChats(c, listReadStart)
       // Offer back any draft whose chat no longer exists — most likely swept
       // as an abandoned empty chat before its unsent text could be sent (#277).
@@ -2180,9 +2306,8 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
-   * Parked (waiting) follow-ups live on the chat record once the stream that
-   * queued them has torn down, and only an explicit action takes them off it
-   * (Send now, edit, remove, reorder). On an idle chat a non-empty
+   * Waiting entries include manual holds and automatic settling holds.
+   * On an idle chat a non-empty
    * `pending_queue` replaces that chat's chips and an empty one drops them (a
    * remove on another client). While the chat is streaming `queue_state` is
    * authoritative and lists the waiting entries first, so the parked ones are
@@ -2198,25 +2323,23 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(parked)) continue
       if (parked.length) {
         for (const entry of parked) settleFrame(chat.chat_id, undefined, entry.id)
-        const waiting: QueuedMessage[] = parked.map(entry => ({
-          id: entry.id || makeQueuedId(),
-          text: (entry.text || '').trim(),
-          images: entry.images?.length ? [...entry.images] : undefined,
-          waiting: true,
-        }))
+        const waiting = parked.map(entry => queueChip({ ...entry, waiting: true }))
         if (isChatStreaming(chat.chat_id)) {
           const live = queuedMessages.value[chat.chat_id] || []
           const known = new Set(live.map(q => q.id))
           const parkedIds = new Set(waiting.map(q => q.id))
-          for (const q of live) if (parkedIds.has(q.id)) q.waiting = true
+          for (const q of live) if (parkedIds.has(q.id)) {
+            q.waiting = true
+            q.held = waiting.find(w => w.id === q.id)?.held
+          }
           queuedMessages.value[chat.chat_id] = [...waiting.filter(q => !known.has(q.id)), ...live]
         } else {
-          queuedMessages.value[chat.chat_id] = waiting
+          replaceQueue(chat.chat_id, waiting)
         }
         continue
       }
       if (isChatStreaming(chat.chat_id)) continue
-      delete queuedMessages.value[chat.chat_id]
+      clearQueued(chat.chat_id)
     }
   }
 
@@ -2474,6 +2597,9 @@ export const useProjectStore = defineStore('projects', () => {
     for (const key of Object.keys(messages.value)) {
       if (!validIds.has(key)) delete messages.value[key]
     }
+    for (const key of conversations.keys()) {
+      if (!validIds.has(key) && !sockets.value[key]) conversations.delete(key)
+    }
     for (const key of Object.keys(resolvedQuestions.value)) {
       if (!validIds.has(key)) delete resolvedQuestions.value[key]
     }
@@ -2535,7 +2661,8 @@ export const useProjectStore = defineStore('projects', () => {
    *    under (the server moves it on every send, finished turn and
    *    engine-started turn), and
    *  - the cache does not end mid-turn: its last row is a settled reply or
-   *    notice, or the turn is streaming live and the live UI owns the tail.
+   *    notice. A remembered streaming flag can outlive the turn if the
+   *    events socket missed its end and the list hasn't refreshed yet.
    * Anything else (a turn that finished while the chat was closed, a cache
    * this page never synced) waits for the fresh first page. With nothing
    * cached there is nothing stale to paint. `trustLiveState: false` is for a
@@ -2548,7 +2675,6 @@ export const useProjectStore = defineStore('projects', () => {
     if (!trustLiveState) return false
     const chat = chatById(chatId)
     if (!chat || historySyncedActivity.get(chatId) !== chatActivity(chat)) return false
-    if (isChatStreaming(chatId)) return true
     return isSettledHistoryRow(cached[cached.length - 1])
   }
 
@@ -2556,6 +2682,7 @@ export const useProjectStore = defineStore('projects', () => {
   function markServerStreamEnded(chatId: string): void {
     delete projectStreaming.value[chatId]
     delete wakeStreaming.value[chatId]
+    delete stalledTurns.value[chatId]
   }
 
   /**
@@ -2645,6 +2772,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   function clearStreamingState(chatId: string) {
     delete optimisticStreamOwner[chatId]
+    delete pendingTrace.value[chatId]
     streaming.value[chatId] = false
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
@@ -2737,6 +2865,9 @@ export const useProjectStore = defineStore('projects', () => {
   }
   function postUnreadSync() {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    // The quick entry page never reads the chat list, so its map is partial
+    // and would clear the main window's badge.
+    if (isQuickEntryPage()) return
     const ctrl = navigator.serviceWorker.controller
     if (!ctrl) return
     try {
@@ -3116,8 +3247,8 @@ export const useProjectStore = defineStore('projects', () => {
     // not proof of an empty chat. Reopening may still proceed without reseeding.
     const url = `/api/chats/${encodeURIComponent(chatId)}`
     try {
-      const history = await api.get<{ items: unknown[]; total: number }>(`${url}/messages?limit=1`)
-      if (!history || history.total !== 0 || !Array.isArray(history.items) || history.items.length) return
+      const history = await api.get<HistoryPage>(`${url}/messages?limit=1`)
+      if (history.total !== 0 || historyWindow(history).rows.length) return
       const chat = await api.get<ChatInfo>(url)
       if (chat && untouched(chat) && available()) {
         writeChatDraft(chatId, seed, undefined, { projectId: chat.project_id, workspace })
@@ -3130,7 +3261,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; shouldSeed?: (chat: ChatInfo & { discussion_reused?: boolean }) => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -3184,23 +3315,24 @@ export const useProjectStore = defineStore('projects', () => {
           if (!unchangedLocally()) throw changed()
           const encoded = encodeURIComponent(id)
           const remote = await api.get<ChatInfo>(`/api/chats/${encoded}`)
-          const history = await api.get<unknown>(`/api/chats/${encoded}/messages?limit=1`)
-          const empty = Array.isArray(history) ? history.length === 0
-            : !!history && typeof history === 'object'
-              && Array.isArray((history as { items?: unknown }).items)
-              && (history as { items: unknown[] }).items.length === 0
-              && (history as { total?: unknown }).total === 0
-          if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
+          const history = historyWindow(await api.get<HistoryPage | ChatEvent[]>(`/api/chats/${encoded}/messages?limit=1`))
+          if (!matches(remote) || history.total !== 0 || history.rows.length || !unchangedLocally()) throw changed()
         }
         const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string; discussion_reused?: boolean }>(
           `/api/projects/${projectId}/chats`,
           !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
             title,
+            ...(options?.careKey ? { care_key: options.careKey } : {}),
             ...(options?.unsureItemId ? { unsure_item_id: options.unsureItemId, unsure_section: options.unsureSection ?? '', unsure_token: options.unsureToken } : {}),
             ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
             ...(options?.manualApproval ? { mode: 'normal' } : {}),
           },
         )
+        // A scoped draft may become invalid while the create request is in flight.
+        if (options?.shouldSeed && (!options.shouldSeed(c) || readChatDraft(c.chat_id)
+          || mountedChats.has(c.chat_id) || messages.value[c.chat_id]?.length || annotations.hasStagedAttachments(c.chat_id))) {
+          throw new Error('Could not open the chat draft.')
+        }
         if ('discussion_reused' in c && c.discussion_reused) {
           // Another tab or device opened it first. Preserve its draft and loaded history.
           replaceChat(c, readStart)
@@ -3260,6 +3392,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function updateChat(
     chatId: string,
     updates: {
+      archive_suggestion_dismissed?: true
       model?: string
       mode?: string
       provider?: RuntimeProvider
@@ -3272,6 +3405,7 @@ export const useProjectStore = defineStore('projects', () => {
       return await enqueueChatMutation(chatId, async () => {
         const readStart = chatReadStart()
         const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
+        if (updates.archive_suggestion_dismissed) dismissedArchiveSuggestions.value.add(chatId)
         const idx = chats.value.findIndex(x => x.chat_id === chatId)
         if (idx >= 0) chats.value[idx] = c
         applyChatPinFromChatInfo(c)
@@ -3309,7 +3443,8 @@ export const useProjectStore = defineStore('projects', () => {
     copiedMessages: ChatMessage[],
     turnIndex: number,
   ) {
-    const snapshot = normalizeMessages(copiedMessages)
+    const { expandForkActivity } = await import('../lib/runActivity')
+    const snapshot = normalizeMessages(await expandForkActivity(chatId, copiedMessages))
     const readStart = chatReadStart()
     const fork = await api.post<ChatInfo>(`/api/chats/${chatId}/fork`, {
       messages: snapshot,
@@ -3354,6 +3489,7 @@ export const useProjectStore = defineStore('projects', () => {
     clearChatDraft(chatId)
     chats.value = chats.value.filter(c => c.chat_id !== chatId)
     delete messages.value[chatId]
+    conversations.delete(chatId)
     persistMessages()
     if (options?.selectNext !== false && activeChatId.value === chatId) {
       await transitionToFirstChat()
@@ -3477,7 +3613,7 @@ export const useProjectStore = defineStore('projects', () => {
   // archived chat reappears in the lists; the open chat stays where it is.
   // The committed archive, distinct from the optimistic flag set before the POST.
   const lastArchivedChatId = ref('')
-  async function archiveChat(chatId: string, options: { next?: string } = {}) {
+  async function archiveChat(chatId: string, options: { next?: string; archive_if_unchanged?: string } = {}) {
     // Guard against double-clicks: the button is already disabled while the
     // optimistic state is live, but event handlers can still double-fire.
     if (archivingChats.value[chatId]) return
@@ -3490,6 +3626,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Snapshot for rollback if the POST fails. A failure must not leave the
     // chat hidden from the sidebar with archived:true and no transcript.
     const chatBefore = chats.value.find(ch => ch.chat_id === chatId)
+    const archiveWorkspace = projectFor(chatId)?.workspace
     const prevArchived = chatBefore ? chatBefore.archived : false
     const wasActive = activeChatId.value === chatId
     const wasBeside = besideChatId.value === chatId
@@ -3516,7 +3653,10 @@ export const useProjectStore = defineStore('projects', () => {
 
     let res: ArchiveChatResponse
     try {
-      res = await api.post<ArchiveChatResponse>(`/api/chats/${chatId}/archive`)
+      const url = `/api/chats/${chatId}/archive`
+      res = options.archive_if_unchanged
+        ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
+        : await api.post<ArchiveChatResponse>(url)
     } catch (e) {
       // Roll back optimistic mutation: chat reappears in the sidebar / home
       // active lanes and its socket is put back so streaming resumes.
@@ -3533,11 +3673,22 @@ export const useProjectStore = defineStore('projects', () => {
           if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
         }).catch(() => {})
       }
-      pushErrorToast('Could not archive chat', `${errorMessage(e)}`)
+      pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`, { source: { chatId } })
+      if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
+        rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
+        const readStart = chatReadStart()
+        try {
+          const fresh = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
+          // Don't undo a more recent reconciliation or revive a removed chat.
+          if (c && chatById(chatId) === c && c.last_activity_at === options.archive_if_unchanged
+            && !c.archived && fresh.chat_id === chatId) replaceChat(fresh, readStart)
+        } catch { /* Keep the rejected version hidden even if offline. */ }
+      }
       throw e
     }
 
     lastArchivedChatId.value = chatId
+    if (archiveWorkspace && !chatIsMemoryPass(chatId)) acknowledgeArchive(archiveWorkspace)
     if (res?.postprocess) {
       const c = chats.value.find(ch => ch.chat_id === chatId)
       // The response closes the race where the chat_postprocess event is
@@ -3607,13 +3758,12 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Re-send a failed turn that never reached the agent. The server checks the
-  // failure is still the current one and starts the turn as a Retry.
-  async function resendFailedTurn(chatId: string, failureId: string) {
+  // The server holds the request and checks both failure identity and replay mode.
+  async function resendFailedTurn(chatId: string, failureId: string, confirmReplay = false) {
     const readStart = chatReadStart()
     try {
       const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
-        action: 'resend_failed', failure_id: failureId,
+        action: confirmReplay ? 'confirm_replay' : 'resend_failed', failure_id: failureId,
       })
       replaceChat(c, readStart)
       reattachActiveChatSocket(chatId)
@@ -3661,8 +3811,11 @@ export const useProjectStore = defineStore('projects', () => {
     try {
       marker = `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:${requestId}`
       localStorage.setItem(marker, '1')
+      // Keep the receipt durable during submission without presenting it as an abandoned request.
+      recoveryInFlight.value.add(chatId)
       refreshRecoveryOutcomes()
     } catch {
+      recoveryInFlight.value.delete(chatId)
       if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
       recoveryOutcomeStorageUnavailable.value = true
       throw new Error('Recovery is unavailable because its safety state cannot be saved.')
@@ -3703,6 +3856,7 @@ export const useProjectStore = defineStore('projects', () => {
           refreshRecoveryOutcomes()
         } catch { recoveryOutcomeStorageUnavailable.value = true }
       }
+      recoveryInFlight.value.delete(chatId)
     }
   }
 
@@ -3839,7 +3993,7 @@ export const useProjectStore = defineStore('projects', () => {
    * `waitForSettledReply: true` (switchChat's own open, not background polls)
    * keeps that same loading flag held past the first fetch when the chat's
    * last turn is an unanswered user message: the history endpoint can resolve
-   * before the SDK session file catches up with the just-finished reply (e.g.
+   * before the conversation log includes the just-finished reply (e.g.
    * opening a chat right as its turn settles, or from a push notification),
    * which used to clear the loading flag and show an incomplete transcript
    * with no visible sign anything was still pending. Retries on the same
@@ -3850,23 +4004,43 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function loadMessages(
     chatId: string,
-    opts?: { background?: boolean; waitForSettledReply?: boolean },
+    opts?: { background?: boolean; waitForSettledReply?: boolean; refreshFrom?: number },
   ) {
-    const generation = (messageLoadGenerations.get(chatId) || 0) + 1
-    messageLoadGenerations.set(chatId, generation)
-    if (!opts?.background) loadingMessages.value[chatId] = true
+    // Only a refresh started during this open can finish it early, and
+    // only if it actually applied a completed transcript.
+    const generation = opts?.background ? messageLoadGenerations.get(chatId) : Symbol()
+    if (!opts?.background && generation) {
+      messageLoadGenerations.set(chatId, generation)
+      confirmedEmptyHistory.value.delete(chatId)
+      loadingMessages.value[chatId] = true
+    }
+    let reveal = !opts?.background
     try {
-      await loadMessagesFromServer(chatId)
-      if (opts?.waitForSettledReply && !opts?.background) {
+      const coldOpen = opts?.waitForSettledReply && !opts.background && !messages.value[chatId]?.length
+      const applied = await loadMessagesFromServer(chatId, opts?.refreshFrom, coldOpen ? OPEN_HISTORY_LIMIT : HISTORY_LIMIT)
+      if (opts?.background) {
+        reveal = Boolean(applied && messages.value[chatId]?.length && hasSettledHistory(chatId))
+        return
+      }
+      if (applied === false) return
+      if (applied === true && messageLoadGenerations.get(chatId) === generation
+        && !messages.value[chatId]?.length && !historyMeta.value[chatId]?.total) {
+        confirmedEmptyHistory.value.add(chatId)
+      }
+      if (opts?.waitForSettledReply && messageLoadGenerations.get(chatId) === generation) {
+        // The current read has replaced the stale cache. If a stream starts
+        // during the wait, ChatPanel can now show its live turn immediately.
+        if (applied) delete staleHistoryHidden.value[chatId]
+        if (isChatStreaming(chatId) || hasSettledHistory(chatId)) return
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
         // tail belongs to a live stream; archived chats never receive result WS.
         for (const delay of [50, 100, 150, 200, 300]) {
-          if (chats.value.some(chat => chat.chat_id === chatId) || bootstrapped.value) break
+          if (isChatStreaming(chatId) || chats.value.some(chat => chat.chat_id === chatId) || bootstrapped.value) break
           await sleep(delay)
         }
       }
-      if (opts?.waitForSettledReply && !opts?.background && !isArchivedChat(chatId)) {
+      if (opts?.waitForSettledReply && !isArchivedChat(chatId)) {
         const last = (messages.value[chatId] || []).at(-1)
         // Anything that is not a settled row leaves the turn's answer missing:
         // the trailing user bubble of an unanswered question, or a trace-only
@@ -3880,6 +4054,7 @@ export const useProjectStore = defineStore('projects', () => {
           for (const delay of [300, 700, 1500, 3000]) {
             if (messageLoadGenerations.get(chatId) !== generation) return
             await sleep(delay)
+            if (messageLoadGenerations.get(chatId) !== generation || isChatStreaming(chatId)) return
             await loadMessagesFromServer(chatId)
             if (hasSettledHistory(chatId) || streaming.value[chatId] || projectStreaming.value[chatId]) break
           }
@@ -3889,34 +4064,37 @@ export const useProjectStore = defineStore('projects', () => {
       // A refresh can overlap a chat switch or a reconnect. Only the newest
       // request owns the loading flag, otherwise an older response can hide
       // the indicator while the current history is still pending.
-      if (messageLoadGenerations.get(chatId) === generation) {
+      if (generation && messageLoadGenerations.get(chatId) === generation && reveal) {
+        // Reveal the final rows together, falling back to the cache on failure.
+        delete staleHistoryHidden.value[chatId]
         delete loadingMessages.value[chatId]
         messageLoadGenerations.delete(chatId)
       }
     }
   }
 
-  async function loadMessagesFromServer(chatId: string) {
+  async function loadMessagesFromServer(chatId: string, refreshFrom?: number, pageLimit = HISTORY_LIMIT) {
     // Restore the AskUserQuestion picker before touching history. Runs on every
     // chat open / reconnect, so a reloaded chat paused on a question shows the
     // interactive picker again instead of the dead trace row. Independent of
     // server history, so it survives the early returns below.
     rebuildPendingQuestion(chatId)
     rebuildPendingPermission(chatId)
-    // Fetch authoritative history from the SDK session on the server.
+    // Fetch the authoritative AG-UI conversation log.
     // This catches schedule outputs, turns from other devices, etc.
-    // `limit=50` asks for the paginated envelope (newest tail window); an
-    // older server answers with the legacy flat array and the code below
-    // handles both transparently.
-    type ServerEnvelope = {
-      items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
-      send_receipts?: Record<string, { pending?: boolean; turn_index?: number }>
+    const indexedEnd = (rows: ChatMessage[]) => {
+      for (let p = rows.length - 1; p >= 0; p--) {
+        const index = rows[p].i
+        if (index != null) return index + 1
+      }
+      return 0
     }
-    const fetchPage = async (ids: string[], limit: number) => {
-      const query = new URLSearchParams({ limit: String(limit) })
+    const fetchPage = async (ids: string[], limit: number, offset = 0) => {
+      const query = new URLSearchParams({ limit: String(limit), activity: 'summary' })
+      if (offset) query.set('offset', String(offset))
       for (const id of ids) query.append('send_id', id)
-      const page = await api.get<ServerRow[] | ServerEnvelope>(`/api/chats/${chatId}/messages?${query}`)
-      if (!Array.isArray(page)) {
+      const page = historyWindow(await api.get<ChatEvent[] | HistoryPage>(`/api/chats/${chatId}/messages?${query}`))
+      if (page.send_receipts) {
         for (const id of ids) {
           const receipt = page.send_receipts?.[id]
           if (receipt?.pending !== true && !Number.isInteger(receipt?.turn_index)) continue
@@ -3933,6 +4111,23 @@ export const useProjectStore = defineStore('projects', () => {
     const requestChat = chatById(chatId)
     const activityAtRequest = requestChat ? chatActivity(requestChat) : undefined
     const streamEpochAtRequest = streamStartEpochs.get(chatId) || 0
+    // Live activity owns the unfinished turn. Keep earlier replies even if a
+    // queue entry or background wake started while this chat was closed.
+    function visibleRows(items: ChatMessage[]) {
+      const rows = normalizeMessages(items)
+      if (historyEndsBelievedStream(chatId, rows, streamEpochAtRequest)) markServerStreamEnded(chatId)
+      const last = rows.at(-1)
+      if (!projectStreaming.value[chatId] || !last || (last.timestamp && !last.is_error && isSettledHistoryRow(last))) return rows
+      const localUser = messages.value[chatId]?.filter(row => row.role === 'user').at(-1)
+      if (!localUser) return rows
+      let cut = -1
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i]
+        if (cut < 0 && (wakeStreaming.value[chatId] ? row.role === 'system' && !row.tool_name : row.role === 'user')) cut = i
+        if (row.role === 'user' && row.content === localUser.content) return cut < 0 ? rows : rows.slice(0, cut + 1)
+      }
+      return rows
+    }
     try {
       const requestSeq = (messageRequestsIssued.get(chatId) || 0) + 1
       messageRequestsIssued.set(chatId, requestSeq)
@@ -3942,395 +4137,291 @@ export const useProjectStore = defineStore('projects', () => {
       // The server caps ownership lookups at 100 IDs per history page.
       // Extra batches only need receipts. Failure to read them must neither
       // discard a draft nor prevent the successful history read from rendering.
-      const serverMsgs = await fetchPage(ids.splice(0, 100), 50)
+      const serverMsgs = await fetchPage(ids.splice(0, 100), pageLimit)
       while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
+      // A suspended tab can miss more than a page of activity. Without
+      // the intervening user row the merge would put the answer in the
+      // preceding turn, above the still-unindexed local prompt. Bridge
+      // only the gap to the cached server rows, before applying any page.
+      if (serverMsgs.hasMore) {
+        const cached = messages.value[chatId] ?? []
+        const cachedEnd = indexedEnd(cached)
+        let boundary = serverMsgs.start
+        // A stale Activity revision can belong to any previously loaded
+        // page. Extend the same race-checked refresh through that slot.
+        const target = refreshFrom == null ? cachedEnd : Math.min(cachedEnd, refreshFrom)
+        // A tail of cancelled runs has no visible row to scroll from.
+        // Continue only until there is an anchor, or we reach the start.
+        if ((cachedEnd || !serverMsgs.rows.length) && boundary > target) {
+          const pages = [serverMsgs.rows]
+          let total = serverMsgs.total
+          while (boundary > target && (cachedEnd || !pages.at(-1)?.length)) {
+            if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
+            const limit = Math.min(cachedEnd ? 200 : HISTORY_LIMIT, boundary - target)
+            let page = await fetchPage([], limit, total - boundary)
+            if (page.total < serverMsgs.total) return
+            // Offsets count back from the live end. Correct once if new
+            // rows arrived while fetching this page (as in loadOlderMessages).
+            if (page.total !== total) {
+              page = await fetchPage([], limit, page.total - boundary)
+              if (page.total < serverMsgs.total) return
+            }
+            const start = page.start
+            if (start >= boundary || page.end !== boundary) return
+            serverMsgs.state.absorb(page.state, true)
+            pages.push(page.rows)
+            boundary = start
+            total = page.total
+          }
+          serverMsgs.start = boundary
+          serverMsgs.rows = pages.reverse().flat()
+          const first = cached[0]?.i ?? boundary
+          serverMsgs.hasMore = first > 0
+          serverMsgs.nextOffset = first > 0 ? serverMsgs.total - first : null
+        }
+      }
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
+      const pending = pendingFinal.value[chatId]
+      if (pending && pending === messages.value[chatId]?.at(-1)) {
+        const rows = serverMsgs.rows
+        const tail = rows.at(-1)
+        // A first page can otherwise replace the entire unindexed live turn
+        // with just its user bubble and trace. Retry without flashing it.
+        if (!isSettledHistoryRow(tail)) return false
+        // The mid-stream cut below would discard even matching text before
+        // its completion stamp lands. Only hand over if it will render.
+        if (projectStreaming.value[chatId] && !historyEndsBelievedStream(chatId, rows, streamEpochAtRequest)) return false
+        delete pendingFinal.value[chatId]
+      }
       if (activityAtRequest === undefined) historySyncedActivity.delete(chatId)
       else historySyncedActivity.set(chatId, activityAtRequest)
-      if (Array.isArray(serverMsgs) && !serverMsgs.length) {
-        reconcileQueuedWithMessages(chatId)
-        return
+      const env = serverMsgs
+      const state = conversationState(chatId)
+      state.absorb(env.state)
+      historyMeta.value[chatId] = {
+        total: env.total,
+        hasMore: Boolean(env.hasMore),
+        nextOffset: env.nextOffset ?? null,
+        limit: HISTORY_LIMIT,
       }
 
-      // ── Envelope mode: merge the newest window into the cached timeline ──
-      if (!Array.isArray(serverMsgs)) {
-        const env = serverMsgs
-        historyMeta.value[chatId] = {
-          total: env.total,
-          hasMore: Boolean(env.hasMore),
-          nextOffset: env.nextOffset ?? null,
-          limit: env.limit || 50,
+      let windowRows = visibleRows(env.rows)
+      // A cancelled run can occupy a page slot without producing any rows.
+      // Retire its cached echo by slot: a later run can reuse the turn index.
+      const rowKey = (row: ChatMessage) => `${row.i}:${row.run_row ?? ''}`
+      const returned = new Set(env.rows.map(rowKey))
+      const local = (messages.value[chatId] || []).filter(row =>
+        row.run_row == null || row.i == null || row.i < env.start || row.i >= env.end || returned.has(rowKey(row)))
+      const firstIndex = local.length ? local[0].i : undefined
+      // How far the cache claims to reach, from its last INDEXED row: rows
+      // added locally (a failed-send notice, say) carry no index and must not
+      // inflate it, or a shrink check built on length would discard them.
+      const cachedEnd = indexedEnd(local)
+      if (
+        !local.length ||
+        // A local cache holding only un-indexed rows (the optimistic user
+        // bubble on a brand-new chat's first turn, say) has no firstIndex
+        // to merge by - but only adopt the window wholesale once the
+        // server actually has rows to offer. An empty window here just
+        // means the turn hasn't persisted yet (still "Thinking..."), and
+        // wholesale-adopting it would wipe the pending optimistic bubble
+        // until the next reload repopulates it.
+        (typeof firstIndex !== 'number' && windowRows.length > 0) ||
+        (typeof firstIndex === 'number' && env.total <= firstIndex) ||
+        // The server assembled FEWER rows than we hold - a pruned or
+        // unreadable session segment. Merging by index would refresh the
+        // prefix and leave the stale tail untouched, showing messages that
+        // are no longer part of the chat, so the window wins outright.
+        (typeof firstIndex === 'number' && env.total < cachedEnd)
+      ) {
+        // Empty cache, cache from a pre-envelope server, or the session
+        // reset/shrank: adopt the window wholesale.
+        messages.value[chatId] = windowRows
+      } else {
+        // Index-addressed merge: refresh rows we already hold, append new
+        // tail rows, keep older pages loaded via loadOlderMessages.
+        // A full refresh can reach further back than the short open page.
+        // Only scrollback may prepend those slots; keep its boundary even
+        // when this response went all the way back to slot zero.
+        if (firstIndex != null && firstIndex > env.start) {
+          windowRows = windowRows.filter(row => row.i == null || row.i >= firstIndex)
+          historyMeta.value[chatId] = {
+            total: env.total, hasMore: true, nextOffset: env.total - firstIndex, limit: HISTORY_LIMIT,
+          }
         }
-
-        let windowRows = normalizeMessages(env.items.map(toChatMessage))
-
-        // Mid-stream guard, window-scoped version of the legacy rule below:
-        // while the chat streams, the live trace owns the in-flight turn, so
-        // drop trailing history past the last known user bubble unless the
-        // window already ends in a settled reply.
-        if (historyEndsBelievedStream(chatId, windowRows, streamEpochAtRequest)) markServerStreamEnded(chatId)
-        if (projectStreaming.value[chatId] && windowRows.length) {
-          const lastServer = windowRows[windowRows.length - 1]
-          const serverTurnSettled = Boolean(
-            lastServer
-            && isSettledHistoryRow(lastServer)
-            && !lastServer.is_error
-            && lastServer.timestamp,
-          )
-          if (!serverTurnSettled) {
-            const localMsgs = messages.value[chatId] || []
-            let lastLocalUserIdx = -1
-            for (let i = localMsgs.length - 1; i >= 0; i--) {
-              if (localMsgs[i].role === 'user') {
-                lastLocalUserIdx = i
+        //
+        // Rows are looked up by their ABSOLUTE index, never by `abs -
+        // firstIndex`: `local` is not a contiguous run of server-indexed
+        // rows. An optimistic user bubble, flushed streaming rows and the
+        // local system notices all sit in it with
+        // `i === undefined`, and every one of them shifted the position
+        // arithmetic by one - so the window's rows landed on the wrong slots,
+        // rendering an assistant reply twice and silently overwriting the
+        // failed-send warning on the next refresh.
+        const posByIndex = new Map<string, number>()
+        local.forEach((row, pos) => {
+          if (typeof row.i === 'number') posByIndex.set(rowKey(row), pos)
+        })
+        const merged = local.slice()
+        // Where the un-indexed live tail begins: everything the client
+        // rendered from streaming events (optimistic user bubble, activity
+        // groups, the final answer) sits after the last server-indexed row.
+        let tailStart = merged.length
+        for (let p = merged.length - 1; p >= 0; p--) {
+          if (typeof merged[p].i === 'number') {
+            tailStart = p + 1
+            break
+          }
+        }
+        // Exact identity, except for wire-pruned lazy rows: the server
+        // elides an oversized _thinking row's middle, so its content can
+        // never equal the live copy that holds the full text. Match those
+        // on head + tail + minimum length instead.
+        const LAZY_MARKER_RE = /\n… \(\d+ chars hidden, expand to load\)\n/
+        const sameRow = (row: ChatMessage, item: ChatMessage) => {
+          if (row.role !== item.role) return false
+          if ((row.tool_name || '') !== (item.tool_name || '')) return false
+          if (row.content === item.content) return true
+          if (item.lazy && item.full_length != null) {
+            const m = item.content.match(LAZY_MARKER_RE)
+            if (m && m.index !== undefined) {
+              const head = item.content.slice(0, m.index)
+              const tail = item.content.slice(m.index + m[0].length)
+              return row.content.length >= item.full_length
+                && row.content.startsWith(head)
+                && row.content.endsWith(tail)
+            }
+          }
+          return false
+        }
+        // Position of the last row the window has placed so far. Server rows
+        // are placed in window order, each after the one before it, and a
+        // new row goes at the END of the cursor's turn (just above the next
+        // user bubble), so each turn keeps its own rows. Inserting at one
+        // fixed boundary instead put a queued turn's activity and answer
+        // above its own user bubble whenever the turn before it was still
+        // un-indexed at reconcile time.
+        //
+        // A late workflow child is the one insertion inside the indexed
+        // prefix. Move the boundary and held positions along with it.
+        let cursor = tailStart - 1
+        const nextUserAfter = (pos: number) => {
+          let p = pos + 1
+          while (p < merged.length && merged[p].role !== 'user') p++
+          return p
+        }
+        const turnStartOf = (pos: number) => {
+          let p = pos
+          while (p > tailStart && merged[p].role !== 'user') p--
+          return Math.max(p, tailStart)
+        }
+        for (const item of windowRows) {
+          const abs = item.i
+          if (typeof abs !== 'number') continue
+          const pos = posByIndex.get(rowKey(item))
+          if (pos !== undefined) {
+            // The server row is authoritative for content, but its footer
+            // facts land only once `record_turn` has written the turn to the
+            // durable transcript. Keep whatever the live stream already gave
+            // us for the fields the row is still missing.
+            merged[pos] = mergeMessageFields(item, merged[pos])
+            cursor = pos
+            continue
+          }
+          if (item.workflow_tool_use_id && item.subagent && cursor >= 0 && cursor < tailStart
+            && merged[cursor].workflow_tool_use_id === item.workflow_tool_use_id) {
+            merged.splice(++cursor, 0, item)
+            tailStart++
+            for (let p = cursor; p < tailStart; p++) {
+              if (merged[p].i != null) posByIndex.set(rowKey(merged[p]), p)
+            }
+            continue
+          }
+          if (abs < cachedEnd && item.run_row == null) {
+            // An index below cachedEnd that we don't hold is a hole in the
+            // cache (loadOlderMessages fills those); skip it rather than
+            // appending it out of order at the tail.
+            continue
+          }
+          // A server row the cache holds only as an un-indexed live copy
+          // (optimistic user bubble, streamed activity group or final
+          // answer) must REPLACE that copy, not land next to it. A refresh
+          // while the turn was live (WS reconnect, chat switch back, the
+          // post-result reconcile) otherwise appended the server copy of
+          // the whole turn — the reported "double message", on the user
+          // bubble first and then on the Activity group + answer. A server
+          // user row pairs with a later live bubble, by the server-assigned
+          // turn_index first and then by text; any other row only with a
+          // copy inside the cursor's own turn. Identical texts pair
+          // one-to-one, so a genuine repeat send keeps both copies countable.
+          // A new row always lands after every held row.
+          cursor = Math.max(cursor, tailStart - 1)
+          const end = nextUserAfter(cursor)
+          let match = -1
+          if (item.role === 'user') {
+            // The next bubble is normally this row's live copy, but an
+            // undelivered one (a failed send kept in the transcript) can sit
+            // ahead of it. Skipped bubbles stay above, in their own turn.
+            let byText = -1
+            for (let p = end; p < merged.length; p++) {
+              const row = merged[p]
+              if (row.role !== 'user' || typeof row.i === 'number') continue
+              if (item.turn_index != null && row.turn_index === item.turn_index) {
+                match = p
+                break
+              }
+              // A bubble the server already numbered as another turn is not
+              // this row's copy, however alike the text.
+              const otherTurn = item.turn_index != null && row.turn_index != null
+              if (byText < 0 && !otherTurn && sameRow(row, item)) byText = p
+            }
+            if (match < 0) match = byText
+          } else {
+            for (let p = turnStartOf(cursor); p < end; p++) {
+              const row = merged[p]
+              if (typeof row.i !== 'number' && sameRow(row, item)) {
+                match = p
                 break
               }
             }
-            if (lastLocalUserIdx >= 0) {
-              const lastLocalUser = localMsgs[lastLocalUserIdx]
-              let serverLastUserIdx = -1
-              for (let i = windowRows.length - 1; i >= 0; i--) {
-                if (windowRows[i].role === 'user' && windowRows[i].content === lastLocalUser.content) {
-                  serverLastUserIdx = i
-                  break
-                }
-              }
-                if (serverLastUserIdx >= 0 && wakeStreaming.value[chatId]) {
-                // A wake follows a settled turn: keep that turn and cut at the
-                // wake's notice row, or nowhere when it has none yet.
-                let noticeIdx = -1
-                for (let i = windowRows.length - 1; i > serverLastUserIdx; i--) {
-                  const row = windowRows[i]
-                  if (row.role === 'system' && !row.tool_name) { noticeIdx = i; break }
-                }
-                if (noticeIdx >= 0) windowRows = windowRows.slice(0, noticeIdx + 1)
-              } else if (serverLastUserIdx >= 0) {
-                // The matched local bubble can be an older turn when the engine
-                // started a new one while this chat was not open (a background
-                // task wake, a drained queued follow-up). Cut after the newest
-                // server user row instead: the in-flight turn is that row, so
-                // its progress is still cut, and earlier settled replies stay.
-                let newestUserIdx = serverLastUserIdx
-                for (let i = windowRows.length - 1; i > serverLastUserIdx; i--) {
-                  if (windowRows[i].role === 'user') { newestUserIdx = i; break }
-                }
-                windowRows = windowRows.slice(0, newestUserIdx + 1)
-              }
-            }
+          }
+          if (match < 0) {
+            merged.splice(end, 0, item)
+            cursor = end
+            continue
+          }
+          // The live copy is the richer one for streamed turns (usage,
+          // phase, duration); the server row contributes only its index.
+          // A user bubble is the exception: the server owns the canonical
+          // turn_index/sent_at, so merge onto the server row.
+          const row = merged[match]
+          const placed = item.role === 'user'
+            ? mergeMessageFields(item, row)
+            : { ...row, i: item.i, run_row: item.run_row }
+          if (match < cursor) {
+            // Rows placed since sit above the live copy; move it after them
+            // so the turn reads in the server's order.
+            merged.splice(match, 1)
+            merged.splice(cursor, 0, placed)
+          } else {
+            merged[match] = placed
+            cursor = match
           }
         }
-
-        const local = messages.value[chatId] || []
-        const firstIndex = local.length ? local[0].i : undefined
-        // How far the cache claims to reach, from its last INDEXED row: rows
-        // added locally (a failed-send notice, say) carry no index and must not
-        // inflate it, or a shrink check built on length would discard them.
-        let cachedEnd = 0
-        for (const row of local) {
-          if (typeof row.i === 'number' && row.i + 1 > cachedEnd) cachedEnd = row.i + 1
-        }
-        if (
-          !local.length ||
-          // A local cache holding only un-indexed rows (the optimistic user
-          // bubble on a brand-new chat's first turn, say) has no firstIndex
-          // to merge by - but only adopt the window wholesale once the
-          // server actually has rows to offer. An empty window here just
-          // means the turn hasn't persisted yet (still "Thinking..."), and
-          // wholesale-adopting it would wipe the pending optimistic bubble
-          // until the next reload repopulates it.
-          (typeof firstIndex !== 'number' && windowRows.length > 0) ||
-          (typeof firstIndex === 'number' && env.total <= firstIndex) ||
-          // The server assembled FEWER rows than we hold - a pruned or
-          // unreadable session segment. Merging by index would refresh the
-          // prefix and leave the stale tail untouched, showing messages that
-          // are no longer part of the chat, so the window wins outright.
-          (typeof firstIndex === 'number' && env.total < cachedEnd)
-        ) {
-          // Empty cache, cache from a pre-envelope server, or the session
-          // reset/shrank: adopt the window wholesale.
-          messages.value[chatId] = windowRows
-        } else {
-          // Index-addressed merge: refresh rows we already hold, append new
-          // tail rows, keep older pages loaded via loadOlderMessages.
-          //
-          // Rows are looked up by their ABSOLUTE index, never by `abs -
-          // firstIndex`: `local` is not a contiguous run of server-indexed
-          // rows. An optimistic user bubble, flushed streaming rows and the
-          // local system notices all sit in it with
-          // `i === undefined`, and every one of them shifted the position
-          // arithmetic by one - so the window's rows landed on the wrong slots,
-          // rendering an assistant reply twice and silently overwriting the
-          // failed-send warning on the next refresh.
-          const posByIndex = new Map<number, number>()
-          local.forEach((row, pos) => {
-            if (typeof row.i === 'number') posByIndex.set(row.i, pos)
-          })
-          const merged = local.slice()
-          // Where the un-indexed live tail begins: everything the client
-          // rendered from streaming events (optimistic user bubble, activity
-          // groups, the final answer) sits after the last server-indexed row.
-          let tailStart = merged.length
-          for (let p = merged.length - 1; p >= 0; p--) {
-            if (typeof merged[p].i === 'number') {
-              tailStart = p + 1
-              break
-            }
-          }
-          // Exact identity, except for wire-pruned lazy rows: the server
-          // elides an oversized _thinking row's middle, so its content can
-          // never equal the live copy that holds the full text. Match those
-          // on head + tail + minimum length instead.
-          const LAZY_MARKER_RE = /\n… \(\d+ chars hidden, expand to load\)\n/
-          const sameRow = (row: ChatMessage, item: ChatMessage) => {
-            if (row.role !== item.role) return false
-            if ((row.tool_name || '') !== (item.tool_name || '')) return false
-            if (row.content === item.content) return true
-            if (item.lazy && item.full_length != null) {
-              const m = item.content.match(LAZY_MARKER_RE)
-              if (m && m.index !== undefined) {
-                const head = item.content.slice(0, m.index)
-                const tail = item.content.slice(m.index + m[0].length)
-                return row.content.length >= item.full_length
-                  && row.content.startsWith(head)
-                  && row.content.endsWith(tail)
-              }
-            }
-            return false
-          }
-          // Position of the last row the window has placed so far. Server rows
-          // are placed in window order, each after the one before it, and a
-          // new row goes at the END of the cursor's turn (just above the next
-          // user bubble), so each turn keeps its own rows. Inserting at one
-          // fixed boundary instead put a queued turn's activity and answer
-          // above its own user bubble whenever the turn before it was still
-          // un-indexed at reconcile time.
-          //
-          // Every splice below lands at or after tailStart, so the held rows'
-          // positions in posByIndex never shift.
-          let cursor = tailStart - 1
-          const nextUserAfter = (pos: number) => {
-            let p = pos + 1
-            while (p < merged.length && merged[p].role !== 'user') p++
-            return p
-          }
-          const turnStartOf = (pos: number) => {
-            let p = pos
-            while (p > tailStart && merged[p].role !== 'user') p--
-            return Math.max(p, tailStart)
-          }
-          for (const item of windowRows) {
-            const abs = item.i
-            if (typeof abs !== 'number') continue
-            const pos = posByIndex.get(abs)
-            if (pos !== undefined) {
-              // The server row is authoritative for content, but its footer
-              // facts land only once `record_turn` has written the turn to the
-              // durable transcript. Keep whatever the live stream already gave
-              // us for the fields the row is still missing.
-              merged[pos] = mergeMessageFields(item, merged[pos])
-              cursor = pos
-              continue
-            }
-            if (abs < cachedEnd) {
-              // An index below cachedEnd that we don't hold is a hole in the
-              // cache (loadOlderMessages fills those); skip it rather than
-              // appending it out of order at the tail.
-              continue
-            }
-            // A server row the cache holds only as an un-indexed live copy
-            // (optimistic user bubble, streamed activity group or final
-            // answer) must REPLACE that copy, not land next to it. A refresh
-            // while the turn was live (WS reconnect, chat switch back, the
-            // post-result reconcile) otherwise appended the server copy of
-            // the whole turn — the reported "double message", on the user
-            // bubble first and then on the Activity group + answer. A server
-            // user row pairs with a later live bubble, by the server-assigned
-            // turn_index first and then by text; any other row only with a
-            // copy inside the cursor's own turn. Identical texts pair
-            // one-to-one, so a genuine repeat send keeps both copies countable.
-            // A new row always lands after every held row.
-            cursor = Math.max(cursor, tailStart - 1)
-            const end = nextUserAfter(cursor)
-            let match = -1
-            if (item.role === 'user') {
-              // The next bubble is normally this row's live copy, but an
-              // undelivered one (a failed send kept in the transcript) can sit
-              // ahead of it. Skipped bubbles stay above, in their own turn.
-              let byText = -1
-              for (let p = end; p < merged.length; p++) {
-                const row = merged[p]
-                if (row.role !== 'user' || typeof row.i === 'number') continue
-                if (item.turn_index != null && row.turn_index === item.turn_index) {
-                  match = p
-                  break
-                }
-                // A bubble the server already numbered as another turn is not
-                // this row's copy, however alike the text.
-                const otherTurn = item.turn_index != null && row.turn_index != null
-                if (byText < 0 && !otherTurn && sameRow(row, item)) byText = p
-              }
-              if (match < 0) match = byText
-            } else {
-              for (let p = turnStartOf(cursor); p < end; p++) {
-                const row = merged[p]
-                if (typeof row.i !== 'number' && sameRow(row, item)) {
-                  match = p
-                  break
-                }
-              }
-            }
-            if (match < 0) {
-              merged.splice(end, 0, item)
-              cursor = end
-              continue
-            }
-            // The live copy is the richer one for streamed turns (usage,
-            // phase, duration); the server row contributes only its index.
-            // A user bubble is the exception: the server owns the canonical
-            // turn_index/sent_at, so merge onto the server row.
-            const row = merged[match]
-            const placed = item.role === 'user'
-              ? mergeMessageFields(item, row)
-              : { ...row, i: item.i }
-            if (match < cursor) {
-              // Rows placed since sit above the live copy; move it after them
-              // so the turn reads in the server's order.
-              merged.splice(match, 1)
-              merged.splice(cursor, 0, placed)
-            } else {
-              merged[match] = placed
-              cursor = match
-            }
-          }
-          // The pairing loop above already matched a server row to its live
-          // copy. The prune is the leftover case: a hole below `cachedEnd`, an
-          // archived transcript window, or a turn the loop could not pair left
-          // an optimistic user bubble with no server counterpart of its own.
-          messages.value[chatId] = dropSupersededLiveTail(
-            pruneOrphanOptimisticUsers(merged, windowRows),
-            tailStart,
-            windowRows,
-          )
-        }
-        persistMessages()
-        // Same rule the flat branch below applies, through the same predicate:
-        // a trace-only tail is the turn still being written, not its end.
-        if (
-          streaming.value[chatId]
-          && !projectStreaming.value[chatId]
-          && !queuedMessages.value[chatId]?.length
-          && hasSettledHistory(chatId)
-        ) {
-          clearStreamingState(chatId)
-        }
-        reconcileQueuedWithMessages(chatId)
-        return
-      }
-
-      let normalizedServer = normalizeMessages(serverMsgs.map(toChatMessage))
-
-      // While the server declares this chat is actively streaming, don't let
-      // /messages pull in the assistant's progress into the historical timeline:
-      // the live trace already owns the current turn. Loading mid-turn activity
-      // creates a duplicate Activity row below the live one.
-      //
-      // But `projectStreaming` reflects the events-WS view, which can lag the
-      // server truth — for example when the chat is opened from a push
-      // notification before the events socket re-snapshots `chat_streaming_done`.
-      // When the server's history already ends in a *completed* assistant reply
-      // (it carries a completion `sent_at`/timestamp overlaid by the
-      // orchestration layer), the turn is settled server-side and truncating
-      // would silently drop the real answer, leaving only the user's last turn.
-      // In that case skip the truncation so the finished reply renders.
-      if (historyEndsBelievedStream(chatId, normalizedServer, streamEpochAtRequest)) markServerStreamEnded(chatId)
-      if (projectStreaming.value[chatId]) {
-        const lastServer = normalizedServer[normalizedServer.length - 1]
-        const serverTurnSettled = Boolean(
-          lastServer
-          && isSettledHistoryRow(lastServer)
-          && !lastServer.is_error
-          && lastServer.timestamp,
+        // The pairing loop above already matched a server row to its live
+        // copy. The prune is the leftover case: a hole below `cachedEnd`, an
+        // archived transcript window, or a turn the loop could not pair left
+        // an optimistic user bubble with no server counterpart of its own.
+        messages.value[chatId] = dropSupersededLiveTail(
+          pruneOrphanOptimisticUsers(merged, windowRows),
+          tailStart,
+          windowRows,
         )
-        if (!serverTurnSettled) {
-          const localMsgs = messages.value[chatId] || []
-          let lastLocalUserIdx = -1
-          for (let i = localMsgs.length - 1; i >= 0; i--) {
-            if (localMsgs[i].role === 'user') {
-              lastLocalUserIdx = i
-              break
-            }
-          }
-          if (lastLocalUserIdx >= 0) {
-            const lastLocalUser = localMsgs[lastLocalUserIdx]
-            let serverLastUserIdx = -1
-            for (let i = normalizedServer.length - 1; i >= 0; i--) {
-              if (normalizedServer[i].role === 'user' && normalizedServer[i].content === lastLocalUser.content) {
-                serverLastUserIdx = i
-                break
-              }
-            }
-            if (serverLastUserIdx >= 0) {
-              // Cut after the newest server user row, not the matched local
-              // one: an engine-started turn (a background task wake, a drained
-              // queued follow-up) is not in the local cache yet, so the matched
-              // bubble can be an older turn whose finished reply must stay.
-              let newestUserIdx = serverLastUserIdx
-              for (let i = normalizedServer.length - 1; i > serverLastUserIdx; i--) {
-                if (normalizedServer[i].role === 'user') { newestUserIdx = i; break }
-              }
-              normalizedServer = normalizedServer.slice(0, newestUserIdx + 1)
-            }
-          }
-        }
       }
-
-      let normalizedLocal = normalizeMessages(messages.value[chatId] || [])
-
-      // Heal orphaned optimistic user bubbles. A send queued behind a still
-      // streaming turn can leave a turn_index-less copy that the live echo
-      // failed to reconcile (see the user_echo handler). The SDK session is
-      // authoritative and holds each turn exactly once, so drop any local
-      // null-turn_index user bubble whose text already appears as a server
-      // user turn before comparing lengths — otherwise the "never shrink
-      // history" guard below would preserve the duplicate forever. The
-      // pairing is one-to-one, so a genuine repeat keeps both copies.
-      if (normalizedServer.some(m => m.role === 'user')) {
-        normalizedLocal = pruneOrphanOptimisticUsers(normalizedLocal, normalizedServer)
-      }
-
-      if (historySignature(normalizedServer) !== historySignature(normalizedLocal)) {
-        // Guard: never replace a longer local history with a shorter server
-        // history. This can happen when the SDK session was reset (e.g. resume
-        // failure caused a fresh session) and the new session file has fewer
-        // messages than the frontend accumulated from streaming events.
-        const serverUserCount = normalizedServer.filter(m => m.role === 'user').length
-        const localUserCount = normalizedLocal.filter(m => m.role === 'user').length
-        if (serverUserCount < localUserCount) {
-          const serverUsers = normalizedServer.filter(m => m.role === 'user')
-          const localUsers = normalizedLocal.filter(m => m.role === 'user')
-          let isPrefix = true
-          for (let i = 0; i < serverUsers.length; i++) {
-            if (serverUsers[i].content !== localUsers[i].content) {
-              isPrefix = false
-              break
-            }
-          }
-          const extraLocalUsers = localUsers.slice(serverUsers.length)
-          const allExtraAreOptimistic = extraLocalUsers.every(m => m.turn_index == null)
-          if (!isPrefix || !allExtraAreOptimistic) {
-            console.warn(
-              `[loadMessages] Server returned ${serverUserCount} user turns but local has ${localUserCount}; keeping local to avoid data loss`,
-            )
-            return
-          }
-        }
-        messages.value[chatId] = mergeMetadata(normalizedServer, normalizedLocal)
-        persistMessages()
-      } else if (historySignature(normalizedLocal) !== historySignature(messages.value[chatId] || [])) {
-        messages.value[chatId] = normalizedLocal
-        persistMessages()
-      }
+      state.settle(messages.value[chatId])
+      persistMessages()
+      // A trace-only tail is the turn still being written, not its end.
       if (
         streaming.value[chatId]
         && !projectStreaming.value[chatId]
@@ -4340,13 +4431,10 @@ export const useProjectStore = defineStore('projects', () => {
         clearStreamingState(chatId)
       }
       reconcileQueuedWithMessages(chatId)
+      return true
     } catch {
       // Server may not have history yet, that's fine
-    } finally {
-      // Any answer (or a failed request) ends the hold an open placed: the
-      // rows are now the server's, and after a failure the cache beats an
-      // empty "Start with a request" that would claim the chat has none.
-      if (staleHistoryHidden.value[chatId]) delete staleHistoryHidden.value[chatId]
+      return false
     }
   }
 
@@ -4366,13 +4454,11 @@ export const useProjectStore = defineStore('projects', () => {
     const meta = historyMeta.value[chatId]
     if (!meta?.hasMore || meta.nextOffset == null || loadingOlder.value[chatId]) return
     loadingOlder.value[chatId] = true
-    type OlderPage = { items: Parameters<typeof toChatMessage>[0][]; total: number; limit: number; hasMore: boolean; nextOffset: number | null }
     try {
-      const local = messages.value[chatId] || []
-      const firstIndex = local.length ? local[0].i : undefined
-      const fetchPage = (offset: number) => api.get<OlderPage>(
-        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}`
-      )
+      const firstIndex = messages.value[chatId]?.[0]?.i
+      const fetchPage = async (offset: number) => historyWindow(await api.get<HistoryPage>(
+        `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}&activity=summary`
+      ))
       // `offset` counts BACKWARD from the server's CURRENT total, so
       // `meta.nextOffset` — computed when the tail window was loaded — aims at
       // the wrong boundary as soon as the session grows in between. A 75-row
@@ -4388,33 +4474,54 @@ export const useProjectStore = defineStore('projects', () => {
         ? Math.max(0, meta.total - firstIndex)
         : meta.nextOffset
       let env = await fetchPage(offset)
-      if (Array.isArray(env)) return
       if (typeof firstIndex === 'number' && env.total !== requestedTotal) {
         const corrected = Math.max(0, env.total - firstIndex)
         if (corrected !== offset) {
           requestedTotal = env.total
           offset = corrected
           env = await fetchPage(offset)
-          if (Array.isArray(env)) return
         }
       }
-      const older = normalizeMessages(env.items.map(toChatMessage))
+      // A page of cancelled runs has no visible anchor. Continue by slot or
+      // every scroll would request the same empty page.
+      let boundary = firstIndex
+      const pageState = env.state
+      while (!env.rows.length && env.hasMore && env.start > 0 && env.end === boundary) {
+        if (env.start >= env.end) return
+        boundary = env.start
+        env = await fetchPage(env.total - boundary)
+        if (env.end !== boundary) return
+        pageState.absorb(env.state, true)
+      }
+      // A reopen or background refresh can replace the timeline while this
+      // request is in flight. Prepend to the current rows only if the same
+      // boundary still exists, and keep the refresh's newer end offset.
+      const current = messages.value[chatId]
+      const latest = historyMeta.value[chatId]
+      if (!current || current[0]?.i !== firstIndex || !latest) return
+      if (latest !== meta && latest.total < meta.total) return
+      const total = latest === meta ? env.total : Math.max(latest.total, env.total)
+      const older = normalizeMessages(env.rows)
+      const state = conversationState(chatId)
       const pageMeta = {
-        total: env.total,
+        total,
         hasMore: Boolean(env.hasMore),
-        nextOffset: env.nextOffset ?? null,
+        nextOffset: env.nextOffset == null ? null : env.nextOffset + total - env.total,
         limit: env.limit || meta.limit,
       }
-      if (!older.length || typeof firstIndex !== 'number') {
+      if (!older.length) {
+        state.absorb(pageState, true)
         historyMeta.value[chatId] = pageMeta
         return
       }
       // The page must continue directly above the loaded window; anything
       // else means the session changed underneath us and the next full
       // refresh will resync — don't splice misaligned rows in.
-      if (older[0].i === firstIndex - older.length) {
+      if ((boundary == null || env.end === boundary) && older[0].i != null && older[0].i >= env.start && older.at(-1)!.i! < env.end) {
         historyMeta.value[chatId] = pageMeta
-        messages.value[chatId] = [...older, ...local]
+        state.absorb(pageState, true)
+        state.settle(older)
+        messages.value[chatId] = [...older, ...current]
         persistMessages()
         return
       }
@@ -4422,7 +4529,7 @@ export const useProjectStore = defineStore('projects', () => {
       // previous `hasMore`/`nextOffset` so scrolling can try again. Adopting a
       // rejected page's `hasMore: false` is what made the remaining history
       // unreachable for the rest of the session.
-      historyMeta.value[chatId] = { ...meta, total: env.total }
+      historyMeta.value[chatId] = { ...latest, total }
     } catch {
       // Transient failure: leave state so the user can retry by scrolling.
     } finally {
@@ -4457,7 +4564,7 @@ export const useProjectStore = defineStore('projects', () => {
     return request
   }
 
-  // Post-result reconciliation: the SDK session file is sometimes a beat
+  // Post-result reconciliation: the conversation log is sometimes a beat
   // behind the result event (buffered writes, WS reconnect races). Retry
   // loadMessages until the server's history ends with a settled row, so the
   // bubble lands without needing a manual close/reopen.
@@ -4465,17 +4572,20 @@ export const useProjectStore = defineStore('projects', () => {
   // rendered, so it must not flash the "Updating conversation…" indicator on
   // each of its up-to-6 retries.
   async function reconcileAfterResult(chatId: string) {
+    const epoch = streamStartEpochs.get(chatId)
     const delays = [0, 300, 700, 1500, 3000, 5000]
     for (const delay of delays) {
       if (delay) await sleep(delay)
+      if (streamStartEpochs.get(chatId) !== epoch) return
       await loadMessages(chatId, { background: true })
       // The events socket owns `projectStreaming`, and it can flip back on
       // while this loop is awaiting: a new turn has started. Nothing read from
       // history before that moment describes it, so end here rather than
       // clearing the live turn's buffers. Its own result frame reconciles it.
-      if (projectStreaming.value[chatId]) return
+      if (projectStreaming.value[chatId] || streamStartEpochs.get(chatId) !== epoch) return
       const msgs = messages.value[chatId] || []
       const last = msgs[msgs.length - 1]
+      if (last && pendingFinal.value[chatId] === last) continue
       if (!last) {
         // A turn can legitimately end with nothing on the transcript (the
         // image-capability pre-flight aborts before dispatch, so /messages
@@ -4500,6 +4610,7 @@ export const useProjectStore = defineStore('projects', () => {
     // spinner running over a turn the server had already finished, until the
     // next send silently replaced it. The server says this chat is idle, so
     // the turn is over whatever the last row is.
+    delete pendingFinal.value[chatId]
     if (!projectStreaming.value[chatId]) clearStreamingState(chatId)
     // But a missing reply is not proof there is none: a fetch that failed
     // while a resumed phone was still waking its network reads the same as an
@@ -4628,7 +4739,7 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function switchChat(
     chatId: string,
-    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
+    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean; awaitNavigation?: boolean },
   ) {
     if (!(await ensureWorkspaceForChat(chatId, opts?.shouldOpen))) return
     if (opts?.shouldOpen && !opts.shouldOpen()) return
@@ -4646,11 +4757,10 @@ export const useProjectStore = defineStore('projects', () => {
     const currentRoute = router.currentRoute.value
     const currentRouteChatId = currentRoute.params.chatId
     if (currentRouteChatId !== chatId) {
-      // Fire-and-forget: the route is a consequence of this switch, not a gate
-      // on it. The guards above already refused the switch when a surface holds
-      // an unsaveable draft, and a `beforeEach` guard still vetoes Browser
-      // Back/Forward for the same reason.
-      void router.push(`/chat/${chatId}`)
+      // A care question must wait for navigation before sending. Ordinary
+      // switches can activate immediately, as before.
+      const navigation = router.push(`/chat/${chatId}`)
+      if (opts?.awaitNavigation && (await navigation || router.currentRoute.value.params.chatId !== chatId)) return
     }
     if (activeChatId.value === chatId) {
       void markRead(chatId)
@@ -4791,6 +4901,23 @@ export const useProjectStore = defineStore('projects', () => {
     ws.send(JSON.stringify({ type: 'focus', focused: _currentFocused(chatId) }))
   }
 
+  // Live receipts only: history and optimistic bubbles cannot confirm a send.
+  type ChatObserver = (event: ChatEvent, activeRun?: string) => void
+  const chatObservers = new Map<string, Set<ChatObserver>>()
+  function observeChatEvents(chatId: string, observer: ChatObserver) {
+    const observers = chatObservers.get(chatId) ?? new Set<ChatObserver>()
+    chatObservers.set(chatId, observers)
+    observers.add(observer)
+    return () => {
+      observers.delete(observer)
+      if (!observers.size) chatObservers.delete(chatId)
+    }
+  }
+
+  function chatSocketReady(chatId: string) {
+    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN
+  }
+
   function connectWs(chatId: string) {
     if (sockets.value[chatId]) return
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -4804,6 +4931,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onopen = () => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       opened = true
+      openChats.value.add(chatId)
       lastChatFrameAt[chatId] = nowMs()
       sendFocus(chatId)
       flushQueuedResponses(chatId)
@@ -4813,6 +4941,8 @@ export const useProjectStore = defineStore('projects', () => {
       delete queuedTakeAcks[chatId]
     }
 
+    const state = conversationState(chatId)
+    const { reduce } = createConversation(state)
     ws.onmessage = (ev) => {
       if (toRaw(sockets.value[chatId]) !== ws) return
       // Any frame (including the server keepalive) proves the socket is live.
@@ -4820,25 +4950,19 @@ export const useProjectStore = defineStore('projects', () => {
       // A working socket clears the reconnect backoff so a later drop starts
       // from a fast first retry again.
       chatReconnectAttempts[chatId] = 0
-      const event: WsEvent = JSON.parse(ev.data)
-      // Liveness and an auth challenge are not chat events: neither may reach
-      // history, and the reconnect policy owns what happens after the second.
-      if (event.type === 'keepalive' || event.type === 'auth_required') return
-      // First real frame after a drop/half-open recovery: drop the frozen
-      // ephemeral timeline so broker replay rebuilds without duplicating it.
-      const sendRejection = (event.type === 'error' || event.type === 'server_restarting') && event.send_id
-      if (!sendRejection && pendingStreamResync.delete(chatId)) {
-        streamingText.value[chatId] = ''
-        streamingThinking.value[chatId] = ''
-        streamingTimeline.value[chatId] = []
-        delete streamingTextPhase.value[chatId]
-      }
-      handleEvent(chatId, event)
+      let event: ChatEvent
+      try { event = JSON.parse(ev.data) } catch { return }
+      if (!event || typeof event.type !== 'string') return
+      if (event.type === 'CUSTOM' && (event.name === 'ciao.keepalive' || event.name === 'ciao.auth_required')) return
+      const activeRun = state.active
+      reduce(chatId, event)
+      for (const observer of chatObservers.get(chatId) ?? []) observer(event, activeRun)
     }
 
     ws.onclose = (event: CloseEvent) => {
       const isCurrent = toRaw(sockets.value[chatId]) === ws
       if (isCurrent) {
+        openChats.value.delete(chatId)
         releaseFrames(chatId)
         delete sockets.value[chatId]
         delete lastChatFrameAt[chatId]
@@ -5077,8 +5201,16 @@ export const useProjectStore = defineStore('projects', () => {
         // Vue commits before this frame paints. A paused frame must not
         // produce a late toast after the system already chose its fallback.
         await nextTick()
-        const shown = current() && notificationOnScreen(data)
+        const quietReply = data.kind === 'result' && !isNotice(data.event_id)
+        const shown = current() && (quietReply || notificationOnScreen(data))
         if (!shown && stagedId !== null) dismissToast(stagedId)
+        // The push can beat a settle frame (or arrive during a socket gap).
+        // Don't claim delivery when the page can't yet display its unread mark.
+        if (shown && quietReply && !isViewedChat(data.chat_id) &&
+            (awaitingActivitySnapshot.value || chatReplyPending(data.chat_id))) {
+          reply(false)
+          return
+        }
         if (shown && !isViewedChat(data.chat_id)) {
           unread.value[data.chat_id] = 1
           persistUnread()
@@ -5121,6 +5253,9 @@ export const useProjectStore = defineStore('projects', () => {
     }
     const ws = toRaw(sockets.value[chatId])
     if (ws) {
+      openChats.value.delete(chatId)
+      const submission = questionSubmissions.value[chatId]
+      if (submission?.home && submission.pending) unconfirmedHomeAnswer(chatId, submission)
       releaseFrames(chatId)
       intentionalCloses.add(ws)
       ws.close()
@@ -5196,6 +5331,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (eventsSocket.value && eventsSocket.value.readyState <= WebSocket.OPEN) return
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${proto}//${location.host}/ws/events`)
+    annotations.beginChatPinsSnapshot()
     eventsSocket.value = ws
     lastEventsFrameAt = nowMs()
     let opened = false
@@ -5228,6 +5364,7 @@ export const useProjectStore = defineStore('projects', () => {
         eventsSocket.value = null
       }
       if (!isCurrent) return
+      awaitingActivitySnapshot.value = false
       // The handshake was refused (no session, or an origin the server will
       // not serve). Re-dialling it would spin forever against the same answer.
       if (isTerminalWsClose(event?.code)) return
@@ -5272,7 +5409,11 @@ export const useProjectStore = defineStore('projects', () => {
     schedulesRefetchTimer = scheduleTimer(() => {
       schedulesRefetchTimer = null
       void import('./tasks')
-        .then(({ useTaskStore }) => useTaskStore().fetchSchedules())
+        .then(({ useTaskStore }) => {
+          const tasks = useTaskStore()
+          tasks.scheduleEventVersion++
+          return tasks.fetchSchedules()
+        })
         .catch(() => {})
     }, 150)
   }
@@ -5349,6 +5490,9 @@ export const useProjectStore = defineStore('projects', () => {
         for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
         runningAgents.value = {}
         for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
+        stalledTurns.value = { ...msg.stalled }
+        pendingResults.value = new Set(msg.result_pending ?? [])
+        awaitingActivitySnapshot.value = false
         if (msg.restarting) {
           beginServerRestart()
         }
@@ -5393,10 +5537,18 @@ export const useProjectStore = defineStore('projects', () => {
       case 'chat_agents':
         applyRunningAgents(msg.chat_id, msg.running_agents)
         break
+      case 'chat_stalled':
+        if (msg.stalled) stalledTurns.value[msg.chat_id] = msg.stalled
+        else delete stalledTurns.value[msg.chat_id]
+        break
+      case 'chat_result_pending':
+        if (msg.pending) pendingResults.value.add(msg.chat_id)
+        else pendingResults.value.delete(msg.chat_id)
+        break
       case 'chat_streaming_started':
         {
           const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
-          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false }
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false; startedChat.replay_eligible = false }
         }
         // A new stream (a wake, a provider's own continuation) starts a new reply: the
         // previous turn's text must not run on into it in the same bubble.
@@ -5415,12 +5567,23 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_streaming_done': {
         markServerStreamEnded(msg.chat_id)
+        // A successful turn can retire a loop warning without a schedule write.
+        // Recheck on the server, including when a prior read is still in flight.
+        if (!msg.is_error) {
+          void import('./tasks').then(({ useTaskStore }) => {
+            const tasks = useTaskStore()
+            if (tasks.scheduleLoading || tasks.schedules.some(s =>
+              s.owner_chat_id === msg.chat_id && s.last_status === 'error' && !s.loop_error_superseded,
+            )) scheduleSchedulesRefetch()
+          }).catch(() => {})
+        }
         const doneChat = chats.value.find(c => c.chat_id === msg.chat_id)
         if (doneChat) {
           doneChat.last_error = msg.last_error || ''
           doneChat.failure_id = msg.failure_id || ''
           doneChat.recovery_eligible = false
           doneChat.resend_eligible = false
+          doneChat.replay_eligible = false
         }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this
@@ -5438,7 +5601,7 @@ export const useProjectStore = defineStore('projects', () => {
           // already down, skipping reconciliation here is what left the reply
           // blank until the user opened Activity to force a refetch.
           const turnSettled = last !== null && !last.is_error && isSettledHistoryRow(last)
-          if (!turnSettled || streaming.value[msg.chat_id]) {
+          if (!turnSettled || streaming.value[msg.chat_id] || pendingFinal.value[msg.chat_id]) {
             void reconcileAfterResult(msg.chat_id)
           }
         } else if (streaming.value[msg.chat_id]) {
@@ -5464,8 +5627,9 @@ export const useProjectStore = defineStore('projects', () => {
           // so the delayed-push scheduler skips this chat and our other
           // devices clear their unread automatically.
           void markRead(msg.chat_id)
-        } else if (!resultIsPass) {
-          // Optimistic local flag: binary, hydrated by the server fetch below.
+        } else if (!resultIsPass && (isNotice(msg.event_id) || !chatRunningAgents(msg.chat_id))) {
+          // The final wake can announce just before pending clears. Keep its
+          // snippet and flag now; chatUnread exposes them only once settled.
           unread.value[msg.chat_id] = 1
           persistUnread()
           if (msg.snippet) {
@@ -5485,19 +5649,12 @@ export const useProjectStore = defineStore('projects', () => {
               lastResultSnippetNeedsRebase.add(msg.chat_id)
             }
           }
-          // In-app toast for the document-visible-but-different-chat case.
-          // A memory pass is app housekeeping, not a conversation the owner
-          // started: it never sets unread or toasts. Its lifecycle is reported
-          // by the memory-insight row on Home, including a blocked pass.
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible' &&
-              !(msg.event_id && toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result'))) {
+          if (isNotice(msg.event_id) && typeof document !== 'undefined' && document.visibilityState === 'visible' &&
+              !toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result')) {
             pushToast({
-              chat_id: msg.chat_id,
-              notificationEventId: msg.event_id,
-              project_id: msg.project_id,
-              notificationKind: 'result',
-              title: msg.title || 'ciaobot',
-              body: msg.snippet || 'New message',
+              chat_id: msg.chat_id, project_id: msg.project_id,
+              notificationEventId: msg.event_id, notificationKind: 'result',
+              title: msg.title || 'ciaobot', body: msg.snippet || 'New message',
             })
           }
         }
@@ -5569,6 +5726,8 @@ export const useProjectStore = defineStore('projects', () => {
             last_error: msg.last_error || '',
             attempts: msg.attempts || 0,
             interval_seconds: msg.interval_seconds || 3600,
+            failed_at: msg.failed_at,
+            loop_run: msg.loop_run,
             kind: msg.kind,
             mode: msg.mode,
             schedule_id: msg.schedule_id,
@@ -5586,7 +5745,8 @@ export const useProjectStore = defineStore('projects', () => {
           chat.archived = true
           if (msg.archive_path) chat.archive_path = msg.archive_path
         }
-        if (archivingChats.value[msg.chat_id]) delete archivingChats.value[msg.chat_id]
+        // This event precedes Memory Queue capture. Only the initiating
+        // request knows when its work has finished.
         setChatActions(msg.chat_id, [])
         // Hold the local flag until a chat-list payload agrees: a GET that left
         // before the archive committed can still resolve after this event.
@@ -5644,10 +5804,13 @@ export const useProjectStore = defineStore('projects', () => {
         setChatActions(msg.chat_id, [])
         dropChatPinState(msg.chat_id)
         if (messages.value[msg.chat_id]) delete messages.value[msg.chat_id]
+        conversations.delete(msg.chat_id)
         if (streaming.value[msg.chat_id]) delete streaming.value[msg.chat_id]
         if (streamingText.value[msg.chat_id]) delete streamingText.value[msg.chat_id]
+        delete pendingFinal.value[msg.chat_id]
+        delete pendingTrace.value[msg.chat_id]
         delete streamingTextPhase.value[msg.chat_id]
-        if (queuedMessages.value[msg.chat_id]) delete queuedMessages.value[msg.chat_id]
+        clearQueued(msg.chat_id)
         if (unread.value[msg.chat_id]) {
           delete unread.value[msg.chat_id]
           persistUnread()
@@ -5766,7 +5929,7 @@ export const useProjectStore = defineStore('projects', () => {
   const deferredSends: Record<string, DeferredSend[]> = {}
 
   function sameDeferredPayload(a: DeferredSend, b: DeferredSend): boolean {
-    if (a.composed.trim() !== b.composed.trim()) return false
+    if (a.composed !== b.composed) return false
     // A deliberate retry is a new intent, so it never collapses into a
     // pending ordinary send of the same words.
     if ((a.origin || '') !== (b.origin || '')) return false
@@ -5808,7 +5971,7 @@ export const useProjectStore = defineStore('projects', () => {
     persistMessages()
   }
 
-  // A history reload (mergeMetadata keeps only turns the server knows about)
+  // A history reload
   // can wipe the optimistic bubble while the retry chain is still waiting, so
   // every caller must tolerate "not found". Matching on the whole payload, not
   // just the text, keeps two same-text sends carrying different attachments
@@ -5884,8 +6047,10 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     prepared?: PreparedMessage,
     onSent?: () => void,
+    corrections?: LiveDictation['corrections'],
     _deferredAttempt = 0,
   ): boolean {
+    if (needsImageReview(chatId)) return false
     // A native V2 form owns the turn until its reply/cancel is acknowledged.
     // Do not silently dismiss it by sending an unrelated composer message.
     if (activeQuestions.value[chatId]?.some(q => q.requestId) && !nativeQuestionIsDead(chatId)) {
@@ -5960,7 +6125,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, _deferredAttempt + 1),
+        () => sendMessage(chatId, text, message, onSent, corrections, _deferredAttempt + 1),
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -5974,6 +6139,9 @@ export const useProjectStore = defineStore('projects', () => {
     // Two distinct submissions can have identical text and attachments.
     const tracked = unackedSends[chatId]
     const sendId = message.sendId ?? newSendId()
+    // Attach spelling hints on the wire only, never to persisted retry frames.
+    const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
+    const hints = pairs.length ? { voice_corrections: pairs } : undefined
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -5990,14 +6158,14 @@ export const useProjectStore = defineStore('projects', () => {
       const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: SendFrame = {
-        type: 'message', text: composed, mode: 'queue', send_id: sendId,
+        text: composed, mode: 'queue', send_id: sendId,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
       payload.entry_id = queueId
       retainFrame(chatId, payload)
       sendingIds.value.add(sendId)
-      ws.send(JSON.stringify(payload))
+      ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
       onSent?.()
       return true
     }
@@ -6041,7 +6209,7 @@ export const useProjectStore = defineStore('projects', () => {
     persistStreamStartedAt()
     delete liveUsage.value[chatId]
 
-    const payload: Record<string, unknown> = { type: 'message', text: composed, send_id: sendId }
+    const payload: SendFrame = { text: composed, send_id: sendId }
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
@@ -6049,7 +6217,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
     unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
     persistUnackedSends()
-    ws.send(JSON.stringify(payload))
+    ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
     return true
   }
@@ -6061,7 +6229,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!entry) return
     settleFrame(chatId, undefined, entry.id)
     list.splice(index, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN && entry?.id) {
       ws.send(JSON.stringify({ type: 'queue_remove', entry_id: entry.id }))
@@ -6089,7 +6257,7 @@ export const useProjectStore = defineStore('projects', () => {
     const idx = list.findIndex(q => q.id === entryId)
     if (idx === -1) return
     list.splice(idx, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
   }
 
   function removeEchoedQueued(chatId: string, entryId: string | undefined, text: string) {
@@ -6103,7 +6271,7 @@ export const useProjectStore = defineStore('projects', () => {
       : list.findIndex(q => q.text.trim() === text.trim())
     if (idx === -1) return
     list.splice(idx, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
   }
 
   function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
@@ -6135,20 +6303,57 @@ export const useProjectStore = defineStore('projects', () => {
    * is changed optimistically.
    */
   function sendQueuedNow(chatId: string, entryIds: string[], interrupt = false): void {
-    const ws = sockets.value[chatId]
-    if (ws?.readyState !== WebSocket.OPEN) return
     const wanted = new Set(entryIds)
     const chosen = (queuedMessages.value[chatId] || []).filter(q => wanted.has(q.id))
-    if (!chosen.length || (interrupt && chosen.length !== 1)) return
-    ws.send(JSON.stringify({
-      type: 'queue_send_now',
-      entry_ids: chosen.map(q => q.id),
-      ...(interrupt ? { interrupt: true } : {}),
-    }))
+    if (!chosen.length || (interrupt && chosen.length !== 1) || chosen.some(q => q.settling)) return
+    const ids = chosen.map(q => q.id)
+    connectWs(chatId)
+    const ws = sockets.value[chatId]
+    if (ws?.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'queue_send_now',
+          entry_ids: ids,
+          ...(interrupt ? { interrupt: true } : {}),
+        }))
+        return
+      } catch {
+        // The socket closed between the state check and the write.
+      }
+    }
+    reportQueueError(chatId, 'The chat is reconnecting. Retry once connected.', ids)
+  }
+
+  function queueErrorFor(chatId: string) {
+    return toasts.value.find(t => t.chat_id === chatId && t.queueEntryIds)
+  }
+
+  function reportQueueError(chatId: string, message: string, entryIds?: string[]) {
+    // A second click can be refused after the first has already succeeded.
+    // Generic failures (e.g. an oversized batch) apply to the current queue.
+    const queueEntryIds = queuedFor(chatId).map(q => q.id).filter(id => !entryIds || entryIds.includes(id))
+    if (!queueEntryIds.length) return
+    const existing = queueErrorFor(chatId)
+    if (existing) {
+      existing.queueEntryIds = queueEntryIds
+      existing.body = existing.errorText = message
+      return
+    }
+    pushToast({
+      chat_id: chatId, queueEntryIds, title: 'Queued messages not sent', body: message,
+      variant: 'error', errorText: message, noFix: true,
+    })
+  }
+
+  function replaceQueue(chatId: string, entries: QueuedMessage[]) {
+    if (entries.length) queuedMessages.value[chatId] = entries
+    else delete queuedMessages.value[chatId]
+    const error = queueErrorFor(chatId)
+    if (error && !entries.some(q => error.queueEntryIds?.includes(q.id))) dismissToast(error.id)
   }
 
   function clearQueued(chatId: string) {
-    delete queuedMessages.value[chatId]
+    replaceQueue(chatId, [])
   }
 
   function stopChat(chatId: string) {
@@ -6190,7 +6395,7 @@ export const useProjectStore = defineStore('projects', () => {
       await api.post(`/api/chats/${chatId}/compact`, {})
       reattachActiveChatSocket(chatId)
     } catch (e) {
-      pushErrorToast('Could not compact chat', errorMessage(e))
+      pushErrorToast('Could not compact chat', errorMessage(e), { source: { chatId } })
     } finally {
       delete compactRequests.value[chatId]
     }
@@ -6337,7 +6542,17 @@ export const useProjectStore = defineStore('projects', () => {
     })
   }
 
+  // A missing receipt can mean the answer arrived. Home never replays it.
+  function unconfirmedHomeAnswer(chatId: string, response: QuestionResponse) {
+    clearQuestionSubmissionTimer(chatId, response.requestId, response.sessionId)
+    questionSubmissions.value[chatId] = {
+      ...response, pending: false, queued: false, retryable: false,
+      error: 'Answer not confirmed. Check the chat before trying again.',
+    }
+  }
+
   function queueQuestionResponse(chatId: string, response: QuestionResponse) {
+    if (response.home) return unconfirmedHomeAnswer(chatId, response)
     queuedQuestionResponses.set(
       responseKey(chatId, response.requestId, response.sessionId),
       response,
@@ -6432,13 +6647,32 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
+  // The replay queue can outlive the card after an acknowledgement timeout.
+  // An ordinary answer still owns this request until replay or resolution.
+  function chatAnswerQueued(chatId: string) {
+    const questions = activeQuestions.value[chatId]
+    if (!questions?.length) return false
+    for (const [key, frame] of queuedQuestionResponses) {
+      if (key.startsWith(`${chatId}\u0000`) && questions.some(q => q.requestId === frame.requestId
+        && (!q.sessionId || !frame.sessionId || q.sessionId === frame.sessionId))) return true
+    }
+    return false
+  }
+
+  function canAnswerHere(chatId: string) {
+    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN && !nativeQuestionIsDead(chatId)
+      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length && !chatAnswerQueued(chatId)
+  }
+
   function respondQuestion(
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
     action: 'reply' | 'cancel' = 'reply',
     sessionId = '',
+    source: 'chat' | 'home' = 'chat',
   ) {
+    if (source === 'home' && !canAnswerHere(chatId)) return false
     const question = activeQuestions.value[chatId]?.find(candidate => (
       candidate.requestId === requestId
       && (!sessionId || !candidate.sessionId || candidate.sessionId === sessionId)
@@ -6451,6 +6685,7 @@ export const useProjectStore = defineStore('projects', () => {
       && current.pending
     ) return true
     return sendQuestionResponse(chatId, {
+      ...(source === 'home' ? { home: true } : {}),
       requestId,
       sessionId: question.sessionId || '',
       action,
@@ -6492,18 +6727,25 @@ export const useProjectStore = defineStore('projects', () => {
    *  convert comes back as a file: it is staged as one, and the user told.
    *  An image the engine refused is not staged, and the user is told which
    *  one and why, so nothing goes out without it unnoticed. */
-  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
-    const result = await postImages(chatId, files, onProgress)
+  function stageImageUpload(chatId: string, result: ImageUploadResult): void {
     addPendingImageRefs(chatId, result.refs)
     if (result.files.length) addPendingFiles(chatId, result.files)
     for (const notice of result.notices) pushUploadNotice(notice)
-    return result
+    reportImageFailures(result)
+  }
+
+  function reportImageFailures(result: ImageUploadResult): void {
+    // A refused image is an input limit, not an engine fault.
+    for (const failure of result.failures) {
+      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+    }
   }
 
   /** Upload images for a comment, which takes image refs only: a HEIC photo
    *  the engine could not convert is not attached there, and the user is told. */
   async function uploadImageRefs(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
-    const result = await postImages(chatId, files, onProgress)
+    const result = await uploadImagesUnstaged(chatId, files, onProgress)
+    reportImageFailures(result)
     for (const notice of result.notices) {
       pushToast({
         chat_id: '',
@@ -6514,18 +6756,49 @@ export const useProjectStore = defineStore('projects', () => {
     return result.refs
   }
 
-  async function postImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
+  /** Callers own staging and notices. Quick entry must never write shared annotation keys. */
+  async function uploadImagesUnstaged(
+    chatId: string,
+    files: File[],
+    onProgress?: UploadProgressHandler,
+  ): Promise<ImageUploadResult> {
     const form = new FormData()
-    for (const f of files) form.append(f.name, f)
+    // The engine iterates multipart keys. Two pasted images can both be image.png.
+    files.forEach((file, index) => form.append(`image${index}`, file))
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
-    if (status < 200 || status >= 300) throw new Error('Image upload failed')
-    const result = parseImageUploadResults(body)
-    // A refused image is an input limit (size, format), not an engine fault:
-    // a fix chat could only restate it, so the toast offers none.
-    for (const failure of result.failures) {
-      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
-    }
-    return result
+    // The status lets a caller tell a 401 (sign-in) or 404 (chat gone) apart:
+    // XHR uploads never pass through api.ts's 401 handler.
+    if (status < 200 || status >= 300) throw Object.assign(new Error('Image upload failed'), { status })
+    return parseImageUploadResults(body, files.length)
+  }
+
+  /** Deliver a chat's first message over HTTP so the caller knows the engine
+   *  accepted it. Lays out `trimPrompt(text)` and `composeAttachmentBlock(files)` as
+   *  prepareMessage does (prompt, blank line, attachment block). Never reads or
+   *  writes annotation state or localStorage. A photo kept as a file can
+   *  leave just the attachment block after its image token is removed. */
+  async function submitPrompt(
+    chatId: string,
+    text: string,
+    attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
+  ): Promise<void> {
+    if (needsImageReview(chatId)) throw new Error('Review the attachments and try again.')
+    const typed = trimPrompt(text)
+    const block = composeAttachmentBlock(attachments.files ?? [])
+    const prompt = [typed, block].filter(Boolean).join('\n\n')
+    if (!prompt) throw new Error('Type a message to send.')
+    const images = attachments.imageRefs?.length ? attachments.imageRefs : undefined
+    await api.post<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/prompt`, images ? { prompt, images } : { prompt })
+  }
+
+  /** Best-effort DELETE /api/chats/{id}?only_if_empty=1. Never throws, never
+   *  touches localStorage (unlike deleteChat, whose clearChatDraft rewrites
+   *  ciao-chat-drafts); drops the chat from `chats` only when the server deleted it. */
+  async function discardEmptyChat(chatId: string): Promise<void> {
+    try {
+      const r = await api.del<{ deleted?: boolean }>(`/api/chats/${encodeURIComponent(chatId)}?only_if_empty=1`)
+      if (r?.deleted) chats.value = chats.value.filter(c => c.chat_id !== chatId)
+    } catch { /* best effort */ }
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
@@ -6552,454 +6825,30 @@ export const useProjectStore = defineStore('projects', () => {
     return lines
   })
 
-  function _commitStreamingTextToTimeline(chatId: string) {
-    const text = (streamingText.value[chatId] || '').trim()
-    const phase = streamingTextPhase.value[chatId]
-    if (!text) {
-      delete streamingTextPhase.value[chatId]
-      return
-    }
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({ kind: 'text', content: text, phase })
-    streamingText.value[chatId] = ''
-    delete streamingTextPhase.value[chatId]
-  }
-
-  function _commitStreamingThinkingToTimeline(chatId: string) {
-    const text = (streamingThinking.value[chatId] || '').trim()
-    if (!text) return
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({ kind: 'thinking', content: text })
-    streamingThinking.value[chatId] = ''
-  }
-
-  // The open card of a subagent call in this turn's timeline, if there is one.
-  // The card of a subagent call: in this turn's timeline, else in an earlier turn's row. A
-  // background subagent outlives the turn that launched it, so its later steps and its end
-  // arrive in a later stream and still belong to that row's card.
-  function _findSubagentCard(chatId: string, toolUseId: string): SubagentCard | undefined {
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'subagent' && entry.card.tool_use_id === toolUseId) return entry.card
-    }
-    const rows = messages.value[chatId] || []
-    for (let index = rows.length - 1; index >= 0; index--) {
-      if (rows[index].subagent?.tool_use_id === toolUseId) return rows[index].subagent
-    }
-    return undefined
-  }
-
-  // The open card of a shell call in this turn's timeline, if there is one.
-  function _findShellCard(chatId: string, toolUseId: string): ShellCard | undefined {
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'shell' && entry.card.tool_use_id === toolUseId) return entry.card
-    }
-    return undefined
-  }
-
-  function _pushToolLine(chatId: string, line: string, toolUseId?: string) {
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    const arr = streamingTimeline.value[chatId]
-    const last = arr[arr.length - 1]
-    // One slot per *rendered* line. The template renders `activityLines(content)`,
-    // which trims and drops blanks, so normalise the same way here — a raw
-    // split('\n') desyncs the moment a tool input carries a newline (#1416).
-    const added = activityLines(line)
-    if (!added.length) return
-    if (last && last.kind === 'tool' && last.tool_use_ids && last.failed) {
-      const owned = activityLines(last.content)
-      const ids = last.tool_use_ids
-      const flags = last.failed
-      const lastOwned = owned[owned.length - 1]
-      const lastId = ids[ids.length - 1]
-      const toolName = added[0].split(' ')[1]
-      // A provider can re-announce one call with a fuller summary, reusing its
-      // tool_use_id: replace that call's lines instead of stacking a duplicate.
-      // Frames without an id keep the old heuristic (same tool name, longer
-      // line replaces) — the permission line is built that way.
-      const sameCall = toolUseId !== undefined && lastId === toolUseId
-      const grew = toolUseId === undefined
-        && lastOwned !== undefined
-        && lastOwned.split(' ')[1] === toolName
-        && line.trim().length > lastOwned.length
-      if (sameCall || grew) {
-        let start = ids.length
-        if (sameCall) {
-          // Drop the whole trailing run owned by this call, not just one line.
-          while (start > 0 && ids[start - 1] === toolUseId) start--
-        } else {
-          start = Math.max(0, start - 1)
+  function createConversation(state?: ConversationState) {
+    return conversationReducer({
+      messages, streamingText, streamingThinking, streamingTextPhase, streamingTimeline,
+      deniedToolUseIds, liveSubagentActivity, state,
+    }, {
+      changed: persistMessages,
+      resync: id => pendingStreamResync.delete(id),
+      start(chatId) {
+        delete optimisticStreamOwner[chatId]
+        if (!streaming.value[chatId]) {
+          streaming.value[chatId] = true
+          if (streamingText.value[chatId] === undefined) streamingText.value[chatId] = ''
+          if (streamingThinking.value[chatId] === undefined) streamingThinking.value[chatId] = ''
         }
-        last.content = owned.slice(0, start).concat(added).join('\n')
-        last.tool_use_ids = ids.slice(0, start).concat(added.map(() => toolUseId))
-        last.failed = flags.slice(0, start).concat(added.map(() => false))
-        return
-      }
-      // A repeated id-less frame — the permission line re-announcing the same
-      // request — is the same line, not a new one (the pre-#1416 behaviour).
-      // Id-bearing calls are never deduped this way: two identical calls are two
-      // calls (#1416 review round 2), and an id-bearing call is never swallowed
-      // by an identical id-less line above it (round 3).
-      if (toolUseId === undefined && lastId === undefined && added.join('\n') === lastOwned) return
-      last.content = last.content + '\n' + added.join('\n')
-      last.tool_use_ids = ids.concat(added.map(() => toolUseId))
-      last.failed = flags.concat(added.map(() => false))
-      return
-    }
-    arr.push({
-      kind: 'tool',
-      content: added.join('\n'),
-      tool_use_ids: added.map(() => toolUseId),
-      failed: added.map(() => false),
-    })
-  }
-
-  function _pushStatusLine(chatId: string, text: string) {
-    // Compaction (and similar) status ticks arrive repeatedly while a turn
-    // works — fold them into one live line in the trace instead of stacking
-    // a new bubble per tick.
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    const arr = streamingTimeline.value[chatId]
-    const last = arr[arr.length - 1]
-    if (last && last.kind === 'status') {
-      last.content = text
-    } else {
-      arr.push({ kind: 'status', content: text })
-    }
-  }
-
-  function _pushFileCard(
-    chatId: string,
-    payload: { file_path: string; action: string; tool: string; tool_use_id?: string },
-  ) {
-    // Ignore shell false positives ("There") that are not real paths.
-    if (!isPlausibleFilePath(payload.file_path)) return
-    if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-    streamingTimeline.value[chatId].push({
-      kind: 'filecard',
-      content: payload.file_path,
-      file_path: payload.file_path,
-      action: payload.action,
-      tool: payload.tool,
-      tool_use_id: payload.tool_use_id,
-    })
-  }
-
-  // The `file_surface` MCP tool is the engine's durable surface-intent writer:
-  // it records the pin server-side, and the browser learns about it through the
-  // `chat_pin_changed` event / snapshot, never by re-deriving a pin from replayed
-  // `tool_use` touches. Ordinary Write/Edit touches still get an inline card
-  // (`_pushFileCard`), but no client-side pin mutation or auto-open remains here.
-
-  function _flushTimeline(chatId: string): StreamEntry[] {
-    const entries = streamingTimeline.value[chatId] || []
-    streamingTimeline.value[chatId] = []
-    delete deniedToolUseIds.value[chatId]
-    delete liveSubagentActivity.value[chatId]
-    return entries
-  }
-
-  function handleEvent(chatId: string, event: WsEvent) {
-    const msgs = messages.value[chatId] || []
-
-    // Any event that implies an in-flight stream flips the flag, so a resumed
-    // stream (WS reconnect with buffered-event replay from the server broker)
-    // renders as "streaming" without the client having called sendMessage.
-    // `user_echo` is included so a fresh subscribe that only has the echo
-    // buffered (turn just started, no deltas yet) still shows the indicator.
-    // `model_changed` is intentionally omitted: it is emitted after a
-    // successful capability fallback's terminal `result`, so including it
-    // here would flip streaming back on after the turn already ended.
-    // `status: stopped` is excluded too: it is the Stop request's ack, sent
-    // after the turn's terminal `result`, so counting it would put the
-    // spinner back on a finished turn until history reconciliation gave up.
-    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'wake_notice', 'token_usage'])
-    const impliesStreaming = streamingEventTypes.has(event.type)
-      && !(event.type === 'status' && event.message === 'stopped')
-      // A duplicate echo repeats a send the engine already owns; it must not
-      // put the spinner back on a finished turn.
-      && !(event.type === 'user_echo' && event.duplicate)
-    if (impliesStreaming) delete optimisticStreamOwner[chatId]
-    if (impliesStreaming && !streaming.value[chatId]) {
-      streaming.value[chatId] = true
-      if (streamingText.value[chatId] === undefined) streamingText.value[chatId] = ''
-      if (streamingThinking.value[chatId] === undefined) streamingThinking.value[chatId] = ''
-    }
-    // Anchor the live elapsed timer the first time we see this turn stream.
-    // On a WS reconnect mid-turn we don't know the true start, so this is a
-    // lower bound (timer resumes from now); the final duration on the result
-    // bubble remains authoritative.
-    if (impliesStreaming && !streamStartedAt.value[chatId]) {
-      streamStartedAt.value[chatId] = Date.now()
-      persistStreamStartedAt()
-    }
-
-    // Who spoke last in this turn: a subagent (its events carry the call they
-    // nest under) or the main agent. A status line is neither.
-    if (event.type === 'text_delta' || event.type === 'thinking' || event.type === 'tool_use' || event.type === 'tool_result') {
-      if (event.parent_tool_use_id) liveSubagentActivity.value[chatId] = event.parent_tool_use_id
-      else delete liveSubagentActivity.value[chatId]
-    }
-
-    switch (event.type) {
-      case 'user_echo': {
-        // Broker echoes the user prompt first, so a reconnecting client can
-        // render the user turn without depending on /messages being ready.
-        const trimmed = (event.text || '').trim()
-        // Queued follow-ups are drained as individual turns. Remove only the
-        // entry that just started so later messages remain visible/editable.
-        const frame = settleFrame(chatId, event.send_id, event.entry_id)
-        // The server received and started the send: drop the recovery copy.
-        acknowledgeSend(chatId, event.send_id)
-        if (!trimmed && !event.images?.length) break
-        // A duplicate without a turn index acknowledges an entry still in
-        // the server's queue. It hasn't started and owns no foreground state.
-        if (event.duplicate && event.turn_index == null && event.send_id) break
-        if (!event.duplicate) noteStreamStart(chatId)
-        removeEchoedQueued(chatId, event.entry_id || frame?.entry_id || event.send_id, trimmed)
-        if (event.duplicate) {
-          // A resent queue frame was already accepted. Its acknowledgement
-          // does not own the live transcript or the foreground stream.
-          if (frame) break
-          // The engine already owns this send id: the frame was a repeat of
-          // a turn that ran. Nothing to render — the transcript already holds
-          // the turn — but the client state has to settle: the send is
-          // delivered, and no turn is streaming.
-          // `streaming` is truthful here, so the last transcript user turn is the running one.
-          const runningTurn = streaming.value[chatId]
-            ? msgs.filter(m => m.role === 'user' && m.turn_index != null).at(-1)?.turn_index ?? null
-            : null
-          if (runningTurn != null && event.turn_index === runningTurn) {
-            // A recovery resend of the turn that is still running: the echo is a
-            // repeat, but this turn owns the live buffer. Only settle the send.
-            break
-          }
-          clearStreamingState(chatId)
-          void loadMessages(chatId, { background: true })
-          break
+        // Anchor the live elapsed timer the first time we see this turn stream.
+        // On a WS reconnect mid-turn we don't know the true start, so this is a
+        // lower bound (timer resumes from now); the final duration on the result
+        // bubble remains authoritative.
+        if (!streamStartedAt.value[chatId]) {
+          streamStartedAt.value[chatId] = Date.now()
+          persistStreamStartedAt()
         }
-        const turnIndex = event.turn_index
-        // Dedup by server-assigned turn_index when available. Covers the
-        // mid-stream reload case: /messages hydrates user bubbles with their
-        // turn_index, so the replayed user_echo for the same turn is a no-op
-        // regardless of what else is in the tail.
-        if (turnIndex != null) {
-          const existingWithTurn = msgs.find(
-            m => m.role === 'user' && m.turn_index === turnIndex,
-          )
-          if (existingWithTurn) {
-            // Already rendered (either from loadMessages on reload or from a
-            // previous receipt of the same echo). Don't push a duplicate, but
-            // do reflect the implied streaming state.
-            if (event.unattended) existingWithTurn.unattended = true
-            if (event.origin) existingWithTurn.origin = event.origin
-            if (!streaming.value[chatId]) streaming.value[chatId] = true
-            break
-          }
-          // Look for an optimistic user message with matching content but no
-          // assigned turn_index yet — reconcile it instead of pushing a
-          // duplicate. A hydrated or already-echoed bubble always carries a
-          // turn_index, so a user entry with turn_index == null is necessarily
-          // an un-reconciled optimistic bubble we rendered at send time; that
-          // invariant lets us scan the whole tail safely.
-          //
-          // Two shapes:
-          //  - Fast path: the optimistic bubble is still the last thing in the
-          //    tail (nothing streamed between send and echo). Upgrade it in
-          //    place.
-          //  - Stranded: the send was queued server-side behind a still-running
-          //    turn, so that turn's assistant/activity blocks rendered before
-          //    the echo arrived. The optimistic bubble now sits *above* those
-          //    blocks. Drop the stale copy and fall through to push a fresh
-          //    bubble at the tail, matching the server's turn order. The old
-          //    "stop at the first assistant message" scan bailed here and left
-          //    the bubble orphaned, rendering the turn twice.
-          let upgraded = false
-          let sawAssistant = false
-          for (let i = msgs.length - 1; i >= 0; i--) {
-            const m = msgs[i]
-            if (m.role === 'user' && m.turn_index == null && m.content === trimmed) {
-              // The send id names the exact bubble this echo belongs to. A
-              // repeated text has several optimistic bubbles, and only one
-              // of them is this send.
-              const isThisSend = !event.send_id || m.send_id === event.send_id
-              if (sawAssistant || !isThisSend) {
-                if (sawAssistant) {
-                  msgs.splice(i, 1)
-                  break
-                }
-                continue
-              }
-              m.turn_index = turnIndex
-              // The echo carries the send id the engine recorded for this
-              // turn: stamp it on the bubble we own, so the server's copy of
-              // the same turn is never mistaken for it.
-              if (event.send_id) m.send_id = event.send_id
-              if (event.unattended) m.unattended = true
-              if (event.origin) m.origin = event.origin
-              upgraded = true
-              break
-            }
-            if (m.role === 'assistant') sawAssistant = true
-          }
-          if (upgraded) {
-            if (!streaming.value[chatId]) streaming.value[chatId] = true
-            break
-          }
-        } else {
-          // Legacy path (older servers without turn_index): fall back to the
-          // last-message content check.
-          const last = msgs[msgs.length - 1]
-          if (last && last.role === 'user' && last.content === trimmed) break
-        }
-        msgs.push({
-          role: 'user',
-          content: trimmed,
-          timestamp: event.sent_at || new Date().toISOString(),
-          images: event.images?.length ? event.images : undefined,
-          turn_index: turnIndex,
-          // Loop/schedule tick: marked so the bubble reads as self-driven
-          // rather than something the user typed.
-          unattended: event.unattended || undefined,
-          origin: event.origin || undefined,
-        })
-        messages.value[chatId] = normalizeMessages([...msgs])
-        // Flushed turn = we're streaming again. Make sure the flag reflects it.
-        if (!streaming.value[chatId]) streaming.value[chatId] = true
-        break
-      }
-
-      case 'wake_notice': {
-        // The notice a provider's own continuation answers. History records it
-        // as a system row with this origin and no turn index, so it is drawn as
-        // that row: the post-result reconcile then pairs the two by content.
-        const text = (event.text || '').trim()
-        if (!text) break
-        // A reconnect replays the stream's buffer: the row is already drawn when
-        // the current turn (the rows after the last user bubble) holds it.
-        let lastUser = -1
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          if (msgs[i].role === 'user') { lastUser = i; break }
-        }
-        const drawn = msgs.slice(lastUser + 1).some(
-          m => m.role === 'system' && m.origin === event.origin && m.content === text,
-        )
-        if (drawn) break
-        msgs.push({ role: 'system', content: text, timestamp: '', origin: event.origin })
-        messages.value[chatId] = normalizeMessages([...msgs])
-        break
-      }
-
-      case 'queued': {
-        // A send made while the chat looked idle drew an optimistic bubble
-        // and a Thinking spinner. When the engine queues it instead (a turn
-        // raced it, or background work holds the chat), the message is a
-        // queue chip now: drop the bubble and the spinner it owns, or the
-        // chat shows a send stuck on Thinking until a reload.
-        let heldOptimistic = false
-        if (event.send_id) {
-          const before = (messages.value[chatId] || []).length
-          dropOptimisticTurn(chatId, event.send_id)
-          heldOptimistic = (messages.value[chatId] || []).length < before
-        }
-        const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
-        if (event.send_id) acknowledgeSend(chatId, event.send_id)
-        // Server confirms the message was buffered. If we already pushed it
-        // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
-        // another client queued it), add it so chips stay consistent. Older
-        // servers may omit id, so fall back to content matching.
-        const trimmed = (event.text || '').trim()
-        if (!trimmed) break
-        if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
-        const list = queuedMessages.value[chatId] || []
-        const entryId = event.id || null
-        if (entryId && list.some(q => q.id === entryId)) {
-          // Already known; make sure text/images are in sync (defensive).
-          const existing = list.find(q => q.id === entryId)
-          if (existing) {
-            existing.text = trimmed
-            existing.images = event.images?.length ? event.images : undefined
-          }
-          break
-        }
-        if (!entryId && list.some(q => q.text === trimmed)) break
-        list.push({
-          id: entryId || makeQueuedId(),
-          text: trimmed,
-          images: event.images?.length ? event.images : undefined,
-          waiting: Boolean(event.waiting),
-        })
-        queuedMessages.value[chatId] = list
-        break
-      }
-
-      case 'queue_take_result': {
-        if (!event.ok) {
-          queueTakeFailures.value[chatId] = (queueTakeFailures.value[chatId] || 0) + 1
-          break
-        }
-        removeQueuedById(chatId, event.entry_id)
-        const takes = pendingQueueTakes.value[chatId] || []
-        if (!takes.some(t => t.entry_id === event.entry_id)) {
-          pendingQueueTakes.value[chatId] = [...takes, { entry_id: event.entry_id, text: event.text, images: event.images }]
-        }
-        break
-      }
-
-      case 'queue_state': {
-        // Authoritative queue order from the backend (e.g. after a reorder/edit
-        // from another client, or on reconnect). Rebuild local chips to match.
-        const incoming = event.queue || []
-        for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
-        if (!incoming.length) {
-          delete queuedMessages.value[chatId]
-          break
-        }
-        queuedMessages.value[chatId] = incoming.map(q => ({
-          id: q.id || makeQueuedId(),
-          text: (q.text || '').trim(),
-          images: q.images?.length ? q.images : undefined,
-          waiting: Boolean(q.waiting),
-        }))
-        break
-      }
-
-      case 'prompt_cancelled': {
-        // The turn never started: drop its optimistic bubble and any partial.
-        // The prompt returns as a waiting chip through queue_state.
-        const kept = msgs.filter(m => !(m.role === 'user' && m.turn_index === event.turn_index))
-        if (kept.length !== msgs.length) {
-          messages.value[chatId] = normalizeMessages(kept)
-          persistMessages()
-        }
-        streamingText.value[chatId] = ''
-        streamingThinking.value[chatId] = ''
-        streamingTimeline.value[chatId] = []
-        delete streamingTextPhase.value[chatId]
-        break
-      }
-
-      case 'text_delta':
-        // A subagent's words stay out of the parent's reply, as the history
-        // renderer keeps them out: a reload must not show what the live view did not.
-        if (event.parent_tool_use_id) break
-        // Visible text starts: any pending thinking block has ended, lock it
-        // into the timeline so the Reasoning bubble renders it after the turn.
-        _commitStreamingThinkingToTimeline(chatId)
-        // Some providers start a new agent-message item when moving from progress
-        // commentary to the terminal answer. Preserve that boundary instead
-        // of concatenating both items into the final response buffer.
-        if (
-          event.phase
-          && streamingText.value[chatId]
-          && streamingTextPhase.value[chatId] !== event.phase
-        ) {
-          _commitStreamingTextToTimeline(chatId)
-        }
-        if (event.phase) streamingTextPhase.value[chatId] = event.phase
-        streamingText.value[chatId] = (streamingText.value[chatId] || '') + event.text
-        break
-
-      case 'tool_use': {
+      },
+      question(chatId, event) {
         // AskUserQuestion is rendered as an interactive picker above the
         // composer, not as a trace line. The headless CLI auto-cancels the
         // call with empty answers; the user's next message implicitly
@@ -7007,9 +6856,9 @@ export const useProjectStore = defineStore('projects', () => {
         // into tool_input and stash it for the picker. Falls through to the
         // generic path on parse failure so the call still shows up in the
         // trace as a regular tool entry.
-        if (event.tool_name === 'AskUserQuestion' && event.tool_input) {
+        if (event.toolCallName === 'AskUserQuestion' && event.input) {
           const qs = parseQuestions(
-            event.tool_input,
+            event.input,
             event.request_id || '',
             event.session_id || '',
           )
@@ -7032,7 +6881,7 @@ export const useProjectStore = defineStore('projects', () => {
               sameRequest
               || sameLegacyQuestion
               || resolvedQuestions.value[chatId]?.has(signature)
-            ) break
+            ) return true
 
             delete resolvedQuestions.value[chatId]
             const submission = questionSubmissions.value[chatId]
@@ -7045,7 +6894,7 @@ export const useProjectStore = defineStore('projects', () => {
             const askingChat = chats.value.find(c => c.chat_id === chatId)
             if (askingChat) {
               askingChat.pending_question = mirroredPendingQuestion(
-                event.tool_input,
+                event.input,
                 event.request_id || '',
                 event.session_id || '',
               )
@@ -7066,460 +6915,23 @@ export const useProjectStore = defineStore('projects', () => {
                 body: first?.question || first?.header || 'The model needs your input',
               })
             }
-            break
+            return true
           }
         }
-
-        // Any pending streamed text or thinking becomes an intermediate
-        // note in the timeline before the tool call fires.
-        _commitStreamingThinkingToTimeline(chatId)
-        _commitStreamingTextToTimeline(chatId)
-
-        // A subagent call is one card keyed by its tool_use_id. The events it
-        // launches (parent_tool_use_id set) nest under that card, not the trace.
-        if (event.tool_use_id && !event.parent_tool_use_id && isSubagentCallName(event.tool_name)) {
-          const known = _findSubagentCard(chatId, event.tool_use_id)
-          if (known) {
-            rememberSubagentCall(known, event.tool_input || '')
-          } else {
-            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-            streamingTimeline.value[chatId].push({
-              kind: 'subagent',
-              card: newSubagentCard(event.tool_use_id, event.tool_input || ''),
-              started_at: Date.now(),
-            })
-          }
-          break
-        }
-        const parentCard = event.parent_tool_use_id
-          ? _findSubagentCard(chatId, event.parent_tool_use_id)
-          : undefined
-        if (parentCard) {
-          const touches = event.file_touches?.length
-            ? event.file_touches
-            : (event.file_touch?.file_path ? [event.file_touch] : [])
-          const files = touches.filter(touch => touch?.file_path)
-          if (files.length) {
-            for (const touch of files) {
-              addSubagentStep(parentCard, {
-                kind: 'file',
-                file_path: touch.file_path,
-                action: touch.action || 'touched',
-                tool: event.tool_name,
-                tool_use_id: event.tool_use_id,
-              })
-            }
-          } else {
-            addSubagentStep(parentCard, {
-              kind: 'activity',
-              line: event.tool_input
-                ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
-                : `${toolIcon(event.tool_name)} ${event.tool_name}`,
-              tool_use_id: event.tool_use_id,
-            })
-          }
-          break
-        }
-
-        // A shell call is one card keyed by its tool_use_id: its command and background flag now,
-        // its state and output tail on the result. Its file cards (below) still show.
-        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) {
-          const known = _findShellCard(chatId, event.tool_use_id)
-          if (known) {
-            rememberShellCall(known, event.tool_input || '', event.shell_background === true)
-          } else {
-            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-            streamingTimeline.value[chatId].push({
-              kind: 'shell',
-              card: newShellCard(event.tool_use_id, event.tool_input || '', event.shell_background === true),
-              started_at: Date.now(),
-            })
-          }
-        }
-
-        // File-mutating tool calls (Write/Edit/MultiEdit/NotebookEdit/Bash
-        // creates) get their own inline preview card. Backend tags these with
-        // `file_touch` / `file_touches` in chat_broker.event_to_json. Subagent
-        // file writes also get a card, with the dispatch label preserved in
-        // the `tool` field for context.
-        const touches = event.file_touches?.length
-          ? event.file_touches
-          : (event.file_touch?.file_path ? [event.file_touch] : [])
-        if (touches.length) {
-          for (const touch of touches) {
-            if (!touch?.file_path) continue
-            _pushFileCard(chatId, {
-              file_path: touch.file_path,
-              action: touch.action || 'touched',
-              tool: event.tool_name,
-              tool_use_id: event.tool_use_id,
-            })
-          }
-          break
-        }
-
-        // The shell card carries a shell call, so it gets no activity line.
-        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) break
-
-        const line = event.tool_input
-          ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
-          : `${toolIcon(event.tool_name)} ${event.tool_name}`
-
-        // Tool calls that fire from inside a subagent arrive with
-        // parent_tool_use_id set. They nest under the parent's dispatch row as
-        // an indented turnstile line (`isSubagentLine` styles it).
-        _pushToolLine(chatId, event.parent_tool_use_id ? `↳ ${line}` : line, event.tool_use_id)
-        break
-      }
-
-      case 'tool_result': {
-        // A saved schedule gets its own card after the call's trace line.
-        const schedule = scheduleCardFromResult(event)
-        if (schedule) {
-          if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
-          streamingTimeline.value[chatId].push({ kind: 'schedule', card: schedule })
-        }
-        // A subagent call's result settles its card: a launch acknowledgement
-        // (background) leaves it running, a terminal child status or a plain
-        // completion closes it. Child results (parent_tool_use_id) are steps.
-        if (event.tool_use_id && !event.parent_tool_use_id) {
-          const subagent = _findSubagentCard(chatId, event.tool_use_id)
-          if (subagent) {
-            settleSubagentCard(subagent, event)
-            break
-          }
-        }
-        // A shell call's result settles its card: a background launch leaves it running, a
-        // foreground result sets its exit state and output tail.
-        if (event.tool_use_id && !event.parent_tool_use_id) {
-          const shell = _findShellCard(chatId, event.tool_use_id)
-          if (shell) {
-            settleShellCard(shell, event)
-            break
-          }
-        }
-        // A call's completion arrives as its own frame. Mark the line the call
-        // already painted; never push a second one (#1416). A success needs no
-        // mark, so only `is_error` does anything. Claude sends no such frame.
-        if (!event.is_error || !event.tool_use_id) break
-        const entries = streamingTimeline.value[chatId]
-        if (!entries) break
-        const wanted = event.tool_use_id
-        for (const entry of entries) {
-          if (entry.kind !== 'tool' || !entry.tool_use_ids || !entry.failed) continue
-          const ids = entry.tool_use_ids
-          const flags = entry.failed
-          for (let at = 0; at < ids.length; at++) {
-            if (ids[at] === wanted) flags[at] = true
-          }
-          if (ids.includes(wanted)) break
-        }
-        break
-      }
-
-      case 'tool_denied': {
-        if (event.tool_use_id) {
-          const denied = deniedToolUseIds.value[chatId] || []
-          if (!denied.includes(event.tool_use_id)) deniedToolUseIds.value[chatId] = [...denied, event.tool_use_id]
-        }
-        // The call was refused, so it never ran. Drop the file card it already
-        // painted: the chip is emitted on request, which made a denied Write
-        // look like a created file. Its activity line stays, so the attempt is
-        // still visible in the trace.
-        const timeline = streamingTimeline.value[chatId]
-        if (timeline?.length && event.tool_use_id) {
-          streamingTimeline.value[chatId] = timeline.filter(
-            e => !(e.kind === 'filecard' && e.tool_use_id === event.tool_use_id),
-          )
-        }
-        break
-      }
-
-      case 'question_response_result': {
-        const submission = questionSubmissions.value[chatId]
-        const matches = submission?.requestId === event.request_id
-          && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-        if (!matches || !submission) break
-        const responseSession = event.session_id || submission.sessionId
-        queuedQuestionResponses.delete(
-          responseKey(chatId, event.request_id, responseSession),
-        )
-        clearQuestionSubmissionTimer(
-          chatId,
-          event.request_id,
-          responseSession,
-        )
-        if (event.ok) {
-          clearQuestion(chatId, event.request_id, responseSession)
-          if (event.delivered_as_message) {
-            // The engine started a turn carrying the answer; its user_echo brings the bubble.
-            streaming.value[chatId] = true
-          }
-        } else {
-          questionSubmissions.value[chatId] = {
-            ...submission,
-            pending: false,
-            queued: false,
-            error: event.error || 'OpenCode rejected the answer; retry the form.',
-            retryable: event.retryable !== false,
-          }
-        }
-        break
-      }
-
-      case 'question_resolved': {
-        const question = activeQuestions.value[chatId]?.find(
-          candidate => candidate.requestId === event.request_id
-            && (!event.session_id || !candidate.sessionId || candidate.sessionId === event.session_id),
-        )
-        if (question) {
-          clearQuestion(chatId, event.request_id, question.sessionId || '')
-        }
-        break
-      }
-
-      case 'thinking':
-        // Thinking deltas fired from inside a Task subagent arrive with
-        // parent_tool_use_id set. Subagent reasoning is not shown: accumulating
-        // it into the parent's thinking buffer would leak it into the parent
-        // turn's trace.
-        if (event.parent_tool_use_id) break
-        // Accumulate into the thinking buffer. Committed to the timeline
-        // when the model switches to visible text or fires a tool_use
-        // (those signal the end of this thinking block). For Anthropic
-        // models thinking is usually short and the buffer flushes within
-        // the same turn; for some models the
-        // thinking block can be long and is the user's main view into
-        // the model's actual reasoning, so dropping it would hurt.
-        if (event.text) {
-          streamingThinking.value[chatId] =
-            (streamingThinking.value[chatId] || '') + event.text
-        }
-        break
-
-      case 'status': {
-        // Surface descriptive status notes (capability fallback "retrying
-        // on …") as system messages. Ephemeral control tokens stay silent
-        // so "thinking"/"stopped"/"requesting"/rate-limit markers do not
-        // pollute history. Claude emits "requesting" while tools are pending;
-        // those belong in the Activity trace via tool_use, not as chat lines.
-        const message = (event.message || '').trim()
-        const ephemeral = new Set(['thinking', 'stopped', 'requesting', 'rate_limit', 'model_rerouted'])
-        // Drop rate-limit telemetry — allowance pings, warnings, and rejected ticks alike.
-        // They are usage status for Settings, not conversation. A hard "Rate limit exceeded"
-        // still shows as an error. Shared predicate mirrors the backend (see rateLimit.ts).
-        const isTelemetry = isRateLimitTelemetry(message)
-        // Compaction ticks repeat several times per pass. Unlike the
-        // rate-limit pings they're useful operator signal, so fold them into
-        // the live Thinking/Working trace (one line, updated in place)
-        // instead of dropping them or stacking a chat bubble per tick.
-        const isCompacting = /compact/i.test(message)
-        if (isCompactedStatus(message)) {
-          compactState.value[chatId] = { running: false }
-          // The figure before the compaction no longer holds; the turn's result brings the new one.
-          contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
-        } else if (isCompacting) {
-          compactState.value[chatId] = { running: true }
-        }
-        if (isCompacting) {
-          _pushStatusLine(chatId, message)
-        } else if (message && !ephemeral.has(message) && !message.startsWith('error:') && !isTelemetry) {
-          msgs.push({
-            role: 'system',
-            content: message,
-            timestamp: new Date().toISOString(),
-          })
-          messages.value[chatId] = normalizeMessages([...msgs])
-          persistMessages()
-        }
-        break
-      }
-
-      case 'model_changed': {
-        const chat = chats.value.find(c => c.chat_id === chatId)
-        if (chat && event.model) {
-          chat.model = event.model
-        }
-        break
-      }
-
-      case 'token_usage':
-        // Cumulative, monotonic totals for the turn. Store the latest snapshot
-        // so the live trace meta can show a running token count.
-        liveUsage.value[chatId] = {
-          input: event.input_tokens || 0,
-          output: event.output_tokens || 0,
-        }
-        break
-
-      case 'result': {
+        return false
+      },
+      discard: clearStreamingState,
+      finish(chatId, event, entries, text, finishedAt) {
+        delete pendingTrace.value[chatId]
+        const compacting = compactState.value[chatId]?.running || entries.some(e => e.kind === 'status')
         settleCompactState(chatId)
-        // The broker replays its whole event buffer to every new subscriber,
-        // so a reconnect receives the terminal `result` of a turn the history
-        // reload already hydrated. Rendering it again appended a second
-        // identical answer bubble — the "one reply, two bubbles" report. The
-        // answer is already on screen: clear the live state and reconcile,
-        // but materialize nothing.
-        const replayed = hasRenderedFinalAnswer(messages.value[chatId] || [], event.text || '')
-        if (replayed) {
-          streaming.value[chatId] = false
-          streamingText.value[chatId] = ''
-          streamingThinking.value[chatId] = ''
-          delete streamingTextPhase.value[chatId]
-          delete liveUsage.value[chatId]
-          delete streamStartedAt.value[chatId]
-          persistStreamStartedAt()
-          persistMessages()
-          void reconcileAfterResult(chatId)
-          break
-        }
-        // Final flush before the result event is materialized: lock any
-        // trailing thinking/text deltas into the timeline so they render
-        // in the correct order.
-        _commitStreamingThinkingToTimeline(chatId)
-        // A completed/interrupted turn may legitimately end after a
-        // commentary item with no final answer. Keep that text in the trace;
-        // never promote it into the response bubble via the defensive merge.
-        //
-        // The one exception is `fallback_final`: the provider already decided
-        // this commentary IS the answer (a completed turn that emitted no
-        // final_answer at all) and sent it as the result text. Committing it
-        // to the trace too would render the same text twice, in Activity and
-        // in the response bubble, so leave it for the result to carry.
-        if (!event.fallback_final && streamingTextPhase.value[chatId] === 'commentary') {
-          _commitStreamingTextToTimeline(chatId)
-        }
-        // Flush accumulated timeline preserving order: tool runs → _activity
-        // system msgs, thinking → _thinking system msgs (rendered in the
-        // Reasoning trace, never as the final answer), intermediate text →
-        // assistant msgs. Matches how a reload from the server renders.
-        const entries = _flushTimeline(chatId)
-        // Defensive merge: the SDK's ResultEvent sometimes only captures the
-        // first assistant text block in a tool loop, while post-tool text
-        // deltas were already streamed into streamingText. Don't let a
-        // partial event.text discard the rest.
-        let text = (event.text || '').trim()
-        const st = (streamingText.value[chatId] || '').trim()
-        // Containment is checked whitespace-insensitively: the provider may
-        // re-join the same streamed parts with different separators (opencode
-        // joins text parts with a blank line, while the deltas were
-        // concatenated raw), and that must not read as new content — it would
-        // append both copies and render the answer twice.
-        const squash = (s: string) => s.replace(/\s+/g, '')
-        if (st && !squash(text).includes(squash(st))) {
-          if (squash(st).includes(squash(text))) {
-            text = st
-          } else {
-            text = text ? text + '\n\n' + st : st
-          }
-        }
-        const now = new Date().toISOString()
-        for (const entry of entries) {
-          if (entry.kind === 'tool') {
-            msgs.push({
-              role: 'system',
-              content: entry.content,
-              timestamp: now,
-              tool_name: '_activity',
-            })
-          } else if (entry.kind === 'filecard') {
-            msgs.push({
-              role: 'system',
-              content: entry.file_path,
-              timestamp: now,
-              tool_name: '_filecard',
-              file_path: entry.file_path,
-              action: entry.action,
-              tool: entry.tool,
-            })
-          } else if (entry.kind === 'thinking') {
-            msgs.push({
-              role: 'system',
-              content: entry.content,
-              timestamp: now,
-              tool_name: '_thinking',
-            })
-          } else if (entry.kind === 'subagent') {
-            // The card keeps its bounded steps; step_count stays the full count.
-            msgs.push({
-              role: 'system',
-              content: subagentTitle(entry.card),
-              timestamp: now,
-              tool_name: '_subagent',
-              subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
-            })
-          } else if (entry.kind === 'shell') {
-            msgs.push({
-              role: 'system',
-              content: shellTitle(entry.card),
-              timestamp: now,
-              tool_name: '_shell',
-              shell: { ...entry.card },
-            })
-          } else if (entry.kind === 'schedule') {
-            msgs.push({
-              role: 'system',
-              content: entry.card.title || 'Schedule',
-              timestamp: now,
-              tool_name: '_schedule',
-              schedule: { ...entry.card },
-            })
-          } else if (entry.kind === 'status') {
-            // Transient trace-only line (e.g. compaction ticks) — never
-            // persisted as a chat message, live view only.
-            continue
-          } else {
-            // Skip timeline text entries that are already represented in the
-            // final merged text so the trace doesn't duplicate the answer bubble.
-            const entryText = entry.content.trim()
-            if (
-              entry.phase !== 'commentary'
-              && text
-              && entryText
-              && text.indexOf(entryText) >= 0
-            ) continue
-            msgs.push({
-              role: 'assistant',
-              content: entry.content,
-              timestamp: now,
-              // A background-progress wake is a note as a whole, as history draws it.
-              ...(event.background_progress
-                ? { phase: 'commentary' as const, background_progress: true }
-                : { phase: entry.phase }),
-            })
-          }
-        }
         if (event.session_id) {
           const chat = chats.value.find(c => c.chat_id === chatId)
           if (chat) chat.session_id = event.session_id
         }
-        const finishedAt = event.completed_at || new Date().toISOString()
         // A compaction turn ends with no reply, so its usage would reach no message.
-        if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
-        if (event.background_progress && text.trim() && !event.is_error) {
-          // A wake while the agent's background work still runs (a Monitor
-          // event, one of several shells ending): a progress note for the
-          // Activity trace, not a reply. No footer facts (the turn's own reply
-          // keeps them) and no unread badge (nothing here needs the person).
-          msgs.push({
-            role: 'assistant',
-            content: text.trim(),
-            timestamp: finishedAt,
-            phase: 'commentary',
-            background_progress: true,
-          })
-        } else if (text.trim() || event.is_error) {
-          msgs.push({
-            role: 'assistant',
-            content: text.trim(),
-            timestamp: finishedAt,
-            is_error: event.is_error,
-            effective_model: event.effective_model,
-            usage: event.usage,
-            quota: event.quota,
-            duration_ms: event.duration_ms,
-            phase: 'final_answer',
-          })
+        if (event.usage && fromUsage(event.usage)) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
+        if ((text || event.is_error) && (!event.background_progress || event.is_error)) {
           const isActive = isViewedChat(chatId) &&
             (typeof document === 'undefined' || document.visibilityState === 'visible')
           // A turn the user stopped is not an answer. Its partial text still
@@ -7527,61 +6939,50 @@ export const useProjectStore = defineStore('projects', () => {
           // badging it would put an unread marker on the half sentence they
           // just cancelled -- on their other devices too, since every client
           // receives this frame.
-          if (!isActive && !event.stopped) {
+          if (!isActive && !event.stopped && (event.is_error || !resultOutstanding(chatId))) {
             unread.value[chatId] = 1
             persistUnread()
           }
         }
+        const msgs = messages.value[chatId] || []
         messages.value[chatId] = normalizeMessages([...msgs])
-        streaming.value[chatId] = false
+        const last = messages.value[chatId].at(-1)
+        const successful = !event.is_error && !event.stopped && !event.background_progress
+        if (successful && text && last?.phase === 'final_answer') pendingFinal.value[chatId] = last
+        // A result with no answer can beat the transcript write. Keep the
+        // existing live trace until reconciliation swaps it for the answer
+        // (or its bounded retry budget expires for a genuinely empty turn).
+        const waiting = successful && !text && !compacting && isViewedChat(chatId)
+          && streaming.value[chatId] && !isSettledHistoryRow(last)
+        if (waiting) pendingTrace.value[chatId] = entries
+        else streaming.value[chatId] = false
         streamingText.value[chatId] = ''
         streamingThinking.value[chatId] = ''
         delete streamingTextPhase.value[chatId]
         delete liveUsage.value[chatId]
-        delete streamStartedAt.value[chatId]
+        if (!waiting) delete streamStartedAt.value[chatId]
         persistStreamStartedAt()
         // A terminal SSE frame is not proof that an OpenCode permission was
         // delivered. Keep the card until its response result or authoritative
         // resolution event arrives.
         persistMessages()
-        // Reconcile with the authoritative SDK session. Handles the reconnect
-        // case where /messages already had this turn (dedups) and the race
-        // where the SDK session file lags the result event (retries until the
-        // final bubble is visible).
+        // Pair the live rows with their durable positions once the log catches up.
         void reconcileAfterResult(chatId)
-        break
-      }
-
-      case 'chat_retry': {
-        const chat = chats.value.find(c => c.chat_id === chatId)
-        if (chat) {
-          chat.retry = event.status ? {
-            status: event.status,
-            next_at: event.next_at || '',
-            last_error: event.last_error || '',
-            attempts: event.attempts || 0,
-            interval_seconds: event.interval_seconds || 3600,
-            kind: event.kind,
-            mode: event.mode,
-            schedule_id: event.schedule_id,
-            manual_only: event.manual_only,
-          } : null
-        }
-        break
-      }
-
-      case 'error': {
+      },
+      error(chatId, event) {
+        const msgs = messages.value[chatId] || []
         if (event.send_id) {
           rejectSend(chatId, event.send_id, event.message)
           if (isRestartDrainMessage(event.message)) beginServerRestart(event.message)
-          break
+          return
         }
         settleCompactState(chatId)
         if (isRestartDrainMessage(event.message)) {
           undoOptimisticSend(chatId)
           beginServerRestart(event.message)
-          break
+          return
         }
+        delete pendingTrace.value[chatId]
         _flushTimeline(chatId)
         msgs.push({
           role: 'system',
@@ -7597,133 +6998,373 @@ export const useProjectStore = defineStore('projects', () => {
         delete streamStartedAt.value[chatId]
         persistStreamStartedAt()
         persistMessages()
-        break
-      }
-
-      case 'server_restarting': {
-        if (event.send_id) rejectSend(chatId, event.send_id, event.message)
-        else undoOptimisticSend(chatId)
-        beginServerRestart(event.message)
-        break
-      }
-
-      case 'permission_response_result': {
-        const submission = permissionSubmissions.value[chatId]
-        const matches = submission?.requestId === event.request_id
-          && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-        if (!matches || !submission) break
-        const responseSession = event.session_id || submission.sessionId
-        queuedPermissionResponses.delete(
-          responseKey(chatId, event.request_id, responseSession),
-        )
-        clearResponseTimer(
-          permissionSubmissionTimers,
-          chatId,
-          event.request_id,
-          responseSession,
-        )
-        if (event.ok) {
-          clearPermission(chatId, event.request_id, responseSession)
-          if (event.expired && submission.approved) {
-            // The turn that asked is gone (engine restart): the approval could not be applied.
-            pushToast({
-              chat_id: chatId,
-              title: 'Approval not applied',
-              body: 'That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.',
-            })
+      },
+      control(chatId, frame) {
+        const msgs = messages.value[chatId] || []
+        if ((frame.name === 'ciao.status' && frame.value.message !== 'stopped')
+          || frame.name === 'ciao.token_usage') this.start(chatId)
+        switch (frame.name) {
+          case 'ciao.user_echo': {
+            const event = frame.value
+            // Broker echoes the user prompt first, so a reconnecting client can
+            // render the user turn without depending on /messages being ready.
+            const trimmed = (event.text || '').trim()
+            // Queued follow-ups are drained as individual turns. Remove only the
+            // entry that just started so later messages remain visible/editable.
+            const held = settleFrame(chatId, event.send_id, event.entry_id)
+            // The server received and started the send: drop the recovery copy.
+            acknowledgeSend(chatId, event.send_id)
+            if (!trimmed && !event.images?.length) break
+            // A duplicate without a turn index acknowledges an entry still in
+            // the server's queue. It hasn't started and owns no foreground state.
+            if (event.duplicate && event.turn_index == null && event.send_id) break
+            if (!event.duplicate) noteStreamStart(chatId)
+            removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            if (event.duplicate) {
+              // A resent queue frame was already accepted. Its acknowledgement
+              // does not own the live transcript or the foreground stream.
+              if (held) break
+              // The engine already owns this send id: the frame was a repeat of
+              // a turn that ran. Nothing to render — the transcript already holds
+              // the turn — but the client state has to settle: the send is
+              // delivered, and no turn is streaming.
+              // `streaming` is truthful here, so the last transcript user turn is the running one.
+              const runningTurn = streaming.value[chatId]
+                ? msgs.filter(m => m.role === 'user' && m.turn_index != null).at(-1)?.turn_index ?? null
+                : null
+              if (runningTurn != null && event.turn_index === runningTurn) {
+                // A recovery resend of the turn that is still running: the echo is a
+                // repeat, but this turn owns the live buffer. Only settle the send.
+                break
+              }
+              clearStreamingState(chatId)
+              void loadMessages(chatId, { background: true })
+              break
+            }
+            break
           }
-        } else {
-          permissionSubmissions.value[chatId] = {
-            ...submission,
-            pending: false,
-            queued: false,
-            error: event.error || 'The permission reply failed; retry the request.',
-            retryable: event.retryable !== false,
+
+          case 'ciao.queued': {
+            const event = frame.value
+            // A send made while the chat looked idle drew an optimistic bubble
+            // and a Thinking spinner. When the engine queues it instead (a turn
+            // raced it, or background work holds the chat), the message is a
+            // queue chip now: drop the bubble and the spinner it owns, or the
+            // chat shows a send stuck on Thinking until a reload.
+            let heldOptimistic = false
+            if (event.send_id) {
+              const before = (messages.value[chatId] || []).length
+              dropOptimisticTurn(chatId, event.send_id)
+              heldOptimistic = (messages.value[chatId] || []).length < before
+            }
+            const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
+            if (event.send_id) acknowledgeSend(chatId, event.send_id)
+            // Server confirms the message was buffered. If we already pushed it
+            // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
+            // another client queued it), add it so chips stay consistent. Older
+            // servers may omit id, so fall back to content matching.
+            const trimmed = (event.text || '').trim()
+            if (!trimmed && !event.images?.length) break
+            if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
+            const list = (queuedMessages.value[chatId] ||= [])
+            const entryId = event.id || null
+            if (!entryId && list.some(q => q.text === trimmed)) break
+            const entry = queueChip(event)
+            const index = list.findIndex(q => q.id === entry.id)
+            if (index === -1) list.push(entry)
+            else list[index] = entry
+            break
+          }
+
+          case 'ciao.queue_take_result': {
+            const event = frame.value
+            if (!event.ok) {
+              queueTakeFailures.value[chatId] = (queueTakeFailures.value[chatId] || 0) + 1
+              break
+            }
+            removeQueuedById(chatId, event.entry_id)
+            const takes = pendingQueueTakes.value[chatId] || []
+            if (!takes.some(t => t.entry_id === event.entry_id)) {
+              pendingQueueTakes.value[chatId] = [...takes, { entry_id: event.entry_id, text: event.text, images: event.images }]
+            }
+            break
+          }
+
+          case 'ciao.queue_send_error': {
+            const event = frame.value
+            reportQueueError(chatId, event.message, event.entry_ids)
+            break
+          }
+
+          case 'ciao.queue_state': {
+            const event = frame.value
+            // Authoritative queue order from the backend (e.g. after a reorder/edit
+            // from another client, or on reconnect). Rebuild local chips to match.
+            const incoming = event.queue || []
+            for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
+            replaceQueue(chatId, incoming.map(queueChip))
+            break
+          }
+
+          case 'ciao.question_response_result': {
+            const event = frame.value
+            const submission = questionSubmissions.value[chatId]
+            const matches = submission?.requestId === event.request_id
+              && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
+            if (!matches || !submission) break
+            const responseSession = event.session_id || submission.sessionId
+            queuedQuestionResponses.delete(
+              responseKey(chatId, event.request_id, responseSession),
+            )
+            clearQuestionSubmissionTimer(
+              chatId,
+              event.request_id,
+              responseSession,
+            )
+            if (event.ok) {
+              clearQuestion(chatId, event.request_id, responseSession)
+              if (event.delivered_as_message) {
+                // The engine started a turn carrying the answer; its user_echo brings the bubble.
+                streaming.value[chatId] = true
+              }
+            } else {
+              questionSubmissions.value[chatId] = {
+                ...submission,
+                pending: false,
+                queued: false,
+                error: event.error || 'OpenCode rejected the answer; retry the form.',
+                retryable: event.retryable !== false,
+              }
+            }
+            break
+          }
+
+          case 'ciao.question_resolved': {
+            const event = frame.value
+            const question = activeQuestions.value[chatId]?.find(
+              candidate => candidate.requestId === event.request_id
+                && (!event.session_id || !candidate.sessionId || candidate.sessionId === event.session_id),
+            )
+            if (question) {
+              clearQuestion(chatId, event.request_id, question.sessionId || '')
+            }
+            break
+          }
+
+          case 'ciao.status': {
+            const event = frame.value
+            // Surface descriptive status notes (capability fallback "retrying
+            // on …") as system messages. Ephemeral control tokens stay silent
+            // so "thinking"/"stopped"/"requesting"/rate-limit markers do not
+            // pollute history. Claude emits "requesting" while tools are pending;
+            // those belong in the Activity trace via tool_use, not as chat lines.
+            const message = (event.message || '').trim()
+            if (message === 'stopped' && pendingTrace.value[chatId]) clearStreamingState(chatId)
+            const ephemeral = new Set(['thinking', 'stopped', 'requesting', 'rate_limit', 'model_rerouted'])
+            // Drop rate-limit telemetry — allowance pings, warnings, and rejected ticks alike.
+            // They are usage status for Settings, not conversation. A hard "Rate limit exceeded"
+            // still shows as an error. Shared predicate mirrors the backend (see rateLimit.ts).
+            const isTelemetry = isRateLimitTelemetry(message)
+            // Compaction ticks repeat several times per pass. Unlike the
+            // rate-limit pings they're useful operator signal, so fold them into
+            // the live Thinking/Working trace (one line, updated in place)
+            // instead of dropping them or stacking a chat bubble per tick.
+            const isCompacting = /compact/i.test(message)
+            if (isCompactedStatus(message)) {
+              compactState.value[chatId] = { running: false }
+              // The figure before the compaction no longer holds; the turn's result brings the new one.
+              contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
+            } else if (isCompacting) {
+              compactState.value[chatId] = { running: true }
+            }
+            if (isCompacting) {
+              _pushStatusLine(chatId, message)
+            } else if (message && !ephemeral.has(message) && !message.startsWith('error:') && !isTelemetry) {
+              msgs.push({
+                role: 'system',
+                content: message,
+                timestamp: new Date().toISOString(),
+              })
+              messages.value[chatId] = normalizeMessages([...msgs])
+              persistMessages()
+            }
+            break
+          }
+
+          case 'ciao.model_changed': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === chatId)
+            if (chat && event.model) {
+              chat.model = event.model
+            }
+            break
+          }
+
+          case 'ciao.token_usage': {
+            const event = frame.value
+            // Cumulative, monotonic totals for the turn. Store the latest snapshot
+            // so the live trace meta can show a running token count.
+            liveUsage.value[chatId] = {
+              input: event.input_tokens || 0,
+              output: event.output_tokens || 0,
+            }
+            break
+
+          }
+          case 'ciao.chat_retry': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === chatId)
+            if (chat) {
+              chat.retry = event.status ? {
+                status: event.status,
+                next_at: event.next_at || '',
+                last_error: event.last_error || '',
+                attempts: event.attempts || 0,
+                interval_seconds: event.interval_seconds || 3600,
+                failed_at: event.failed_at,
+                loop_run: event.loop_run,
+                kind: event.kind,
+                mode: event.mode,
+                schedule_id: event.schedule_id,
+                manual_only: event.manual_only,
+              } : null
+            }
+            break
+          }
+
+          case 'ciao.server_restarting': {
+            const event = frame.value
+            if (event.send_id) rejectSend(chatId, event.send_id, event.message)
+            else undoOptimisticSend(chatId)
+            beginServerRestart(event.message)
+            break
+          }
+
+          case 'ciao.permission_response_result': {
+            const event = frame.value
+            const submission = permissionSubmissions.value[chatId]
+            const matches = submission?.requestId === event.request_id
+              && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
+            if (!matches || !submission) break
+            const responseSession = event.session_id || submission.sessionId
+            queuedPermissionResponses.delete(
+              responseKey(chatId, event.request_id, responseSession),
+            )
+            clearResponseTimer(
+              permissionSubmissionTimers,
+              chatId,
+              event.request_id,
+              responseSession,
+            )
+            if (event.ok) {
+              clearPermission(chatId, event.request_id, responseSession)
+              if (event.expired && submission.approved) {
+                // The turn that asked is gone (engine restart): the approval could not be applied.
+                pushToast({
+                  chat_id: chatId,
+                  title: 'Approval not applied',
+                  body: 'That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.',
+                })
+              }
+            } else {
+              permissionSubmissions.value[chatId] = {
+                ...submission,
+                pending: false,
+                queued: false,
+                error: event.error || 'The permission reply failed; retry the request.',
+                retryable: event.retryable !== false,
+              }
+            }
+            break
+          }
+
+          case 'ciao.permission_resolved': {
+            const event = frame.value
+            const request = pendingPermissions.value[chatId]?.find(
+              permission => permission.request_id === event.request_id
+                && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
+            )
+            if (request) {
+              clearPermission(
+                chatId,
+                event.request_id,
+                request.session_id || event.session_id || '',
+              )
+            }
+            break
+          }
+
+          case 'ciao.permission_request': {
+            const event = frame.value
+            const list = pendingPermissions.value[chatId] || []
+            const existing = list.find(permission =>
+              permission.request_id === event.request_id
+              && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
+            )
+            if (existing) break
+            // Auto mode classifier escalated: model wants to run a tool, pop the
+            // Approve/Deny bubble. Keep a visible timeline line too so the user
+            // sees the context even if they dismiss the buttons by scrolling.
+            _commitStreamingTextToTimeline(chatId)
+            _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
+            pendingPermissions.value[chatId] = [
+              ...list,
+              {
+                request_id: event.request_id,
+                session_id: event.session_id,
+                tool_name: event.tool_name,
+                tool_input: event.tool_input || '',
+                shell_command: event.shell_command === true,
+                shell_cwd: event.shell_cwd,
+                message: event.message,
+                received_at: Date.now(),
+              },
+            ]
+            // If the window is backgrounded, nudge the user via an in-app toast.
+            // The server ships a push notification too (routed separately through
+            // the service-worker); this toast covers the tab-visible case. A memory
+            // pass never nudges; its blocked card stays on the chat and the
+            // memory-insight row.
+            if (
+              !chatIsMemoryPass(chatId)
+              && typeof document !== 'undefined' && document.visibilityState !== 'visible'
+            ) {
+              pushToast({
+                chat_id: chatId,
+                title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
+                body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
+              })
+            }
+            break
+          }
+
+          case 'ciao.model_capability_question': {
+            const event = frame.value
+            // The selected model cannot see the attached images; the engine is
+            // holding the turn until the user picks a vision-capable model,
+            // opens the full picker, or cancels. Keep the card per request_id
+            // (a reconnect replay must not duplicate it).
+            const list = activeCapabilityQuestions.value[chatId] || []
+            if (!list.some(q => q.request_id === event.request_id)) {
+              activeCapabilityQuestions.value[chatId] = [
+                ...list,
+                parseCapabilityQuestion(event),
+              ]
+            }
+            break
+          }
+
+          case 'ciao.chat_title': {
+            const event = frame.value
+            const chat = chats.value.find(c => c.chat_id === event.chat_id)
+            if (chat) chat.title = event.title
+            break
           }
         }
-        break
-      }
-
-      case 'permission_resolved': {
-        const request = pendingPermissions.value[chatId]?.find(
-          permission => permission.request_id === event.request_id
-            && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
-        )
-        if (request) {
-          clearPermission(
-            chatId,
-            event.request_id,
-            request.session_id || event.session_id || '',
-          )
-        }
-        break
-      }
-
-      case 'permission_request': {
-        const list = pendingPermissions.value[chatId] || []
-        const existing = list.find(permission =>
-          permission.request_id === event.request_id
-          && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
-        )
-        if (existing) break
-        // Auto mode classifier escalated: model wants to run a tool, pop the
-        // Approve/Deny bubble. Keep a visible timeline line too so the user
-        // sees the context even if they dismiss the buttons by scrolling.
-        _commitStreamingTextToTimeline(chatId)
-        _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
-        pendingPermissions.value[chatId] = [
-          ...list,
-          {
-            request_id: event.request_id,
-            session_id: event.session_id,
-            tool_name: event.tool_name,
-            tool_input: event.tool_input || '',
-            shell_command: event.shell_command === true,
-            shell_cwd: event.shell_cwd,
-            message: event.message,
-            received_at: Date.now(),
-          },
-        ]
-        // If the window is backgrounded, nudge the user via an in-app toast.
-        // The server ships a push notification too (routed separately through
-        // the service-worker); this toast covers the tab-visible case. A memory
-        // pass never nudges; its blocked card stays on the chat and the
-        // memory-insight row.
-        if (
-          !chatIsMemoryPass(chatId)
-          && typeof document !== 'undefined' && document.visibilityState !== 'visible'
-        ) {
-          pushToast({
-            chat_id: chatId,
-            title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
-            body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
-          })
-        }
-        break
-      }
-
-      case 'model_capability_question': {
-        // The selected model cannot see the attached images; the engine is
-        // holding the turn until the user picks a vision-capable model,
-        // opens the full picker, or cancels. Keep the card per request_id
-        // (a reconnect replay must not duplicate it).
-        const list = activeCapabilityQuestions.value[chatId] || []
-        if (!list.some(q => q.request_id === event.request_id)) {
-          activeCapabilityQuestions.value[chatId] = [
-            ...list,
-            parseCapabilityQuestion(event),
-          ]
-        }
-        break
-      }
-
-      case 'chat_title': {
-        const chat = chats.value.find(c => c.chat_id === event.chat_id)
-        if (chat) chat.title = event.title
-        break
-      }
-    }
+      },
+    })
   }
+  const { _commitStreamingTextToTimeline, _pushToolLine, _pushStatusLine, _flushTimeline } = createConversation()
 
   restoreState()
   restoreUnread()
@@ -7734,45 +7375,46 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
-    chatActions, pendingChatModeWrites,
+    chatActions, pendingChatModeWrites, canAnswerHere,
     serverRestarting, serverRestartMessage,
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
-    streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
+    hasStagedAttachments: annotations.hasStagedAttachments, dismissedArchiveSuggestions, rejectedArchiveVersions,
+    streamingTextFor, narrationFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
-    archivingChats, isArchiving,
+    archivingChats, isArchiving, recentArchiveCount,
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
     sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
-    fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
+    fetchAll, bootstrapQuickEntry, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
     lastArchivedChatId, workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
-    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
+    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
+    switchChat, attachBesideChat, ensureChatInfo, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
-    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
+    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImagesUnstaged, stageImageUpload, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
     addPendingChatCommentImage, removePendingChatCommentImage,
     addFileCommentImage, removeFileCommentImage,
     fileCommentsFor, removeFileComment, updateFileComment,
-    pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
+    pinFile, unpinFile, pinnedFileFor, chatPinRevision, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
     startChatAction, dismissChatAction, continueChatAction, answerChatAction,
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,
-    loadMessages,
+    loadMessages, hasConfirmedEmptyHistory,
     loadOlderMessages, expandMessagePart,
-    connectWs, disconnectWs, connectEventsWs, reconnectNow,
+    connectWs, disconnectWs, connectEventsWs, reconnectNow, observeChatEvents, chatSocketReady,
     engineSeenAliveWithin,
     beginServerRestart, restoreState,
     pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,

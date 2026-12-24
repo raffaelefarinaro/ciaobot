@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { buildFixPrompt, CIAOBOT_ISSUES_URL } from './fixError'
+import { errorPage } from './errorPage'
+
+describe('errorPage', () => {
+  it('keeps known settings destinations and drops unrelated URL data', () => {
+    const page = (path: string) => errorPage(new URL(path, 'https://example.org'))
+    expect(page('/settings/extensions?secret=value#mcp')).toBe('/settings/extensions#mcp')
+    expect(page('/settings/providers#private-token')).not.toContain('private-token')
+    expect(page('/login?return=private')).toBeUndefined()
+    expect(page('/tasks/task-12/extra')).toBeUndefined()
+  })
+})
 
 describe('buildFixPrompt', () => {
   it('embeds the error log inside a fenced block', () => {

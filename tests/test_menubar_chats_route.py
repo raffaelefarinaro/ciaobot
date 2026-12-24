@@ -11,6 +11,8 @@ from ciao.web.routes_api import menubar_chats_endpoint
 
 
 def _client(pcm=None, config=None) -> TestClient:
+    if pcm is not None and not hasattr(pcm, "result_pending"):
+        pcm.result_pending = lambda chat_id: False
     app = Starlette(routes=[Route("/api/menubar-chats", menubar_chats_endpoint, methods=["GET"])])
     app.state.project_chat_manager = pcm
     app.state.config = config
@@ -21,6 +23,38 @@ def test_menubar_chats_endpoint_without_manager_returns_empty() -> None:
     resp = _client(pcm=None).get("/api/menubar-chats")
     assert resp.status_code == 200
     assert resp.json() == {"chats": [], "attention_count": 0}
+
+
+def test_progress_stays_working_until_the_final_reply() -> None:
+    active = {"agent", "question"}
+    chats = [
+        SimpleNamespace(
+            chat_id=cid, title=cid, project_id="p", archived=False,
+            last_activity_at="2026-12-20", last_read_at="2026-12-19",
+            pending_question="", pending_permission="approve" if cid == "question" else "",
+            helper={},
+        )
+        for cid in ("agent", "question", "shell-only")
+    ]
+    client = _client(
+        pcm=SimpleNamespace(
+            list_chats=lambda: chats, result_pending=active.__contains__,
+            get_project=lambda _: SimpleNamespace(name="Inbox", workspace="personal", kind=""),
+        ),
+        config=SimpleNamespace(workspaces={"personal": SimpleNamespace(color="cyan")}),
+    )
+    payload = client.get("/api/menubar-chats?widget=1").json()
+    assert payload["attention_count"] == 2
+    for rows in (payload["chats"], payload["widget_workspaces"][0]["chats"]):
+        by_id = {row["chat_id"]: row for row in rows}
+        assert by_id["agent"]["working"] and not by_id["agent"]["unread"]
+        assert by_id["question"]["needs_input"] and not by_id["question"]["unread"]
+        assert by_id["shell-only"]["unread"]
+    active.remove("agent")
+    settled = client.get("/api/menubar-chats").json()
+    assert settled["attention_count"] == 3
+    reply = next(row for row in settled["chats"] if row["chat_id"] == "agent")
+    assert reply["unread"] and "working" not in reply
 
 
 def test_widget_details_keep_projects_and_a_separate_page_for_each_workspace() -> None:

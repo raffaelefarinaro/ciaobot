@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount, RouterLinkStub } from '@vue/test-utils'
+import { installI18n, languagePreference } from '../../i18n'
 import InjectedPromptCard from '../InjectedPromptCard.vue'
 import { errorNoticePrompt } from '../../lib/injectedPrompt'
 import type { InjectedPrompt } from '../../lib/injectedPrompt'
@@ -29,6 +30,30 @@ function mountCard(props: Record<string, unknown>) {
 }
 
 describe('InjectedPromptCard', () => {
+  it('translates the notice but preserves run names, IDs, logs and the raw request', async () => {
+    const previous = languagePreference.value
+    const wrapper = mount(InjectedPromptCard, {
+      props: {
+        prompt: { ...runPrompt, runs: [{ ...runPrompt.runs[0], label: 'Copy', runId: 'Send', tail: ['Cancel'] }] },
+        raw: 'Show full prompt',
+      },
+      global: { plugins: [installI18n], stubs: { RouterLink: RouterLinkStub } },
+    })
+    try {
+      languagePreference.value = 'it'
+      await vi.waitFor(() => expect(wrapper.get('.injected-card-kind').text()).toBe('Esecuzione in background terminata'))
+      expect(wrapper.get('.injected-card-facts').text()).toContain('Copy')
+      await wrapper.get('.injected-card-toggle').trigger('click')
+      expect(wrapper.get('.injected-card-id').text()).toBe('Send')
+      expect(wrapper.get('.injected-card-tail').text()).toBe('Cancel')
+      await wrapper.get('.injected-card-raw-toggle').trigger('click')
+      expect(wrapper.get('.injected-card-raw').text()).toBe('Show full prompt')
+    } finally {
+      languagePreference.value = previous
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a compaction summary collapsed and exposes it in a named scrollable region', async () => {
     const wrapper = mountCard({ prompt: { kind: 'compaction', text: '**Summary** of the conversation' }, raw: '' })
     const toggle = wrapper.get('.injected-card-toggle')
@@ -426,11 +451,12 @@ describe('InjectedPromptCard handover', () => {
     expect(region.attributes('aria-label')).toBe('What the agent received')
   })
 
-  it('says so and shows no disclosure when no pack was recorded', async () => {
-    const wrapper = mountCard({ prompt: { ...handover, sent: '' }, raw: '' })
+  it('explains why replay omits the handover context and offers no disclosure', async () => {
+    const wrapper = mountCard({ prompt: { ...handover, sent: '' }, raw: 'Handed over from opencode to Claude.' })
     await wrapper.get('.injected-card-toggle').trigger('click')
-    expect(wrapper.get('.injected-card-note').text()).toBe('This handover recorded no copy of what was sent.')
+    expect(wrapper.get('.injected-card-note').text()).toBe('For privacy, chat history omits the context sent to the new agent.')
     expect(wrapper.find('details.injected-card-original').exists()).toBe(false)
+    expect(wrapper.find('.injected-card-raw-toggle').exists()).toBe(false)
   })
 
   it('draws no full-prompt toggle', async () => {

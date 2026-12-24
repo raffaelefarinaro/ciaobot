@@ -4,16 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
+import { installI18n, languagePreference } from '../../i18n'
+import { api } from '../../lib/api'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import NewScheduleForm from '../NewScheduleForm.vue'
+import { askConfirm } from '../../lib/confirm'
+
+vi.mock('../../lib/confirm', () => ({ askConfirm: vi.fn() }))
 
 const Stub = defineComponent({ render: () => h('div') })
 
 const mounted: VueWrapper[] = []
 
-async function mountForm(): Promise<VueWrapper> {
+async function mountForm(props: { artifactId?: string; initialProjectId?: string } = {}): Promise<VueWrapper> {
   const tasks = useTaskStore()
   tasks.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
   tasks.createSchedule = vi.fn(async () => {}) as unknown as typeof tasks.createSchedule
@@ -21,10 +26,12 @@ async function mountForm(): Promise<VueWrapper> {
   projects.activeWorkspace = 'work'
   projects.projects = [
     { project_id: 'proj-1', name: 'General', workspace: 'work', is_auto: true } as ProjectInfo,
+    { project_id: 'proj-2', name: 'Research', workspace: 'work' } as ProjectInfo,
   ]
   const wrapper = mount(NewScheduleForm, {
+    props,
     attachTo: document.body,
-    global: { stubs: { ModelSelector: Stub } },
+    global: { plugins: [installI18n], stubs: { ModelSelector: Stub } },
   })
   mounted.push(wrapper)
   await flushPromises()
@@ -41,6 +48,40 @@ describe('NewScheduleForm', () => {
   })
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('keeps an unavailable artifact blocked through retries and workspace switches', async () => {
+    const get = vi.spyOn(api, 'get')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ artifacts: [{ id: 'brief', title: 'Brief', archived: false }] })
+      .mockResolvedValueOnce({ artifacts: [] })
+    const wrapper = await mountForm({ artifactId: 'brief' })
+    await wrapper.get('#nsf-frequency').setValue('manual')
+    const create = wrapper.get<HTMLButtonElement>('button[type=submit]')
+    expect(create.element.disabled).toBe(true)
+    await wrapper.get('.nsf-note[role=alert] button').trigger('click')
+    await flushPromises()
+    expect(create.element.disabled).toBe(false)
+    useProjectStore().activeWorkspace = 'personal'
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/artifacts?workspace=personal')
+    expect(create.element.disabled).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(useTaskStore().createSchedule).not.toHaveBeenCalled()
+  })
+
+  it('preserves a user-written prompt when selecting an artifact from an ordinary routine', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ artifacts: [{ id: 'brief', title: 'Brief', archived: false }] })
+    const wrapper = await mountForm()
+    await wrapper.get('#nsf-prompt').setValue('Update only the first section.')
+    await wrapper.get('#nsf-target').setValue('artifact:brief')
+    await wrapper.get('#nsf-frequency').setValue('interval')
+    await wrapper.get('form').trigger('submit')
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      artifactId: 'brief', frequency: 'interval', prompt: 'Update only the first section.',
+    }))
   })
 
   it('keeps focus on the prompt when dismissing the real model picker by clicking it', async () => {
@@ -59,11 +100,53 @@ describe('NewScheduleForm', () => {
     expect(document.activeElement).toBe(prompt)
   })
 
+  it('starts in the originating project and allows the user to change it', async () => {
+    const wrapper = await mountForm({ initialProjectId: 'proj-2' })
+    const target = wrapper.get<HTMLSelectElement>('#nsf-target')
+    expect(target.element.value).toBe('proj:proj-2')
+    await target.setValue('proj:proj-1')
+    expect(target.element.value).toBe('proj:proj-1')
+  })
+
+  it('asks before cancelling a changed project automation and skips confirmation after reverting', async () => {
+    const wrapper = await mountForm({ initialProjectId: 'proj-2' })
+    vi.mocked(askConfirm).mockResolvedValueOnce(false)
+    await wrapper.get('#nsf-target').setValue('proj:proj-1')
+    await wrapper.get('.nsf-cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    await wrapper.get('#nsf-target').setValue('proj:proj-2')
+    await wrapper.get('.nsf-cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    expect(askConfirm).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the detail page sections, prompt first, with no uppercase field labels', async () => {
     const wrapper = await mountForm()
     const headings = wrapper.findAll('.new-form h2').map(h => h.text())
     expect(headings).toEqual(['Prompt', 'When', 'Where it runs', 'Results'])
     expect(wrapper.find('.form-group').exists()).toBe(false)
+  })
+
+  it('offers dictation for the prompt before optional naming fields', async () => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+    const wrapper = await mountForm()
+    expect(wrapper.findAll('.dictation-field :is(input, textarea)').map(field => field.element.id))
+      .toEqual(['nsf-prompt', 'nsf-title', 'nsf-description'])
+    await wrapper.get('#nsf-prompt').setValue('Summarize new issues')
+    await wrapper.get('#nsf-frequency').setValue('manual')
+    const [prompt, title] = wrapper.findAllComponents({ name: 'DictationField' })
+    title!.vm.$emit('recording', true)
+    prompt!.vm.$emit('recording', true)
+    title!.vm.$emit('recording', false)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(useTaskStore().createSchedule).not.toHaveBeenCalled()
+    await wrapper.get('#nsf-prompt').setValue('Summarize new issues weekly')
+    prompt!.vm.$emit('recording', false)
+    await wrapper.get('form').trigger('submit')
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Summarize new issues weekly' }))
   })
 
   it('previews every-day runs when a weekly automation has no days', async () => {
@@ -72,6 +155,28 @@ describe('NewScheduleForm', () => {
     expect(wrapper.text()).toContain('No days picked, so it runs every day.')
     expect(railText(wrapper)).toContain('Next run')
     expect(railText(wrapper)).toContain('Each run opens a new chat in General.')
+  })
+
+  it('switches weekday labels in place while preserving project names, prompt and weekday keys', async () => {
+    const wrapper = await mountForm()
+    const previous = languagePreference.value
+    try {
+      await wrapper.get('.nsf-day[aria-label="Monday"]').trigger('click')
+      await wrapper.get('#nsf-time').setValue('08:00')
+      await wrapper.get('#nsf-prompt').setValue('New task')
+      languagePreference.value = 'it'
+      await vi.waitFor(() => expect(wrapper.find('.nsf-day[aria-label="Lunedì"]').exists()).toBe(true))
+      const monday = wrapper.get('.nsf-day[aria-label="Lunedì"]')
+      expect(monday.text()).toBe('Lun')
+      expect(monday.attributes('aria-pressed')).toBe('true')
+      expect(railText(wrapper)).toContain('General')
+      await wrapper.get('form').trigger('submit')
+      expect(useTaskStore().createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: 'New task', daysOfWeek: ['mon'], webProjectId: 'proj-1' }),
+      )
+    } finally {
+      languagePreference.value = previous
+    }
   })
 
   it('toggles weekdays as pressed buttons and submits them in week order', async () => {
@@ -106,24 +211,76 @@ describe('NewScheduleForm', () => {
     expect(railText(wrapper)).toContain('When you click Run')
   })
 
-  it('offers an optional monospace command that is sent with the automation and then cleared', async () => {
+  it('creates from natural-language instructions without a command unless one is written', async () => {
     const wrapper = await mountForm()
     const tasks = useTaskStore()
-    const field = wrapper.find('#nsf-command')
-    expect(wrapper.find('label[for="nsf-command"]').text()).toBe('Command (optional)')
-    expect(field.attributes('spellcheck')).toBe('false')
-    expect(wrapper.find('#nsf-command-hint').text()).toBe(
-      'Runs first. If it prints nothing and exits 0, no chat is opened.',
-    )
-    await field.setValue('git -C docs pull')
+    expect(wrapper.get<HTMLInputElement>('#nsf-command').element.value).toBe('')
+    expect(wrapper.find('.nsf-command-approve').exists()).toBe(false)
+    expect(wrapper.get<HTMLDetailsElement>('.nsf-details').element.open).toBe(false)
     await wrapper.find('#nsf-time').setValue('08:00')
-    await wrapper.find('#nsf-prompt').setValue('Summarise the changes')
+    const prompt = 'Run git -C docs pull and summarise the changes.'
+    await wrapper.find('#nsf-prompt').setValue(prompt)
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(tasks.createSchedule).toHaveBeenCalledWith(
-      expect.objectContaining({ command: 'git -C docs pull', prompt: 'Summarise the changes' }),
-    )
-    expect((wrapper.find('#nsf-command').element as HTMLInputElement).value).toBe('')
+    const input = vi.mocked(tasks.createSchedule).mock.calls[0]?.[0]
+    expect(input).toMatchObject({ prompt })
+    expect(input).not.toHaveProperty('command')
+  })
+
+  it('submits a command the person wrote, trimmed and without an approval step', async () => {
+    const wrapper = await mountForm()
+    await wrapper.find('#nsf-time').setValue('08:00')
+    await wrapper.find('#nsf-prompt').setValue('Summarise the changes.')
+    await wrapper.find('#nsf-command').setValue('  ./check.sh ')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({ command: './check.sh' }))
+  })
+
+  it('lets the person edit a command proposed for a project, but not run it unapproved', async () => {
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Plan the day.', frequency: 'manual', project_id: 'proj-1', command: './day-off.sh',
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    expect(wrapper.get('#nsf-target').attributes()).not.toHaveProperty('disabled')
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).not.toHaveBeenCalled()
+    await wrapper.get('.nsf-command-approve input').setValue(true)
+    // A later change is a different command: it needs its own approval.
+    await wrapper.get('#nsf-command').setValue('./other.sh')
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).not.toHaveBeenCalled()
+    await wrapper.get('.nsf-command-approve input').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({
+      command: './other.sh', approveCommand: true, webProjectId: 'proj-1',
+    }))
+  })
+
+  it('creates a draft without its proposed command once the person clears it', async () => {
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Plan the day.', frequency: 'manual', project_id: 'proj-1', command: './day-off.sh',
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    await wrapper.get('#nsf-command').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft.mock.calls[0]?.[1]).not.toHaveProperty('command')
   })
 
   it('emits cancel from the Cancel button', async () => {
@@ -152,6 +309,7 @@ describe('NewScheduleForm', () => {
 
   it('sends title and description with ordinary creation', async () => {
     const wrapper = await mountForm()
+    await wrapper.get('.nsf-details summary').trigger('click')
     await wrapper.get('#nsf-title').setValue('Launch')
     await wrapper.get('#nsf-description').setValue('Weekly review')
     await wrapper.get('#nsf-time').setValue('08:00')
@@ -223,7 +381,7 @@ describe('NewScheduleForm', () => {
     expect(wrapper.get('#nsf-target').attributes()).toHaveProperty('disabled')
     await wrapper.get('form').trigger('submit')
     expect(commitDraft).not.toHaveBeenCalled()
-    await wrapper.get('.nsf-command-field input[type="checkbox"]').setValue(true)
+    await wrapper.get('.nsf-command-approve input').setValue(true)
     await wrapper.get('form').trigger('submit')
     expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({
       command, approveCommand: true, webChatId: 'source', workspace: 'work',

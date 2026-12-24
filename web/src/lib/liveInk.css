@@ -1,0 +1,77 @@
+.dictation-preparing {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  padding-block: var(--space-1);
+}
+.composer-surface > .dictation-preparing { padding-inline: 12px; }
+.composer-surface:has(> .live-ink) { position: relative; }
+.field-ink, .composer-surface > .chat-input.live-ink { display: none; }
+@media (forced-colors: none) {
+  :is(input, textarea).live-ink-active:has(+ .field-ink) {
+    /* Scoped field styles still paint the caret, never a second transcript. */
+    color: transparent !important;
+    caret-color: transparent;
+  }
+  .composer-surface > textarea.live-ink-active {
+    color: transparent;
+    caret-color: transparent;
+    min-height: max(56px, var(--recording-height, 0px));
+  }
+  .live-ink-active::selection { background: transparent; color: transparent; }
+  .live-ink mark { color: inherit; background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  .live-ink .typing-caret { position: absolute; height: 1lh; border-left: 1px solid var(--fg); }
+  .live-ink-active + .field-ink.live-ink,
+  .composer-surface > .live-ink-active + .chat-input.live-ink {
+    display: block;
+    box-sizing: border-box;
+    position: absolute;
+    pointer-events: none;
+    user-select: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: hidden;
+    min-height: 0;
+    color: color-mix(in srgb, var(--accent) 28%, var(--fg));
+  }
+  .live-ink > span { color: var(--fg); }
+  .live-ink-active::placeholder { color: transparent !important; }
+  .live-ink .speech-caret {
+    display: inline-flex;
+    position: relative;
+    vertical-align: middle;
+    align-items: center;
+    height: min(1lh, 20px);
+    gap: 2px;
+    margin-inline: 5px 4px;
+    padding-inline: 8px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    direction: ltr;
+  }
+  .live-ink .speech-caret::before {
+    content: '';
+    position: absolute;
+    inset: 1px auto 1px -5px;
+    background: var(--accent);
+    width: 2px;
+  }
+  .live-ink .speech-caret i {
+    width: 2px;
+    background: currentColor;
+    border-radius: 2px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .live-ink .speech-caret i { transition: height 90ms ease-out; }
+  }
+  .live-ink .speech-caret::after {
+    content: attr(data-elapsed);
+    margin-left: 3px;
+    font-size: 12px;
+    line-height: 1;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
+  }
+}

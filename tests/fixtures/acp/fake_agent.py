@@ -117,9 +117,9 @@ class FakeAgent:
                                 ],
                             })
                             self.log("mcp/request_input", {"result": result.structuredContent})
-                        result = await session.call_tool("context_get", {})
+                        result = await session.call_tool("context", {"action": "get"})
                         self.log("mcp/context_get", {"result": result.structuredContent})
-                        result = await session.call_tool("memory_update", {
+                        result = await session.call_tool("memory", {
                             "region": "memory", "action": "add", "entry": "fake test"
                         })
                         self.log("mcp/memory_update", {"result": result.structuredContent})
@@ -143,6 +143,8 @@ class FakeAgent:
             params["env"] = env
         params["cwd"] = os.getcwd()
         params["pid"] = os.getpid()
+        if "--dangerously-skip-permissions" in sys.argv[2:]:
+            params["skipPermissions"] = True
         params["pgid"] = os.getpgrp()
         params["sid"] = os.getsid(0)
         self.log("initialize", params)
@@ -215,7 +217,7 @@ class FakeAgent:
             self.managed_server = _dump(mcp_servers[0])
             await self.managed_mcp_call(discover=True)
         if self.scenario.get("load_error"):
-            raise acp.RequestError(-32002, str(self.scenario["load_error"]))
+            raise acp.RequestError(-32002, str(self.scenario["load_error"]), self.scenario.get("load_error_data"))
         if self.scenario.get("load_hang"):
             await asyncio.Event().wait()
         if self.scenario.get("load_delay"):

@@ -1,31 +1,31 @@
 <template>
   <div class="pd" :class="{ 'pd--compact': compact }">
     <p class="pd-meta">
-      <span class="pd-kind">{{ tag }}</span>
-      <span class="pd-meta-text">{{ kindWords || 'Proposal' }}</span>
+      <span class="pd-kind">{{ t(tag) }}</span>
+      <span class="pd-meta-text">{{ t(kindWords || 'Proposal') }}</span>
       <span v-if="proposal.target" class="pd-target">{{ proposal.target }}</span>
       <span v-if="when" class="pd-meta-text">· {{ when }}</span>
-      <span v-if="chats" class="pd-meta-text">· from {{ chats }} {{ chats === 1 ? 'chat' : 'chats' }}</span>
+      <span v-if="chats" class="pd-meta-text">· {{ chats === 1 ? t('from 1 chat') : t('from {count} chats').replace('{count}', String(chats)) }}</span>
     </p>
 
     <h3 :id="titleId" class="pd-title" tabindex="-1">{{ proposal.title || fallbackTitle }}</h3>
     <p v-if="proposal.summary" class="pd-summary">{{ proposal.summary }}</p>
 
     <section v-if="proposal.rationale" class="pd-section" :aria-labelledby="`${titleId}-why`">
-      <h4 :id="`${titleId}-why`" class="pd-label">Why</h4>
+      <h4 :id="`${titleId}-why`" class="pd-label">{{ t('Why') }}</h4>
       <p class="pd-text">{{ proposal.rationale }}</p>
     </section>
 
     <section v-if="proposal.proposedChange" class="pd-section" :aria-labelledby="`${titleId}-change`">
-      <h4 :id="`${titleId}-change`" class="pd-label">What it changes</h4>
+      <h4 :id="`${titleId}-change`" class="pd-label">{{ t('What it changes') }}</h4>
       <div class="pd-change">
         <p class="pd-change-head">
-          <span class="pd-change-target">{{ proposal.target || 'Proposed change' }}</span>
-          <span v-if="diff" class="pd-change-count" :aria-label="`${diff.added} lines added, ${diff.removed} removed`">+{{ diff.added }} −{{ diff.removed }}</span>
-          <span v-else class="pd-change-count">proposed text</span>
+          <span class="pd-change-target">{{ proposal.target || t('Proposed change') }}</span>
+          <span v-if="diff" class="pd-change-count" :aria-label="t('{added} lines added, {removed} removed').replace('{added}', String(diff.added)).replace('{removed}', String(diff.removed))">+{{ diff.added }} −{{ diff.removed }}</span>
+          <span v-else class="pd-change-count">{{ t('proposed text') }}</span>
         </p>
         <!-- A diff the file carries, line by line; the sign is a glyph as well as a colour. -->
-        <div v-if="diff" class="pd-diff" role="list" aria-label="The change, line by line">
+        <div v-if="diff" class="pd-diff" role="list" :aria-label="t('The change, line by line')">
           <p
             v-for="(row, n) in diff.rows"
             :key="n"
@@ -39,17 +39,17 @@
     </section>
 
     <section v-if="sources.length" class="pd-section" :aria-labelledby="`${titleId}-from`">
-      <h4 :id="`${titleId}-from`" class="pd-label">Came from</h4>
+      <h4 :id="`${titleId}-from`" class="pd-label">{{ t('Came from') }}</h4>
       <ReviewSources :sources="sources" :vault-root="vaultRoot" />
     </section>
 
     <section v-if="proposal.body" class="pd-section" :aria-labelledby="`${titleId}-more`">
-      <h4 :id="`${titleId}-more`" class="pd-label">More detail</h4>
+      <h4 :id="`${titleId}-more`" class="pd-label">{{ t('More detail') }}</h4>
       <p class="pd-text pd-text--muted">{{ proposal.body }}</p>
     </section>
 
     <section v-if="problems.length" class="pd-section" :aria-labelledby="`${titleId}-check`">
-      <h4 :id="`${titleId}-check`" class="pd-label">What ciao proposal-check finds</h4>
+      <h4 :id="`${titleId}-check`" class="pd-label">{{ t('What ciao proposal-check finds') }}</h4>
       <ul class="pd-problems">
         <li v-for="(problem, n) in problems" :key="n">{{ problem }}</li>
       </ul>
@@ -58,6 +58,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import ReviewSources from './ReviewSources.vue'
 import { foundDate } from '../lib/unsureList'
@@ -105,7 +106,7 @@ function rowClass(sign: DiffRow['sign']): string {
   return sign === '+' ? 'pd-diff-row--add' : sign === '-' ? 'pd-diff-row--del' : sign === '@' ? 'pd-diff-row--head' : ''
 }
 function signWords(sign: DiffRow['sign']): string {
-  return sign === '+' ? 'Added: ' : sign === '-' ? 'Removed: ' : ''
+  return sign === '+' ? t('Added:') + ' ' : sign === '-' ? t('Removed:') + ' ' : ''
 }
 </script>
 

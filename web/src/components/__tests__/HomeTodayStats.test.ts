@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -36,6 +36,105 @@ describe('HomeTodayStats', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     get.mockReset()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date(2026, 4, 1, 12))
+  })
+
+  afterEach(() => { vi.useRealTimers() })
+
+  it('reuses fresh rows and shares a background refresh across remounts at two minutes', async () => {
+    let finish!: (payload: unknown) => void
+    get.mockResolvedValueOnce({ today: TODAY })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = mountToday()
+    await flushPromises()
+    first.unmount()
+
+    vi.advanceTimersByTime(119_999)
+    const fresh = mountToday()
+    expect(fresh.get('strong').text()).toBe('14')
+    expect(get).toHaveBeenCalledTimes(1)
+    fresh.unmount()
+
+    vi.advanceTimersByTime(1)
+    mountToday().unmount()
+    const stale = mountToday()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(stale.get('strong').text()).toBe('14')
+    expect(stale.get('.home-today-avg').text()).toBe('avg 10')
+    expect(stale.find('.sk-line, [role="status"]').exists()).toBe(false)
+    finish({ today: { ...TODAY, chats_opened: 18 } })
+    await flushPromises()
+    expect(stale.get('strong').text()).toBe('18')
+    stale.unmount()
+  })
+
+  it('keeps stale counts on error and retries on the next mount', async () => {
+    get.mockResolvedValueOnce({ today: TODAY })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ today: { ...TODAY, chats_opened: 0 } })
+    const first = mountToday()
+    await flushPromises()
+    first.unmount()
+    vi.advanceTimersByTime(120_000)
+    const failed = mountToday()
+    await flushPromises()
+    expect(failed.get('strong').text()).toBe('14')
+    failed.unmount()
+    const retry = mountToday()
+    await flushPromises()
+    expect(retry.get('strong').text()).toBe('0')
+    retry.unmount()
+  })
+
+  it('shares a cold read across remounts and isolates late results by workspace', async () => {
+    let finish!: (payload: unknown) => void
+    get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ today: { ...TODAY, chats_opened: 7 } })
+    mountToday().unmount()
+    const wrapper = mountToday()
+    expect(wrapper.findAll('.sk-line')).toHaveLength(5)
+    useProjectStore().activeWorkspace = 'work'
+    await flushPromises()
+    expect(wrapper.get('strong').text()).toBe('7')
+    finish({ today: TODAY })
+    await flushPromises()
+    expect(wrapper.get('strong').text()).toBe('7')
+    useProjectStore().activeWorkspace = 'personal'
+    await nextTick()
+    expect(wrapper.get('strong').text()).toBe('14')
+    expect(get).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('drops even fresh counts at local midnight and clears the timer on unmount', async () => {
+    vi.setSystemTime(new Date(2026, 4, 1, 23, 59, 59))
+    get.mockResolvedValueOnce({ today: TODAY }).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mountToday()
+    await flushPromises()
+    expect(wrapper.get('strong').text()).toBe('14')
+    vi.advanceTimersByTime(1000)
+    await nextTick()
+    expect(wrapper.findAll('.sk-line')).toHaveLength(5)
+    expect(wrapper.find('strong').exists()).toBe(false)
+    wrapper.unmount()
+    vi.advanceTimersByTime(86_400_000)
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a previous-day request that finishes after today’s read', async () => {
+    vi.setSystemTime(new Date(2026, 4, 1, 23, 59, 59))
+    let finish!: (payload: unknown) => void
+    get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ today: { ...TODAY, chats_opened: 1 } })
+    mountToday().unmount()
+    vi.advanceTimersByTime(1000)
+    const wrapper = mountToday()
+    await flushPromises()
+    finish({ today: TODAY })
+    await flushPromises()
+    expect(wrapper.get('strong').text()).toBe('1')
+    wrapper.unmount()
   })
 
   it('shows today\'s counts with a 30-day average on every row', async () => {
@@ -65,11 +164,14 @@ describe('HomeTodayStats', () => {
     wrapper.unmount()
   })
 
-  it('shows a dash in every row while loading, with no spinner', () => {
+  it('keeps the labels and announces loading once for five decorative count skeletons', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
 
-    expect(wrapper.findAll('strong').map(node => node.text())).toEqual(Array(5).fill('—'))
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('Loading usage')
+    expect(wrapper.findAll('dt + dd .sk-line[aria-hidden="true"]')).toHaveLength(5)
+    expect(wrapper.text()).not.toContain('—')
     expect(wrapper.find('.home-today-avg').exists()).toBe(false)
     expect(wrapper.find('.spinner, [role="progressbar"], [aria-busy="true"]').exists()).toBe(false)
     wrapper.unmount()
@@ -103,14 +205,14 @@ describe('HomeTodayStats', () => {
     wrapper.unmount()
   })
 
-  it('says what the averages cover', () => {
+  it('keeps the averaging period available only to screen readers', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
-    expect(wrapper.get('.rail-note').text()).toBe('Averages over the last 30 days.')
+    expect(wrapper.get('p.sr-only').text()).toBe('Averages over the last 30 days.')
     wrapper.unmount()
   })
 
-  it('reloads when the workspace changes and reads a dash until the new stats arrive', async () => {
+  it('replaces old counts with skeletons until the new workspace answers', async () => {
     get
       .mockResolvedValueOnce({ today: TODAY })
       .mockReturnValueOnce(new Promise(() => {}))
@@ -123,7 +225,8 @@ describe('HomeTodayStats', () => {
     await flushPromises()
 
     expect(get).toHaveBeenLastCalledWith('/api/stats?workspace=work&range=30')
-    expect(wrapper.findAll('strong').map(node => node.text())).toEqual(Array(5).fill('—'))
+    expect(wrapper.findAll('dd .sk-line')).toHaveLength(5)
+    expect(wrapper.find('strong').exists()).toBe(false)
     wrapper.unmount()
   })
 })

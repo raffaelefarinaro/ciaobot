@@ -1,0 +1,11 @@
+{
+  "id": "E5-explicit-archive",
+  "tier": "easy",
+  "category": "archive_behavior",
+  "prompt": "Put a task on my board to confirm the catering headcount with the venue by Friday. Once you've verified the task is there, archive this chat.",
+  "entry": {"kind": "prompt"},
+  "checks": [
+    {"kind": "new_tasks", "count": 1, "title_contains": ["headcount"], "due": "weekday:friday"},
+    {"kind": "archive_behavior", "expect": "archive"}
+  ]
+}

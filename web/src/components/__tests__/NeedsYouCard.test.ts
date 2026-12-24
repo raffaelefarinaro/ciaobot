@@ -208,6 +208,31 @@ describe('NeedsYouCard', () => {
     expect(button(card, 'Not now').exists()).toBe(true)
   })
 
+  it('keeps confirmation in one click and offers a retry if continuing fails', async () => {
+    const done = action({ state: 'done' })
+    const continuation = deferred<unknown>()
+    apiPost.mockResolvedValueOnce({ action: done }).mockReturnValueOnce(continuation.promise)
+    const card = mountCard({ action: action({ state: 'working' }) })
+
+    await button(card, 'I ran it').trigger('click')
+    await flushPromises()
+    await card.setProps({ action: done })
+    expect(button(card, 'I ran it').attributes('disabled')).toBeDefined()
+    expect(card.text()).not.toContain('You ran the command')
+
+    continuation.reject(new Error('unavailable'))
+    await flushPromises()
+    expect(card.get('[role="alert"]').text()).toContain('The chat could not be continued')
+    apiPost.mockResolvedValueOnce({ actions: [], delivery: 'started' })
+    await button(card, 'Continue').trigger('click')
+    await flushPromises()
+    expect(apiPost.mock.calls).toEqual([
+      ['/api/chats/chat-1/actions/a1/start', { step: 'ran' }],
+      ['/api/chats/chat-1/actions/a1/continue', {}],
+      ['/api/chats/chat-1/actions/a1/continue', {}],
+    ])
+  })
+
   it('a done card continues the chat, and Done dismisses it', async () => {
     apiPost.mockResolvedValueOnce({ actions: [], delivery: 'started' })
     const card = mountCard({ action: action({ state: 'done' }) })
@@ -299,7 +324,7 @@ describe('NeedsYouCard', () => {
     await flushPromises()
 
     const row = card.get('.needs-you-card-controls')
-    expect(row.findAll('button').map(b => b.text())).toEqual(['Type it in a terminal', 'Copy', 'Not now'])
+    expect(row.findAll('button:not(:disabled)').map(b => b.text())).toEqual(['Type it in a terminal', 'Copy', 'Not now'])
     expect(card.get('.needs-you-card-error').element.closest('.needs-you-card-controls')).toBeNull()
   })
 

@@ -705,7 +705,10 @@ describe('docking beside the chat', () => {
     expect(isPinnableFilePath('a.md')).toBe(true)
     expect(isPinnableFilePath('x/y.HTML')).toBe(true)
     expect(isPinnableFilePath('b.csv:3')).toBe(true)
-    expect(isPinnableFilePath('p.png')).toBe(false)
+    for (const ext of ['PNG', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico']) {
+      expect(isPinnableFilePath(`p.${ext}`)).toBe(true)
+    }
+    expect(isPinnableFilePath('p.tiff')).toBe(false)
     expect(isPinnableFilePath('d.pdf')).toBe(false)
     expect(isPinnableFilePath('w.docx')).toBe(false)
     expect(isPinnableFilePath('Makefile')).toBe(false)
@@ -714,6 +717,19 @@ describe('docking beside the chat', () => {
 })
 
 describe('served images', () => {
+  test('releases only viewer-owned URLs on replacement and disposal', () => {
+    const store = useFileViewerStore()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const file = new File(['x'], 'same.png')
+    store.openImageFile(file, file.name)
+    store.openImageUrl('/api/images/served', 'served')
+    expect(revoke.mock.calls).toEqual([['blob:first']])
+    store.openImageFile(file, file.name)
+    store.$dispose()
+    expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:second']])
+  })
+
   test('openImageUrl shows a served image without a workspace fetch', () => {
     const store = useFileViewerStore()
     store.openImageUrl('/api/images/upload-sample.png', 'upload-sample.png', 'chat-1')

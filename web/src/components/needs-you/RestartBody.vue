@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `restart` needs-you card: the agent's note and the one control
  * that opens the Settings place where the restart or update is started. The
@@ -23,8 +24,8 @@ function openSettings(): void {
 
 <template>
   <div class="needs-you-restart">
-    <p v-if="note" class="needs-you-restart-note"><span>Agent's reason:</span> {{ note }}</p>
-    <button type="button" class="needs-you-btn needs-you-btn--primary" @click="openSettings">{{ copy?.primaryLabel }}</button>
+    <p v-if="note" class="needs-you-restart-note"><span>{{ t('Agent\'s reason:') }}</span> {{ note }}</p>
+    <button type="button" class="needs-you-btn needs-you-btn--primary" @click="openSettings">{{ t(copy?.primaryLabel ?? '') }}</button>
   </div>
 </template>
 

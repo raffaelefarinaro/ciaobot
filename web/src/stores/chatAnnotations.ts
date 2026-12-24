@@ -2,7 +2,7 @@ import { computed, ref, type Ref } from 'vue'
 import { getPendingBucket, normalizePendingBuckets, setPendingBucket } from '../lib/pendingBuckets'
 import { formatChatComments, formatFileComments, type ChatCommentAnchor } from '../lib/commentContext'
 import { setListIndex } from '../lib/safeList'
-import { composeAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { composeAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import type { ChatPinState } from '../lib/types'
 
 /**
@@ -38,6 +38,7 @@ export type PendingComment = {
   id: string
   path: string
   selection: string
+  occurrenceIndex?: number
   comment: string
   lineStart?: number | null
   lineEnd?: number | null
@@ -309,6 +310,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
   function addPendingComment(c: {
     path: string
     selection: string
+    occurrenceIndex?: number
     comment: string
     lineStart?: number | null
     lineEnd?: number | null
@@ -328,6 +330,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
       id,
       path: c.path,
       selection: c.selection,
+      occurrenceIndex: c.occurrenceIndex,
       comment: c.comment,
       lineStart: c.lineStart ?? null,
       lineEnd: c.lineEnd ?? c.lineStart ?? null,
@@ -396,8 +399,18 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
 
   // ── Pinned file viewer (server chat pins + local project pins) ──────
 
-  function applyChatPinState(id: string, state: ChatPinState, _opts?: { source?: string }): void {
+  let pinsChangedDuringConnect: Set<string> | undefined
+  function beginChatPinsSnapshot(): void {
+    pinsChangedDuringConnect = new Set()
+  }
+
+  function applyChatPinState(id: string, state: ChatPinState, opts?: { source?: string }): void {
     const current = serverChatPins.value[id]
+    // A PATCH first hydrates the chat row, then acknowledges the same
+    // revision here. A list read alone cannot establish a concurrent write.
+    if (opts?.source === 'mutation' || opts?.source === 'event' || opts?.source === 'conflict') {
+      pinsChangedDuringConnect?.add(id)
+    }
     // An older (or same) revision can never undo a newer one; same revision is
     // idempotent. This is what keeps a GET/PATCH response that raced a live
     // event from rolling the pin back.
@@ -408,19 +421,32 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
   /**
    * Authoritative reconciliation from the `/ws/events` snapshot's `chat_pins`
    * map. The snapshot names every persisted chat (including closed/empty and
-   * archived states), so entries missing from it are dropped and a closed pin
+   * archived states), so unchanged entries missing from it are dropped and a closed pin
    * missed while offline heals without writing browser leftovers back.
    */
   function applyChatPinsSnapshot(snapshot: Record<string, ChatPinState> | undefined): void {
+    const changed = pinsChangedDuringConnect
+    pinsChangedDuringConnect = undefined
     if (!snapshot) return
-    // The snapshot's keys are chat ids by construction, so a wholesale replace
-    // is correct: a chat absent here (deleted, or never pinned) drops out, and
-    // a closed pin missed while offline heals to the server's '' path.
-    serverChatPins.value = { ...snapshot }
+    // Membership comes from the snapshot, but a PATCH can finish after the
+    // server captured it and before the socket delivers it.
+    const next = { ...snapshot }
+    for (const [id, state] of Object.entries(snapshot)) {
+      const current = serverChatPins.value[id]
+      if (current && current.revision > state.revision) next[id] = current
+    }
+    // A chat created during connection may not even be in the snapshot.
+    // Losing its revision would let a stale list response reopen its pin.
+    for (const id of changed ?? []) {
+      const current = serverChatPins.value[id]
+      if (current && !next[id]) next[id] = current
+    }
+    serverChatPins.value = next
   }
 
   /** Drop a chat's server-owned pin state (the chat was deleted). */
   function dropChatPinState(id: string): void {
+    pinsChangedDuringConnect?.delete(id)
     if (!(id in serverChatPins.value)) return
     const next = { ...serverChatPins.value }
     delete next[id]
@@ -529,6 +555,9 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     return Boolean(dismissedAutoPins.value[id]?.includes(path))
   }
   /** True while a chat pin write is in flight (used to disable the control). */
+  function chatPinRevision(id: string): number {
+    return serverChatPins.value[id]?.revision ?? 0
+  }
   function isChatPinPending(id: string): boolean {
     return Boolean(chatPinPending.value[id])
   }
@@ -655,14 +684,14 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     const imageRefs = allImages.size > 0 ? Array.from(allImages) : undefined
     const fileBlock = formatPendingComments(fileCommentList)
     const chatBlock = formatPendingChatComments(chatComments)
-    const hasTyped = text.trim().length > 0
+    const typed = trimPrompt(text)
     // Reference blocks (quoted text + note) go FIRST, then the typed prompt,
     // so the model reads the material being discussed before the instruction
     // (Anthropic: placing the query at the end of the input improves quality).
     let composed = ''
     if (fileBlock) composed += fileBlock
     if (chatBlock) composed += (composed ? '\n' : '') + chatBlock
-    if (hasTyped) composed += (composed ? '\n\n' : '') + text.trim()
+    if (typed) composed += (composed ? '\n\n' : '') + typed
     const attachedBlock = composeAttachmentBlock(getPendingBucket(pendingFilesByChat.value, chatId))
     if (attachedBlock) composed += (composed ? '\n\n' : '') + attachedBlock
     return { composed, imageRefs, fileComments: fileCommentList, chatComments }
@@ -709,7 +738,9 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     pinFile,
     unpinFile,
     pinnedFileFor,
+    chatPinRevision,
     applyChatPinState,
+    beginChatPinsSnapshot,
     applyChatPinsSnapshot,
     dropChatPinState,
     pruneChatPins,

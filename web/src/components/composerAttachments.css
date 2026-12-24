@@ -8,7 +8,7 @@
   max-height: 25vh;
   overflow-y: auto;
 }
-.composer-surface .comment-chip {
+:is(.composer-surface, .queued-attachments) .comment-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -18,24 +18,35 @@
   min-height: 32px;
   padding: 0 var(--space-1) 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
-  border-radius: 8px;
+  /* A pill, concentric with the composer's corner like the bar controls. */
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent2) 12%, transparent);
   color: var(--fg);
   font-size: var(--text-xs);
   line-height: 1.35;
   box-sizing: border-box;
 }
-.composer-surface .image-preview { padding-left: 3px; }
-.composer-surface .image-preview-thumb {
+:is(.composer-surface, .queued-attachments) .file-chip:only-child,
+:is(.composer-surface, .queued-attachments) .comment-chip.is-uploading { max-width: 100%; }
+:is(.composer-surface, .queued-attachments) .comment-chip.is-uploading {
+  position: relative;
+  isolation: isolate;
+  border-color: color-mix(in srgb, var(--upload-mint) 45%, var(--border));
+}
+:is(.composer-surface, .queued-attachments) .is-uploading .comment-chip-icon { color: var(--upload-mint); }
+:is(.composer-surface, .queued-attachments) .image-preview { padding-left: 3px; max-width: 100%; }
+/* Two thumbnails with full labels and progress still fit a phone tray. */
+:is(.composer-surface, .queued-attachments) .image-preview:not(:only-child) { gap: var(--space-1); }
+:is(.composer-surface, .queued-attachments) .image-preview-thumb {
   flex: none;
   width: 24px;
   height: 24px;
   object-fit: cover;
-  border-radius: 5px;
+  border-radius: 50%;
   background: var(--bg);
 }
-.composer-surface .comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
-.composer-surface .comment-chip-body {
+:is(.composer-surface, .queued-attachments) .comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
+:is(.composer-surface, .queued-attachments) .comment-chip-body {
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -49,8 +60,8 @@
   text-align: left;
   cursor: pointer;
 }
-.composer-surface .comment-chip-body > * { min-width: 0; }
-.composer-surface .comment-chip-note {
+:is(.composer-surface, .queued-attachments) .comment-chip-body > * { min-width: 0; }
+:is(.composer-surface, .queued-attachments) .comment-chip-note {
   flex: 0 1 auto;
   min-width: min(6ch, 100%);
   color: var(--fg);
@@ -58,8 +69,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.composer-surface .comment-chip-body:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; border-radius: 4px; }
-.composer-surface .file-chip-name {
+:is(.composer-surface, .queued-attachments) .comment-chip-body:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; border-radius: var(--radius-pill); }
+:is(.composer-surface, .queued-attachments) .file-chip-name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -67,25 +78,46 @@
   white-space: nowrap;
   color: var(--fg);
 }
-.composer-surface .comment-chip-remove {
+:is(.composer-surface, .queued-attachments) .comment-chip-remove {
   position: relative;
   flex-shrink: 0;
   width: 24px;
   height: 24px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: 50%;
   background: transparent;
   color: var(--fg2);
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
 }
-.composer-surface .comment-chip-remove:hover:not(:disabled) { background: var(--bg3); color: var(--fg); }
-.composer-surface .comment-chip-remove:disabled { opacity: 0.4; cursor: not-allowed; }
-.composer-surface .comment-chip-remove:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
+:is(.composer-surface, .queued-attachments) .comment-chip-remove:hover:not(:disabled) { background: var(--bg3); color: var(--fg); }
+:is(.composer-surface, .queued-attachments) .comment-chip-remove:disabled { opacity: 0.4; cursor: not-allowed; }
+:is(.composer-surface, .queued-attachments) .comment-chip-remove:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
 
 @media (pointer: coarse) {
-  .composer-surface .comment-chip-remove::after { content: ''; position: absolute; inset: -10px; }
-  .composer-surface .comment-chip { min-height: var(--touch); }
+  :is(.composer-surface, .queued-attachments) .comment-chip-remove::after { content: ''; position: absolute; inset: -10px; }
+  :is(.composer-surface, .queued-attachments) .comment-chip { min-height: var(--touch); }
+}
+
+.queued-attachments .comment-chip-body.comment-chip-body--static { cursor: default; }
+.comment-chip-file {
+  /* Yields width before the note: the note is what the user wrote. */
+  flex: 0 4 auto;
+  max-width: 60%;
+  color: var(--fg2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.comment-chip-line { color: var(--fg2); font-weight: 400; }
+.comment-chip-quote {
+  /* Yields width before the note: the note is what the user wrote. */
+  flex: 0 4 auto;
+  max-width: 60%;
+  color: var(--fg2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -20,7 +20,10 @@ for (const mobile of [false, true]) {
       const surface = page.locator('#chat-work-rail')
       if (mobile) await openChatDetails(page)
       await expect(surface).toBeVisible()
-      // Always loaded starts closed; its summary opens it.
+      const info = surface.getByRole('button', { name: 'Context', exact: true })
+      await expect(surface.getByText('Usage not reported yet.')).toBeVisible()
+      await info.click()
+      await expect(surface.getByRole('dialog', { name: 'Context' })).toBeVisible()
       const loaded = surface.locator('details.agent-context-loaded')
       await expect(loaded).not.toHaveAttribute('open')
       await loaded.locator('summary').click()
@@ -45,6 +48,9 @@ for (const mobile of [false, true]) {
       await page.screenshot({ path: testInfo.outputPath('dark.png'), animations: 'disabled' })
       await page.locator('html').evaluate(el => el.classList.add('theme-light'))
       await page.screenshot({ path: testInfo.outputPath('light.png'), animations: 'disabled' })
+      await page.keyboard.press('Escape')
+      await expect(surface.getByRole('dialog')).toHaveCount(0)
+      await expect(info).toBeFocused()
       await close.click()
       await expect(surface).toHaveCount(0)
       // At phone width the drawer was opened from the ⋯ menu, so ⋯ gets focus back.
@@ -53,8 +59,9 @@ for (const mobile of [false, true]) {
         : page.locator('.work-inspector-trigger')
       await expect(opener).toBeFocused()
       if (mobile) {
-        // ⋯ opens its menu; Chat details is the first item, so Enter there opens the drawer.
         await opener.press('Enter')
+        await expect(page.getByRole('menuitem', { name: 'Pin to Home' })).toBeFocused()
+        await page.keyboard.press('ArrowDown')
         await expect(page.getByRole('menuitem', { name: 'Chat details' })).toBeFocused()
         await page.keyboard.press('Enter')
       } else {

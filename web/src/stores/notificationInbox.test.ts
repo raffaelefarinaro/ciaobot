@@ -109,6 +109,27 @@ describe('notification inbox store', () => {
     expect(inbox.chatCandidates.map((c) => c.chatId)).toEqual(['mine'])
   })
 
+  it('hides progress from counts while retaining permissions and failures during background work', () => {
+    const { projects, signals, inbox } = setup()
+    markHealthy(projects, signals)
+    setChats(projects, [
+      makeChat('progress', { last_read_at: '' }),
+      makeChat('cached'),
+      makeChat('approval', { pending_permission: '{"tool":"Bash"}' }),
+      makeChat('failed', { last_error: 'Run failed' }),
+    ])
+    projects.unread = { cached: 1 }
+    projects.runningAgents = { progress: 2, cached: 1, approval: 1, failed: 1 }
+    projects.runningShells = { progress: 1 }
+    expect(projects.totalUnread).toBe(0)
+    expect(projects.workspaceUnread('personal')).toBe(0)
+    expect(inbox.rows.map(row => row.key).sort()).toEqual(['chat:approval', 'chat:failed'])
+    expect(inbox.count).toBe(2)
+    delete projects.runningAgents.progress
+    expect(projects.totalUnread).toBe(1)
+    expect(inbox.count).toBe(3)
+  })
+
   it('needs_you_and_unread_one_row', () => {
     const { projects, signals, inbox } = setup()
     setChats(projects, [makeChat('c1', { last_read_at: '', pending_permission: '{"tool":"Bash"}' })])
@@ -467,6 +488,16 @@ describe('notification inbox store', () => {
       expect(inbox.rows.map((r) => r.key)).toEqual(['schedule:e'])
       setSchedules([schedule('e', { last_status: 'ok' })])
       expect(inbox.rows).toHaveLength(0)
+    })
+
+    it('drops the superseded loop warning while keeping an ordinary failure', () => {
+      const { inbox, setSchedules } = seed()
+      const loop = schedule('loop', { frequency: 'interval', owner_chat_id: 'pc', last_status: 'error' })
+      const fixed = schedule('fixed', { web_chat_id: 'pc', last_status: 'error' })
+      setSchedules([loop, fixed])
+      expect(inbox.rows).toHaveLength(2)
+      setSchedules([{ ...loop, loop_error_superseded: true }, fixed])
+      expect(inbox.rows.map(r => r.key)).toEqual(['schedule:fixed'])
     })
 
     it('schedule_in_other_workspace_excluded', () => {

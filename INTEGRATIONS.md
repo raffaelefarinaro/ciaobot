@@ -4,9 +4,17 @@ What Ciaobot needs from the machine it runs on: the agent CLIs it drives, and
 the environment variables the engine reads or sets. Install steps for the app
 are in the [README](README.md); Linux hosting is in [docs/LINUX.md](docs/LINUX.md).
 
+## Workspace Care
+
+`ciao learning-digest` runs inside the registered `CIAO_ACTIVE_WORKSPACE`.
+It reports task signals, a shortlist for review and recent proposal outcomes as
+JSON. It does not start a provider, schedule work or edit the vault. The weekly
+review uses the existing project and schedule tools. Automation proposals stay
+in `Workspace/Proposals/` until reviewed. No new service or account is needed.
+
 ## Agent CLIs
 
-Ciaobot has no model account of its own. It runs the Claude Code, Codex or
+Ciaobot has no model account of its own. It runs the Claude Code, Codex, Antigravity or
 OpenCode CLI already installed on the machine, over the Agent Client Protocol
 (ACP). Each CLI owns its sign-in, its credentials and its MCP servers; Ciaobot
 stores none of them and has no API-key fields. Settings → Providers runs each
@@ -59,6 +67,40 @@ codex login
 
 Settings reads only the exit code of `codex login status`.
 
+### Antigravity CLI
+
+Install [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)
+1.6.0 or newer on the engine host. Run `agy update` for an existing installation.
+For a personal Google Account:
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy acp --help                     # check for --process-per-session
+ciao auth agy                      # runs agy acp --login
+```
+
+For other sign-in methods, start `agy` interactively. Select Antigravity in
+Settings → Providers. Ciaobot starts `agy acp --process-per-session --disable-telemetry`
+directly. The [ACP server](https://antigravity.google/docs/ide/extensions/acp/)
+lists the models available to your account, such as `gemini-helium` and
+`gemini-4-hydrogen`. Reasoning effort (`thought_level`) can be `low`, `medium`,
+`high` or `xhigh`. Plan uses `plan`, Normal uses `default`, and Auto uses `auto`.
+Bypass starts Antigravity with `--dangerously-skip-permissions`, which approves
+tool requests without asking. When you switch into or out of Bypass, Ciaobot
+reopens the session in a fresh process on the next turn.
+
+Use Ciaobot's `request_input` tool for question cards. Antigravity's native
+question prompts have no direct PWA integration. Background results arrive in the same turn;
+the CLI does not expose a separate live count of running subagents. Use
+`/logout` inside `agy` to sign out and `agy usage` to check account limits.
+
+Antigravity reads `AGENTS.md` and `.agents/skills/` in the workspace.
+`ciao sync-skills` seeds `.agents/skills.json` so it also finds Ciaobot's
+stock and custom skills. If you already maintain a [discovery manifest](https://antigravity.google/docs/customization-discovery/),
+add `{"path":".claude/skills"}` to its `entries` to include them. Manage
+external servers with `/mcp` in `agy` or `.agents/mcp_config.json` for the
+workspace. Ciaobot passes its own MCP connection through ACP for each chat.
+
 ### OpenCode
 
 Ciaobot requires OpenCode 2.3.2 or newer in the 2.x line and runs one
@@ -78,11 +120,19 @@ which Ciaobot does not support, and `opencode upgrade` does not move 1.x to 2.x.
 Run `npm uninstall -g opencode-ai` first, since it also provides an `opencode`
 command. Set `CIAO_OPENCODE_BIN` if OpenCode is installed outside the PATH.
 
+### Linked project skills
+
+In a linked project, type `/` in chat to see the checkout's
+`skills/<name>/SKILL.md` alongside workspace and provider skills. On send,
+Ciaobot reads the selected instructions from the current checkout and includes
+them in the ACP prompt. This works across providers without installing the
+skill or changing global configuration. Only link repositories you trust.
+
 ### MCP servers
 
-Each CLI owns its MCP configuration, sign-in and on/off state. Settings → Extensions → MCP servers
+Each CLI owns its MCP configuration, sign-in and on/off state. Settings → Connections (MCP)
 opens the CLI's own MCP command in the in-app terminal; a change applies to new
-chats, and a running chat picks it up after `chat_reload`. For Claude
+chats, and a running chat picks it up after `chat {action:'reload'}`. For Claude
 chats, the workspace's **claude.ai connectors** trim option (on by default)
 can hide the Claude account's remote connectors by setting
 `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
@@ -97,9 +147,9 @@ the code references to appear here or in that test's internal allowlist.
 
 | Variable | Meaning |
 |---|---|
-| `PWA_AUTH_TOKEN` | Dashboard password and session-signing secret. Setup writes it; Settings → Devices → Password changes it. A workspace without one signs sessions with a generated `.runtime/session-secret` and stays protected. |
+| `PWA_AUTH_TOKEN` | Dashboard password and session-signing secret. Setup writes it; Settings → Devices & access → Password changes it. A workspace without one signs sessions with a generated `.runtime/session-secret` and stays protected. |
 | `PWA_PORT` | Port the server binds. Default `8443`. The bind address is a Setting, not a variable. |
-| `CIAO_WORKSPACE` | Workspace folder (`.env`, `.runtime/`, skills, the registry). Set by the service definition; move it with Settings → Advanced → Ciaobot folder or `ciao workspace-move`. |
+| `CIAO_WORKSPACE` | Workspace folder (`.env`, `.runtime/`, skills, the registry). Set by the service definition; move it with Settings → Server → Ciaobot folder or `ciao workspace-move`. |
 | `CIAO_RUNTIME_ROOT` | Runtime-state folder, default `<workspace>/.runtime`. Read from the process environment only (the LaunchAgent sets it); a value in `.env` is ignored. |
 | `CIAO_PORT` | Set by the LaunchAgent. CLI commands and the macOS service manager use it to find the running server when `.env` has no `PWA_PORT`. |
 | `CIAO_VAULT_ROOT` | Notes (vault) root, default `<workspace>/memory-vault`. Also set per chat for the agent (see below). |
@@ -116,7 +166,7 @@ tile asks you to remove it.
 
 - `PWA_HOST`: ignored; Ciaobot always listens on every network interface (the password protects it).
 - `CIAO_LOG_LEVEL`: ignored; logging is no longer configurable.
-- `CIAO_APP_REPO`: imported once into Settings → Advanced → Developer.
+- `CIAO_APP_REPO`: imported once into Settings → Server → Developer.
 - `CIAO_WORKSPACES`: its workspaces were imported once into `.runtime/workspaces.json`; workspaces are managed in Settings.
 - `PWA_AUTH_REQUIRED`: ignored; password protection is always on (the `true` that setup used to write raises no tile).
 - `CIAO_DEV_MODE`: ignored; developer mode no longer exists.

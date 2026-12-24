@@ -34,10 +34,17 @@ const PROPOSAL = [
 const INSTALL = '/install'
 const VAULT = 'alpha/memory-vault'
 
-interface Engine { pins: string[]; creates: { title: string }[] }
+interface Engine { pins: string[]; creates: { title: string; care_key?: string }[]; messages: string[] }
 
 async function engine(page: Page): Promise<Engine> {
-  const seen: Engine = { pins: [], creates: [] }
+  const seen: Engine = { pins: [], creates: [], messages: [] }
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/ws/chat/care-fix')) return
+    socket.on('framesent', ({ payload }) => {
+      const frame = JSON.parse(String(payload))
+      if (frame.runId) seen.messages.push(frame.messages[0].content)
+    })
+  })
   await page.route(/\/api\/care-report\?/, route => route.fulfill({
     json: {
       ...careReports.needsYou,
@@ -46,6 +53,7 @@ async function engine(page: Page): Promise<Engine> {
       unsure_path: `${VAULT}/Workspace/Unsure.md`,
       needs_you: careReports.needsYou.needs_you.map(item => ({
         ...item,
+        chat_id: seen.creates.some(c => c.care_key === item.care_key) ? 'care-fix' : '',
         open_path: item.path && item.path !== 'AGENTS.md' ? `${VAULT}/${item.path}` : '',
       })),
     },
@@ -77,8 +85,8 @@ async function engine(page: Page): Promise<Engine> {
   })
   await page.route(/\/api\/projects\/alpha-general\/chats$/, async route => {
     if (route.request().method() !== 'POST') return route.fallback()
-    const { title } = route.request().postDataJSON() as { title: string }
-    seen.creates.push({ title })
+    const { title, care_key } = route.request().postDataJSON()
+    seen.creates.push({ title, care_key })
     const list = await (await page.request.get('/api/chats')).json() as Record<string, unknown>[]
     const row = list.find(c => c.chat_id === 'alpha-chat-2')!
     await route.fulfill({ status: 201, json: { ...row, chat_id: 'care-fix', title, pinned_file_path: '', pin_revision: 0 } })
@@ -118,8 +126,45 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
       expect(seen.creates).toHaveLength(1)
       expect(seen.creates[0].title.startsWith(title.replace(/[:,]$/, ''))).toBe(true)
       expect(seen.creates[0].title).not.toMatch(/[\[\]`*]/)
+      expect(seen.creates[0].care_key).toBe('need:People/User.md')
+      await expect.poll(() => seen.messages).toEqual([expect.stringContaining('What should I do?')])
+      await expect(page.locator('textarea.chat-input')).toHaveValue('')
+      await page.goBack()
+      const link = page.getByRole('link', { name: /^Open chat: Links/ })
+      await expect(link).toHaveAttribute('href', '/chat/care-fix')
+      await link.focus()
+      await expect(link).toBeFocused()
+      expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      await page.screenshot({ path: 'test-results/workspace-care-linked.png' })
+      await link.press('Enter')
+      await expect(page).toHaveURL(/\/chat\/care-fix$/)
+      await expect(page.locator('textarea.chat-input')).toHaveValue('')
+      expect(seen.creates).toHaveLength(1)
+      expect(seen.messages).toHaveLength(1)
+      expect(seen.pins).toHaveLength(1)
     })
   }
+
+  test('a refused care navigation leaves the question for manual send on reopen', async ({ page }) => {
+    const seen = await engine(page)
+    await boot(page, '/memory/care', '.mc-need')
+    await page.evaluate(() => {
+      const root = document.querySelector('#app') as Element & {
+        __vue_app__: { config: { globalProperties: { $router: {
+          beforeEach: (guard: (to: { path: string }) => boolean | void) => () => void
+        } } } }
+      }
+      const remove = root.__vue_app__.config.globalProperties.$router.beforeEach(to => {
+        if (to.path === '/chat/care-fix') { remove(); return false }
+      })
+    })
+    await page.getByRole('button', { name: /^Decide in a chat: / }).click()
+    await settled(page, seen, `${INSTALL}/${VAULT}/People/User.md`)
+    await page.getByRole('link', { name: /^Open chat: Links/ }).click()
+    await expect(page.locator('textarea.chat-input')).toHaveValue(/What should I do\?/)
+    expect(seen.creates).toHaveLength(1)
+    expect(seen.messages).toHaveLength(0)
+  })
 
   test('Approve on a proposal pins the proposal file', async ({ page }) => {
     const seen = await engine(page)
@@ -245,6 +290,7 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     await boot(page, '/memory/care', '.mc-need')
     await page.getByRole('button', { name: /^Optimize/ }).click()
     await settled(page, seen, `${INSTALL}/alpha/AGENTS.md`)
+    await expect.poll(() => seen.messages).toEqual([expect.stringContaining('wait for my approval')])
   })
 
   test('Go through the Unsure list pins Unsure.md', async ({ page }) => {

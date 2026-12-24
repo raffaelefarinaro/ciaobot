@@ -104,6 +104,23 @@ describe('the open task as a page', () => {
     vi.restoreAllMocks()
   })
 
+  it('holds the editor layout on a direct link until the board arrives', async () => {
+    let release!: () => void
+    apiGet.mockReturnValueOnce(new Promise(resolve => {
+      release = () => resolve({ workspace: 'personal', tasks: BOARD })
+    }))
+    const { wrapper } = await mountAt('/tasks/ship')
+    const loading = wrapper.get('.task-detail-page [role="status"][aria-label="Loading task"]')
+    expect(loading.findAll('.task-detail-side .task-status-seg .sk-input')).toHaveLength(4)
+    expect(loading.find('.task-detail-main .sk-block').exists()).toBe(true)
+    expect(wrapper.find('.task-filters, .task-loading').exists()).toBe(false)
+    release()
+    await settle()
+    expect(wrapper.find('.skeleton').exists()).toBe(false)
+    expect(wrapper.find('#task-detail-name').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('has the shared header: close, and a rail over the tasks in board order', async () => {
     const { wrapper } = await mountAt('/tasks/plan')
     const page = wrapper.get('.task-detail-page')

@@ -15,6 +15,45 @@ permissions:
   contents: read
 
 jobs:
+  antigravity:
+    # No checkout or account credentials. A turn needs a personal sign-in;
+    # initialization alone catches changes to AGY's ACP flags and capabilities.
+    runs-on: macos-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+    - name: Check the Antigravity ACP handshake
+      shell: bash
+      run: |
+        curl -fsSL https://antigravity.google/cli/install.sh | bash
+        "$HOME/.local/bin/agy" --version
+        python3 - <<'PY'
+        import json
+        import pathlib
+        import subprocess
+
+        cli = pathlib.Path.home() / ".local/bin/agy"
+        with subprocess.Popen(
+            [cli, "acp", "--process-per-session", "--disable-telemetry"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as agent:
+            try:
+                params = {"protocolVersion": 1, "clientCapabilities": {}}
+                print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}),
+                      file=agent.stdin, flush=True)
+                for line in agent.stdout:
+                    reply = json.loads(line)
+                    if reply.get("id") == 1:
+                        caps = reply["result"]["agentCapabilities"]
+                        assert caps["loadSession"] and caps["mcpCapabilities"]["http"]
+                        assert caps["promptCapabilities"]["image"]
+                        break
+                else:
+                    raise SystemExit("No ACP initialize response")
+            finally:
+                agent.terminate()
+        PY
+
   discover:
     name: discover (${{ matrix.label }})
     runs-on: ${{ matrix.os }}

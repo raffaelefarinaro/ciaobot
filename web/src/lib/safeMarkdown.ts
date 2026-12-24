@@ -10,6 +10,7 @@ import {
   type FileMentionTargets,
   findFileMentionSpans,
   hasKnownFileExtension,
+  isDeliverablePath,
   isFolderLinkPath,
   isPlausibleFilePath,
   linkifyHtml,
@@ -30,7 +31,7 @@ type FileMarkdownOptions = {
 type RenderOptions = {
   /** May a refused `file:` link become an openable button? */
   openLocal?: boolean
-  /** The chat the message belongs to: its workspace resolves relative image paths. */
+  /** Chat transcripts open images in the viewer, never inside the reply. */
   chatId?: string
   /**
    * Confirmed mentions to link (see `collectAssistantFileMentions`). Undefined
@@ -58,13 +59,8 @@ const DEAD_LINK_CLASS = 'markdown-dead-link'
  * another one's opt-in.
  */
 let openLocalFiles = false
-
-/**
- * The chat whose message is being rendered, for the duration of one render
- * (same lifetime and reasoning as `openLocalFiles`). '' when the caller named
- * none.
- */
-let renderChatId = ''
+// Only assistant transcripts delegate explicit local deliverables to the viewer.
+let chatFileViewer = false
 
 /**
  * Whether a link target can be followed. The sanitizer's own URI policy
@@ -180,9 +176,14 @@ chatMarkdownRenderer.code = function code(token: Tokens.Code): string {
  */
 function chatFileHref(href: string): string {
   const raw = (href || '').trim()
-  // In-page anchors, absolute URLs and mailto: are ordinary links. A leading
-  // `/` is left alone too: the viewer resolves against the workspace root, so
-  // an absolute filesystem path is not something it could open.
+  // An explicit local file URL is unambiguous. Pass only its decoded path
+  // to the viewer, never an authority or a navigable file: href.
+  if (chatFileViewer && /^file:\//i.test(raw)) {
+    const path = localPathOf(raw.split(/[?#]/, 1)[0])
+    if (/^\/(?!\/)/.test(path) && !/[\x00-\x1f\\]/.test(path) && isDeliverablePath(path)) return path
+    return ''
+  }
+  // Keep root-relative web routes, fragments and other schemes as links.
   if (!raw || raw.startsWith('#') || raw.startsWith('/')) return ''
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return ''
   const path = raw.split('#')[0].split('?')[0]
@@ -207,6 +208,28 @@ function chatFileHref(href: string): string {
   const dotted = base.includes('.') && !base.startsWith('.')
   if (dotted && !/[/\\]/.test(decoded) && !hasKnownFileExtension(base)) return ''
   return decoded
+}
+
+/** Explicit local destinations only. The Markdown lexer skips code samples and
+ * handles escaped paths, reference-style links and embedded images. */
+export function replyFileLinks(text: string): string[] {
+  if (!text.includes(']')) return []
+  const paths: string[] = []
+  try {
+    chatMarkdownParser.walkTokens(chatMarkdownParser.lexer(liftCommentReferences(text).text), token => {
+      if (token.type !== 'link' && token.type !== 'image') return
+      const path = chatFileHref(token.href)
+      if (!path || /[\\:\x00-\x1f?#]/.test(path) || /^(?:\/|~)/.test(path)) return
+      const parts = path.split('/')
+      if (parts.some(part => !part || (part.startsWith('.') && part !== '.'))) return
+      if (parts.length > 1 && /^(?:[\w-]+\.)+[a-z]+$/i.test(parts[0])) return
+      paths.push(path)
+    })
+  } catch {
+    // A malformed answer must not prevent the rest of the transcript rendering.
+    return []
+  }
+  return paths
 }
 
 /**
@@ -280,18 +303,6 @@ chatMarkdownRenderer.codespan = function codespan(this: Renderer, token: Tokens.
   return `<a href="${escapeAttr(url)}">${code}</a>`
 }
 
-// A workspace-relative image (`![shot](memory-vault/x.png)`) left as written
-// is a src relative to the /chat/... route: the browser loads the app shell
-// and shows a broken image. The chat's own workspace resolves it, the same
-// way a file link in the message resolves on click (/api/chats/{id}/file-path).
-chatMarkdownRenderer.image = function image(this: Renderer, token: Tokens.Image): string {
-  const target = renderChatId ? chatFileHref(token.href) : ''
-  if (!target || !isImageFilePath(target)) return Renderer.prototype.image.call(this, token)
-  const src = `/api/workspace-image?path=${encodeURIComponent(target)}&chat_id=${encodeURIComponent(renderChatId)}`
-  const title = token.title ? ` title="${escapeAttr(token.title)}"` : ''
-  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(token.text)}"${title} loading="lazy">`
-}
-
 const chatMarkdownParser = new Marked({
   ...MARKDOWN_OPTIONS,
   renderer: chatMarkdownRenderer,
@@ -348,6 +359,48 @@ function escapeAttr(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
+// Validate at click time too: raw HTML can supply its own data attributes.
+export function isChatImageSource(src: string): boolean {
+  return /^\/api\/images\/[\w-][\w.-]*$/.test(src) || /^data:image\/(?:png|gif|jpe?g|webp);base64,/i.test(src)
+}
+
+// Work on sanitized, inert markup so Markdown, raw HTML and linked thumbnails
+// all follow the same rule without fetching pixels or nesting links.
+function replaceChatImage(img: HTMLImageElement): void {
+  const src = img.getAttribute('src') || ''
+  const name = img.alt.trim() || img.title || 'Image'
+  if (img.closest('a,button')) {
+    img.replaceWith(name)
+    return
+  }
+  const link = document.createElement('a')
+  link.textContent = name
+  if (img.title) link.title = img.title
+  let path = chatFileHref(src)
+  if (src.startsWith('/api/workspace-image?')) path = new URLSearchParams(src.split('?')[1]).get('path') || ''
+  else if (/^\/(?!\/|api\/)/.test(src)) {
+    try { path = decodeURIComponent(src.split(/[?#]/)[0]) } catch { path = '' }
+  }
+  if (path && isImageFilePath(path)) {
+    link.href = '#'
+    link.className = 'file-link'
+    link.dataset.filePath = path
+    if (!img.alt.trim()) link.textContent = path.split('/').pop() || name
+  } else if (isChatImageSource(src)) {
+    link.href = '#'
+    link.className = 'chat-image-link'
+    link.dataset.imageSrc = src
+  } else if (/^https?:\/\//i.test(src)) {
+    link.href = src
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+  } else {
+    img.replaceWith(name)
+    return
+  }
+  img.replaceWith(link)
+}
+
 /**
  * Replace the anchors the sanitizer left without a target. An anchor with no
  * href is not a link but still looks like one — the panes paint `a` with the
@@ -360,13 +413,14 @@ function escapeAttr(value: string): string {
  * This runs last, after `linkifyHtml`: that pass skips the content of an
  * anchor, so a dead link's label is never turned into a workspace file link.
  */
-function neutralizeDeadAnchors(html: string): string {
-  if (!html.includes('<a')) return html
+function neutralizeDeadAnchors(html: string, chat = false): string {
+  const images = chat && html.includes('<img')
+  if (!images && !html.includes('<a')) return html
   const template = document.createElement('template')
   template.innerHTML = html
+  if (images) template.content.querySelectorAll('img').forEach(replaceChatImage)
   const anchors = Array.from(template.content.querySelectorAll('a'))
-  if (!anchors.length) return html
-  let changed = false
+  let changed = images
   for (const anchor of anchors) {
     if (isUsableHref(anchor.getAttribute('href'))) continue
     changed = true
@@ -478,19 +532,20 @@ export function renderMarkdown(
   opts: RenderOptions = {},
 ): string {
   openLocalFiles = !!opts.openLocal
-  renderChatId = opts.chatId || ''
+  chatFileViewer = !!opts.chatId
   try {
     const lifted = liftCommentReferences(text)
     const html = lifted.restore(chatMarkdownParser.parse(lifted.text) as string)
     const linked = linkifyChatIds(html, knownChats)
     return neutralizeDeadAnchors(
       linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths, opts.fileMentionTargets),
+      !!opts.chatId,
     )
   } catch {
-    return neutralizeDeadAnchors(sanitizeHtml(text))
+    return neutralizeDeadAnchors(sanitizeHtml(text), !!opts.chatId)
   } finally {
+    chatFileViewer = false
     openLocalFiles = false
-    renderChatId = ''
   }
 }
 
@@ -502,7 +557,6 @@ Object.assign(mentionRenderer, {
   code: chatMarkdownRenderer.code,
   codespan: chatMarkdownRenderer.codespan,
   link: chatMarkdownRenderer.link,
-  image: chatMarkdownRenderer.image,
 })
 mentionRenderer.html = () => ''
 
@@ -544,7 +598,6 @@ function collectMentions(parent: Node, found: Set<string>): void {
 export function collectAssistantFileMentions(text: string): string[] {
   if (text.length > MENTION_TEXT_LIMIT) return []
   openLocalFiles = false
-  renderChatId = ''
   try {
     const lifted = liftCommentReferences(text)
     const html = lifted.restore(mentionParser.parse(lifted.text) as string)
@@ -557,7 +610,6 @@ export function collectAssistantFileMentions(text: string): string[] {
     return []
   } finally {
     openLocalFiles = false
-    renderChatId = ''
   }
 }
 

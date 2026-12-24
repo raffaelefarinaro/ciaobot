@@ -1,6 +1,6 @@
 ---
 name: ciao-capabilities
-description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, terminal, skills, MCP, models, providers, settings, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
+description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, terminal, skills, MCP, models, providers, settings, interface language, Mac shortcuts, dictation, voice mode, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
 ---
 
 # Ciaobot Capabilities
@@ -18,16 +18,15 @@ You are running inside Ciaobot. The app's feature surface is not otherwise visib
 
 ## The one-paragraph pitch
 
-Ciaobot is a local-first personal assistant and second brain: a persistent personal workspace for Claude Code, Codex and OpenCode. Your agents do the work; Ciaobot keeps project context, chats, files, schedules, and reviewable memory together. Notes and remembered knowledge stay in plain Markdown you own and can use without Ciaobot. Technically, it is a meta-harness around existing agent execution loops, not a replacement for them. Changing models or harnesses keeps the workspace, but does not make provider sessions, tools, or permissions interchangeable.
+Ciaobot is a local-first personal assistant and second brain for Claude Code, Codex, Antigravity CLI and OpenCode. Projects, chats, files, schedules and reviewable memory stay together across models. Your notes are portable Markdown. Each provider keeps its own sessions, tools and permissions.
 
 ## Connecting providers
 
-Ciaobot uses the provider CLI the user already has, rather than creating a
-second model account or storing a second provider credential. For Anthropic,
-the user installs and signs into [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview),
-then chooses Claude Code in Ciaobot; Ciaobot adds workspace/project context and
-keeps the chat in the selected workspace. For Codex, the user installs the Codex CLI and signs in with `codex login`
-(install and sign-in are in Settings → Providers), then chooses Codex in Ciaobot.
+Ciaobot uses each CLI's account and credentials. In Settings → Providers,
+install and sign into [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)
+for Anthropic or Codex (`codex login`) for OpenAI.
+For Gemini, install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.6.0 or newer,
+sign in with `agy acp --login` for a personal Google Account, then select Antigravity (`agy`).
 For OpenRouter, Ollama, or another cloud/local backend, the user
 installs [OpenCode 2.3.2+](https://opencode.ai/v2/docs/), configures and
 authenticates the provider there, then chooses OpenCode in Ciaobot. Its connected models appear
@@ -35,11 +34,12 @@ in the Ciaobot picker. Point users to the live
 [`INTEGRATIONS.md`](https://github.com/raffaelefarinaro/ciaobot/blob/main/INTEGRATIONS.md)
 for current commands; do not invent version-sensitive install or login syntax.
 
-For provider login or installation prefer the existing Settings flow. For MCP
-sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
+For provider login or installation prefer the existing Settings flow. The
+engine manages `ciaobot` per turn; it has no CLI sign-in. For external MCP
+sign-in use Settings → [Connections (MCP)](/settings/extensions#mcp), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
 manual setup details. For an operator-run command, raise it with
-`chat_needs_action` (kind `command`): the user reviews it and runs it from the
+`request_action {action:'command', params:{command:'…'}}`: the user reviews it and runs it from the
 chat's terminal (**Chat details → Open → Terminal** also works without one). See
 `references/terminal.md` for the shell's boundaries.
 
@@ -50,17 +50,29 @@ Each area has a reference file next to this one. Open only the file the question
 | Area | What it covers | Read |
 |---|---|---|
 | Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
-| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup, shared brains | `references/memory.md` |
+| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
+| Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
-| App and system | Settings page, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| App and system | Settings page, interface language, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
-## Left to companion tools
+## Short demos
 
-Ciaobot deliberately does not build in dictation, keeping the host awake, an agent browser, or subscription usage tracking: those tools change fast, so the user picks their own. The maintainer's open-source picks, each installable by asking the agent: dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); keeping a Mac awake, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → What can Ciaobot do?.
+Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) with the relevant fragment. Check platform and version.
+
+- `#shortcut`: Option–Command–K toggles New Chat from any Mac app (menu bar → Settings → New Chat Shortcut).
+- `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
+- `#voice`: Empty composer → Start voice mode. On Mac, speak, then Enter or Space sends; press again for a follow-up. Voice settings → Hands-free mode for future conversations removes the keys.
+- `#widgets`: Ciaobot Tasks and Chats on Mac desktop or iPhone Home Screen.
+- `#recent-chats`: Tap a chat title for recent chats in that workspace.
+- `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.
+
+## Companion tools
+
+Open [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) under Settings → Help & resources for FluidVoice (system-wide dictation), ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
 
 ## Privacy and trust posture
 

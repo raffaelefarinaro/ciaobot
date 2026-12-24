@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { t } from '../i18n'
 import { useRunInTerminal } from '../composables/useRunInTerminal'
 import type { ProviderConnection } from '../lib/types'
 
@@ -48,9 +49,9 @@ async function openInTerminal() {
 <template>
   <div v-if="connection.mcp_command" class="mcp-open">
     <button class="btn-small" type="button" :disabled="terminal.busy.value || authorizing || disabled" @click="openInTerminal">
-      Open MCP settings in {{ connection.label }}
+      {{ t('Open MCP settings in {provider}').replace('{provider}', () => connection.label || connection.name) }}
     </button>
-    <p v-if="runNote" class="mcp-open-note" role="status">{{ runNote }}</p>
+    <p v-if="runNote" class="mcp-open-note" role="status">{{ t(runNote) }}</p>
   </div>
 </template>
 

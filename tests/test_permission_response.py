@@ -341,10 +341,9 @@ async def test_unknown_provider_held_child_responses_use_the_contract(
     frames = [other_tab.get_nowait() for _ in range(other_tab.qsize())]
     resolved_type = "permission_resolved" if operation == "permission" else "question_resolved"
     assert {
-        "type": resolved_type,
         "request_id": "request_child" if operation == "permission" else "question_child",
         "session_id": "ses_child",
-    } in frames
+    } in [f["value"] for f in frames if f["type"] == "CUSTOM" and f["name"] == f"ciao.{resolved_type}"]
     if operation == "permission" and not approved:
         events = stream.buffered_events()
         assert [
@@ -396,7 +395,7 @@ async def test_unknown_provider_unheld_session_mismatch_does_not_dispatch(
     stale_type = "permission_resolved" if operation == "permission" else "question_resolved"
     stale_frames = [other_tab.get_nowait() for _ in range(other_tab.qsize())]
     assert any(
-        event.get("type") == stale_type and event.get("request_id") == "same-id"
+        event["type"] == "CUSTOM" and event["name"] == f"ciao.{stale_type}" and event["value"].get("request_id") == "same-id"
         for event in stale_frames
     )
 
@@ -585,13 +584,12 @@ async def test_successful_ack_does_not_clear_a_replacement_slot(
     assert not any(event.get("request_id") == "old" for event in events)
     assert any(event.get("request_id") == "new" for event in events)
     frames = [other_tab.get_nowait() for _ in range(other_tab.qsize())]
-    assert {
-        "type": "permission_resolved" if operation == "permission" else "question_resolved",
-        "request_id": "old", "session_id": "ses_old",
-    } in frames
+    assert {"request_id": "old", "session_id": "ses_old"} in [
+        f["value"] for f in frames if f["type"] == "CUSTOM" and f["name"] == f"ciao.{operation}_resolved"
+    ]
     assert not any(
-        event.get("request_id") == "new"
-        and event.get("type") in {"permission_resolved", "question_resolved"}
+        event.get("name") in {"ciao.permission_resolved", "ciao.question_resolved"}
+        and event["value"].get("request_id") == "new"
         for event in frames
     )
 

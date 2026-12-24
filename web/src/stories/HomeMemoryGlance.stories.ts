@@ -73,9 +73,19 @@ export const Waiting: Story = {
   parameters: { fixture: { routes: glanceRoutes('waiting') } },
   render: () => renderState('waiting'),
   play: async ({ canvas }) => {
-    await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('2 waiting in Unsure.')
+    await assertFenceQuiet(canvas, 4)
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('2 waiting in Unsure · 1 proposal.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · 2 lines changed · 1 skill suggestion.')
+  },
+}
+
+export const CapturedOnly: Story = {
+  parameters: { fixture: { routes: glanceRoutes('captured') } },
+  render: () => renderState('captured'),
+  play: async ({ canvas, canvasElement }) => {
+    await assertFenceQuiet(canvas, 5)
+    expect(canvas.queryAllByRole('link')).toHaveLength(0)
+    expect(canvasElement.querySelector('.home-memory-list')).toBeNull()
   },
 }
 
@@ -83,9 +93,8 @@ export const Clear: Story = {
   parameters: { fixture: { routes: glanceRoutes('clear') } },
   render: () => renderState('clear'),
   play: async ({ canvas }) => {
-    await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Open Unsure, Proposals, or Captured activity.')
-    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · No changes found in the records read.')
+    await assertFenceQuiet(canvas, 4)
+    expect(canvas.queryAllByRole('link')).toHaveLength(0)
   },
 }
 
@@ -93,9 +102,8 @@ export const Checking: Story = {
   parameters: { fixture: { routes: glanceRoutes('loading') } },
   render: () => renderState('loading'),
   play: async ({ canvas }) => {
-    await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Checking Unsure.')
-    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Checking recent changes.')
+    await assertFenceQuiet(canvas, 4)
+    expect(canvas.queryAllByRole('link')).toHaveLength(0)
   },
 }
 
@@ -103,7 +111,7 @@ export const Failed: Story = {
   parameters: { fixture: { routes: glanceRoutes('failed') } },
   render: () => renderState('failed'),
   play: async ({ canvas }) => {
-    await assertFenceQuiet(canvas, 2)
+    await assertFenceQuiet(canvas, 4)
     expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Could not read Unsure.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Could not read recent changes.')
   },
@@ -113,8 +121,8 @@ export const Partial: Story = {
   parameters: { fixture: { routes: glanceRoutes('partial') } },
   render: () => renderState('partial'),
   play: async ({ canvas }) => {
-    await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Open Unsure, Proposals, or Captured activity.')
+    await assertFenceQuiet(canvas, 4)
+    expect(canvas.queryByRole('link', { name: /Memory Queue/ })).toBeNull()
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · Could not read the undo log.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).not.toContain('No changes found in the records read.')
   },

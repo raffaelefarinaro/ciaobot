@@ -1043,6 +1043,25 @@ describe('notice reveal', () => {
     wrapper.unmount()
   })
 
+  it('finishes an already-consumed notice link when Home remounts with no actions', async () => {
+    const store = useHousekeepingStore()
+    store.actionsHealth = { ...readyHealth(), status: 'checking' }
+    const { wrapper, router } = await mountAt(q(actionNoticeKey('personal', 'gone')))
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    wrapper.unmount()
+    const { default: HomeSurface } = await import('../HomeSurface.vue')
+    const home = mount(HomeSurface, { global: { plugins: [pinia, router], stubs: {
+      HomeIntake: true, HomeSetupCard: true, HomeRecentChats: true,
+      HomeReviewSummary: true, HomeOnboardingResume: true,
+    } } })
+    await vi.dynamicImportSettled()
+    store.actionsHealth = readyHealth()
+    await flushPromises()
+    expect(home.text()).toContain(UNAVAILABLE)
+    expect(useHomeNoticeWindows().pendingReveal.value).toBe('')
+    home.unmount()
+  })
+
   it('waits_for_source_ready', async () => {
     const key = actionNoticeKey('personal', 'test-action')
     const store = useHousekeepingStore()

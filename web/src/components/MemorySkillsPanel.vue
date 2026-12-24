@@ -1,13 +1,13 @@
 <template>
   <section ref="root" class="msk rq-page" aria-labelledby="msk-title" :aria-busy="showSkeleton || (scopePending && store.workspaceRegistryStatus === 'loading')">
-    <h2 id="msk-title" class="sr-only" tabindex="-1">Proposals</h2>
+    <h2 id="msk-title" class="sr-only" tabindex="-1">{{ t('Proposals') }}</h2>
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-skills-live>{{ live }}</p>
 
     <div v-if="scopePending" class="rq-state" data-skills-scope>
-      <p v-if="store.workspaceRegistryStatus === 'loading'" role="status">Checking the workspace for this proposal…</p>
+      <p v-if="store.workspaceRegistryStatus === 'loading'" role="status">{{ t('Checking the workspace for this proposal…') }}</p>
       <template v-else>
-        <p role="alert">Could not verify the workspace for this proposal.</p>
-        <button type="button" class="btn-small msk-retry" @click="retryWorkspaceLookup">Retry workspace lookup</button>
+        <p role="alert">{{ t('Could not verify the workspace for this proposal.') }}</p>
+        <button type="button" class="btn-small msk-retry" @click="retryWorkspaceLookup">{{ t('Retry workspace lookup') }}</button>
       </template>
     </div>
     <template v-else-if="showSkeleton">
@@ -17,53 +17,53 @@
           <span class="rq-skeleton-bar rq-skeleton-bar--sub"></span>
         </li>
       </ul>
-      <p class="sr-only" role="status">Reading the suggestions…</p>
+      <p class="sr-only" role="status">{{ t('Reading the suggestions…') }}</p>
     </template>
     <p v-else-if="wrongWorkspace" class="rq-care-note" role="status" data-skills-missing>
-      Switch to the workspace named in this link to review the proposal.
+      {{ t('Switch to the workspace named in this link to review the proposal.') }}
     </p>
 
     <div v-else-if="skills.error && !list" class="rq-state rq-state--error" role="alert">
-      <p class="rq-state-text">Could not read the suggestions. {{ skills.error }}</p>
-      <button type="button" class="btn-small msk-retry" @click="skills.refresh({ force: true })">Try again</button>
+      <p class="rq-state-text">{{ t('Could not read the suggestions.') }} {{ skills.error }}</p>
+      <button type="button" class="btn-small msk-retry" @click="skills.refresh({ force: true })">{{ t('Try again') }}</button>
     </div>
 
     <template v-else>
-      <p v-if="skills.error && list" class="rq-care-note" role="status">Could not refresh proposals; the displayed list may be out of date.</p>
+      <p v-if="skills.error && list" class="rq-care-note" role="status">{{ t('Could not refresh proposals; the displayed list may be out of date.') }}</p>
       <div v-if="notice && noticeAt === 'top'" class="rq-notice" data-skills-notice>
         <span class="rq-notice-text">{{ notice.text }}</span>
-        <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">Undo</button>
+        <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
       </div>
       <p v-if="careRunning" class="rq-care-note">
-        Workspace care is running and may change these files. Reject and Undo wait until it finishes.
+        {{ t('Workspace care is running and may change these files. Reject and Undo wait until it finishes.') }}
       </p>
       <p v-if="missing" class="rq-care-note" role="status" data-skills-missing>{{ missing }}</p>
 
       <div v-if="settled" class="rq-detail" role="region" :aria-labelledby="detailTitleId">
-        <p class="rq-care-note">This proposal was {{ settled.status }}. It is read-only.</p>
+        <p class="rq-care-note">{{ t('This proposal was') }} {{ settled.status }}{{ t('. It is read-only.') }}</p>
         <ProposalDetail v-if="!settled.withheld" :proposal="skillProposal(settled)" :open-path="settled.open_path" :title-id="detailTitleId" :problems="settled.problems" />
         <h3 v-else :id="detailTitleId" tabindex="-1">{{ skillTitle(settled) }}</h3>
-        <p v-if="settled.withheld">{{ WITHHELD }}</p>
-        <button v-if="!settled.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(settled.open_path)">Open the file</button>
-        <button v-if="items.length" type="button" class="rq-btn" @click="recoverProposals">Show waiting proposals</button>
+        <p v-if="settled.withheld">{{ t(WITHHELD) }}</p>
+        <button v-if="!settled.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(settled.open_path)">{{ t('Open the file') }}</button>
+        <button v-if="items.length" type="button" class="rq-btn" @click="recoverProposals">{{ t('Show waiting proposals') }}</button>
       </div>
       <p v-else-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1" data-skills-empty>
-        <template v-if="incomplete">Whether suggestions are waiting could not be confirmed because the proposals list was not fully read.</template>
-        <template v-else>No proposals are waiting. New proposals appear here when Ciaobot writes them in Workspace/Proposals.</template>
+        <template v-if="incomplete">{{ t('Whether suggestions are waiting could not be confirmed because the proposals list was not fully read.') }}</template>
+        <template v-else>{{ t('No proposals are waiting. New proposals appear here when Ciaobot writes them in Workspace/Proposals.') }}</template>
       </p>
 
       <!-- Phone: one card at a time, swiped or decided with the buttons under it. -->
       <div v-else-if="deck" class="rq-deck">
         <template v-if="selected">
           <div class="rq-deck-top">
-            <p class="rq-count" data-skills-count>{{ position }} of {{ items.length }}</p>
+            <p class="rq-count" data-skills-count>{{ t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(items.length)) }}</p>
             <button
               type="button"
               class="rq-link rq-skip-link"
               :disabled="items.length < 2"
-              :aria-label="`Skip: ${skillTitle(selected)}`"
+              :aria-label="`${t('Skip')}: ${skillTitle(selected)}`"
               @click="skip"
-            >Skip</button>
+            >{{ t('Skip') }}</button>
           </div>
           <ReviewDeck
             ref="deckRef"
@@ -84,37 +84,37 @@
             />
             <div v-else class="msk-withheld">
               <h3 :id="detailTitleId" class="msk-withheld-title" tabindex="-1">{{ skillTitle(selected) }}</h3>
-              <p class="msk-withheld-text">{{ WITHHELD }}</p>
+              <p class="msk-withheld-text">{{ t(WITHHELD) }}</p>
             </div>
           </ReviewDeck>
           <p class="rq-swipe-hint" aria-hidden="true">
-            <span>← swipe left to reject</span><span v-if="!selected.withheld">swipe right to approve →</span>
+            <span>{{ t('← swipe left to reject') }}</span><span v-if="!selected.withheld">{{ t('swipe right to approve →') }}</span>
           </p>
           <div class="rq-deck-actions">
             <button
               type="button"
               class="rq-btn"
               :disabled="rejectLocked"
-              :aria-label="`Reject: ${skillTitle(selected)}`"
+              :aria-label="`${t('Reject')}: ${skillTitle(selected)}`"
               @click="fling('dismiss')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>Reject</button>
+            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Reject') }}</button>
             <button
               type="button"
               class="rq-btn rq-btn--primary"
               :disabled="approveLocked"
-              :aria-label="`Approve in a chat: ${skillTitle(selected)}`"
+              :aria-label="`${t('Approve in a chat')}: ${skillTitle(selected)}`"
               @click="fling('approve')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>Approve</button>
+            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve') }}</button>
           </div>
-          <p v-if="!selected.withheld" class="msk-how">{{ HOW }}</p>
-          <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">Open the file</button>
+          <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
+          <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">{{ t('Open the file') }}</button>
           <div v-if="notice && noticeAt === 'deck'" class="rq-notice" data-skills-notice>
             <span class="rq-notice-text">{{ notice.text }}</span>
-            <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">Undo</button>
+            <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
           </div>
         </template>
         <div v-else class="rq-state">
-          <button type="button" class="rq-btn" @click="recoverProposals">Show proposals</button>
+          <button type="button" class="rq-btn" @click="recoverProposals">{{ t('Show proposals') }}</button>
         </div>
       </div>
 
@@ -122,8 +122,8 @@
       <div v-else class="rq-queue">
         <div class="rq-list-pane">
           <div class="rq-list-head">
-            <h3 id="msk-list-title" class="rq-list-title">Suggestions</h3>
-            <span class="rq-count" data-skills-count>{{ selected ? `${position} of ${items.length}` : items.length }}</span>
+            <h3 id="msk-list-title" class="rq-list-title">{{ t('Suggestions') }}</h3>
+            <span class="rq-count" data-skills-count>{{ selected ? t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(items.length)) : items.length }}</span>
           </div>
           <ul
             ref="listEl"
@@ -144,7 +144,7 @@
               data-skills-row
               @click="select(item)"
             >
-              <span class="rq-kind">{{ proposalKindWords(item.type) }}</span>
+              <span class="rq-kind">{{ t(proposalKindWords(item.type)) }}</span>
               <span class="rq-row-title">{{ skillTitle(item) }}</span>
               <span v-if="skillRowSub(item)" class="rq-row-sub">{{ skillRowSub(item) }}</span>
             </li>
@@ -162,51 +162,51 @@
             />
             <div v-else class="msk-withheld">
               <h3 :id="detailTitleId" class="msk-withheld-title" tabindex="-1">{{ skillTitle(selected) }}</h3>
-              <p class="msk-withheld-text">{{ WITHHELD }}</p>
+              <p class="msk-withheld-text">{{ t(WITHHELD) }}</p>
             </div>
           </div>
           <div class="rq-detail-foot">
             <div v-if="notice && noticeAt === 'detail'" class="rq-notice" data-skills-notice>
               <span class="rq-notice-text">{{ notice.text }}</span>
-              <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">Undo</button>
+              <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
             </div>
             <div class="rq-detail-actions">
               <button
                 type="button"
                 class="rq-btn rq-btn--primary"
                 :disabled="approveLocked"
-                :aria-label="`Approve in a chat: ${skillTitle(selected)}`"
+                :aria-label="`${t('Approve in a chat')}: ${skillTitle(selected)}`"
                 aria-keyshortcuts="A"
                 @click="approve(selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>Approve <kbd aria-hidden="true">A</kbd></button>
+              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve') }} <kbd aria-hidden="true">A</kbd></button>
               <button
                 type="button"
                 class="rq-btn"
                 :disabled="rejectLocked"
-                :aria-label="`Reject: ${skillTitle(selected)}`"
+                :aria-label="`${t('Reject')}: ${skillTitle(selected)}`"
                 aria-keyshortcuts="D"
-                title="Mark the proposal rejected; nothing else changes"
+                :title="t('Mark the proposal rejected; nothing else changes')"
                 @click="decide('dismiss', selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>Reject <kbd aria-hidden="true">D</kbd></button>
+              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Reject') }} <kbd aria-hidden="true">D</kbd></button>
               <button
                 type="button"
                 class="rq-btn rq-btn--ghost"
                 :disabled="items.length < 2"
-                :aria-label="`Skip: ${skillTitle(selected)}`"
+                :aria-label="`${t('Skip')}: ${skillTitle(selected)}`"
                 aria-keyshortcuts="S"
-                title="Leave it for later and show the next one"
+                :title="t('Leave it for later and show the next one')"
                 @click="skip"
-              >Skip <kbd aria-hidden="true">S</kbd></button>
-              <span class="rq-hint" aria-hidden="true">↑ ↓ move · acting moves to the next</span>
+              >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
+              <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
             </div>
-            <p v-if="!selected.withheld" class="msk-how">{{ HOW }}</p>
+            <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
           </div>
           <button
             type="button"
             class="rq-link msk-file"
-            :aria-label="`Open the file: ${selected.path}`"
+            :aria-label="`${t('Open the file')}: ${selected.path}`"
             @click="fileViewer.open(selected.open_path)"
-          >Open the file</button>
+          >{{ t('Open the file') }}</button>
         </div>
       </div>
 
@@ -216,6 +216,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProposalDetail from './ProposalDetail.vue'
@@ -279,10 +280,10 @@ const careRunning = computed(() => !!care.report?.running)
 const incomplete = computed(() => !!list.value && (!!skills.error || (!list.value.found && list.value.folder_state !== 'missing') || !!list.value.skipped || list.value.truncated))
 const skippedWords = computed(() => {
   const parts: string[] = []
-  if (skills.error) parts.push('The latest proposal read failed.')
-  if (list.value && !list.value.found && list.value.folder_state !== 'missing') parts.push('The proposals folder was not read.')
+  if (skills.error) parts.push(t('The latest proposal read failed.'))
+  if (list.value && !list.value.found && list.value.folder_state !== 'missing') parts.push(t('The proposals folder was not read.'))
   if (list.value?.skipped) parts.push(`${list.value.skipped} proposal ${list.value.skipped === 1 ? 'file was' : 'files were'} not read: a link, too large or unreadable.`)
-  if (list.value?.truncated) parts.push('The proposal listing was truncated.')
+  if (list.value?.truncated) parts.push(t('The proposal listing was truncated.'))
   return parts.join(' ')
 })
 
@@ -404,13 +405,16 @@ watch([items, wantedPath, incomplete], ([all, path]) => {
   }
   if (!list.value) return
   missing.value = incomplete.value
-    ? 'Whether that suggestion is still waiting could not be confirmed because the proposals list was not fully read.'
-    : 'That suggestion is not waiting any more: it may have been applied, rejected or deleted.'
+    ? t('Whether that suggestion is still waiting could not be confirmed because the proposals list was not fully read.')
+    : t('That suggestion is not waiting any more: it may have been applied, rejected or deleted.')
 }, { immediate: true })
 
 const acting = ref(false)
 const rejectLocked = computed(() => acting.value || careRunning.value)
 const approveLocked = computed(() => acting.value || !!selected.value?.withheld)
+const how = computed(() => selected.value?.type === 'automation'
+  ? t('Approve opens a chat for review. New automations stay inactive drafts. Pausing or retiring an automation requires separate confirmation. Reject only marks the proposal rejected.')
+  : t(HOW))
 
 // ── Saying what happened ────────────────────────────────────────────────────
 const notice = ref<{ text: string; undo: boolean } | null>(null)
@@ -424,7 +428,7 @@ function say(text: string): void {
 }
 function where(): string {
   const item = selected.value
-  return item ? `Now ${position.value} of ${items.value.length}: “${skillTitle(item)}”.` : 'Nothing else is waiting.'
+  return item ? `Now ${position.value} of ${items.value.length}: “${skillTitle(item)}”.` : t('Nothing else is waiting.')
 }
 
 async function settleFocus(): Promise<void> {
@@ -485,7 +489,7 @@ async function approve(item: SkillProposalItem): Promise<void> {
     const fresh = await freshOpenProposal(item, workspace, linked)
     if (!stillCurrent()) return
     if (!fresh || fresh.withheld || JSON.stringify(skillProposal(fresh)) !== JSON.stringify(skillProposal(item))) {
-      say('The proposal changed or could not be verified; nothing was opened.')
+      say(t('The proposal changed or could not be verified; nothing was opened.'))
       return
     }
     const chat = await approveProposal(store, {
@@ -525,7 +529,7 @@ async function approve(item: SkillProposalItem): Promise<void> {
     }
   } catch {
     if (stillCurrent()) {
-      say('The proposal changed or could not be verified; nothing was opened.')
+      say(t('The proposal changed or could not be verified; nothing was opened.'))
     }
   } finally {
     acting.value = false
@@ -536,7 +540,7 @@ async function reject(item: SkillProposalItem): Promise<void> {
   if (scopeBlocked.value || acting.value) return
   if (careRunning.value) {
     deckRef.value?.reset()
-    say('Workspace care is running; try again when it finishes.')
+    say(t('Workspace care is running; try again when it finishes.'))
     return
   }
   const place = Math.max(0, items.value.indexOf(item))
@@ -560,7 +564,7 @@ async function reject(item: SkillProposalItem): Promise<void> {
     if (!stillCurrent() || skills.error || skills.workspace !== workspace ||
         care.error || care.report?.workspace !== workspace || care.report.running || !item.revision || !item.identity ||
         !fresh) {
-      throw new Error('The proposal changed or could not be verified; nothing was written.')
+      throw new Error(t('The proposal changed or could not be verified; nothing was written.'))
     }
     const receipt = await decideQueueProposal({ workspace, path: item.path, kind: item.type, revision: item.revision, identity: item.identity, op: 'reject' })
     if (!stillCurrent()) return
@@ -598,7 +602,7 @@ function fling(op: 'approve' | 'dismiss'): void {
   const item = selected.value
   if (!item) return
   if (op === 'dismiss' && rejectLocked.value) {
-    if (careRunning.value) say('Workspace care is running; try again when it finishes.')
+    if (careRunning.value) say(t('Workspace care is running; try again when it finishes.'))
     return
   }
   if (op === 'approve' && approveLocked.value) return
@@ -675,7 +679,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
   event.preventDefault()
   if (key === 'skip') { skip(); return }
   if (key === 'approve') {
-    if (item.withheld) { say(WITHHELD); return }
+    if (item.withheld) { say(t(WITHHELD)); return }
     fling('approve')
     return
   }

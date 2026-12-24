@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * A needs-you card: something this chat is blocked on until the user acts
  * (a device-code sign-in, a command to run, a setting to change).
@@ -14,6 +15,7 @@ import AppIcon from './AppIcon.vue'
 import { NEEDS_YOU_BODIES, NEEDS_YOU_ICONS } from './needs-you/registry'
 import { actionCopy } from '../lib/chatActions'
 import { shouldRestoreFocus } from '../lib/focusRestore'
+import { useRunInTerminal } from '../composables/useRunInTerminal'
 import { useProjectStore } from '../stores/projects'
 import type { ChatAction, ChatActionKind } from '../lib/types'
 
@@ -23,6 +25,7 @@ const HIDE_DISMISS: Partial<Record<ChatActionKind, true>> = {}
 const props = defineProps<{ chatId: string; action: ChatAction }>()
 
 const store = useProjectStore()
+const terminal = useRunInTerminal()
 const titleId = useId()
 /** The card itself, so the focus can rest on it while a request is out. */
 const rootEl = ref<HTMLElement | null>(null)
@@ -32,6 +35,8 @@ const dismissEl = ref<HTMLButtonElement | null>(null)
 /** A request is out: Not now or Continue is disabled until it answers. */
 const pending = ref(false)
 const bodyPending = ref(false)
+// Keep the current card visible while recording the run and continuing the chat.
+const confirmingCommand = ref<ChatAction | null>(null)
 /** A retryable failure, in the user's words. */
 const errorMessage = ref('')
 /** The action changed under the request, so a newer state is on screen. */
@@ -39,13 +44,25 @@ const notice = ref('')
 /** True once the card is gone. A late answer must not touch it. */
 let disposed = false
 
-const copy = computed(() => actionCopy(props.action))
+const shownAction = computed(() => confirmingCommand.value ?? props.action)
+const copy = computed(() => {
+  const action = shownAction.value
+  const text = actionCopy(action)
+  if (!text) return null
+  return {
+    ...text,
+    title: action.kind === 'request_input' && action.input?.question != null ? text.title : t(text.title),
+    why: action.params.note === text.why || action.error === text.why ? text.why : t(text.why),
+    meta: t(text.meta),
+  }
+})
 const body = computed(() => NEEDS_YOU_BODIES[props.action.kind] ?? null)
-const busy = computed(() => props.action.state === 'working' || props.action.state === 'waiting')
+const busy = computed(() => Boolean(confirmingCommand.value)
+  || shownAction.value.state === 'working' || shownAction.value.state === 'waiting')
 /** Empty on mount, so the first render is not announced; then the new title and reason. */
 const liveText = ref('')
 
-watch(() => props.action.state, () => {
+watch(() => shownAction.value.state, () => {
   const c = copy.value
   liveText.value = c ? `${c.title}. ${c.why}` : ''
 })
@@ -81,24 +98,40 @@ async function dismiss(): Promise<void> {
   await restoreFocusTo(dismissEl.value)
 }
 
-async function continueChat(): Promise<void> {
+async function continueChat(confirmCommand = false): Promise<void> {
   if (pending.value) return
+  const { chatId, action } = props
   holdFocus()
   pending.value = true
   errorMessage.value = ''
+  notice.value = ''
+  if (confirmCommand) confirmingCommand.value = action
   try {
-    const result = await store.continueChatAction(props.chatId, props.action.id)
+    if (confirmCommand) {
+      const recorded = await store.startChatAction(chatId, action.id, { step: 'ran' })
+      if (recorded?.state !== 'done') {
+        if (!disposed) notice.value = 'This card changed. The newer state is shown.'
+        return
+      }
+    }
+    const result = await store.continueChatAction(chatId, action.id)
+    if (result === 'continued' && action.kind === 'command' && action.state !== 'open') {
+      terminal.hideChatSession(chatId)
+    }
     if (disposed) return
-    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(action.kind)
       ? 'The chat may be busy or this request changed. Check the current card before trying again.'
       : 'This card changed. The newer state is shown.'
   } catch {
     if (disposed) return
     errorMessage.value = 'The chat could not be continued. Try again.'
+  } finally {
+    if (!disposed) {
+      confirmingCommand.value = null
+      pending.value = false
+      await restoreFocusTo(dismissEl.value)
+    }
   }
-  if (disposed) return
-  pending.value = false
-  await restoreFocusTo(dismissEl.value)
 }
 
 onBeforeUnmount(() => {
@@ -111,7 +144,7 @@ onBeforeUnmount(() => {
     v-if="copy"
     ref="rootEl"
     class="needs-you-card"
-    :data-state="action.state"
+    :data-state="shownAction.state"
     :data-kind="action.kind"
     :data-action-id="action.id"
     role="group"
@@ -141,8 +174,9 @@ onBeforeUnmount(() => {
         v-if="body"
         :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
-        :action="action"
+        :action="shownAction"
         :disabled="pending"
+        @ran="continueChat(true)"
         @pending="(value: boolean) => (bodyPending = value)"
         @error="(m: string) => (errorMessage = m)"
         @notice="(m: string) => (notice = m)"
@@ -150,12 +184,12 @@ onBeforeUnmount(() => {
 
       <div class="needs-you-card-actions">
         <button
-          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
+          v-if="(shownAction.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && shownAction.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending || bodyPending"
-          @click="continueChat"
-        >{{ copy.primaryLabel }}</button>
+          @click="continueChat()"
+        >{{ t(copy.primaryLabel) }}</button>
         <button
           v-if="!HIDE_DISMISS[action.kind]"
           ref="dismissEl"
@@ -163,13 +197,13 @@ onBeforeUnmount(() => {
           class="needs-you-btn needs-you-btn--quiet"
           :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? t('Dismiss') : shownAction.state === 'done' ? t('Done') : t('Not now') }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>
 
-    <p v-if="notice" class="needs-you-card-notice" role="status">{{ notice }}</p>
-    <p v-if="errorMessage" class="needs-you-card-error" role="alert">{{ errorMessage }}</p>
+    <p v-if="notice" class="needs-you-card-notice" role="status">{{ t(notice) }}</p>
+    <p v-if="errorMessage" class="needs-you-card-error" role="alert">{{ t(errorMessage) }}</p>
 
     <span class="needs-you-card-live sr-only" aria-live="polite">{{ liveText }}</span>
   </section>
@@ -252,6 +286,26 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .needs-you-card-actions { display: contents; }
+/* The command and its explanation get the full width. Its buttons share the
+   card's wrapping action row, including Not now. */
+[data-kind="command"] .needs-you-card-controls {
+  column-gap: 8px;
+}
+[data-kind="command"] :deep(.needs-you-command),
+[data-kind="command"] :deep(.needs-you-command-actions) {
+  display: contents;
+}
+[data-kind="command"] :deep(.needs-you-command-text),
+[data-kind="command"] :deep(.needs-you-command-hint),
+[data-kind="command"] :deep(.needs-you-command-message),
+[data-kind="command"] :deep(.needs-you-command-error) {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+[data-kind="command"] :deep(.needs-you-command-message),
+[data-kind="command"] :deep(.needs-you-command-error) {
+  order: 1;
+}
 .needs-you-card-meta {
   margin-left: auto;
   font-family: var(--font-mono);
@@ -280,7 +334,7 @@ onBeforeUnmount(() => {
   color: var(--on-accent);
   font-weight: 600;
 }
-.needs-you-card :deep(.needs-you-btn--primary:hover:not(:disabled)) {
+.needs-you-card :deep(.needs-you-btn--primary:hover:not(:disabled, [aria-disabled="true"])) {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
 }
@@ -288,10 +342,13 @@ onBeforeUnmount(() => {
   border-color: transparent;
   color: var(--fg2);
 }
+[data-kind="command"] .needs-you-btn--quiet {
+  padding-inline: 8px;
+}
 .needs-you-card :deep(.needs-you-btn--quiet:hover:not(:disabled)) {
   background: color-mix(in srgb, var(--fg) 8%, transparent);
 }
-.needs-you-card :deep(.needs-you-btn:disabled) {
+.needs-you-card :deep(.needs-you-btn:is(:disabled, [aria-disabled="true"])) {
   opacity: 0.5;
   cursor: not-allowed;
 }

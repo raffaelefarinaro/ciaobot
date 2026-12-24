@@ -235,12 +235,11 @@ describe('SettingsEngineLogin when the host has an answer', () => {
   })
 
   it('points at the Mac app Start at Login inside Ciaobot for Mac', async () => {
-    ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     const view = await mountPanel()
     const text = view.text()
 
-    expect(text).toContain('Start at Login')
-    expect(text).toContain('menu bar')
+    expect(text).toContain('This Mac → Start at sign-in')
     expect(text).not.toContain('Use Ciaobot as an app')
     expect(text).toContain('That is the next sign-in')
   })
@@ -248,7 +247,7 @@ describe('SettingsEngineLogin when the host has an answer', () => {
 
 describe('SettingsEngineLogin in the Mac app with no CLI service', () => {
   it('says the app owns Start at Login and shows no CLI command', async () => {
-    ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     apiGet.mockResolvedValue(status({
       installed: false,
       enabled: null,
@@ -258,7 +257,7 @@ describe('SettingsEngineLogin in the Mac app with no CLI service', () => {
     }))
     const view = await mountPanel()
 
-    expect(view.text()).toContain('Use the Ciaobot menu bar: Settings → Start at Login.')
+    expect(view.text()).toContain('Settings → Preferences → This Mac → Start at sign-in')
     expect(view.text()).not.toContain('This host')
     expect(view.text()).not.toContain('next sign-in')
     expect(view.text()).not.toContain('ciao service start')

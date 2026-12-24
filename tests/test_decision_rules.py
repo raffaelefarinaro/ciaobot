@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -129,18 +128,6 @@ def test_load_for_prompt_fences_and_neutralises_closing_tag(tmp_path: Path) -> N
     assert text.index("RULE ONE") < text.index("ooo")
     assert "[truncated; full text at Workspace/Memory-Review-Rules.md]" in text
     assert "do evil" not in text
-
-
-def test_chip_constants_match_the_typescript_lists() -> None:
-    web = Path(__file__).resolve().parent.parent / "web" / "src" / "lib"
-
-    def parse(name: str, const: str) -> tuple[str, ...]:
-        source = (web / name).read_text(encoding="utf-8")
-        block = re.search(rf"{const} = \[(.*?)\]", source, re.S)
-        assert block
-        return tuple(re.findall(r"'([^']+)'", block.group(1)))
-
-    assert parse("decisionReasons.ts", "REASON_CHIPS") == dr.TASK_REASON_CHIPS
 
 
 def test_load_for_prompt_rejects_an_unknown_name(tmp_path: Path) -> None:

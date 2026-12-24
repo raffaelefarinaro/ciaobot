@@ -267,7 +267,37 @@ private struct ChatWidgetView: View {
 
 @main
 struct CiaobotWidgets: WidgetBundle {
-    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget() }
+    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget(); QuickActionsWidget() }
+}
+
+private struct ActionEntry: TimelineEntry {
+    let date = Date()
+    let server: WidgetServerChoice?
+}
+
+private struct ActionsTimeline: TimelineProvider {
+    func placeholder(in context: Context) -> ActionEntry { ActionEntry(server: .thisMac) }
+    func getSnapshot(in context: Context, completion: @escaping (ActionEntry) -> Void) {
+        completion(context.isPreview ? placeholder(in: context) : ActionEntry(server: WidgetServerShelf.snapshot(serverID: nil)?.quickActionServer))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<ActionEntry>) -> Void) {
+        getSnapshot(in: context) { entry in
+            completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(300))))
+        }
+    }
+}
+
+private struct QuickActionsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: QuickActionsView.kind, provider: ActionsTimeline()) { entry in
+            QuickActionsView(server: entry.server)
+                .containerBackground(for: .widget) { QuickActionsBackground() }
+        }
+        .configurationDisplayName("Quick Actions")
+        .description("Open a blank chat, talk hands-free or dictate a draft.")
+        .supportedFamilies([.systemSmall])
+        .contentMarginsDisabled()
+    }
 }
 
 private struct CiaobotTaskWidget: Widget {

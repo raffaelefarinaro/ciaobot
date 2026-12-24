@@ -14,6 +14,7 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import stat
 import subprocess
 import tempfile
@@ -22,11 +23,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Callable, Iterator, Literal, TypedDict
+from typing import Any, Callable, Iterable, Iterator, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from ciao import job_runs
-from ciao.config import SHARED_BRAIN_NAME_PATTERN, SharedBrainLink
+from ciao.config import SHARED_BRAIN_NAME_PATTERN, SharedBrainLink, brain_settings_changes
 from ciao.git_proc import EXACT_BYTES, GIT_TIMEOUT_DETAIL, git_output_line, run_git, run_git_sync_bounded
 from ciao.os_support import folder_io
 from ciao.os_support.files import open_fd
@@ -210,6 +211,37 @@ def overlaps_protected(config: Any, path: str) -> bool:
         if target == root or target.is_relative_to(root) or root.is_relative_to(target):
             return True
     return False
+
+
+def _brain_paths(path: str) -> set[tuple[str, ...]]:
+    # Check the stored location too: a moved child must not expose its old
+    # location through a still-registered parent.
+    return {
+        tuple(unicodedata.normalize("NFC", part.casefold()) for part in Path(p).parts)
+        for p in (os.path.normpath(path), os.path.realpath(path))
+    }
+
+
+def nested_brain_paths(path: str, others: Iterable[str]) -> bool:
+    """Strict ancestry only: the same root may be registered in several workspaces."""
+    targets = _brain_paths(path)
+    return any(
+        len(a) != len(b) and (a[:len(b)] == b or b[:len(a)] == a)
+        for other in others if other != path
+        for b in _brain_paths(other) for a in targets
+    )
+
+
+def _registered_paths(config: Any, exclude: str | None = None) -> Iterator[str]:
+    for name, record in getattr(config, "workspaces", {}).items():
+        if name != exclude:
+            for link in getattr(record, "shared_brains", ()):
+                yield link.path
+
+
+def nested_brain_problem(config: Any, link: SharedBrainLink) -> str:
+    """Block both sides of a legacy overlap, including paused or project-only links."""
+    return "nested_brain" if nested_brain_paths(link.path, _registered_paths(config)) else ""
 
 
 def validate_folder_path(config: Any, raw: str) -> str:
@@ -440,7 +472,7 @@ def _origin_matches(link: SharedBrainLink, origin: str) -> bool:
 
 def _reviewed_destination(origin: str) -> str:
     """The actual configured transport, host, port and case-sensitive path."""
-    if any(ord(char) < 33 or ord(char) == 127 for char in origin) or any(c in origin for c in "?#\\"):
+    if any(not char.isprintable() or char.isspace() for char in origin) or any(c in origin for c in "?#\\"):
         raise ValueError("Automatic updates need an origin without spaces, queries or fragments")
     try:
         canonical_identity(origin)
@@ -467,6 +499,8 @@ def _folder_name(path: str, taken: set[str]) -> str:
 def preview_link(config: Any, raw: str, existing: list[SharedBrainLink]) -> LinkPreview:
     """Detect the selected folder and derive its name without linking or fetching."""
     path = validate_folder_path(config, raw)
+    if nested_brain_paths(path, [*_registered_paths(config), *(link.path for link in existing)]):
+        raise ValueError("Shared brain folders cannot be nested")
     if any(os.path.realpath(link.path) == path for link in existing):
         raise ValueError("This folder is already linked")
     if len(existing) >= MAX_BRAINS_PER_WORKSPACE:
@@ -515,13 +549,42 @@ def conflicts_with_link_kind(config: Any, workspace: str, path: str, kind: str) 
     )
 
 
+def _push_origin(link: SharedBrainLink, config: Any) -> str:
+    """Credential-free reviewed destination, including before the operator opts in."""
+    if (link.kind != "git" or not link.sync_approval
+            or link.directory_identity is None or link_problem(config, link)):
+        return ""
+    parts = (*Path(link.path).parts[1:], ".")
+    try:
+        fd, chain = open_chain("/", parts)
+        try:
+            if directory_registration_identity(fd) != link.directory_identity:
+                return ""
+            entries = _vetted_entries(Path(link.path))
+            origin = _origin_from_listing(entries)
+            revalidate_chain("/", parts, chain)
+            if not _origin_matches(link, origin) or any(
+                value != origin for key, value in entries if key == "remote.origin.pushurl"
+            ):
+                return ""
+            return _reviewed_destination(origin)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return ""
+
+
+def git_push_allowed(link: SharedBrainLink, config: Any) -> bool:
+    return link.git_push is True and bool(_push_origin(link, config))
+
+
 def resolve_links(
     config: Any,
     workspace: str,
     raw: list[dict[str, Any]],
     existing: list[SharedBrainLink],
 ) -> list[SharedBrainLink]:
-    """The whole new list for one workspace. Git runs only for rows that are new."""
+    """Resolve new links and recheck any retained push opt-in under the checkout claim."""
     if len(raw) > MAX_BRAINS_PER_WORKSPACE:
         raise ValueError(f"A workspace can link at most {MAX_BRAINS_PER_WORKSPACE} shared brains")
     by_path = {os.path.realpath(link.path): link for link in existing}
@@ -530,6 +593,7 @@ def resolve_links(
     paths: set[str] = set()
     out: list[SharedBrainLink] = []
     for row in raw:
+        changes = brain_settings_changes(row)
         requested = str(row.get("name") or "").strip()
         raw_path = str(row.get("path", ""))
         # Exact, like the Settings row: trimming could resolve to another folder.
@@ -543,6 +607,8 @@ def resolve_links(
             raise ValueError("shared brain path is linked with another kind in a different workspace")
         if key in paths:
             raise ValueError(f"Shared brain folder is listed twice: {key}")
+        if nested_brain_paths(key, [*paths, *_registered_paths(config, workspace)]):
+            raise ValueError("Shared brain folders cannot be nested")
         paths.add(key)
         kept = by_path.get(key)
         if kept is not None:
@@ -558,7 +624,20 @@ def resolve_links(
                 raise ValueError("retained shared brain name or identity is duplicated")
             names.add(kept.name)
             identities[kept.identity] = kept.name
-            out.append(replace(kept, enabled=row["enabled"]) if "enabled" in row else kept)
+            if "sync_approval" in row and row["sync_approval"] != kept.sync_approval:
+                raise ValueError("Git approval changed; unlink and review the folder again")
+            if "enabled" in row:
+                changes["enabled"] = row["enabled"]
+            # Care locators include the link lifetime. Never revive a receipt
+            # when scope changes back, even after interrupted Queue cleanup.
+            if "project_ids" in changes and set(changes["project_ids"]) != set(kept.project_ids):
+                changes["lifetime_id"] = secrets.token_urlsafe(24)
+            edited = replace(kept, **changes) if changes else kept
+            if edited.git_push and not git_push_allowed(edited, config):
+                if row.get("git_push"):
+                    raise ValueError("Git push requires the approved checkout and exact origin")
+                edited = replace(edited, git_push=False)
+            out.append(edited)
             continue
         path = validate_folder_path(config, raw_path)
         parts = (*Path(path).parts[1:], ".")
@@ -598,11 +677,15 @@ def resolve_links(
             name = _derived_name(identity, names)
         names.add(name)
         identities[identity] = name
-        out.append(SharedBrainLink(
+        link = SharedBrainLink(
             name=name, path=path, identity=identity, kind=kind, enabled=row.get("enabled", True),
             sync_approval=approval,
             directory_identity=directory_identity,
-        ))
+            **changes,
+        )
+        if link.git_push and ("sync_approval" not in row or not git_push_allowed(link, config)):
+            raise ValueError("Git push requires the approved checkout and exact origin")
+        out.append(link)
     return out
 
 
@@ -642,6 +725,8 @@ def path_problem(config: Any, path: str) -> str:
 
 def link_problem(config: Any, link: SharedBrainLink) -> str:
     """Current filesystem problem for either kind, without starting Git."""
+    if problem := nested_brain_problem(config, link):
+        return problem
     if link.kind == "git":
         return path_problem(config, link.path)
     path = link.path
@@ -666,6 +751,8 @@ def _is_own_checkout(folder: Path, top: str) -> bool:
 
 def _initial_state(link: SharedBrainLink) -> dict[str, Any]:
     return {
+        **link.settings(),
+        "git_push": False,
         "name": link.name,
         "kind": link.kind,
         "enabled": link.enabled,
@@ -704,13 +791,16 @@ def brain_state(link: SharedBrainLink, config: Any, workspace: str) -> dict[str,
     except (OSError, ValueError, WorkspaceRegistryConflict):
         state = _initial_state(link)
         state["problem"] = "registry_unavailable"
+        # Nothing was inspected. Settings sends this value back when it saves another
+        # brain, and that save rechecks it, so report the choice and not a refusal.
+        state["git_push"] = link.git_push
         return state
 
 
 def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
     """Read live status inside the caller's checkout or registry transaction."""
     state = _initial_state(link)
-    if link.kind == "folder":
+    if link.kind == "folder" or nested_brain_problem(config, link):
         state["problem"] = link_problem(config, link)
         state["missing"] = state["problem"] == "missing"
         return state
@@ -740,6 +830,9 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
         state["problem"] = "origin_changed"
     elif link.sync_approval is None:
         state["problem"] = "approval_needed"
+    elif destination := _push_origin(link, config):
+        state["push_origin"] = destination
+        state["git_push"] = link.git_push
     code, head = _git(folder, "log", "-1", "--format=%h%x00%cs")
     if code == 0 and head.strip():
         sha, _, day = head.strip().partition("\x00")
@@ -844,6 +937,8 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
                         ]
                     if conflicts_with_link_kind(config, "", key, "git"):
                         return _result("skipped", "folder")
+                    if nested_brain_problem(config, link):
+                        return _result("skipped", "nested_brain")
                 except WorkspaceRegistryConflict:
                     return _result("skipped", "registry_busy")
                 finally:

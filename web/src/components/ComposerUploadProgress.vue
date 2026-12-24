@@ -1,42 +1,57 @@
 <template>
-  <div v-if="uploads.length" class="composer-uploads">
-    <div v-for="u in uploads" :key="u.id" class="composer-upload">
-      <div class="composer-upload-row">
-        <span class="composer-upload-label" role="status">{{ phaseLabel(u) }}</span>
-        <span class="composer-upload-pct" aria-hidden="true">{{ percent(u) }}%</span>
-      </div>
-      <progress class="composer-upload-bar" max="100" :value="percent(u)" :aria-label="phaseLabel(u)"></progress>
-    </div>
-  </div>
+  <span :class="[upload ? 'composer-upload' : 'composer-upload-ready', { 'reserve-remove': upload && upload.itemId == null }]" :title="phase">
+    <span class="sr-only" role="status">{{ phase }}</span>
+    <template v-if="upload">
+      <progress class="sr-only" max="100" :value="percent" :aria-label="phase"></progress>
+      <TransferFill :percent="transfer?.fill ?? 0" />
+      <span v-if="percent != null" class="composer-upload-pct" aria-hidden="true">{{ percent }}%</span>
+      <svg v-else width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M3 2h14M3 18h14M5 2v3q0 2 5 5t5 5v3M15 2v3q0 2-5 5t-5 5v3" />
+      </svg>
+    </template>
+    <AppIcon v-else name="check" :size="16" />
+  </span>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { t } from '../i18n'
 import type { ComposerUpload } from '../composables/useComposerInputs'
+import AppIcon from './AppIcon.vue'
+import TransferFill from './TransferFill.vue'
 
-defineProps<{ uploads: ComposerUpload[] }>()
-
-function isProcessing(u: ComposerUpload): boolean {
-  return u.total <= 0 || u.loaded >= u.total
-}
-
-function percent(u: ComposerUpload): number {
-  return u.total > 0 ? Math.min(100, Math.round((u.loaded / u.total) * 100)) : 100
-}
-
-function phaseLabel(u: ComposerUpload): string {
-  return isProcessing(u) ? `Processing ${u.label}…` : `Loading ${u.label}…`
-}
+const props = defineProps<{ upload?: ComposerUpload; label: string }>()
+const transfer = computed<{ id: number; fill: number } | undefined>(previous => {
+  const u = props.upload
+  if (!u) return undefined
+  const prior = previous?.id === u.id ? previous.fill : 0
+  const measured = u.total <= 0 ? 0 : u.loaded >= u.total ? 100 : Math.min(99, Math.round(u.loaded / u.total * 100))
+  return { id: u.id, fill: Math.max(prior, measured) }
+})
+const percent = computed(() => props.upload && props.upload.total > 0 && transfer.value && transfer.value.fill < 100
+  ? transfer.value.fill : undefined)
+const phase = computed(() => {
+  const upload = props.upload
+  if (!upload) return `${props.label}: ${t('Completed')}`
+  return (percent.value == null ? t('Processing {name}…') : t('Loading {name}…'))
+    .replace('{name}', () => props.label)
+})
 </script>
 
 <style scoped>
-/* Same 12px inset as the chips and the textarea text below. */
-.composer-uploads { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 12px 0; }
-.composer-upload-row { display: flex; justify-content: space-between; gap: 8px; font-size: var(--text-xs); color: var(--fg2); }
-.composer-upload-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-upload-pct { flex: none; font-variant-numeric: tabular-nums; }
-.composer-upload-bar { appearance: none; -webkit-appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; background: var(--bg3); overflow: hidden; }
-.composer-upload-bar::-webkit-progress-bar { background: var(--bg3); border-radius: 2px; }
-.composer-upload-bar::-webkit-progress-value { background: var(--accent); border-radius: 2px; transition: width 120ms var(--ease); }
-.composer-upload-bar::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
-@media (prefers-reduced-motion: reduce) { .composer-upload-bar::-webkit-progress-value { transition: none; } }
+.composer-upload, .composer-upload-ready {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  color: var(--upload-mint);
+}
+.composer-upload, .composer-upload-ready {
+  width: 4ch;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.composer-upload { color: inherit; }
+/* Chat adds its remove button only once the server returns a reference. */
+.reserve-remove { margin-right: calc(24px + var(--space-2)); }
+.image-preview:not(:only-child) .reserve-remove { margin-right: calc(24px + var(--space-1)); }
 </style>

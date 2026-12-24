@@ -1,5 +1,101 @@
 # Changelog
 
+## v2.3.0 - 2026-12-24
+
+**Heads up:**
+- **Moving from 1.x on Mac?** Open Ciaobot 2.3.0 and choose **Use Ciaobot on This Mac**. Supported installations can [upgrade directly](https://www.raffaelefarinaro.com/ciaobot/migrate.html#mac). Finish active chats before choosing **Upgrade now**, or choose **Later**. The app verifies a workspace backup, checks startup and attempts to restore the previous installation if the upgrade fails. The migration also preserves chat transcripts ignored by Git.
+- **Voice:** Apple handles dictation by default. Install Fluid Speech Pro (about 652 MB) or optional Phonon voices in Settings → Voice on your Mac first. On iPhone and iPad, use companion 1.2.0 build 11 or later and connect over HTTPS to your Mac running 2.3.0. Open Settings → Voice to copy compatible models. Speech processing stays on the device. You can remove each copy independently.
+- **Claude Code:** If you use `/claude-api` or `/plugin-authoring`, turn them back on in Settings → Providers → Claude Code → Advanced → Bundled skills.
+- **Waiting messages:** After an error or a question, queued messages now go out by themselves once a reply finishes. They used to wait for you. After you press **Stop**, they wait until your next message.
+- **Appearance:** Custom colours, body font and text contrast now belong to a colour theme. If you had changed them, your settings are kept as **My theme** under Settings → Appearance & language → Colour theme.
+- **Email drafts:** Agents can no longer open a new email draft card. Ask for the draft in chat and copy it into your mail app.
+- **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
+
+### New features
+- **Shared brains by project:** In Settings → Shared brains, link a team folder to selected projects or the whole workspace. **Open setup draft** prepares a chat to organise it. The agent writes shared notes only when you ask. Publishing to Git stays off until you turn it on, and needs an SSH address for the repository.
+- **Colour themes:** Pick one of 14 named themes in Settings → Appearance & language, each with a light and a dark side. Choose **New theme…** to make your own.
+- **Stuck replies:** When a reply goes silent, the chat shows **Not responding**. Choose **Stop and continue** or **Stop**. If several chats are stuck, Home can restart them together.
+- **Archive suggestions:** After a completed answer, you may see **Archive chat**. Choose **Keep chatting** to stop suggestions for that chat. Home also lets you review chats quiet for at least 30 days. You choose which ones to archive. Archiving keeps the transcript and removes chat images.
+- **Switch servers on Mac:** Choose a saved server in the title bar. The buttons turn into a menu when space is tight. The current server stays selected until the new connection is verified. Use the **Manage servers** gear to add or rename a server.
+- **Artifacts:** Turn an HTML page into an artifact and keep working in the same chat. The pinned preview switches to the saved copy. Your original file stays intact. [Watch the preview change](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-chat)
+- **Ask from an artifact:** A page can suggest a message, such as “Find cheaper hotels”. Review and edit it, then choose **Send**. Your own draft stays separate.
+- **Wait for a pull request:** Ask a chat to watch a pull request on GitHub. It wakes when the pull request changes, such as a failed check, a review or a merge. This needs GitHub’s `gh` command signed in on the computer running Ciaobot.
+- **Voice settings:** Choose Apple or Fluid Speech Pro for dictation and pick a voice for spoken replies. On iPhone and iPad, these controls require the upcoming 1.2.0 build 11 or later. [See the voice controls](https://www.raffaelefarinaro.com/ciaobot/releases.html#mobile-voice)
+- **Gemini:** Install Antigravity CLI 1.6.0 or later on the host, sign in and choose Antigravity in Settings → Providers for chats and automations.
+- **New Chat shortcut (macOS):** Press Option–Command–K in any app to open New Chat. Press it again to hide the panel and keep your draft. [Watch the shortcut](https://www.raffaelefarinaro.com/ciaobot/releases.html#shortcut)
+- **Dictation (macOS):** Click the microphone, speak and stop to edit your words before sending. Your Mac transcribes the recording locally. [Watch dictation](https://www.raffaelefarinaro.com/ciaobot/releases.html#dictation)
+- **Voice mode (macOS):** Choose **Start voice mode** in an empty composer. Speak, then press Enter or Space to send, and press it again to answer back. Turn on **Hands-free mode for future conversations** in the voice settings to talk without keys. [Watch voice mode](https://www.raffaelefarinaro.com/ciaobot/releases.html#voice)
+- **Listen to a reply:** Choose **Listen** on a reply to hear it. **Pause**, **Play** and **Stop** stay above the reply field, and the passage being read is highlighted.
+- **Interface language:** Choose English, French, German, Italian, Spanish or Turkish in Settings → Appearance & language.
+- **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
+
+### Improvements
+- **Home chat rows:** Hover a chat to mark it read or unread, or to archive it.
+- **Artifacts in a chat** open beside the conversation and carry an **Artifact** badge.
+- **Workspace care:** Each item’s action sits on the right, as in Settings.
+- **Voice models:** **Remove** is easier to spot. If a Mac doesn’t have a model yet, the message names that Mac. On iPhone and iPad, a download shows its progress and you can cancel it (1.2.0 build 13 or later).
+- **iPhone and iPad:** The area behind the clock and battery matches your colour theme (1.2.0 build 12 or later).
+- **Long queues:** From three waiting messages, only the next one stays open above the composer. Expand the strip to see the rest.
+- **Long chats** with many tool steps open faster and keep your place while older messages load.
+- **First setup** asks for one vault folder. On Mac, folder buttons open the standard folder chooser.
+- **Empty chats:** Home can delete unused chats that are at least a day old. You confirm first.
+- **Project notes:** New projects keep a short main note for what is true now and a log for what happened. Workspace care asks before it sorts existing notes.
+- **Commands in automations:** The optional command now explains what it does, with an example. An agent can propose one in a draft automation for you to review and approve.
+- **Suggestions:** The agent can suggest a routine or a follow-up after finishing your work. Nothing is created until you agree.
+- **Fix this error** opens a chat that already knows which action failed and where.
+- **Back on phones:** Swipe from the edge to go back. Your draft and scroll position stay in place.
+- **Chat details:** Check context usage and choose **Context ⓘ** to see what loads each turn. **Compact** requests a summary. If a reply omits usage, the meter labels the last reading. Compaction clears it until the next report.
+- **Long chats:** Open a completed turn’s Activity to load its detailed steps. Files and Outputs share a list of recorded deliverables. Repository edits stay in Activity.
+- **Artifacts:** Manage files, updates and project settings while keeping your preview open. Use **Open chat** to return to the original conversation.
+- **Dictation:** A timer and microphone level mark where the words will go, even while you edit elsewhere.
+- **Replies:** Claude progress updates stay in Activity. Queued background notifications resume automatically when the chat is ready.
+- **Dependencies:** Updated the CSV parser and added bundled Rust dependency notices to the Mac and iOS packaging steps.
+- **Command cards:** When a task needs you to run a command, Ciaobot now asks the agent to show the command in the same reply and request only the access needed for that task. For example, checking an inbox only needs read access.
+- **Home:** New Chat stays at the top as questions and unread replies arrive below it. Choose **+ Add** next to **Pinned** to pin chats, artifacts and tasks without leaving your draft. [Watch how to pin an artifact](https://www.raffaelefarinaro.com/ciaobot/releases.html#artifact-home)
+- **Pinned and At a glance** share a sidebar in wide windows. In a single column, expand **At a glance** below your chats. On phones, pinned chats appear in **Recent chats**. Completed tasks drop out of Pinned and the picker, and reopening a pinned task brings it back.
+- A thin line separates your comments on a document or reply from the message you send with them.
+- Closing a pinned file preview keeps it closed when the chat reconnects. Open previews skip reloads when the file is unchanged.
+- In narrow chats, titles can use two lines. When the controls no longer fit in one row, the gear opens model, attachment and voice options beside the main action.
+- On Mac, the connecting screen shows the server name and address while the first page loads. You can switch servers while you wait.
+- Queued messages show images, files and comments above your text, just as they appear while you type.
+- Stop dictation to insert the finished transcript where you started, even if you typed elsewhere while recording.
+- For chats available in Home’s picker, choose **Pin to Home** or **Unpin from Home** in the sidebar chat menu or a narrow chat’s **…** menu. On Home, drag pins to reorder them or use a pin’s **…** menu to move it or **Remove from Home**.
+- Home keeps recent results when you return, so it no longer reloads each time. Memory Queue shows reviews and questions that need attention, while captured activity stays available in Memory.
+- Large chat history pages can transfer fewer bytes over slower connections using gzip. The full activity history remains available.
+- Image thumbnails now show **Image 1**, **Image 2** and so on in selection order, even when uploads finish out of order. Upload progress fills from left to right. A checkmark means the attachment is ready.
+- On Home or in the Mac New Chat shortcut, **Remove Finder drop** cancels a pending group of attachments. If an upload was interrupted or the image numbers are unclear, check the draft, reattach missing images and choose **Confirm** before sending.
+- Open images from replies in the file viewer. Pin a workspace image, including a PNG screenshot, beside your chat. On a phone, tap the pin to reopen the image.
+- Preview HTML files up to 10 MB. For larger files, choose **Download Anyway** to save the original.
+- Search Settings to jump to an individual control. On Mac, search for “new chat” to find the global shortcut and the in-app shortcut under Keyboard shortcuts.
+- **This Mac** contains local app preferences. **Server** contains restart and folder controls for the connected server. Set workspace defaults under **Chats & models**.
+- Open recently used chats from the keyboard and move through them with the arrow keys.
+- Follow Claude workflow agents in live activity and chat history.
+- Confirm individual facts in Memory and return to the discussion behind an unsure answer.
+
+### Bug fixes
+- **Dictation:** On the automatic setting, Ciaobot uses Apple dictation when Fluid Speech Pro doesn’t support your interface language. Settings → Voice tells you when a model doesn’t cover it.
+- **Shared brains:** You can paste iCloud Drive folder paths copied from Terminal.
+- On touch screens, the **Comment** button no longer sits under the system’s text selection menu.
+- Background commands that ended in a later reply no longer count as running.
+- **Shared brains:** In Settings → Shared brains → Choose folder, you can paste an absolute path from macOS Terminal into Open path, including escaped spaces and parentheses.
+- On a phone, tapping the reply field no longer pulls you to the bottom if you are already scrolling.
+- **Stop** now ends a reply that Ciaobot restarted by itself after a failure.
+- The “Network unavailable” card goes away once the loop recovers. It also says which run failed and when.
+- File links in replies open in the viewer when you use Ciaobot from another device.
+- When OpenCode fails because its session database is locked, the chat now says so.
+- Editing a comment keeps the cursor where you’re typing.
+- On Home, select a **Needs you** row marked **Review command** to read the suggestion in chat. **Type it in a terminal** opens the terminal beside the chat when there’s room. Press Enter to run the command. Closing the terminal brings back your pinned file.
+- If the Tasks page fails to download, the sidebar stops showing a loading indicator and the page offers **Reload Ciaobot**.
+- If you stop a first reply before any text appears, Ciaobot keeps the session the provider has already accepted. If the agent requests a chat reload during that first turn, Ciaobot can now resume with the session and model the provider reported.
+- If a delayed reply starts while Ciaobot is reconnecting to the provider, your new message waits for that reply to finish.
+- A successful reply clears an earlier loop failure warning for that chat. The failure stays in run history.
+- If a provider reports an error after finishing its answer, the reply stays visible. Expand **Reply kept** to see the error ([#4108](https://github.com/raffaelefarinaro/ciaobot/issues/4108)).
+- Failed first messages keep their retry context, and Automations links back to the relevant run chat ([#4109](https://github.com/raffaelefarinaro/ciaobot/issues/4109)).
+- Reading older messages no longer causes periodic jumps in the conversation ([#4003](https://github.com/raffaelefarinaro/ciaobot/issues/4003)).
+- Connecting to another server on Mac keeps previously saved servers ([#4043](https://github.com/raffaelefarinaro/ciaobot/issues/4043)).
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.2.0...v2.3.0)
+
 ## v2.2.0 - 2026-12-10
 
 ### New features

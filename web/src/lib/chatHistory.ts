@@ -10,7 +10,7 @@ import { isHostConnectionUnavailableMessage } from './chatWs'
 import { subagentCardFromHistory } from './subagentCard'
 import { shellCardFromHistory } from './shellCard'
 import { scheduleCardFromHistory } from './scheduleCard'
-import type { ChatMessage, TurnOrigin } from './types'
+import type { ChatMessage } from './types'
 
 export function stripLegacyContextPrefix(content: string): string {
   const lines = content.split('\n')
@@ -333,7 +333,16 @@ export function mergeMetadata(server: ChatMessage[], local: ChatMessage[]): Chat
   return mergedMessages
 }
 
-export type ServerRow = { role: string; content: string; tool_name?: string; images?: string[]; turn_index?: number; sent_at?: string; duration_ms?: number; is_error?: boolean; file_path?: string; action?: string; tool?: string; phase?: 'commentary' | 'final_answer'; i?: number; lazy?: boolean; full_length?: number; unattended?: boolean; origin?: TurnOrigin; sent_context?: string; usage?: Record<string, string>; quota?: Record<string, unknown>; effective_model?: string; subagent?: unknown; shell?: unknown; schedule?: unknown }
+export type ServerRow = Omit<ChatMessage,
+  'role' | 'timestamp' | 'subagent' | 'shell' | 'schedule' | 'run_row'
+> & {
+  role: string
+  sent_at?: string
+  timestamp?: string
+  subagent?: unknown
+  shell?: unknown
+  schedule?: unknown
+}
 
 export const toChatMessage = (m: ServerRow) => ({
   role: m.role as 'user' | 'assistant' | 'system',
@@ -341,8 +350,10 @@ export const toChatMessage = (m: ServerRow) => ({
   // sent_at is the persisted send-time (user) or completion-time
   // (assistant) recorded at the orchestration layer. Empty string for
   // pre-feature chats — the renderer treats it as "no time".
-  timestamp: m.sent_at || '',
+  timestamp: m.sent_at || m.timestamp || '',
+  background_progress: m.background_progress,
   tool_name: m.tool_name,
+  workflow_tool_use_id: m.workflow_tool_use_id,
   images: m.images,
   // Preserve server-assigned turn_index so user_echo replays (from WS
   // reconnect mid-turn or right after) can dedup against hydrated

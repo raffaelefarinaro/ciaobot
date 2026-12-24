@@ -8,6 +8,11 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
+    "/api/artifacts": "The signed-in viewer imports files; agents use the managed artifact tool.",
+    "/api/artifacts/{artifact_id}": "Home placement, archive and deletion are operator decisions.",
+    "/api/artifacts/{artifact_id}/restore": "Only the operator can roll back a published revision.",
+    "/api/artifacts/{artifact_id}/chat": "The operator opens the dedicated discussion.",
+    "/api/memory/confirm-fact": "Only a person reviewing the Memory Map can attest that a fact is still true.",
     "/api/memory/managed-queue": "signed browser session stages and reviews proposals as the user; no agent verb",
     "/api/memory/proposal-decision": "Attended Queue reject/undo with an ephemeral receipt; agents do not receive the browser's undo receipt",
     "/api/memory/unsure": "Memory · Unsure row actions; the agent edits Workspace/Unsure.md itself, so it has no verb here",
@@ -47,15 +52,15 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/auth/logout": "browser logout; clears the session cookie",
     "/api/chats/{chat_id}/actions/{action_id}/start": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/dismiss": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/continue": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/answer": (
         "Needs-you input submission; signed browser session and matching Origin, no agent verb"

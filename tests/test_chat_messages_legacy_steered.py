@@ -10,6 +10,7 @@ import pytest
 
 from tests.test_chat_messages_interrupted import _make_manager, _Msg, _request
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 
 
 @pytest.mark.asyncio
@@ -33,7 +34,7 @@ async def test_legacy_steered_indexes_number_rows_without_a_steered_flag(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    rows = json.loads(response.body)
+    rows = snapshot_rows(json.loads(response.body))
     users = [r for r in rows if r["role"] == "user"]
 
     assert [u["content"] for u in users] == ["first prompt", "steered words"]

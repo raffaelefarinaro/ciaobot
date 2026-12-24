@@ -7,6 +7,12 @@
   <title>What Ciaobot does · Ciaobot</title>
   <meta name="description" content="Projects, documents, memory, automations and remote access, using the AI agents you already have.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <!-- alternates -->
+  <link rel="alternate" hreflang="en" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <link rel="alternate" hreflang="it" href="https://www.raffaelefarinaro.com/ciaobot/it/features.html">
+  <link rel="alternate" hreflang="x-default" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <meta property="og:locale" content="en_US">
+  <!-- /alternates -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Features · Ciaobot">
@@ -27,22 +33,33 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html" aria-current="page">Features</a>
+        <a href="releases.html">What’s new</a>
         <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
-      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+      <details class="language-menu" data-language-menu>
+        <summary aria-label="Choose language"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3" ry="7"/><path d="M3 10h14"/></g></svg></summary>
+        <div class="language-list"><!-- languages -->
+          <a href="features.html" lang="en" hreflang="en" aria-current="page">English</a>
+          <a href="it/features.html" lang="it" hreflang="it">Italiano</a>
+        <!-- /languages --></div>
+      </details>
+      <button class="theme-toggle" type="button" data-theme-toggle data-label-dark="Switch to dark mode" data-label-light="Switch to light mode" aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" data-label-open="Open menu" data-label-close="Close menu" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 
   <main class="features-page narrow">
     <section class="doc-intro">
       <h1>What Ciaobot does</h1>
-      <p class="lead">The main things, in one line each.</p>
+      <p class="lead"><a href="releases.html">Watch the short demos</a> or browse by feature below.</p>
       <div class="feat-ask">
         <p><strong>Ask Ciaobot what it can do. It already knows.</strong> Every workspace ships with a guide to its own features: ask for a tour, or "can you…?" about anything, in any chat.</p>
       </div>
@@ -50,15 +67,38 @@
 
     <section class="feat-group" aria-label="Main features">
       <div class="feat-rows">
+        <div class="feat-row" id="shortcut">
+          <h3>New Chat on Mac</h3>
+          <p>With Ciaobot for Mac 2.3.0 or later running, press Option–Command–K in any app. Press it again to hide New Chat and keep your draft.</p>
+          <a href="releases.html#shortcut">Watch the shortcut →</a>
+        </div>
+        <div class="feat-row" id="voice">
+          <h3 id="listen">Speaking to Ciaobot</h3>
+          <p>In Ciaobot for Mac 2.3.0 or later, stop dictation to review your message before sending. For a spoken conversation, start voice mode with an empty message box. Voice and the Quick Actions widget are in preview on iPhone and iPad.</p>
+          <a href="releases.html#dictation">Watch dictation →</a>
+          <a href="releases.html#mobile-voice">Preview iPhone voice settings →</a>
+          <a href="releases.html#voice">Watch voice mode →</a>
+        </div>
+        <div class="feat-row" id="widgets">
+          <h3>Widgets</h3>
+          <p>Keep chats and tasks in view on your Mac desktop or iPhone Home Screen.</p>
+          <a href="releases.html#widgets">Watch the Tasks widget →</a>
+        </div>
         <div class="feat-row" id="organise">
           <h3>Workspaces, projects and chats</h3>
-          <p>Separate areas of your life, projects that carry their context, and one chat per task. Home shows what needs you.</p>
+          <p>Separate areas of your life, projects that carry their context, and one chat per task. Choose <strong>Pin to Home</strong> from a chat’s sidebar menu to keep it handy. Under <strong>Needs you</strong>, open a chat marked <strong>Review command</strong> to check the suggestion before running it.</p>
           <a href="#structure">How it is organised <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
         <div class="feat-row" id="code">
           <h3>Code mode</h3>
           <p>Link a project to a Git repository and its chats follow the repo's own rules, while notes and memory stay in Ciaobot.</p>
           
+        </div>
+        <div class="feat-row" id="artifacts">
+          <h3>Artifacts</h3>
+          <p>Save a dashboard and refine it in the same chat. Pin it alongside chats and tasks on Home. Open <strong>Manage</strong> to schedule updates and review files and activity while keeping the preview visible.</p>
+          <a href="releases.html#artifact-chat">Watch the dashboard preview →</a>
+          <a href="releases.html#artifact-home">See how to pin it to Home →</a>
         </div>
         <div class="feat-row" id="documents">
           <h3>Documents side by side</h3>
@@ -78,15 +118,18 @@
         <div class="feat-row" id="memory">
           <h3>Memory you can check</h3>
           <p>Review excerpts from eligible archived chats in Memory → Queue. Choose what to save as a Markdown note; Git keeps its history.</p>
+          <a href="releases.html#second-brain">Watch a decision carry over →</a>
+          <a href="releases.html#conversation-import">Watch conversation import →</a>
           <a href="memory.html">How memory works <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
         <div class="feat-row" id="shared-brain">
           <h3>Shared brains</h3>
           <p>Keep your private memory, and connect a shared folder or Git clone of Markdown notes next to it. Your agent searches it and names the brain a note came from, and each brain can be switched on or off.</p>
+          <a href="releases.html#shared-brains">Watch shared brains →</a>
         </div>
         <div class="feat-row" id="agents">
           <h3><span id="google"></span>Your agent and its extensions</h3>
-          <p>Claude Code, Codex or OpenCode with their own skills, MCP servers and connectors. Google Workspace connects the same way: <a href="companions.html#google">how to add it</a>.</p>
+          <p>Use Claude Code, Codex, Antigravity CLI or OpenCode with the skills, MCP servers and connectors your CLI supports. <a href="companions.html#google">Connect Google Workspace</a>.</p>
           <a href="models.html">Agents and models <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
         <div class="feat-row" id="file-access">
@@ -96,7 +139,7 @@
         </div>
         <div class="feat-row" id="devices">
           <h3>From any device</h3>
-          <p>Run it on one Mac or server and use it from your phone, tablet or another computer, installed from the browser.</p>
+          <p>Run it on a Mac or server and install it from the browser on your phone, tablet or another computer. In the Mac app, switch between saved servers in the title bar or use the gear to manage them.</p>
           <a href="remote.html">Use it from anywhere <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
       </div>
@@ -128,18 +171,6 @@
       <h2 id="roadmap-h">Roadmap</h2>
       <p class="feat-sub">What comes next. Each item links to its GitHub issue when there is one.</p>
       <div class="roadmap">
-        <article class="road-item" id="voice">
-          <p class="road-status idea">Idea</p>
-          <h3>Voice mode</h3>
-          <p>Talk to your assistant instead of typing, with the same chats, projects and memory behind it. Until then, any dictation app works with the composer.</p>
-          <p><a href="https://github.com/raffaelefarinaro/ciaobot/issues/new">No issue yet. Tell us how you would use it</a></p>
-        </article>
-        <article class="road-item" id="listen">
-          <p class="road-status idea">Idea</p>
-          <h3>Listen to replies</h3>
-          <p>Have an answer read out loud, for when you are walking, cooking or driving.</p>
-          <p><a href="https://github.com/raffaelefarinaro/ciaobot/issues/new">No issue yet. Tell us how you would use it</a></p>
-        </article>
         <article class="road-item" id="android">
           <p class="road-status idea">Idea</p>
           <h3>Native Android app</h3>
@@ -165,8 +196,8 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 6 December 2026</span>
-      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+      <span>Last updated 19 December 2026</span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
   <script src="assets/site.js" defer></script>

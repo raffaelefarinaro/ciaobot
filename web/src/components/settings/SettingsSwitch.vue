@@ -8,12 +8,13 @@
     :disabled="disabled"
     @click="toggle"
   >
-    <span class="switch-word">{{ busy ? '…' : checked ? 'On' : 'Off' }}</span>
+    <span class="switch-word">{{ busy ? '…' : checked ? t('On') : t('Off') }}</span>
     <span class="switch-track" aria-hidden="true"></span>
   </button>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 const props = withDefaults(defineProps<{
   checked: boolean
   disabled?: boolean

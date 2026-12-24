@@ -14,7 +14,13 @@
     :role="label ? 'img' : undefined"
   >
     <!-- Framed picture: rect, sun, horizon. -->
-    <template v-if="name === 'image'">
+    <template v-if="name === 'grid'">
+      <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+    </template>
+    <template v-else-if="name === 'list'">
+      <path d="M3 5h1m5 0h12M3 12h1m5 0h12M3 19h1m5 0h12" />
+    </template>
+    <template v-else-if="name === 'image'">
       <rect x="3" y="4" width="18" height="16" />
       <path d="M3 16l5-5 4 4 3-3 6 6" />
       <rect x="15" y="7" width="2" height="2" fill="currentColor" stroke="none" />
@@ -56,6 +62,17 @@
       <line x1="7" y1="9" x2="15" y2="9" />
       <line x1="7" y1="13" x2="17" y2="13" />
       <polyline points="8 17 8 20 11 17" />
+    </template>
+
+    <!-- Remove: a bin with its lid. -->
+    <template v-else-if="name === 'trash'">
+      <path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />
+    </template>
+
+    <!-- Unread: the comment window with the unread dot on its corner. -->
+    <template v-else-if="name === 'unread'">
+      <path d="M13 5H3v13h5v3l3-3h10v-6" />
+      <circle cx="19" cy="6" r="3" fill="currentColor" stroke="none" />
     </template>
 
     <!-- Schedule: clock face with markers, matching the sidebar nav icon. -->
@@ -112,6 +129,9 @@
       <polyline points="13 6 19 12 13 18" />
     </template>
 
+    <template v-else-if="name === 'download'">
+      <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+    </template>
     <template v-else-if="name === 'external-link'">
       <path d="M11 5H5v14h14v-6M13 5h6v6m0-6-8 8" />
     </template>
@@ -167,7 +187,16 @@
       <rect x="11" y="16.5" width="2" height="2" fill="currentColor" stroke="none" />
     </template>
 
+    <template v-else-if="name === 'archive'">
+      <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+    </template>
     <!-- Task: a checked box, the board task. -->
+    <template v-else-if="name === 'pin'">
+      <path d="M6 3h12M8 3v7l-4 5h16l-4-5V3M12 15v6" />
+    </template>
+    <template v-else-if="name === 'edit'">
+      <path d="M3 16 16 3l5 5L8 21H3zM13 6l5 5" />
+    </template>
     <template v-else-if="name === 'task'">
       <rect x="3" y="3" width="18" height="18" />
       <polyline points="8 12 11 15 16 9" />
@@ -189,11 +218,15 @@
  */
 export type AppIconName =
   | 'image'
+  | 'grid'
+  | 'list'
   | 'doc'
   | 'file'
   | 'model'
   | 'question'
   | 'comment'
+  | 'unread'
+  | 'trash'
   | 'clock'
   | 'activity'
   | 'shield'
@@ -203,6 +236,7 @@ export type AppIconName =
   | 'refresh'
   | 'terminal'
   | 'arrow'
+  | 'download'
   | 'external-link'
   | 'chevron'
   | 'skill'
@@ -213,6 +247,9 @@ export type AppIconName =
   | 'copy'
   | 'warning'
   | 'task'
+  | 'edit'
+  | 'pin'
+  | 'archive'
 
 withDefaults(defineProps<{
   name: AppIconName

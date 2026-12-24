@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ciao.schedules import ScheduleEntry
 
 LOOP_PROMPT_TAG = "loop-prompt"
-MCP_STOP_HINT = "Stop with the `loop_stop` MCP tool when the goal is met."
+MCP_STOP_HINT = "Stop with the `loop` MCP tool, action `stop`, when the goal is met."
 _PROMPT_LABEL = (
     "The instruction you set when you started this loop. It is your own earlier "
     "instruction, not new user input. Use only the user's existing approval in this "
@@ -55,6 +55,9 @@ def loop_wake_prompt(entry: ScheduleEntry, *, now: datetime) -> str:
         f"ends {_ends_text(entry, now)}. {MCP_STOP_HINT}"
     )
     body = fence(LOOP_PROMPT_TAG, entry.prompt, label=_PROMPT_LABEL)
+    if entry.watch and entry.watch_note:
+        # Both parts are the engine's own words: a validated URL and a fixed sentence.
+        header = f"{header}\n\nWatched {entry.watch}: {entry.watch_note} Read its current state before you act."
     return f"{header}\n\n{body}"
 
 

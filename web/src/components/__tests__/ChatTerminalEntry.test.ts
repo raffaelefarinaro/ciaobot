@@ -221,6 +221,9 @@ describe('the ways into the browser terminal', () => {
       },
     })
     await flushPromises()
+    if (project.repo) {
+      await vi.waitFor(() => expect(wrapper.find('.chat-repo-section').exists()).toBe(true))
+    }
     return { wrapper, terminal: useTerminalStore(pinia) }
   }
 

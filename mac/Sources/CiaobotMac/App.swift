@@ -28,7 +28,8 @@ struct CiaobotMacApp: App {
                 thisMac: appDelegate.thisMac,
                 engineMode: appDelegate.mode,
                 modeStore: appDelegate.engineMode,
-                onModeChange: { appDelegate.modeDidChange($0) }
+                onModeChange: { appDelegate.modeDidChange($0) },
+                viewTracker: appDelegate.sessionViews
             )
             .onOpenURL { appDelegate.openWidgetURL($0) }
         }
@@ -477,7 +478,9 @@ struct ConnectionView: View {
     @State private var forgetMessage: String?
     @State private var canRetryLocalForget = false
     @State private var didAutoConnect = false
-    @State private var viewTracker = SessionViewTracker()
+    /// Shared with the app delegate so forget also waits for the New Chat
+    /// panel's view on the same store.
+    @State private var viewTracker: SessionViewTracker
     /// The server this window shows: This Mac (local) or another (external).
     /// Initialized from the launch's resolved mode; **Connect to Another
     /// Server…** switches it to external mid-session while the engine keeps
@@ -508,6 +511,7 @@ struct ConnectionView: View {
     private let thisMac: ThisMacEngine?
     /// Settled takeovers. A published value replays to a screen built later.
     private let settledEvents: AnyPublisher<EngineTakeover.Settled, Never>
+    private let upgradeEvents: AnyPublisher<String, Never>
     /// The running check or the last takeover result, shown as a card on this
     /// screen until the next check replaces it.
     @State private var connectionResult: ConnectionResult?
@@ -521,7 +525,8 @@ struct ConnectionView: View {
     let autoConnectTarget: Origin?
     private let lastServer: LastServerStoring
     @State private var showingOverview = false
-    @State private var overviewHosts: [HostRecord] = []
+    @State private var wideTitleBar = false
+    @State private var titleBarHosts: [HostRecord] = []
     private let refreshOverview: () -> Void
     private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
@@ -560,7 +565,8 @@ struct ConnectionView: View {
         onModeChange: (@MainActor (EngineMode) -> Void)? = nil,
         testHooks: ConnectionViewTestHooks? = nil,
         hostIsArm64: Bool = EngineSupervisor.hostIsArm64,
-        connectionResult: ConnectionResult? = nil
+        connectionResult: ConnectionResult? = nil,
+        viewTracker: SessionViewTracker? = nil
     ) {
         self.onModeChange = onModeChange
         self.hostIsArm64 = hostIsArm64
@@ -617,19 +623,28 @@ struct ConnectionView: View {
         self.thisMac = thisMac
         self.settledEvents = takeover?.$settled.compactMap { $0 }.eraseToAnyPublisher()
             ?? Empty<EngineTakeover.Settled, Never>(completeImmediately: false).eraseToAnyPublisher()
+        self.upgradeEvents = takeover?.$checkStatus.compactMap { $0 }.eraseToAnyPublisher()
+            ?? Empty<String, Never>(completeImmediately: false).eraseToAnyPublisher()
         self.modeStore = modeStore
         self.launchAddress = initialAddress
         _engineMode = State(initialValue: engineMode)
         _address = State(initialValue: initialAddress)
         _error = State(initialValue: testError)
         _connectionResult = State(initialValue: connectionResult)
+        _viewTracker = State(initialValue: viewTracker ?? SessionViewTracker())
     }
 
     var body: some View {
         let expectedEngineMode = engineMode
         let expectedLocalTLSIdentity = activeLocalTLSIdentity
         Group {
-            if let local = localEngineScreen {
+            if localEngineScreen != nil, let connectionResult, connectionResult.kind == .checking {
+                // During a backup the supervisor is deliberately stopped. Its
+                // ordinary stopped status and Try Again action would mislead.
+                ConnectionResultCard(result: connectionResult)
+                    .frame(maxWidth: 440)
+                    .padding(20)
+            } else if let local = localEngineScreen {
                 VStack(alignment: .leading, spacing: 0) {
                     if let connectionResult {
                         ResultBanner(result: connectionResult, current: $connectionResult)
@@ -675,11 +690,13 @@ struct ConnectionView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                     }
-                    WebWindow(
+                    ServerPageView(
                         origin: origin,
+                        label: serverLabel(for: origin),
                         tlsIdentity: engineMode == .local ? activeLocalTLSIdentity : nil,
                         storage: storage,
                         websiteDataStore: dataStore,
+                        viewTracker: viewTracker,
                         onFailure: { message in
                             guard LocalEngineTLSIdentity.acceptsConnectionCallback(
                                 expectedMode: expectedEngineMode,
@@ -703,7 +720,6 @@ struct ConnectionView: View {
                             self.error = message
                             self.session?.reportDisconnected()
                         },
-                        viewTracker: viewTracker,
                         onWebViewReady: { view in
                             guard LocalEngineTLSIdentity.acceptsConnectionCallback(
                                 expectedMode: expectedEngineMode,
@@ -736,26 +752,20 @@ struct ConnectionView: View {
         // nothing.
         .background(alignment: .center) { engineRunningWatcher }
         .frame(minWidth: 480, minHeight: 320)
+        .onGeometryChange(for: Bool.self) { $0.size.width > 800 } action: { wideTitleBar = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)) { _ in
+            titleBarHosts = savedHosts
+        }
         .toolbar {
-            // The server button sits at the title bar's trailing edge, above
-            // the PWA header's own actions; `.navigation` put it beside the
-            // traffic lights. On macOS `.primaryAction` is leading, so the
-            // trailing slot is `.automatic`.
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    overviewHosts = isTestLaunch ? [] : hostStore.hosts
-                    showingOverview = true
-                } label: {
-                    Label(serverButtonTitle, systemImage: "server.rack")
-                }
-                .labelStyle(.titleAndIcon).help("Show servers").disabled(busy)
-            }
+            // On macOS .automatic places the controls at the trailing edge.
+            ServerSwitcher(rows: serverRows(titleBarHosts), wide: wideTitleBar, busy: busy,
+                           offersThisMac: offersThisMac, select: switchServer, manage: { showingOverview = true })
         }
         .sheet(isPresented: $showingOverview) {
-            ServerOverview(rows: overviewRows, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
+            ServerOverview(loadRows: { serverRows(savedHosts) }, connected: origin?.canonicalKey,
+                           offersThisMac: offersThisMac, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
                            rename: { target, name in
                                hostStore.rename(target, label: name)
-                               overviewHosts = hostStore.hosts
                            }, forget: forgetOverviewHost,
                            thisMacEngine: thisMac.map { engine in
                                ServerOverview.ThisMacEngineControls(
@@ -767,6 +777,7 @@ struct ConnectionView: View {
                            })
         }
         .onAppear {
+            titleBarHosts = savedHosts
             testHooks?.connectRunningEngine = { self.connectRunningEngine($0, tlsIdentity: $1) }
             testHooks?.connectToAnotherServer = { self.connectToAnotherServer() }
             testHooks?.useThisMac = { self.useThisMac() }
@@ -809,6 +820,12 @@ struct ConnectionView: View {
             keepSignedInChoice = nil
         }
         .onReceive(settledEvents) { applySettled($0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if engineMode == .local { takeover?.checkPendingUpgrade() }
+        }
+        .onReceive(upgradeEvents) { status in
+            if engineMode == .local { connectionResult = .checking(title: status) }
+        }
         .focusedSceneValue(\.forgetSavedSignIn, canForgetFromMenu ? { self.forgetLocalSavedSignIn() } : nil)
     }
 
@@ -937,7 +954,7 @@ struct ConnectionView: View {
     func launchOnAppear() {
         // A fresh connection screen is disconnected. Do not clear a live
         // connection when SwiftUI merely re-shows the existing window.
-        if origin == nil { session?.reportDisconnected() }
+        if origin == nil, engineMode != .local || session?.isConnected == true { session?.reportDisconnected() }
         // Local mode connects from the supervisor's running origin, never from
         // the saved server: `autoConnectTarget` is nil there by construction.
         guard let target = autoConnectTarget, !didAutoConnect else { return }
@@ -970,19 +987,33 @@ struct ConnectionView: View {
         }
     }
 
-    private var overviewRows: [ServerSwitchChoices.Row] {
-        ServerSwitchChoices.rows(hosts: overviewHosts, connected: origin,
-                                 localMode: engineMode == .local && origin != nil,
-                                 localAvailable: engineMode == .local || offersThisMac,
-                                 ownPorts: supervisor?.ownPorts ?? [])
+    private var savedHosts: [HostRecord] { isTestLaunch ? [] : hostStore.hosts }
+
+    private func serverRows(_ saved: [HostRecord]) -> [ServerSwitchChoices.Row] {
+        var hosts = saved
+        // The server this window is connected to always has a row, even if an
+        // older build connected before saving it to the host list.
+        if let origin, !hosts.contains(where: { $0.origin == origin.canonicalKey }) {
+            hosts.append(HostRecord(origin: origin.canonicalKey, label: HostRecord.defaultLabel(for: origin.canonicalKey)))
+        }
+        return ServerSwitchChoices.rows(hosts: hosts, connected: origin,
+                                        localMode: engineMode == .local && origin != nil,
+                                        localAvailable: engineMode == .local || offersThisMac,
+                                        ownPorts: supervisor?.ownPorts ?? [])
     }
 
-    private var serverButtonTitle: String {
-        guard let origin else { return "Servers" }
-        if engineMode == .local { return ServerSwitchChoices.thisMacLabel }
-        let saved = hostStore.hosts.first { $0.origin == origin.canonicalKey }?.label
-        return ServerSwitchChoices.displayLabel(for: origin, saved: saved ?? HostRecord.defaultLabel(for: origin.canonicalKey),
-                                               ownPorts: supervisor?.ownPorts ?? [], localAvailable: offersThisMac)
+    /// The name the connected page's loading cover uses, following the same
+    /// rows and disambiguation as the title-bar switcher.
+    private func serverLabel(for origin: Origin) -> String {
+        for row in serverRows(savedHosts) {
+            switch row {
+            case .thisMac(let checked):
+                if checked { return ServerSwitchChoices.thisMacLabel }
+            case .host(let candidate, let label, _):
+                if candidate == origin { return label }
+            }
+        }
+        return HostRecord.defaultLabel(for: origin.canonicalKey)
     }
 
     private func forgetOverviewHost(_ target: Origin) {
@@ -995,7 +1026,6 @@ struct ConnectionView: View {
                 switch result {
                 case .success:
                     self.hostStore.remove(target)
-                    self.overviewHosts = self.hostStore.hosts
                     self.forgetMessage = "Server forgotten on this Mac."
                 case .failure:
                     self.forgetMessage = "Could not remove the saved sign-in. Close any windows for this server and try again."
@@ -1159,10 +1189,11 @@ struct ConnectionView: View {
                 // Only a connection that actually answered is remembered. A
                 // typo, an unreachable host, or a hostile address never
                 // becomes the startup target or a saved host.
-                self.lastServer.remember(candidate)
+                // Save before remembering: with no saved list yet, the previous last origin is the list's read-through entry and is kept.
                 if !self.isTestLaunch {
                     self.hostStore.add(candidate)
                 }
+                self.lastServer.remember(candidate)
                 self.establishSession(candidate)
             } else {
                 self.error = Self.startupFailureText(offersThisMac: self.offersThisMac)
@@ -1244,7 +1275,9 @@ struct ConnectionView: View {
             }
         case .starting:
             // A takeover still in flight owns this start; show its check.
-            if takeover?.isRunning == true { connectionResult = .checking() }
+            if takeover?.isRunning == true {
+                connectionResult = .checking(title: takeover?.checkStatus ?? ConnectionResult.checkingTitle)
+            }
         case .stopping:
             // A Stop is draining; the status screen offers Try Again once it ends.
             break
@@ -1266,6 +1299,13 @@ struct ConnectionView: View {
     /// switch left behind) is ignored, so it cannot undo a newer choice.
     func applySettled(_ settled: EngineTakeover.Settled) {
         guard let takeover, settled.generation == takeover.generation else { return }
+        if engineMode == .local, takeover.awaitingUpgradeWindow {
+            // Keep the local screen ready for the first visible window. A
+            // replay may arrive after that window already became key.
+            connectionResult = .checking()
+            takeover.checkPendingUpgrade()
+            return
+        }
         applyTakeover(settled.outcome)
     }
 
@@ -1294,7 +1334,7 @@ struct ConnectionView: View {
         case .deferred(let origin):
             // Later keeps the saved choice, so the next launch asks again.
             switchToExternal(connectTo: origin, saveChoice: false)
-        case .refused(_, let origin, _), .rolledBack(_, let origin):
+        case .refused(_, let origin, _), .rolledBack(_, let origin, _):
             switchToExternal(connectTo: origin, saveChoice: saveChoice)
         }
     }
@@ -1382,10 +1422,10 @@ struct ConnectionView: View {
             if let destination {
                 guard destination.expiresAt > Date(), self.hostStore.hosts.contains(where: { $0.origin == target.canonicalKey }) else { return }
             }
-            self.lastServer.remember(target)
             if !self.isTestLaunch {
                 self.hostStore.add(target)
             }
+            self.lastServer.remember(target)
             // Sign-in persistence and its default are computed for the address,
             // so the field names the new host before its session is built.
             self.address = target.url.absoluteString
@@ -1426,7 +1466,11 @@ struct ConnectionView: View {
               identity.origin == candidate else { return }
         if activeLocalTLSIdentity != identity {
             localModel.reset()
-            dropSession()
+            // The first verified identity establishes the cold-launch session;
+            // only a replacement should invalidate its pending widget tap.
+            if activeLocalTLSIdentity != nil || origin != nil || session?.isConnected == true {
+                dropSession()
+            }
             activeLocalTLSIdentity = identity
         }
         apply(localModel.engineRunning(candidate), verifiedTLSIdentity: identity)
@@ -1464,6 +1508,10 @@ struct ConnectionView: View {
         guard let supervisor else { return }
         // A takeover still running owns the engine's start; a second start here would race it.
         if let takeover, takeover.isRunning { return }
+        if let takeover, takeover.awaitingUpgradeWindow {
+            takeover.checkPendingUpgrade()
+            return
+        }
         switch LocalEnginePresentation.retry(engine: supervisor.state) {
         case .restartEngine: supervisor.restartAfterFailure()
         case .startEngine: supervisor.start()

@@ -1,3 +1,5 @@
+import { isQuickEntryPage, QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
+
 /** The JSON body an error response may carry. Every field is best-effort. */
 
 interface ApiErrorBody {
@@ -23,6 +25,12 @@ function onLoginPage(): boolean {
 }
 
 function toLogin(): void {
+  // The quick entry page lives in Ciaobot for Mac's New Chat panel: it shows
+  // its own sign-in state instead of turning the panel into the login page.
+  if (isQuickEntryPage()) {
+    window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
+    return
+  }
   window.location.assign('/login')
 }
 

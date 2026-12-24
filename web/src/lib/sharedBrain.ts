@@ -1,3 +1,4 @@
+import { formatLocale } from '../i18n'
 // Pure helpers for the Settings "Shared brains" card. No Vue imports.
 import type { SharedBrainState } from './types'
 
@@ -33,6 +34,11 @@ const PROBLEM_TEXT: Record<string, SharedBrainStatus> = {
   outside_install: { text: 'The folder is outside the Ciaobot install', tone: 'error', detail: '' },
   unsafe_config: { text: "The folder's git settings are not allowed", tone: 'error', detail: '' },
   inaccessible: { text: 'Folder is not readable', tone: 'error', detail: '' },
+  nested_brain: {
+    text: 'Not used: overlaps another shared brain',
+    tone: 'error',
+    detail: 'One linked folder is inside the other. Remove one of them.',
+  },
   registry_unavailable: {
     text: 'Inspection temporarily unavailable',
     tone: 'warn',
@@ -49,7 +55,7 @@ const SKIPPED_TEXT: Record<string, string> = {
 
 function localTime(at: string): string {
   const when = new Date(at)
-  return Number.isNaN(when.getTime()) ? at : when.toLocaleString()
+  return Number.isNaN(when.getTime()) ? at : when.toLocaleString(formatLocale.value)
 }
 
 /** Folder-specific words: availability on this computer, never a sync claim. */

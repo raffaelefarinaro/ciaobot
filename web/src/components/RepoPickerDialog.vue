@@ -3,17 +3,17 @@
     <DialogPortal>
       <DialogOverlay class="repo-backdrop" />
       <DialogContent class="repo-card" aria-modal="true" @open-auto-focus="onOpenAutoFocus">
-        <DialogTitle as="p" class="repo-title">{{ currentPath ? 'Change repository' : 'Link a repository' }}</DialogTitle>
+        <DialogTitle as="p" class="repo-title">{{ currentPath ? t('Change repository') : t('Link a repository') }}</DialogTitle>
         <DialogDescription as="p" class="repo-hint">
-          Chats in this project keep working in the workspace and also get the repository's AGENTS.md and skills.
-          <template v-if="suggestedPath"> Review the folder proposed for {{ projectName }}. Chats can write to the linked checkout when their permission mode allows it.</template>
+          {{ t('Chats in this project keep working in the workspace and also get the repository\'s AGENTS.md and skills.') }}
+          <template v-if="suggestedPath"> {{ t('Review the folder proposed for {project}. Chats can write to the linked checkout when their permission mode allows it.').replace('{project}', () => projectName ?? '') }}</template>
         </DialogDescription>
 
-        <p id="repo-picker-found" class="repo-label">Found on this computer</p>
-        <p v-if="candidatesLoading" class="repo-note" role="status">Looking for repositories…</p>
+        <p id="repo-picker-found" class="repo-label">{{ t('Found on this computer') }}</p>
+        <p v-if="candidatesLoading" class="repo-note" role="status">{{ t('Looking for repositories…') }}</p>
         <p v-else-if="candidatesError" class="repo-note repo-note--error" role="alert">
           {{ candidatesError }}
-          <button type="button" class="repo-retry" @click="loadCandidates">Retry</button>
+          <button type="button" class="repo-retry" @click="loadCandidates">{{ t('Retry') }}</button>
         </p>
         <ul v-else-if="candidates.length" class="repo-candidates" aria-labelledby="repo-picker-found">
           <li v-for="c in candidates" :key="c.path">
@@ -29,11 +29,12 @@
           </li>
         </ul>
         <p v-else class="repo-note">
-          No git repositories found in ~/repos, ~/code, ~/src, ~/dev, ~/Developer or ~/projects. Type the folder below.
+          {{ t('No git repositories found in ~/repos, ~/code, ~/src, ~/dev, ~/Developer or ~/projects. Type the folder below.') }}
         </p>
 
         <form novalidate @submit.prevent="submit">
-          <label class="repo-label" for="repo-picker-path">Repository folder</label>
+          <label class="repo-label" for="repo-picker-path">{{ t('Repository folder') }}</label>
+          <div class="repo-path-row">
           <input
             id="repo-picker-path"
             ref="pathInput"
@@ -47,13 +48,16 @@
             :aria-invalid="saveError ? 'true' : undefined"
             :aria-describedby="saveError ? 'repo-picker-error' : undefined"
           />
+          <button v-if="nativePicker" type="button" class="repo-action repo-action--cancel"
+            :disabled="saving || choosing" @click="browseRepo">{{ t('Browse…') }}</button>
+          </div>
           <p v-if="saveError" id="repo-picker-error" class="repo-note repo-note--error" role="alert">{{ saveError }}</p>
           <div class="repo-actions">
             <DialogClose as-child>
-              <button ref="cancelButton" type="button" class="repo-action repo-action--cancel">Cancel</button>
+              <button ref="cancelButton" type="button" class="repo-action repo-action--cancel">{{ t('Cancel') }}</button>
             </DialogClose>
             <button type="submit" class="repo-action repo-action--primary" :disabled="!canSubmit">
-              {{ saving ? 'Saving…' : (currentPath ? 'Change' : 'Link') }}
+              {{ saving ? t('Saving…') : (currentPath ? t('Change') : t('Link')) }}
             </button>
           </div>
         </form>
@@ -63,6 +67,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DialogClose,
   DialogContent,
@@ -74,6 +79,7 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { hasNativeFolderPicker, pickNativeFolder } from '../lib/nativeFolder'
 import { errorPayload } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
 import type { RepoCandidate } from '../lib/types'
@@ -97,6 +103,29 @@ const saveError = ref('')
 const pathInput = ref<HTMLInputElement | null>(null)
 const cancelButton = ref<HTMLButtonElement | null>(null)
 let loadSeq = 0
+const nativePicker = ref(hasNativeFolderPicker())
+const choosing = ref(false)
+let pickerEpoch = 0
+watch(() => [props.open, props.projectId, props.suggestedPath, pathDraft.value], () => {
+  pickerEpoch++
+  choosing.value = false
+}, { flush: 'sync' })
+
+async function browseRepo() {
+  const epoch = ++pickerEpoch
+  choosing.value = true
+  try {
+    const path = await pickNativeFolder()
+    if (epoch === pickerEpoch && path) pick(path)
+  } catch {
+    if (epoch === pickerEpoch) {
+      nativePicker.value = false
+      pathInput.value?.focus()
+    }
+  } finally {
+    if (epoch === pickerEpoch) choosing.value = false
+  }
+}
 
 async function loadCandidates() {
   const seq = ++loadSeq
@@ -111,7 +140,7 @@ async function loadCandidates() {
   } catch (e) {
     if (seq !== loadSeq) return
     candidates.value = []
-    candidatesError.value = e instanceof Error ? e.message : 'Could not look for repositories.'
+    candidatesError.value = e instanceof Error ? e.message : t('Could not look for repositories.')
   } finally {
     if (seq === loadSeq) candidatesLoading.value = false
   }
@@ -119,7 +148,7 @@ async function loadCandidates() {
 
 const canSubmit = computed(() => {
   const p = pathDraft.value.trim()
-  return !saving.value && p !== '' && p !== (props.currentPath ?? '')
+  return !saving.value && !choosing.value && p !== '' && p !== (props.currentPath ?? '')
 })
 
 function pick(path: string) {
@@ -143,7 +172,7 @@ async function submit() {
       pathDraft.value = canonical
       await nextTick()
     }
-    saveError.value = e instanceof Error ? e.message : 'Could not link the repository.'
+    saveError.value = e instanceof Error ? e.message : t('Could not link the repository.')
   } finally {
     saving.value = false
   }
@@ -259,6 +288,8 @@ watch(
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+.repo-path-row { display: flex; gap: var(--space-2); align-items: center; }
+.repo-path-row .repo-input { min-width: 0; flex: 1; }
 .repo-input {
   width: 100%;
   min-height: 2.75rem;

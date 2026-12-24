@@ -2,18 +2,18 @@
   <div id="ciao-app" :data-workspace-color="workspaceColor" :data-workspace-name="projectStore.activeWorkspace">
     <Transition name="fade">
       <StartupView
-        v-if="showStartup"
+        v-if="showStartup && !quickRoute && !setupRestarting"
         :phases="phases"
         :overall-ready="overallReady"
         @skip="skipped = true"
       />
     </Transition>
     <RestartNotice
-      v-if="projectStore.serverRestarting"
+      v-if="projectStore.serverRestarting && !quickRoute && !setupRestarting"
       :message="projectStore.serverRestartMessage"
     />
     <EngineOfflineView
-      v-if="showEngineOffline"
+      v-if="showEngineOffline && !quickRoute && !setupRestarting"
       :state="engineState === 'updating' ? 'updating' : 'unreachable'"
       :loopback="canUseDeviceControls"
       :host="engineHost"
@@ -23,7 +23,7 @@
     <router-view />
     <InAppToast />
     <ConfirmDialog />
-    <ArchiveTaskDialog />
+    <ArchiveTaskDialog v-if="ArchiveTaskDialog" />
     <PromptDialog />
     <NewChatPicker v-if="NewChatPicker" />
     <div class="status-bar-tint" aria-hidden="true" />
@@ -31,9 +31,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, shallowRef, watch, type Component } from 'vue'
+import { ref, computed, onMounted, onUnmounted, provide, shallowRef, watch, type Component } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import ArchiveTaskDialog from './components/ArchiveTaskDialog.vue'
+import { useRoute } from 'vue-router'
+import { pendingArchiveTask } from './lib/archiveTaskChoice'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import EngineOfflineView from './components/EngineOfflineView.vue'
 import InAppToast from './components/InAppToast.vue'
@@ -45,6 +46,7 @@ import { activeWorkspaceAccent, rememberWorkspaceColor } from './lib/workspaceCo
 import { askConfirm } from './lib/confirm'
 import { isLoopbackPage } from './lib/loopback'
 import { pendingNewChat } from './lib/newChat'
+import { isQuickEntryPage } from './lib/quickPanelBridge'
 import { useProjectStore } from './stores/projects'
 
 interface Phase {
@@ -56,6 +58,33 @@ interface Phase {
 }
 
 const projectStore = useProjectStore()
+const route = useRoute()
+// LoginView owns the setup handoff, including slow-start recovery. Keep
+// monitoring the engine without putting a second dialog over those controls.
+const setupRestarting = ref(false)
+provide('setupRestarting', setupRestarting)
+// The quick entry page fills Ciaobot for Mac's small New Chat panel and shares
+// localStorage with a live main window: no full-screen curtains (it has its own
+// unreachable state), no socket reconnects and no shared workspace-colour write.
+// The path check covers the first render, before the router has resolved a name.
+const quickRoute = computed(() => route.name === 'quick' || isQuickEntryPage())
+const ArchiveTaskDialog = shallowRef<Component>()
+watch(pendingArchiveTask, async (request, _, onCleanup) => {
+  if (!request || ArchiveTaskDialog.value) return
+  const url = location.href
+  const cancel = () => request.resolve('cancel')
+  onCleanup(cancel)
+  try {
+    const dialog = await import('./components/ArchiveTaskDialog.vue')
+    if (pendingArchiveTask.value !== request) return
+    if (location.href !== url || projectStore.activeWorkspace !== request.workspace) return cancel()
+    ArchiveTaskDialog.value = dialog.default
+  } catch {
+    if (pendingArchiveTask.value !== request) return
+    cancel()
+    projectStore.pushErrorToast('Could not load the archive dialog', 'Reload Ciaobot and try again.')
+  }
+}, { immediate: true })
 const NewChatPicker = shallowRef<Component>()
 watch(pendingNewChat, async (request, _previous, onCleanup) => {
   if (!request || NewChatPicker.value) return
@@ -117,9 +146,10 @@ const engineMonitor = createEngineMonitor({
       skipped.value = false
       startupDelayElapsed.value = true
     }
-    if (wasDown && (s === 'ready' || s === 'booting')) projectStore.reconnectNow()
+    if (wasDown && (s === 'ready' || s === 'booting') && !quickRoute.value) projectStore.reconnectNow()
   },
 })
+provide('setupEngineAlive', engineMonitor.confirmAlive)
 const engineUnreachable = computed(() => engineState.value === 'unreachable' || engineState.value === 'updating')
 const shouldPollStartup = computed(() => !startupDone.value && !skipped.value
   && !engineUnreachable.value && engineState.value !== 'auth_required')
@@ -139,7 +169,7 @@ async function retryEngine() {
 }
 const workspaceColor = computed(() =>
   activeWorkspaceAccent(projectStore.workspaces, projectStore.activeWorkspace))
-watch(workspaceColor, (color) => { if (color !== 'neutral') rememberWorkspaceColor(color) }, { immediate: true })
+watch(workspaceColor, (color) => { if (color !== 'neutral' && !quickRoute.value) rememberWorkspaceColor(color) }, { immediate: true })
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let startupDelayTimer: ReturnType<typeof setTimeout> | null = null

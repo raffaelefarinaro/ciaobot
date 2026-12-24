@@ -2,8 +2,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
-import { defineComponent } from 'vue'
+import { RouterView, createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
+import { defineComponent, h } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import QuickEntryView from './components/QuickEntryView.vue'
 import { ONBOARDING_AUTO_OPENED_KEY, authGuard, onboardingEntryGuard, routes, settingsSectionGuard } from './router'
 
 const Stub = defineComponent({ render: () => null })
@@ -45,6 +47,7 @@ describe('router', () => {
     ['/settings/appearance?x=1', '/settings', '#appearance'],
     ['/settings/access?x=1#other-devices', '/settings/devices', '#other-devices'],
     ['/settings/workspaces?x=1#new-workspace', '/settings/workspace', '#new-workspace'],
+    ['/settings/workspaces?x=1', '/settings/workspace', '#settings-all-workspaces'],
     ['/settings/skills?x=1', '/settings/extensions', '#skills'],
     ['/settings/subagents?x=1', '/settings/extensions', '#subagents'],
     ['/settings/commands?x=1', '/settings/extensions', '#commands'],
@@ -144,6 +147,57 @@ describe('router', () => {
     expect(router.currentRoute.value.params.taskId).toBe('0123456789abcdef0123456789abcdef')
     await router.push('/tasks')
     expect(router.currentRoute.value.name).toBe('tasks')
+  })
+
+  it('serves the quick entry page outside the signed-in shell', async () => {
+    const router = makeRouter()
+    await router.push('/quick')
+    expect(router.currentRoute.value.name).toBe('quick')
+    expect(router.currentRoute.value.path).toBe('/quick')
+    expect(router.currentRoute.value.meta.requiresAuth).toBeUndefined()
+  })
+
+  describe('an unauthenticated /quick load', () => {
+    // The app routes with the real quick page and the app's sign-in guards.
+    async function loadQuick() {
+      setActivePinia(createPinia())
+      const urls: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        urls.push(String(url))
+        return new Response('{}', { status: String(url) === '/api/auth/check' ? 401 : 200 })
+      }))
+      const withQuick = routes.map((r) => ('component' in r && r.component
+        ? { ...r, component: r.name === 'quick' ? QuickEntryView : Stub }
+        : r)) as RouteRecordRaw[]
+      const router = createRouter({ history: createMemoryHistory(), routes: withQuick })
+      router.beforeEach(authGuard)
+      router.beforeEach(onboardingEntryGuard)
+      const wrapper = mount(defineComponent({ render: () => h(RouterView) }), { global: { plugins: [router] } })
+      await router.push('/quick')
+      await flushPromises()
+      return { router, wrapper, apiUrls: () => urls.filter(url => url.startsWith('/api/')) }
+    }
+
+    afterEach(() => { delete (globalThis as { webkit?: unknown }).webkit })
+
+    it('in the panel stays put, mounts no composer and reads only the session', async () => {
+      const posted: unknown[] = []
+      Object.assign(globalThis, { webkit: { messageHandlers: { ciaobotQuickPanel: { postMessage: (m: unknown) => posted.push(m) } } } })
+      const { router, wrapper, apiUrls } = await loadQuick()
+      expect(router.currentRoute.value.name).toBe('quick')
+      expect(wrapper.findComponent({ name: 'HomeIntake' }).exists()).toBe(false)
+      expect(apiUrls()).toEqual(['/api/auth/check'])
+      expect(posted).toContainEqual({ type: 'needsSignIn' })
+      wrapper.unmount()
+    })
+
+    it('in a browser goes to sign-in and returns to /quick', async () => {
+      const { router, wrapper, apiUrls } = await loadQuick()
+      expect(router.currentRoute.value.name).toBe('login')
+      expect(router.currentRoute.value.query.returnTo).toBe('/quick')
+      expect(apiUrls()).toEqual(['/api/auth/check'])
+      wrapper.unmount()
+    })
   })
 
   it('sends an unknown address to Home rather than a blank page', async () => {

@@ -351,6 +351,24 @@ def test_stale_notes_exempts_event_and_queue_types() -> None:
     assert report["notes_exempt"] == 3
 
 
+def test_care_excludes_bookkeeping_before_selecting_ten_oldest(tmp_path: Path) -> None:
+    today = datetime.date(2026, 9, 25)
+    entries = [
+        _entry(f"memory-vault/Workspace/Report{i}.md", "note", updated="2020-01-01")
+        for i in range(12)
+    ] + [
+        _entry(f"memory-vault/People/{i}.md", "person", updated=f"2026-01-{i:02}")
+        for i in range(12, 0, -1)
+    ]
+    (tmp_path / "Workspace").mkdir()
+    (tmp_path / "Workspace/.care-stale-checked").write_text(f"People/1.md | {today}\n")
+    report = find_stale_notes(entries, vault_root=tmp_path, today=today)
+    assert report["notes_exempt"] == 12
+    assert [n["path"] for n in report["stale_notes"][:10]] == [
+        f"memory-vault/People/{i}.md" for i in range(2, 12)
+    ]
+
+
 def test_stale_notes_use_one_horizon_for_every_type() -> None:
     """A project and a plain note that are both 40 days unverified are both due.
 

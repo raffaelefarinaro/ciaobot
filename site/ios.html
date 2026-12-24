@@ -27,10 +27,14 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
+        <a href="releases.html">What’s new</a>
         <a href="ios.html" aria-current="page">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
@@ -56,14 +60,14 @@
       <ol>
         <li><strong>Run Ciaobot on a computer.</strong> Install it on a Mac or Linux machine first (see the <a href="./">home page</a>). The app is a front end for that engine and does nothing without one.</li>
         <li><strong>Make it reachable over HTTPS.</strong> iPhone and iPad only connect to plain HTTP on your local network. To use the app anywhere, put HTTPS in front of the engine, for example with Tailscale; <a href="remote.html">Reach Ciaobot from another device</a> walks through it.</li>
-        <li><strong>Pair.</strong> On the computer open Settings → Devices and scan the QR code with the app, or type the address. Sign in with your Ciaobot password.</li>
+        <li><strong>Pair.</strong> On the computer open Settings → Devices &amp; access and scan the QR code with the app, or type the address. Sign in with your Ciaobot password.</li>
       </ol>
       <p>You can add several servers and switch between them from the chip in the page header. The app adds notifications when a chat finishes, Home Screen and Lock Screen widgets, a share sheet target, and a Control Center button for a new chat.</p>
     </section>
 
     <section id="support">
       <h2>Support</h2>
-      <p>Questions, bugs and ideas go to <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub issues</a>, which the maintainer reads. Please say which iPhone or iPad and iOS version you use, and which Ciaobot version your server runs (Settings → About).</p>
+      <p>Questions, bugs and ideas go to <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub issues</a>, which the maintainer reads. Please say which iPhone or iPad and iOS version you use, and which Ciaobot version your server runs (Settings → Updates).</p>
       <p>If the app cannot connect, check that the server is running, that the address opens in Safari on the same device, and that it uses HTTPS when you are away from your home network.</p>
     </section>
 
@@ -86,7 +90,7 @@
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
       <span>Last updated 5 December 2026</span>
-      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
   <script src="assets/site.js" defer></script>

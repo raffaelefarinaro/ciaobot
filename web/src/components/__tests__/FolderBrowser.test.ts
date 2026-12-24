@@ -2,16 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import FolderBrowser from '../FolderBrowser.vue'
+import { languagePreference } from '../../i18n'
 import type { WorkspaceDirListing } from '../../lib/folderBrowserDriver'
 
 // The real VueFinder is a large chunk; the component's contract is its props and handlers.
 vi.mock('vuefinder', async () => {
-  const { defineComponent, h } = await import('vue')
+  const { defineComponent, h, inject } = await import('vue')
   return {
     VueFinder: defineComponent({
       name: 'VueFinderStub',
       props: ['id', 'driver', 'config', 'features', 'contextMenuItems', 'selectionMode', 'onFileDclick', 'onSelect', 'onPathChange'],
-      setup: () => () => h('div', { class: 'vf-stub' }),
+      setup(_, { expose }) {
+        expose(inject<Record<string, unknown>>('VueFinderOptions'))
+        return () => h('div', { class: 'vf-stub' })
+      },
     }),
     contextMenuItems: [{ id: 'open' }, { id: 'refresh' }, { id: 'delete' }],
     ContextMenuIds: { open: 'open', refresh: 'refresh' },
@@ -62,6 +66,23 @@ afterEach(() => {
 })
 
 describe('FolderBrowser', () => {
+  it('provides loadable VueFinder translations and updates the locale in place', async () => {
+    const wrapper = open()
+    await flushPromises()
+    const finder = wrapper.getComponent({ name: 'VueFinderStub' })
+    const { i18n } = finder.vm as unknown as { i18n: Record<string, () => Promise<{ default: object }>> }
+    for (const lang of ['en', 'it', 'de', 'fr', 'es', 'tr']) {
+      expect((await i18n[lang]()).default).toBeTruthy()
+    }
+    try {
+      languagePreference.value = 'fr'
+      await flushPromises()
+      expect(finder.attributes('locale')).toBe('fr')
+    } finally {
+      languagePreference.value = 'auto'
+    }
+  })
+
   it('mounts VueFinder at the requested folder with the read-only setup', async () => {
     const wrapper = open()
     await flushPromises()

@@ -6,6 +6,12 @@ import { useProjectStore } from './projects'
 import { useTaskStore } from './tasks'
 import { CARE_SCHEDULE_PREFIX } from '../lib/automationWorkspace'
 
+export async function readUnsureList(workspace: string): Promise<UnsureList> {
+  const list = await api.get<UnsureList>(`/api/memory/unsure?workspace=${encodeURIComponent(workspace)}`)
+  if (list.workspace !== workspace) throw new Error('The workspace changed. Reload the list.')
+  return list
+}
+
 /**
  * The active workspace's Unsure list (`GET /api/memory/unsure`), shared by
  * Memory · Unsure, its rail and the sidebar's counts.
@@ -33,9 +39,8 @@ export const useUnsureStore = defineStore('unsure', () => {
     const mine = ++seq
     loading.value = true
     try {
-      const body = await api.get<UnsureList>(`/api/memory/unsure?workspace=${encodeURIComponent(ws)}`)
+      const body = await readUnsureList(ws)
       if (mine !== seq || ws !== workspace.value) return false
-      if (body.workspace !== ws) throw new Error('The workspace changed. Reload the list.')
       list.value = body
       error.value = ''
       return true

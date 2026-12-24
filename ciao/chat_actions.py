@@ -59,6 +59,7 @@ ChatActionErrorReason = Literal[
     "too_long", "invalid_characters", "invalid_url",
     "invalid_body",          # a start body the kind does not accept (E1 command steps)
     "invalid_state",         # start/continue in the wrong state
+    "dismissed",             # the user previously declined this command
     "not_local",             # J: a host-only start from a non-loopback caller
 ]
 
@@ -562,6 +563,13 @@ def action_key(kind: str, params: Mapping[str, str]) -> str:
     """The dedupe key: the kind plus its key params, or the kind alone."""
     names = _KEY_PARAMS.get(kind, ())
     return ":".join([kind, *(params[name] for name in names)])
+
+
+def action_dismissal_key(kind: str, params: Mapping[str, str]) -> str:
+    """Remember the exact command without changing the single command slot."""
+    if kind == "command":
+        return f"command:{params['command']}"
+    return action_key(kind, params)
 
 
 def action_payload(action: ChatAction) -> dict[str, object]:

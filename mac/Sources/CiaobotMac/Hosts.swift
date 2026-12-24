@@ -92,7 +92,7 @@ final class UserDefaultsHostListStore: HostListStoring {
         guard let stored = storedRecords() else {
             // Read-through migration: with no saved list the only host this app
             // knows is the last origin that answered. Nothing is written here;
-            // the first real mutation materialises the list.
+            // the first `add`, `rename` or `remove` materialises the list.
             guard let origin = lastServer.savedOrigin else { return [] }
             return [HostRecord(
                 origin: origin.canonicalKey,
@@ -119,7 +119,12 @@ final class UserDefaultsHostListStore: HostListStoring {
 
     func add(_ origin: Origin) {
         var records = hosts
-        guard !records.contains(where: { $0.origin == origin.canonicalKey }) else { return }
+        guard !records.contains(where: { $0.origin == origin.canonicalKey }) else {
+            // A list that only exists as the read-through last origin is
+            // written now, so a connect always leaves the host saved.
+            if storedRecords() == nil { save(records) }
+            return
+        }
         records.append(HostRecord(
             origin: origin.canonicalKey,
             label: HostRecord.defaultLabel(for: origin.canonicalKey)

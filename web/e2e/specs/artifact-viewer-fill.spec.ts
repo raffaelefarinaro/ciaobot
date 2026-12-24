@@ -1,3 +1,4 @@
+import { snapshot } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
@@ -20,30 +21,56 @@ const HTML_DOC = [
 ].join('')
 
 /** Open the artifact from a mocked transcript and return the three boxes. */
-async function openArtifact(page: Page, session: string) {
+async function openArtifact(page: Page, session: string, oversized = false) {
   await isolate(page, session)
   const canonical = '/fixture/work/memory-vault/Workspace/glance.html'
-  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
     { role: 'user', content: 'Build a glance page', turn_index: 0 },
     { role: 'assistant', content: 'Open [glance](memory-vault/Workspace/glance.html).', turn_index: 0 },
-  ] }))
+  ]) }))
   await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
   await page.route('**/api/workspace-file?*', route => route.fulfill({ body: HTML_DOC, contentType: 'text/html' }))
-  await page.route('**/api/workspace-html?*', route => route.fulfill({ body: HTML_DOC, contentType: 'text/html' }))
+  await page.route('**/api/workspace-html?*', route => route.fulfill(oversized ? {
+    status: 413,
+    headers: { 'X-Ciao-File-Size': String(12 * 1024 * 1024), 'X-Ciao-Display-Path': encodeURIComponent(canonical) },
+    contentType: 'text/html',
+  } : { body: HTML_DOC, contentType: 'text/html' }))
   // On a wide pane the link pins the file to the side tile instead of opening
   // the viewer; a refused pin is the documented fallback to the modal, which is
   // where `.fv-body-html` lives.
-  await page.route('**/api/chats/alpha-chat-1', route => route.request().method() === 'PATCH'
-    ? route.fulfill({ status: 404, json: { error: 'not found' } })
-    : route.fallback())
+  await page.route('**/api/chats/alpha-chat-1', route => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    if (!oversized) return route.fulfill({ status: 404, json: { error: 'not found' } })
+    return route.fulfill({ json: { chat_id: 'alpha-chat-1', pinned_file_path: canonical, pin_revision: 1, dismissed_pin_paths: [] } })
+  })
 
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await page.locator('a[data-file-path="memory-vault/Workspace/glance.html"]').click()
-  const viewer = page.locator('.fv-modal')
+  const viewer = page.locator(oversized && page.viewportSize()!.width > 1000 ? '.pinned-file-panel' : '.fv-modal')
   await expect(viewer).toBeVisible()
   const frame = viewer.locator('.hav-frame')
-  await expect(frame).toBeVisible()
+  if (!oversized) await expect(frame).toBeVisible()
   return { viewer, frame, body: viewer.locator('.fv-body'), toolbar: viewer.locator('.hav-toolbar') }
+}
+
+for (const width of [390, 1440]) {
+  test(`oversized HTML downloads directly from the viewer at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 })
+    const { viewer, frame } = await openArtifact(page, `html-limit-${width}-${testInfo.workerIndex}`, true)
+    await expect(viewer.getByText('This page is 12 MB. The preview limit is 10 MB.')).toBeVisible()
+    await expect(frame).toHaveCount(0)
+    const link = viewer.getByRole('link', { name: 'Download Anyway' })
+    await expect(link).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath(`limit-${width}.png`) })
+    const download = page.waitForEvent('download')
+    await link.click()
+    // Chromium's native download bypasses page.route; check the request it issued.
+    const url = new URL((await download).url())
+    expect(url.origin).toBe(new URL(page.url()).origin)
+    expect(url.pathname).toBe('/api/workspace-binary')
+    expect(url.searchParams.get('path')).toBe('/fixture/work/memory-vault/Workspace/glance.html')
+    expect(url.searchParams.get('download')).toBe('1')
+  })
 }
 
 test.describe('phone', () => {

@@ -111,8 +111,13 @@ export const Handover: Story = {
   },
 }
 export const HandoverEmpty: Story = {
-  args: { prompt: { kind: 'handover', from: 'Agent A', to: 'Agent B', sent: '' }, raw: '' },
-  play: async ({ canvas, userEvent }) => { await userEvent.click(canvas.getByRole('button', { expanded: false })); expect(canvas.getByText('This handover recorded no copy of what was sent.')).toBeTruthy(); expect(canvas.queryByText('Show what the agent received')).toBeNull() },
+  args: { prompt: { kind: 'handover', from: 'Agent A', to: 'Agent B', sent: '' }, raw: 'Handed over from Agent A to Agent B.' },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { expanded: false }))
+    expect(canvas.getByText('For privacy, chat history omits the context sent to the new agent.')).toBeVisible()
+    expect(canvas.queryByText('Show what the agent received')).toBeNull()
+    expect(canvas.queryByText('Show full prompt')).toBeNull()
+  },
 }
 export const ChatAction: Story = {
   args: { prompt: { kind: 'chat_action' }, raw: '' },

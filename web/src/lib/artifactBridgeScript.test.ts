@@ -15,6 +15,7 @@
 // If the extraction below stops finding the script, the marker in
 // artifact_bridge.py changed — fix the marker, do not delete the test.
 import { readFileSync } from 'node:fs'
+import { MessageChannel, type MessagePort } from 'node:worker_threads'
 import { JSDOM } from 'jsdom'
 import { beforeEach, describe, expect, it } from 'vitest'
 
@@ -116,6 +117,90 @@ function boot(options: { html?: string; highlightApi?: boolean } = {}): Harness 
 function selections(h: Harness): Posted[] {
   return h.posted.filter((p) => p.action === 'selection')
 }
+
+interface FrameChat {
+  answer(actionId: string, revision: string, answers: unknown): void
+  choices(actionId: string, revision: string): void
+  send(message: string, context: unknown): void
+  setContext(context: unknown): void
+  onUpdate(callback: (data: unknown) => void): () => void
+  onProgress(callback: (status: string) => void): () => void
+}
+
+describe('artifact bridge: chat', () => {
+  it('posts exact envelopes, ignores unmanaged subscriptions and accepts only parent progress strings', () => {
+    const { window: w, posted } = boot()
+    const api = w.eval('window.ciao') as FrameChat
+    const context = { range: [1, 2] }
+    api.send('Compare', context)
+    api.setContext(context)
+    api.answer('ask', 'v1', { destination: 'Rome' })
+    api.choices('ask', 'v1')
+    api.onUpdate(() => { throw new Error('unmanaged update') })
+    expect(posted).toEqual([
+      { type: 'ciao:send', message: 'Compare', context },
+      { type: 'ciao:context', context },
+      { type: 'ciao:answer', actionId: 'ask', revision: 'v1', answers: { destination: 'Rome' } },
+      { type: 'ciao:choices', actionId: 'ask', revision: 'v1' },
+    ])
+    const seen: string[] = []
+    const off = api.onProgress((status: string) => seen.push(status))
+    function progress(source: Window, status: unknown) {
+      const event = new w.MessageEvent('message', { data: { type: 'ciao:progress', status } })
+      Object.defineProperty(event, 'source', { value: source })
+      w.dispatchEvent(event)
+    }
+    progress(w, 'other frame')
+    progress(w.parent, 42)
+    progress(w.parent, 'working')
+    off()
+    progress(w.parent, 'done')
+    expect(seen).toEqual(['working'])
+  })
+
+  it('subscribes once and updates the data script before notifying listeners only over the port', async () => {
+    const template = 'a'.repeat(64)
+    const { window: w } = new JSDOM(
+      `<script type="application/json" id="artifact-data">{}</script>
+       <script data-template="${template}">${SCRIPT}</script>`,
+      { runScripts: 'dangerously' },
+    )
+    const sent: Posted[] = []
+    const ports: MessagePort[] = []
+    Object.assign(w, { MessageChannel, postMessage(payload: Posted, _: string, transfer: MessagePort[]) {
+      sent.push(payload)
+      if (transfer) ports.push(...transfer)
+    } })
+    const data = w.document.getElementById('artifact-data')!
+    const seen: unknown[] = []
+    const api = w.eval('window.ciao') as FrameChat
+    const off = api.onUpdate((value) => seen.push([value, data.textContent]))
+    const notify = () => new Promise<void>((resolve) => {
+      const stop = api.onUpdate(() => { stop(); resolve() })
+    })
+    const first = notify()
+    expect(sent).toEqual([{ type: 'ciao:subscribe', template }])
+    expect(ports).toHaveLength(1)
+    try {
+      w.dispatchEvent(new w.MessageEvent('message', {
+        source: w, data: { type: 'ciao:update', data: 'ignore' },
+      }))
+      expect(data.textContent).toBe('{}')
+      ports[0].postMessage({ type: 'ciao:update' })
+      ports[0].postMessage({ type: 'ciao:update', data: { count: 2 } })
+      await first
+      off()
+      const second = notify()
+      ports[0].postMessage({ type: 'ciao:update', data: null })
+      await second
+      expect(seen).toEqual([[{ count: 2 }, '{"count":2}']])
+      expect(data.textContent).toBe('null')
+    } finally {
+      ports[0].close()
+      w.close()
+    }
+  })
+})
 
 describe('artifact bridge: ready handshake', () => {
   it('defers ready until the DOM is parsed', async () => {
@@ -579,6 +664,24 @@ describe('artifact bridge: CSS Custom Highlight API', () => {
     expect(multi.posted.filter((p) => p.action === 'open').map((p) => p.id)).toEqual(['c1'])
   })
 
+  it.each([true, false])('tracks only the open draft while scrolling (highlight API: %s)', async highlightApi => {
+    const frame = boot({ highlightApi })
+    try {
+      await frame.apply([{ id: '__draft__', selector: H2, quote: 'Revenue rose sharply', draft: true }])
+      frame.doc.body.dispatchEvent(new frame.window.Event('scroll'))
+      await frame.tick(50)
+      expect(frame.posted).toContainEqual(expect.objectContaining({
+        action: 'draft-moved', rect: { top: 20, bottom: 40, left: 10, right: 60 },
+      }))
+      await frame.apply([])
+      frame.window.dispatchEvent(new frame.window.Event('scroll'))
+      await frame.tick(50)
+      expect(frame.posted.filter(m => m.action === 'draft-moved')).toHaveLength(1)
+    } finally {
+      frame.window.close()
+    }
+  })
+
   it('paints the draft but never opens it on click', async () => {
     await h.apply([{ id: '__draft__', selector: H2, quote: 'Revenue rose sharply', draft: true }])
     expect(highlights().get('ciao-comment')?.ranges).toHaveLength(1)
@@ -720,6 +823,17 @@ describe('artifact bridge: highlight reapplication', () => {
 })
 
 describe('artifact bridge: selection anchoring', () => {
+  it('keeps the closer repeated quote when a small edit shifts the saved offsets', async () => {
+    const h = boot({ html: '<!DOCTYPE html><body><p>New: hello and again hello</p></body>' })
+    try {
+      await h.apply([{ id: 'repeat', selector: 'p', quote: 'hello', startOffset: 16, endOffset: 21 }])
+      const mark = h.doc.querySelector('mark.ciao-comment-mark')
+      expect(mark?.previousSibling?.textContent).toBe('New: hello and again ')
+    } finally {
+      h.window.close()
+    }
+  })
+
   it('anchors a selection that crosses an element boundary to a common ancestor', async () => {
     // Anchoring to the start container's parent left the end offset pointing
     // outside the anchor element (setEnd collapses the range rather than

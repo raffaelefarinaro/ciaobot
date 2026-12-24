@@ -26,8 +26,7 @@ last week, and a note-level verdict has nowhere to put that. So
 :func:`find_stale_notes` and :func:`find_stale_entries` are siblings rather than
 a detector and a special case — the same horizon, the same aliases, the same
 exempt event types, the same state/event rule — measured over notes and over the
-entries inside them. Both are built on :func:`note_verification`, so a surface
-cannot show a note fresh and its oldest bullet overdue.
+entries inside them. A recent Care attempt defers the note, not its facts.
 
 Deliberately model-free. A model asked to tally a few hundred entries returns a
 confident number, and a different one tomorrow. The detectors here count; the
@@ -605,6 +604,34 @@ def note_verification(
     )
 
 
+def recent_care_checks(vault: Path, today: datetime.date) -> dict[str, str]:
+    """Active Care cooldowns, keyed by exact vault-relative path, read once per scan."""
+    from ciao.care_report import read_vault_file
+
+    try:
+        status, raw, _ = read_vault_file(
+            vault, ("Workspace", ".care-stale-checked"), limit=1024 * 1024
+        )
+    except OSError:
+        return {}
+    if status != "ok":
+        return {}
+    checks: dict[str, str] = {}
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        path, sep, stamp = line.rpartition(" | ")
+        if not sep or not path:
+            continue
+        checked = parse_verified_date(stamp)
+        if checked and 0 <= (today - checked).days < NOTE_REVIEW_DAYS:
+            checks[path] = max(checks.get(path, ""), checked.isoformat())
+    return checks
+
+
+def note_review_due(relative: str, verification: NoteVerification | None, checks: dict[str, str]) -> bool:
+    """Whole-note eligibility only. A check need not have verified every fact."""
+    return bool(verification and verification.stale and not never_aged(relative) and relative not in checks)
+
+
 def find_stale_notes(
     entries: list[Any],
     *,
@@ -639,24 +666,23 @@ def find_stale_notes(
 
         registry = load_entity_types(Path(vault_root).resolve())
     prefix = Path("memory-vault") if path_prefix is None else Path(path_prefix)
+    checks = recent_care_checks(vault_root, current) if vault_root is not None else {}
     findings: list[dict[str, Any]] = []
     checked = 0
     exempt = 0
 
     for entry in entries:
         note_type = (entry.type or "").strip()
-        if is_stale_exempt_type(note_type, registry=registry):
+        rendered = entry.path_key
+        rel = Path(rendered)
+        if rel.is_relative_to(prefix):
+            rel = rel.relative_to(prefix)
+        if never_aged(rel.as_posix()) or is_stale_exempt_type(note_type, registry=registry):
             exempt += 1
             continue
-        rendered = entry.path_key
         if mtimes is not None:
             mtime = mtimes.get(rendered, 0.0)
         elif vault_root is not None:
-            rel = entry.path
-            try:
-                rel = Path(rendered).relative_to(prefix)
-            except ValueError:
-                pass
             try:
                 mtime = (Path(vault_root) / rel).stat().st_mtime
             except OSError:
@@ -670,7 +696,7 @@ def find_stale_notes(
             # Unverifiable is not stale: calling it so would be a guess.
             continue
         checked += 1
-        if not verification.stale:
+        if not note_review_due(rel.as_posix(), verification, checks):
             continue
         findings.append(
             {

@@ -1,3 +1,4 @@
+import { toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
@@ -25,11 +26,11 @@ for (const phone of [false, true]) {
     await isolate(page, `working-row-${info.workerIndex}-${phone}`)
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await speak(page, [
-      { type: 'tool_use', tool_use_id: 'read-1', tool_name: 'Read', tool_input: '/fixture/first.md' },
-      { type: 'tool_use', tool_use_id: 'skill-1', tool_name: 'Skill' },
-      { type: 'tool_use', tool_use_id: 'skill-1', tool_name: 'Skill', tool_input: 'docs' },
-      { type: 'tool_use', tool_use_id: 'skill-2', tool_name: 'Skill', tool_input: 'pdf' },
-      { type: 'tool_use', tool_use_id: 'read-2', tool_name: 'Read', tool_input: '/fixture/second.md' },
+      ...toolCall('Read', '/fixture/first.md', 'read-1'),
+      ...toolCall('Skill', '', 'skill-1'),
+      ...toolCall('Skill', 'docs', 'skill-1'),
+      ...toolCall('Skill', 'pdf', 'skill-2'),
+      ...toolCall('Read', '/fixture/second.md', 'read-2'),
     ])
     const row = page.locator('.trace-block.live .trace-summary')
     await expect(row).toBeVisible()
@@ -71,16 +72,13 @@ for (const phone of [false, true]) {
       })
       observer.observe(preview, { subtree: true, attributes: true, childList: true })
     })
-    await speak(page, [{ type: 'tool_use', tool_use_id: 'read-3', tool_name: 'Read', tool_input: '/fixture/third.md' }])
+    await speak(page, [...toolCall('Read', '/fixture/third.md', 'read-3')])
     await expect(row.locator('.live-preview')).toHaveAttribute('data-saw-motion', 'true')
     await expect(row).toContainText('third.md')
     await expect(row.locator('.live-step-enter-active, .live-step-leave-active')).toHaveCount(0)
 
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await speak(page, [{
-      type: 'tool_use', tool_use_id: 'search-3', tool_name: 'Grep',
-      tool_input: 'a-very-long-search-description-'.repeat(20),
-    }])
+    await speak(page, [...toolCall('Grep', 'a-very-long-search-description-'.repeat(20), 'search-3')])
     await expect(row).toContainText('Searching')
     await page.evaluate(() => { document.documentElement.style.zoom = '2' })
     await expect(row).toHaveAttribute('aria-expanded', 'false')

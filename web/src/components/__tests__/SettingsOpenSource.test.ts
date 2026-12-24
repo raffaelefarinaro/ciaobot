@@ -40,7 +40,7 @@ async function mountSettings(): Promise<ReturnType<typeof mount>> {
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
   })
-  await router.push('/settings')
+  await router.push('/settings#settings-open-source')
   await router.isReady()
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {

@@ -115,7 +115,7 @@ export const Popover: Story = {
     expect(bell.getAttribute('aria-expanded')).toBe('true')
     // The count is repeated in the header and the list's own summary renders.
     expect(dialog.querySelector('.notif-popover-count')!.textContent).toBe('3')
-    expect(dialog.querySelector('[data-testid="inbox-summary"]')!.textContent).toContain('3 items need a look.')
+    await waitFor(() => expect(dialog.querySelector('[data-testid="inbox-summary"]')?.textContent).toContain('3 items need a look.'))
     // Opening moves focus into the dialog, to its heading.
     await waitFor(() => expect(document.activeElement).toBe(dialog.querySelector('h2')))
     expect(dialog.querySelector('h2')!.getAttribute('tabindex')).toBe('-1')
@@ -174,7 +174,7 @@ export const ExternalTrigger: Story = {
     await waitFor(() => expect(dialogIn('.notif-popover')).not.toBeNull())
     const dialog = dialogIn('.notif-popover')!
     expect(dialog.classList.contains('notif-popover--sheet')).toBe(true)
-    expect(dialog.querySelector('[data-testid="inbox-summary"]')!.textContent).toContain('3 items need a look.')
+    await waitFor(() => expect(dialog.querySelector('[data-testid="inbox-summary"]')?.textContent).toContain('3 items need a look.'))
     await waitFor(() => expect(document.activeElement).toBe(dialog.querySelector('h2')))
   },
 }
@@ -185,8 +185,11 @@ export const Navigate: Story = {
     await assertQuietFence(canvas)
     await userEvent.click(canvas.getByRole('button', { name: 'Notifications, 2 items' }))
     await waitFor(() => expect(dialogIn('.notif-popover')).not.toBeNull())
-    const row = dialogIn('.notif-popover')!.querySelector('[data-testid="row-operator:shared:synthetic-check-1"] a') as HTMLElement
-    expect(row).not.toBeNull()
+    const row = await waitFor(() => {
+      const link = dialogIn('.notif-popover')!.querySelector<HTMLElement>('[data-testid="row-operator:shared:synthetic-check-1"] a')
+      expect(link).not.toBeNull()
+      return link!
+    })
     await userEvent.click(row)
     // Choosing a row closes the dialog; the row's own link carries the notice.
     await waitFor(() => expect(dialogIn('.notif-popover')).toBeNull())

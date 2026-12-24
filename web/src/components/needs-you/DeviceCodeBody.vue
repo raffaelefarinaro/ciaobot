@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `device_code` needs-you card (gh or az sign-in): the start
  * control, the one-time code with Copy, the tool's sign-in link, and the helper
@@ -97,7 +98,7 @@ onBeforeUnmount(() => {
       class="needs-you-device-code"
       data-needs-you-primary
       role="group"
-      aria-label="One-time code"
+      :aria-label="t('One-time code')"
     ><code>{{ code }}</code></div>
 
     <button
@@ -106,17 +107,17 @@ onBeforeUnmount(() => {
       class="needs-you-btn needs-you-btn--primary"
       :disabled="starting"
       @click="start"
-    >{{ starting ? 'Starting…' : copy?.primaryLabel }}</button>
+    >{{ starting ? t('Starting…') : t(copy?.primaryLabel ?? '') }}</button>
 
     <template v-if="action.state === 'waiting'">
-      <button v-if="code" type="button" class="needs-you-btn" @click="copyCode">{{ copied ? 'Copied' : 'Copy' }}</button>
+      <button v-if="code" type="button" class="needs-you-btn" @click="copyCode">{{ copied ? t('Copied') : t('Copy') }}</button>
       <a
         v-if="url"
         class="needs-you-btn"
         :href="url"
         target="_blank"
         rel="noopener noreferrer"
-      >Open {{ host }}</a>
+      >{{ t('Open {host}').replace('{host}', () => host) }}</a>
     </template>
 
     <HelperTerminalButton

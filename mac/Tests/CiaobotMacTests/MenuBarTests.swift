@@ -38,6 +38,16 @@ final class FakeStatusItem: MenuBarStatusItem {
     }
 }
 
+/// The tray's view of the global New Chat shortcut, without Carbon. Internal so
+/// `AppSettingsWebKitTests` can use it too.
+@MainActor
+final class FakeNewChatShortcutControl: NewChatShortcutControlling {
+    var shortcut: NewChatShortcut = .optionCommandK
+    var registrationFailed = false
+    private(set) var setShortcutCalls: [NewChatShortcut] = []
+    func setShortcut(_ shortcut: NewChatShortcut) { setShortcutCalls.append(shortcut); self.shortcut = shortcut }
+}
+
 @MainActor
 final class FakeStatusItemFactory: StatusItemFactory {
     private(set) var requestedLengths: [CGFloat] = []
@@ -281,6 +291,14 @@ private final class RecordingMarkImages: TrayMarkImageProviding {
 
 @MainActor
 final class MenuBarTests: XCTestCase {
+    /// The controller schedules its Combine updates on the next main queue turn.
+    /// Wait behind those updates even when a busy run loop exceeds 50 ms.
+    private func drainMenuUpdates() {
+        let drained = expectation(description: "Queued menu updates applied")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 3)
+    }
+
     @MainActor
     func testWindowAndTrayShareReversibleDeviceSettings() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
@@ -313,6 +331,35 @@ final class MenuBarTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     // MARK: - Connection state
+
+    func testConnectedSettingsOpensWindowAndDisconnectedSettingsKeepsRecovery() throws {
+        let status = AppSessionStatus()
+        status.reportConnected(origin)
+        var opens = 0
+        var ready = false
+        let controller = MenuBarController(
+            status: status, statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, loginItem: FakeLoginItem(),
+            settingsReady: { ready }, openSettings: { opens += 1 }
+        )
+        controller.start()
+        defer { controller.stop() }
+        let menu = try XCTUnwrap(controller.menu)
+        XCTAssertNotNil(menu.item(withTitle: MenuBarController.settingsTitle)?.submenu)
+        ready = true
+        controller.menuWillOpen(menu)
+        controller.menuDidClose(menu)
+        let item = try XCTUnwrap(menu.item(withTitle: "Settings…"))
+        XCTAssertNil(item.submenu)
+        XCTAssertEqual(item.action, #selector(MenuBarController.showSettings(_:)))
+        controller.showSettings(nil)
+        XCTAssertEqual(opens, 1)
+        status.reportDisconnected()
+        controller.menuWillOpen(menu)
+        XCTAssertNotNil(controller.menu?.item(withTitle: MenuBarController.settingsTitle)?.submenu)
+        controller.showSettings(nil)
+        XCTAssertEqual(opens, 1)
+    }
 
     func testConnectionStateStartsDisconnectedAndReportsTheCanonicalOrigin() {
         let status = AppSessionStatus()
@@ -493,6 +540,191 @@ final class MenuBarTests: XCTestCase {
         let statusEntry = try XCTUnwrap(menu.items.first)
         XCTAssertFalse(statusEntry.isEnabled)
         XCTAssertNil(statusEntry.action)
+    }
+
+    func testNewChatRowSitsAboveOpenOnlyWhenProvided() throws {
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {}
+        )
+        controller.start()
+
+        let menu = try XCTUnwrap(controller.menu)
+        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), [
+            MenuBarController.disconnectedTitle,
+            MenuBarController.newChatTitle,
+            MenuBarController.openTitle,
+            MenuBarController.quitTitle,
+        ])
+    }
+
+    func testNewChatRowCallsOnlyTheNewChatHandler() throws {
+        var newChatCount = 0
+        var openCount = 0
+        var quitCount = 0
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: { openCount += 1 },
+            quit: { quitCount += 1 },
+            newChat: { newChatCount += 1 }
+        )
+        controller.start()
+
+        let menu = try XCTUnwrap(controller.menu)
+        let item = try XCTUnwrap(menu.item(withTitle: MenuBarController.newChatTitle))
+        XCTAssertTrue(item.target === controller)
+        XCTAssertEqual(item.action, #selector(MenuBarController.startNewChat(_:)))
+        controller.startNewChat(item)
+        XCTAssertEqual(newChatCount, 1)
+        XCTAssertEqual(openCount, 0)
+        XCTAssertEqual(quitCount, 0)
+        // The row never toggles: a second choice calls the handler again.
+        controller.startNewChat(item)
+        XCTAssertEqual(newChatCount, 2)
+        XCTAssertEqual(openCount, 0)
+        XCTAssertEqual(quitCount, 0)
+    }
+
+    func testNewChatRowNeverHasAKeyEquivalent() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        for choice in NewChatShortcut.allCases {
+            shortcut.shortcut = choice
+            for refused in [false, true] {
+                shortcut.registrationFailed = refused
+                let controller = MenuBarController(
+                    status: AppSessionStatus(),
+                    statusItemFactory: FakeStatusItemFactory(),
+                    openWindow: {},
+                    quit: {},
+                    newChat: {},
+                    newChatShortcut: shortcut
+                )
+                controller.start()
+                let row = try XCTUnwrap(controller.menu?.item(withTitle: MenuBarController.newChatTitle))
+                XCTAssertEqual(row.keyEquivalent, "", "\(choice)")
+                XCTAssertNil(row.attributedTitle, "\(choice)")
+                controller.stop()
+            }
+        }
+    }
+
+    func testSettingsSubmenuListsTheShortcutChoicesOnlyWhenProvided() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        shortcut.shortcut = .optionCommandJ
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let rows = try XCTUnwrap(parent.submenu).items
+        XCTAssertEqual(rows.map(\.title), ["⌥⌘K", "⌥⌘J", "⌥⌘N", "Off"])
+        XCTAssertEqual(rows.filter { $0.state == .on }.map(\.title), ["⌥⌘J"])
+        XCTAssertEqual(rows.map { $0.representedObject as? String }, NewChatShortcut.allCases.map(\.rawValue))
+        XCTAssertTrue(rows.allSatisfy { $0.target === controller && $0.isEnabled && $0.toolTip == nil })
+
+        let without = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {}
+        )
+        without.start()
+        defer { without.stop() }
+        XCTAssertNil(without.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        XCTAssertNil(without.menu?.deepItem(withTitle: MenuBarController.newChatShortcutUnavailableTitle))
+    }
+
+    func testRefusedShortcutIsNamedInTheSettingsSubmenu() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        shortcut.registrationFailed = true
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        XCTAssertNil(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutUnavailableTitle))
+        let rows = try XCTUnwrap(parent.submenu).items
+        let checked = try XCTUnwrap(rows.first { $0.state == .on })
+        XCTAssertEqual(checked.title, "⌥⌘K")
+        XCTAssertEqual(checked.toolTip, MenuBarController.newChatShortcutTakenToolTip)
+        XCTAssertTrue(rows.filter { $0.state != .on }.allSatisfy { $0.toolTip == nil })
+    }
+
+    func testChoosingAShortcutRowStoresItAndNotifiesTheWindow() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        var changes = 0
+        let sink = controller.deviceSettingsChanges.sink { changes += 1 }
+        defer { sink.cancel() }
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let off = try XCTUnwrap(parent.submenu?.item(withTitle: "Off"))
+        XCTAssertEqual(off.action, #selector(MenuBarController.selectNewChatShortcut(_:)))
+        controller.selectNewChatShortcut(off)
+        XCTAssertEqual(shortcut.setShortcutCalls, [.off])
+        XCTAssertEqual(changes, 1)
+        let rebuilt = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        XCTAssertEqual(rebuilt.submenu?.items.filter { $0.state == .on }.map(\.title), ["Off"])
+    }
+
+    func testBridgeReportsAndSetsTheNewChatShortcut() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        let bridge = AppSettingsBridge()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        bridge.bindDeviceSettings(controller)
+
+        let value = try XCTUnwrap(bridge.snapshot()["newChatShortcut"] as? [String: Any])
+        XCTAssertEqual(Set(value.keys), ["selected", "choices", "available"])
+        XCTAssertEqual(value["selected"] as? String, "option-command-k")
+        XCTAssertEqual(value["available"] as? Bool, true)
+        let choices = try XCTUnwrap(value["choices"] as? [[String: String]])
+        XCTAssertEqual(choices.map { $0["id"] }, NewChatShortcut.allCases.map(\.rawValue))
+        XCTAssertEqual(choices.map { $0["title"] }, NewChatShortcut.allCases.map(\.title))
+
+        XCTAssertTrue(bridge.setNewChatShortcut("off"))
+        XCTAssertEqual((bridge.snapshot()["newChatShortcut"] as? [String: Any])?["selected"] as? String, "off")
+        XCTAssertFalse(bridge.setNewChatShortcut("bogus"))
+        XCTAssertEqual(shortcut.setShortcutCalls, [.off])
+
+        shortcut.registrationFailed = true
+        XCTAssertEqual((bridge.snapshot()["newChatShortcut"] as? [String: Any])?["available"] as? Bool, false)
+
+        let unbound = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}
+        )
+        let other = AppSettingsBridge()
+        other.bindDeviceSettings(unbound)
+        XCTAssertTrue(other.snapshot()["newChatShortcut"] is NSNull)
+        XCTAssertFalse(other.setNewChatShortcut("off"))
     }
 
     func testOpenItemCallsOnlyTheOpenHandler() throws {
@@ -1058,7 +1290,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(dockBadge.currentLabel, "3")
 
         chatList.set(.loaded(dockSnapshot(count: 0)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
 
         XCTAssertEqual(controller.statusItem?.title, "")
         XCTAssertNil(dockBadge.currentLabel, "Zero attention must clear the Dock badge.")
@@ -1087,11 +1319,11 @@ final class MenuBarTests: XCTestCase {
         status.reportDisconnected()
 
         XCTAssertNil(dockBadge.currentLabel, "A disconnect clears the Dock badge before the deferred rebuild.")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertNil(dockBadge.currentLabel, "The old origin's count never returns after a disconnect.")
 
         chatList.set(.loaded(dockSnapshot(count: 6)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertNil(dockBadge.currentLabel, "A late snapshot cannot paint a badge while disconnected.")
     }
 
@@ -1115,11 +1347,11 @@ final class MenuBarTests: XCTestCase {
 
         for state in [ChatListState.unavailable(.notSignedIn), .loading, .disconnected] {
             chatList.set(.loaded(dockSnapshot(count: 8)))
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            drainMenuUpdates()
             XCTAssertEqual(dockBadge.currentLabel, "8")
 
             chatList.set(state)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            drainMenuUpdates()
             XCTAssertNil(dockBadge.currentLabel, "No Dock number for \(state).")
         }
     }
@@ -1144,7 +1376,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(dockBadge.appliedNumbers.isEmpty, "No Dock number before a snapshot decides one.")
 
         chatList.set(.loaded(dockSnapshot(count: 1)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertEqual(dockBadge.currentLabel, "1")
     }
 
@@ -1553,14 +1785,14 @@ final class MenuBarTests: XCTestCase {
         // After a switch the previous server's snapshot is never shown or
         // counted while the feed reloads for the new server.
         status.reportConnected(other)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         let switched = try XCTUnwrap(controller.menu)
         XCTAssertNil(row(switched, id: "home-1"))
         XCTAssertNotNil(switched.items.first { $0.title == MenuBarController.loadingChatsTitle })
         XCTAssertEqual(controller.statusItem?.title, "")
 
         chatList.set(.loaded(chatSnapshot(origin: other, id: "office-1", count: 1)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         let loaded = try XCTUnwrap(controller.menu)
         XCTAssertNotNil(row(loaded, id: "office-1"))
         XCTAssertNil(row(loaded, id: "home-1"))
@@ -1610,7 +1842,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(item.title, "2")
 
         activity.subject.send(.live(origin: origin.canonicalKey, activeChatIDs: []))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertFalse(controller.anyChatWorking)
         XCTAssertTrue(markTicker.isRunning, "A gap shorter than the debounce does not stop the loop.")
 
@@ -1622,7 +1854,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(item.image?.isTemplate ?? false)
 
         activity.subject.send(.live(origin: origin.canonicalKey, activeChatIDs: ["working"]))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        drainMenuUpdates()
         XCTAssertTrue(markTicker.isRunning)
         controller.stop()
         XCTAssertFalse(markTicker.isRunning, "Removing the item stops its loop.")

@@ -12,8 +12,8 @@
       <span
         v-if="card.background && card.state === 'running'"
         class="shell-card-badge"
-        :title="BACKGROUND_TIP"
-      >running in the background</span>
+        :title="t(BACKGROUND_TIP)"
+      >{{ t('running in the background') }}</span>
       <span class="shell-card-state">
         <ActivityGlyph v-if="card.state === 'running'" kind="working" />
         <svg
@@ -31,17 +31,18 @@
         ><path d="m5 12 5 5 9-10" /></svg>
         <ActivityGlyph v-else kind="alert" />
         <span class="shell-card-state-label">{{ stateLabel }}</span>
-        <span v-if="card.exit_code !== null" class="shell-card-exit">exit {{ card.exit_code }}</span>
+        <span v-if="card.exit_code !== null" class="shell-card-exit">{{ t('exit {code}').replace('{code}', String(card.exit_code)) }}</span>
       </span>
     </button>
     <div v-if="expanded" :id="panelId" class="shell-card-body">
       <pre v-if="card.output_tail" class="shell-card-output" tabindex="0">{{ card.output_tail }}</pre>
-      <div v-else class="shell-card-empty">{{ card.state === 'running' ? 'No output yet.' : 'No output.' }}</div>
+      <div v-else class="shell-card-empty">{{ card.state === 'running' ? t('No output yet.') : t('No output.') }}</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * One shell call as a collapsible card in the activity trace.
  *
@@ -68,8 +69,8 @@ watch(() => props.card.state, (state) => {
 
 const title = computed(() => shellTitle(props.card))
 const stateLabel = computed(() => {
-  if (props.card.state === 'running') return 'Running'
-  return props.card.state === 'done' ? 'Done' : 'Failed'
+  if (props.card.state === 'running') return t('Running')
+  return props.card.state === 'done' ? t('Done') : t('Failed')
 })
 </script>
 

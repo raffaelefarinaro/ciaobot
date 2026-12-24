@@ -127,31 +127,136 @@ export function composerInsertion(text: string, token: string, start = text.leng
   return { text: inserted + separator + after, caret: inserted.length + 1 }
 }
 
+// An empty slot has no known insertion. Only an unchanged insertion is ours
+// to edit. Losing this transient evidence (e.g. reload) defaults to review.
+export type ImageReservations = (string | undefined)[]
+
+/** Keep the DOM in sync so a second selection starts after the first reservation. */
+export function reserveImageRefs(slots: ImageReservations, text: string, first: number, count: number, el?: HTMLTextAreaElement | null): string {
+  if (!count) return text
+  slots.length = first
+  const tokens: string[] = []
+  for (let n = first; n < first + count; n++) {
+    const token = `[Image ${n}]`
+    if (!text.includes(token)) {
+      slots[n] = text
+      tokens.push(token)
+    }
+  }
+  if (!tokens.length) return text
+  const at = el?.value === text ? el.selectionStart : text.length
+  // Attaching an image must not delete the selected words even on failure.
+  const insertion = composerInsertion(text, tokens.join(' '), at, at)
+  slots.forEach((snapshot, n) => { if (snapshot === text) slots[n] = insertion.text })
+  if (el && el.value === text) {
+    el.value = insertion.text
+    el.setSelectionRange(insertion.caret, insertion.caret)
+  }
+  return insertion.text
+}
+
+/** Deletion and renumbering require the same evidence of ownership. */
+export function reconcileImageRefs(
+  slots: ImageReservations, text: string, first: number, missing: number[], last: number, el?: HTMLTextAreaElement | null,
+): string | null {
+  if (!missing.length) return text
+  for (const [token, digits] of text.matchAll(/\[Image (\d+)\]/g)) {
+    const n = Number(digits)
+    if (n < first + missing[0] || n > last) continue
+    if (digits !== String(n) || slots[n] !== text || text.indexOf(token) !== text.lastIndexOf(token)) return null
+  }
+  const updated = compactImageRefs(text, first, missing, last, el)
+  for (const i of [...missing].reverse()) slots.splice(first + i, 1)
+  slots.forEach((snapshot, n) => { if (snapshot === text) slots[n] = updated })
+  return updated
+}
+
+/** A full legacy result is ordered. A partial result needs positions:
+ * neither filenames (which may repeat) nor a count identifies survivors. */
+export function missingImageSlots(reserved: number[], count: number, sources?: number[]): number[] | null {
+  if (sources === undefined && count === reserved.length) return []
+  if (!count) return reserved.map((_, i) => i)
+  if (!Array.isArray(sources) || sources.length !== count ||
+    !sources.every((n, i) => reserved.includes(n) && (i === 0 || n > sources[i - 1]))) return null
+  return reserved.flatMap((n, i) => sources.includes(n) ? [] : [i])
+}
+
+/** Only touch actual reservations. Map both ends of the current selection
+ * through the token edits before Vue synchronizes the textarea. */
+export function compactImageRefs(
+  text: string, first: number, missing: number[], last: number, el?: HTMLTextAreaElement | null,
+): string {
+  if (!missing.length) return text
+  const field = el?.value === text ? el : null
+  const direction = field?.selectionDirection
+  const range = [field?.selectionStart ?? 0, field?.selectionEnd ?? 0]
+  const original = text
+  for (const slot of [...missing].reverse()) {
+    const removed = first + slot
+    let delta = 0
+    const edit = (match: string, replacement: string, offset: number) => {
+      const start = offset + delta
+      const difference = replacement.length - match.length
+      range.forEach((p, i) => {
+        if (p > start) range[i] = p >= start + match.length ? p + difference : Math.min(p, start + replacement.length)
+      })
+      delta += difference
+      return replacement
+    }
+    text = text.replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'),
+      (match, a: string, b: string, offset: number) => edit(match, a && b ? ' ' : '', offset))
+    delta = 0
+    text = text.replace(/\[Image ([1-9]\d*)\]/g, (match, digits: string, offset: number) => {
+      const n = Number(digits)
+      return n > removed && n <= last ? edit(match, `[Image ${n - 1}]`, offset) : match
+    })
+    last--
+  }
+  if (field && original !== text) {
+    field.value = text
+    field.setSelectionRange(range[0], range[1], direction)
+  }
+  return text
+}
+
 export function resizeComposerInput(input?: HTMLTextAreaElement): void {
   if (!input) return
+  const bar = input.closest('.input-bar')
   input.style.height = 'auto'
+  // A wrapped placeholder can inflate scrollHeight in WebKit. Keep the
+  // natural one-row height until there is actual draft text to measure.
+  if (!input.value) {
+    bar?.classList.remove('tall')
+    return
+  }
   const height = input.scrollHeight
   input.style.height = `${Math.min(Math.max(height, 44), 200)}px`
-  const bar = input.closest('.input-bar')
   // Hysteresis keeps buttons from flickering when text is near the threshold.
   if (height >= 120) bar?.classList.add('tall')
   else if (height < 80) bar?.classList.remove('tall')
 }
 
-/** One upload in flight; the shared progress tray renders the list. */
-export interface ComposerUpload { id: number; label: string; loaded: number; total: number }
+/** Finder returns a single-use grant for the whole selection. Reserve its
+ * image positions until the server splits it into individual attachments. */
+export function draftImages<T extends { image: boolean; grantImages?: number[] }>(items: T[]): T[] {
+  return items.flatMap(item => item.grantImages?.map(() => item) ?? (item.image ? [item] : []))
+}
+
+/** A null image is a Finder reservation with no local preview. */
+export interface ComposerUpload { id: number; itemId?: number; image?: File | null; label: string; loaded: number; total: number }
 
 export function useComposerUploads() {
   const uploads = ref<ComposerUpload[]>([])
   let seq = 0
 
   async function trackUpload<T>(
-    label: string,
+    target: string | { id: number; name: string },
     total: number,
     run: (onProgress: UploadProgressHandler) => Promise<T>,
   ): Promise<T> {
     const id = ++seq
-    uploads.value = [...uploads.value, { id, label, loaded: 0, total }]
+    const identity = typeof target === 'string' ? { label: target } : { label: target.name, itemId: target.id }
+    uploads.value = [...uploads.value, { id, ...identity, loaded: 0, total }]
     const onProgress: UploadProgressHandler = (loaded, nextTotal) => {
       uploads.value = uploads.value.map(upload => upload.id === id ? { ...upload, loaded, total: nextTotal } : upload)
     }

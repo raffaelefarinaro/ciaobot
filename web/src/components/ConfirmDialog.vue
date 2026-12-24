@@ -13,7 +13,7 @@
           @escape-key-down="onEscapeKeyDown"
         >
           <DialogTitle as="p" class="confirm-title">
-            {{ request?.title }}
+            {{ t(request?.title ?? '') }}
           </DialogTitle>
           <DialogDescription as="p" class="confirm-message">
             {{ request?.message }}
@@ -22,6 +22,7 @@
             v-if="request?.withReason"
             id-prefix="confirm"
             v-model="reasonText"
+            @recording="recordingReason = $event"
           />
           <div class="confirm-actions">
             <DialogClose as-child>
@@ -31,17 +32,28 @@
                 type="button"
                 @click="cancel"
               >
-                {{ request?.cancelLabel }}
+                {{ t(request?.cancelLabel ?? '') }}
               </button>
             </DialogClose>
+            <a
+              v-if="request?.confirmHref"
+              ref="confirmButton"
+              class="confirm-action confirm-action--primary"
+              :href="request.confirmHref"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click="accept"
+            >{{ t(request.confirmLabel) }}</a>
             <button
+              v-else
               ref="confirmButton"
               class="confirm-action"
               :class="request?.destructive ? 'confirm-action--danger' : 'confirm-action--primary'"
+              :disabled="recordingReason"
               type="button"
               @click="accept"
             >
-              {{ request?.confirmLabel }}
+              {{ t(request?.confirmLabel ?? '') }}
             </button>
           </div>
         </DialogContent>
@@ -51,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import {
   DialogClose,
   DialogContent,
@@ -59,19 +72,23 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingConfirm } from '../lib/confirm'
 import { nativeHaptic } from '../lib/pwaPlatform'
-import DecisionReason from './DecisionReason.vue'
+
+// Ordinary confirmations and release announcements never need the task chips.
+const DecisionReason = defineAsyncComponent(() => import('./DecisionReason.vue'))
 
 const request = pendingConfirm
 const cancelButton = ref<HTMLButtonElement | null>(null)
-const confirmButton = ref<HTMLButtonElement | null>(null)
+const confirmButton = ref<HTMLElement | null>(null)
 
 const reasonText = ref('')
+const recordingReason = ref(false)
 watch(request, () => { reasonText.value = '' })
 
 function accept() {
+  if (recordingReason.value) return
   if (request.value) request.value.reason = reasonText.value
   if (request.value) nativeHaptic(request.value.destructive ? 'warning' : 'success')
   request.value?.resolve(true)
@@ -120,6 +137,9 @@ onBeforeUnmount(() => {
 .confirm-card {
   width: 100%;
   max-width: 26rem;
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -146,6 +166,8 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
 }
 .confirm-action {
+  text-decoration: none;
+  text-align: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -182,6 +204,7 @@ onBeforeUnmount(() => {
 .confirm-action--primary:hover {
   border-color: var(--accent-strong);
   background: var(--accent-strong);
+  color: var(--on-accent);
 }
 .confirm-action--danger {
   border-color: var(--error);
@@ -191,5 +214,6 @@ onBeforeUnmount(() => {
 .confirm-action--danger:hover {
   border-color: color-mix(in srgb, var(--error) 82%, black);
   background: color-mix(in srgb, var(--error) 82%, black);
+  color: white;
 }
 </style>

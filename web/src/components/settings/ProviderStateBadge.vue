@@ -1,8 +1,9 @@
 <template>
-  <span class="provider-state" :class="`provider-state--${view.tone}`">{{ view.label }}</span>
+  <span class="provider-state" :class="`provider-state--${view.tone}`">{{ t(view.label) }}</span>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed } from 'vue'
 import { providerStateView } from '../../lib/providerState'
 import type { ProviderState } from '../../lib/types'

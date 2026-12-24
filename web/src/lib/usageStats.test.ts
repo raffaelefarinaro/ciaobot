@@ -9,7 +9,6 @@ import {
   busiestHour,
   fetchUsageStats,
   formatCompact,
-  formatAverage,
   formatCount,
   formatDelta,
   formatDay,
@@ -22,6 +21,7 @@ import {
   topProjects,
   weekdayIndex,
 } from './usageStats'
+import { formatAverage } from './usageToday'
 import { STATS_RANGES, periodLabel, periodText, rangeLabel } from './usageRanges'
 import type { UsageDay, UsageModel, UsageProject } from './usageStats'
 

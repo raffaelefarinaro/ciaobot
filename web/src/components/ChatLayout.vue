@@ -1,10 +1,11 @@
 <template>
-  <div class="chat-layout" :class="{ 'sidebar-open': !sidebarCollapsed }">
+  <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
       :mode="viewMode"
+      :task-board-unavailable="taskBoardUnavailable"
       :style="sidebarStyle"
       @toggle="sidebarCollapsed = !sidebarCollapsed"
       @chat-selected="onChatSelected"
@@ -37,7 +38,7 @@
         class="chat-body"
         :class="{
           'chat-body--split': sideSlotOccupied,
-          'chat-body--terminal': terminalInTile || besideInTile,
+          'chat-body--terminal': terminalDocked || besideInTile,
           'chat-body--pane-focused': besideInTile && focusedPane === 'main',
           'chat-body--window': besideInTile,
         }"
@@ -52,66 +53,7 @@
           <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z" /></svg>
           <span>{{ pullY >= PULL_CLOSE_PX ? `Release for ${pullHint}` : pullHint }}</span>
         </div>
-        <!-- Split view when a file is pinned and holds the slot -->
-        <template v-if="fileInTile">
-          <ChatPanel v-if="store.activeChat" ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" file-pinned :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false" />
-          <!-- The route names a chat the catalog has not delivered yet: the
-               pane is on its way, so it shows the skeleton rather than
-               nothing (#1651). -->
-          <ChatPaneSkeleton v-else-if="chatRoutePending" />
-          <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="home-boot-body">
-              <!-- Skeleton of the home screen this will become (lane header
-                   with the status row inside it, housekeeping tile, chat
-                   rows) — a spinner pill read as "nothing is coming", while
-                   the shapes promise the layout that is about to land. -->
-              <div class="home-boot-skeleton" role="status" aria-live="polite" aria-label="Loading your workspaces">
-                <div class="boot-tile" aria-hidden="true">
-                  <span class="boot-line boot-shimmer" style="width: 38%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 88%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 62%"></span>
-                </div>
-                <div class="boot-lane" aria-hidden="true">
-                  <div class="boot-lane-header">
-                    <span class="boot-chip boot-shimmer"></span>
-                    <span class="boot-line boot-shimmer" style="width: 26%"></span>
-                    <span class="boot-pill boot-shimmer"></span>
-                  </div>
-                  <div class="boot-status">
-                    <span class="boot-line boot-shimmer" style="width: 46%" aria-hidden="true"></span>
-                  </div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 52%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 68%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 44%"></span><span class="boot-meta boot-shimmer"></span></div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <!-- On mobile, the sidebar already lists every active chat. Showing the
-               homepage behind it after closing a chat would just duplicate the
-               same list. Hide the empty-state whenever the mobile sidebar is open. -->
-          <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state">
-              <div class="home-workbench">
-                <div class="home-main">
-                  <HousekeepingStrip />
-                  <HomeNoticeReopen />
-                  <HomeIntake />
-                  <HomeOnboardingResume />
-                  <HomeWelcomeCard />
-                  <HomeSetupCard />
-                  <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                </div>
-                <div class="home-rail">
-                  <HomeReviewSummary />
-                </div>
-              </div>
-            </div>
-          </div>
-        </template>
-        <template v-else>
+        <template v-if="!fileInTile && viewMode !== 'chat'">
           <SettingsView v-if="viewMode === 'settings'" @open-sidebar="sidebarCollapsed = false" />
           <SchedulePanel
             v-else-if="viewMode === 'schedules'"
@@ -139,6 +81,17 @@
             @open-sidebar="sidebarCollapsed = false"
           />
           <UsageView v-else-if="viewMode === 'stats'" @open-sidebar="sidebarCollapsed = false" />
+          <ArtifactView
+            v-else-if="viewMode === 'artifacts'"
+            ref="artifactRef"
+            :key="`${store.activeWorkspace}:${route.params.artifactId || ''}:${route.query.manage === '1'}`"
+            :workspace="store.activeWorkspace"
+            :artifact-id="String(route.params.artifactId || '')"
+            :manage="route.query.manage === '1'"
+            :mobile="isMobile"
+            @opening="!isMobile && besideWanted && setBeside('')"
+            @open-sidebar="sidebarCollapsed = false"
+          />
           <ProjectView
             v-else-if="projectIdParam"
             ref="projectViewRef"
@@ -150,9 +103,12 @@
             @pull-end="onItemPullEnd"
             @open-sidebar="sidebarCollapsed = false"
           />
-          <template v-else-if="store.activeChat">
-            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
-              <template #below-header>
+        </template>
+        <template v-else>
+          <!-- A split change replaces the main pane; its rise belongs to the old instance. -->
+          <template v-if="store.activeChat">
+            <ChatPanel ref="chatPanelRef" :key="`${fileInTile}:${store.activeChat.chat_id}`" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
+              <template v-if="!fileInTile" #below-header>
                 <!-- Narrow shared pin: a compact native opener for the chat's
                      server-owned pin, not a forced split pane and never an
                      auto-opened modal. -->
@@ -161,7 +117,7 @@
                     type="button"
                     class="narrow-pin-btn"
                     :aria-label="`Open pinned ${isFolderPin(narrowSharedPin) ? 'folder' : 'file'} ${narrowSharedPinBase}`"
-                    :title="narrowSharedPin"
+                    :title="narrowArtifactId ? narrowSharedPinBase : narrowSharedPin"
                     @click="openNarrowSharedPin"
                   >
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a3 3 0 0 0-6 0z"/></svg>
@@ -170,7 +126,7 @@
                   <button
                     type="button"
                     class="narrow-pin-close btn-icon"
-                    :aria-label="isFolderPin(narrowSharedPin) ? 'Unpin folder' : 'Unpin file'"
+                    :aria-label="isFolderPin(narrowSharedPin) ? t('Unpin folder') : t('Unpin file')"
                     :disabled="pinWritePending"
                     @click="unpinCurrent"
                   >
@@ -184,54 +140,18 @@
                is on its way, so it shows the skeleton rather than nothing
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
-          <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="home-boot-body">
-              <!-- Same skeleton as the split-view copy above; only one is ever
-                   mounted, so the two must stay identical. -->
-              <div class="home-boot-skeleton" role="status" aria-live="polite" aria-label="Loading your workspaces">
-                <div class="boot-tile" aria-hidden="true">
-                  <span class="boot-line boot-shimmer" style="width: 38%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 88%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 62%"></span>
-                </div>
-                <div class="boot-lane" aria-hidden="true">
-                  <div class="boot-lane-header">
-                    <span class="boot-chip boot-shimmer"></span>
-                    <span class="boot-line boot-shimmer" style="width: 26%"></span>
-                    <span class="boot-pill boot-shimmer"></span>
-                  </div>
-                  <div class="boot-status">
-                    <span class="boot-line boot-shimmer" style="width: 46%" aria-hidden="true"></span>
-                  </div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 52%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 68%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 44%"></span><span class="boot-meta boot-shimmer"></span></div>
-                </div>
-              </div>
-            </div>
-          </div>
           <!-- On mobile, the sidebar already lists every active chat. Showing the
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
-          <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state">
-              <div class="home-workbench">
-                <div class="home-main">
-                  <HousekeepingStrip />
-                  <HomeNoticeReopen />
-                  <HomeIntake />
-                  <HomeOnboardingResume />
-                  <HomeWelcomeCard />
-                  <HomeSetupCard />
-                  <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                </div>
-                <div class="home-rail">
-                  <HomeReviewSummary />
-                </div>
-              </div>
-            </div>
+          <div
+            v-else-if="!store.bootstrapped || !isMobile || sidebarCollapsed"
+            class="empty-shell"
+            :class="{ 'home-boot': !store.bootstrapped }"
+            :aria-busy="!store.bootstrapped || undefined"
+          >
+            <PaneHeader :page-tag="t('Home')" compact-desktop home-server-switcher @open-sidebar="sidebarCollapsed = false" />
+            <HomeBootSkeleton v-if="!store.bootstrapped" />
+            <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>
         </template>
       </div>
@@ -251,7 +171,7 @@
         v-if="sideTileExists"
         class="chat-split-side"
         :class="{
-          'chat-split-side--terminal': terminalInTile,
+          'chat-split-side--terminal': terminalDocked,
           'chat-split-side--chat': besideInTile,
           'chat-split-side--focused': besideInTile && focusedPane === 'beside',
           'chat-split-side--closed': !sideSlotOccupied,
@@ -271,13 +191,12 @@
           @select-chat="selectInBesidePane"
           @open-sidebar="sidebarCollapsed = false"
         />
-        <PinnedFilePanel v-if="fileInTile" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
-        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" @open="terminalOpen = $event" />
+        <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
+        <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
+        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
-      <!-- The terminal leaves the tile when it cannot have it: a pinned file or
-           a second chat keeps the slot, and the terminal falls back to the
-           drawer over the pane. -->
-      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" @open="terminalOpen = $event" />
+      <!-- The drawer is for narrow panes and phones. -->
+      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
     </div>
     <FileViewerModal v-if="fileViewerMounted" :opener="fileViewerOpener" />
     <ItemPeekHost v-if="itemPeekMounted" />
@@ -285,9 +204,9 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import HomeNoticeReopen from './HomeNoticeReopen.vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
@@ -296,6 +215,8 @@ import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
 import { isDesktopClient } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
+import { api } from '../lib/api'
+import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
@@ -305,6 +226,9 @@ import type ChatPanelComponent from './ChatPanel.vue'
 import type PinnedFilePanelComponent from './PinnedFilePanel.vue'
 import { loadChatPanel, loadFileViewerModal, loadPinnedFilePanel, prefetchChatPanelForRoute } from '../lib/chatComponents'
 import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
+import HomeBootSkeleton from './HomeBootSkeleton.vue'
+import RouteSkeleton from './RouteSkeleton.vue'
+import { chunkError } from './chunkError'
 import { PULL_CLOSE_PX, usePullToClose } from '../composables/usePullToClose'
 import { prefersReducedMotion } from '../lib/motion'
 // The destinations behind the rail are loaded on first visit, not on boot.
@@ -316,12 +240,43 @@ import { prefersReducedMotion } from '../lib/motion'
 // no other change; the chunk is fetched from the local server (and is
 // cache-first in the service worker after that), so the first switch is not
 // perceptibly slower.
-const MemoryMapView = defineAsyncComponent(() => import('./MemoryMapView.vue'))
-const ProjectView = defineAsyncComponent(() => import('./ProjectView.vue'))
-const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
-const TaskBoardView = defineAsyncComponent(() => import('./TaskBoardView.vue'))
-const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'))
-const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
+// Keep the loader's inferred component type (including its exposed methods).
+function pendingPage(page: InstanceType<typeof RouteSkeleton>['$props']['page']) {
+  return { loadingComponent: () => h(RouteSkeleton, { page }), delay: 0 }
+}
+const MemoryMapView = defineAsyncComponent({ loader: () => import('./MemoryMapView.vue'), ...pendingPage('memory') })
+const ProjectView = defineAsyncComponent({ loader: () => import('./ProjectView.vue'), ...pendingPage('project') })
+const SchedulePanel = defineAsyncComponent({ loader: () => import('./SchedulePanel.vue'), ...pendingPage('schedules') })
+// The board owns the sidebar's initial read. If its code never loads, keep
+// navigation available and show the recovery action once, in the main pane.
+const taskBoardUnavailable = ref(false)
+const TaskBoardView = defineAsyncComponent({
+  loader: () => {
+    taskBoardUnavailable.value = false
+    return import('./TaskBoardView.vue')
+  },
+  ...pendingPage('tasks'),
+  onError(_error, _retry, fail) {
+    taskBoardUnavailable.value = true
+    fail()
+  },
+  errorComponent: chunkError('Tasks', 'task-board-error'),
+})
+const SettingsView = defineAsyncComponent({
+  loader: () => import('./SettingsView.vue'),
+  ...pendingPage('settings'),
+  errorComponent: chunkError('Settings'),
+})
+const UsageView = defineAsyncComponent({ loader: () => import('./UsageView.vue'), ...pendingPage('stats') })
+const ArtifactView = defineAsyncComponent({ loader: () => import('./ArtifactView.vue'), ...pendingPage('artifacts') })
+const artifactRef = ref<InstanceType<typeof ArtifactView> | null>(null)
+const loadHome = () => import('./HomeSurface.vue')
+const HomeSurface = defineAsyncComponent({
+  loader: loadHome,
+  loadingComponent: HomeBootSkeleton,
+  errorComponent: chunkError('Home'),
+  delay: 0,
+})
 // The chat chunk is the biggest one, and the first chat opened after an
 // update is exactly when it has to be fetched: the hashed assets change with
 // every build, so nothing is warm. `defineAsyncComponent` renders nothing
@@ -354,22 +309,17 @@ const FileViewerModal = defineAsyncComponent(loadFileViewerModal)
 // are the chat chunk's named entry points.
 const ItemPeekHost = defineAsyncComponent(() => import('./ItemPeekHost.vue'))
 import PaneHeader from './PaneHeader.vue'
-import HomeRecentChats from './HomeRecentChats.vue'
-import HomeIntake from './HomeIntake.vue'
-import HomeReviewSummary from './HomeReviewSummary.vue'
-import HousekeepingStrip from './HousekeepingStrip.vue'
-import HomeSetupCard from './HomeSetupCard.vue'
-import HomeOnboardingResume from './HomeOnboardingResume.vue'
-import HomeWelcomeCard from './HomeWelcomeCard.vue'
 import { formatDocumentTitle, settingsTabTitle } from '../lib/appTitle'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
+import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { currentShortcutProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
+useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
 const fileViewer = useFileViewerStore()
 const fileViewerMounted = ref(fileViewer.isOpen)
 const fileViewerOpener = ref<HTMLElement | null>(null)
@@ -390,12 +340,7 @@ watch(() => itemPeek.isOpen, (open) => {
 // Refs into the active ChatPanel, used by the global keyboard shortcuts to
 // reach composer-owned actions (archive).
 //
-// The template declares ChatPanel and HomeRecentChats twice, once under
-// `v-if="fileInTile"` (split view) and once under the `v-else` (no pinned
-// file in the tile). Both copies must carry the ref: only one is ever mounted, so the ref
-// holds whichever that is, but tagging only the split-view copy left
-// Cmd+Backspace and the home arrow keys silently dead in the far more common
-// no-pinned-file layout. The second chat beside it has its own ref.
+// The second chat beside it has its own ref.
 const chatPanelRef = ref<InstanceType<typeof ChatPanelComponent> | null>(null)
 const besidePanelRef = ref<InstanceType<typeof ChatPanelComponent> | null>(null)
 /** The pane the keyboard belongs to: the chat chords act on it. */
@@ -403,8 +348,7 @@ const focusedPanel = computed(() => (besideInTile.value && focusedPane.value ===
   ? besidePanelRef.value
   : chatPanelRef.value))
 const pinnedFilePanelRef = ref<InstanceType<typeof PinnedFilePanelComponent> | null>(null)
-// Ref into HomeRecentChats for arrow-key navigation on the home screen.
-const homeRecentRef = ref<InstanceType<typeof HomeRecentChats> | null>(null)
+const homeRef = ref<InstanceType<typeof HomeSurface> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
 // ProjectView is loaded on first visit, so the ref is typed by what is called on it.
@@ -545,10 +489,11 @@ function handleSplitDrag(e: MouseEvent) {
   // The floors belong to whoever is in the slot: a file keeps the widths it
   // has always had, and the terminal keeps its own — a chat narrower than
   // that is a sliver, and a shell narrower than that is not a shell. A second
-  // chat is a chat, so it gets the terminal's floors on both sides.
-  const roomy = terminalInTile.value || besideInTile.value
+  // chat keeps the chat floor on both sides.
+  const roomy = terminalDocked.value || besideInTile.value
   const minLeft = roomy ? TERMINAL_CHAT_MIN_PX : MIN_CHAT_PANE_WIDTH
-  const minSide = roomy ? TERMINAL_DOCK_MIN_PX : MIN_SIDE_PANE_WIDTH
+  const minSide = besideInTile.value ? TERMINAL_CHAT_MIN_PX
+    : terminalDocked.value ? TERMINAL_DOCK_MIN_PX : MIN_SIDE_PANE_WIDTH
   const maxLeft = dragContainerWidth - minSide - SIDE_TILE_CHROME
   
   if (maxLeft < minLeft) {
@@ -582,7 +527,9 @@ const notificationInbox = useNotificationInboxStore()
 const memoryMapStore = useMemoryMapStore()
 const route = useRoute()
 const router = useRouter()
-prefetchChatPanelForRoute(route.path, route.params.chatId as string | undefined)
+// Fetch the initial pane in parallel with the workspace catalog.
+if (isHomeRoute(route.path)) void loadHome().catch(() => {})
+else prefetchChatPanelForRoute(route.path, route.params.chatId as string | undefined)
 const projectIdParam = computed(() => (route.params.projectId as string) || '')
 // The route names a chat, but the catalog has not caught up with it yet:
 // `activeChat` is still null while the selection and the URL already point at
@@ -663,12 +610,13 @@ const chatRoutePending = computed(() => {
   if (!id || store.activeChat) return false
   return chatLookupPendingId.value === id
 })
-const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'>(() => {
+const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'>(() => {
   const path = route.path
   if (path.startsWith('/settings')) return 'settings'
   if (isAutomationsPath(path)) return 'schedules'
   if (path.startsWith('/tasks')) return 'tasks'
   if (path.startsWith('/stats')) return 'stats'
+  if (path.startsWith('/artifacts')) return 'artifacts'
   if (path.startsWith('/memory')) return 'memory'
   if (projectIdParam.value) return 'project'
   return 'chat'
@@ -685,18 +633,15 @@ const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings
 // schedules and task-board views, does not have to restate the rest of the gate
 // and drift from it. Anything that owns the screen — a confirm dialog, the file
 // viewer modal — belongs in the base predicate, so a new overlay is declared once.
-const viewShortcutsActive = computed(() =>
-  viewMode.value !== 'settings'
-  && !pendingConfirm.value
-  && !pendingPrompt.value
-  && !fileViewer.isOpen
-  && !itemPeek.isOpen,
+const overlayOpen = computed(() =>
+  !!pendingConfirm.value || !!pendingPrompt.value || fileViewer.isOpen || itemPeek.isOpen,
 )
+const viewShortcutsActive = computed(() => viewMode.value !== 'settings' && !overlayOpen.value)
 // The chat-only chords are inert on the full-screen views that own the keyboard
 // themselves. `1`–`9` keep switching workspaces from all of them: they are gated
 // on `viewShortcutsActive`, which the board does not exclude.
 const shortcutsActive = computed(() =>
-  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
+  viewShortcutsActive.value && (viewMode.value === 'chat' || viewMode.value === 'project'),
 )
 const sidebarCollapsed = ref(false)
 // On a phone the drawer slides out on close the way it slides in on open: for the
@@ -727,13 +672,11 @@ const chatMainEl = ref<HTMLElement | null>(null)
 // the window: a dock takes its own width, and a chat squeezed to a sliver
 // beside it is not a chat anyone can read.
 //
-// 360px is the chat column's floor when the terminal docks. It is the width
-// the app's own narrow chat uses (the details sit in a drawer under 940px),
-// and it is the same floor the dock has, so a pane that holds one holds the
-// other. Below that the terminal takes the drawer, which is always usable.
+// Keep the composer at its narrow chat width. A terminal can fit a
+// narrower tile because xterm reflows the prompt to the available columns.
 const TERMINAL_CHAT_MIN_PX = 360
 /** The dock's own floor: the tile is never narrower than this. */
-const TERMINAL_DOCK_MIN_PX = 360
+const TERMINAL_DOCK_MIN_PX = 320
 /** The pane has to hold both columns, and the tile's inset and grip. */
 const TERMINAL_DOCK_MIN_PANE_PX =
   TERMINAL_CHAT_MIN_PX + TERMINAL_DOCK_MIN_PX + SIDE_TILE_CHROME
@@ -743,6 +686,16 @@ const terminalDockFits = computed(() => chatMainWidth.value !== null
   && chatMainWidth.value >= TERMINAL_DOCK_MIN_PANE_PX)
 /** Whether the terminal is on screen. The pane owns that, and says so. */
 const terminalOpen = ref(false)
+// A resize can replace the pane. Transfer focus only within this layout and session.
+let pendingTerminalFocus: { session: string; token: number } | undefined
+const terminalFocusHandoff = {
+  save(session: string, token: number) { pendingTerminalFocus = { session, token } },
+  take(session: string) {
+    const pending = pendingTerminalFocus
+    pendingTerminalFocus = undefined
+    return pending?.session === session ? pending.token : undefined
+  },
+}
 let chatMainObserver: ResizeObserver | null = null
 let latestStatusSyncTimer: ReturnType<typeof setInterval> | null = null
 
@@ -764,6 +717,7 @@ const pageDocumentTitle = computed(() => {
   if (viewMode.value === 'memory') return 'memory'
   if (viewMode.value === 'tasks') return 'tasks'
   if (viewMode.value === 'stats') return 'usage'
+  if (viewMode.value === 'artifacts') return artifactRef.value?.title || 'artifacts'
   if (projectIdParam.value) {
     const project = store.projects.find(p => p.project_id === projectIdParam.value)
     return project?.name || 'project'
@@ -794,6 +748,8 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 async function handleNewChatShortcut() {
   await chooseNewChat()
 }
+
+const macNavigation = isDesktopClient() ? new AbortController() : null
 
 async function handleWidgetNewChat(request: Event) {
   if (!isDesktopClient() || !store.bootstrapped) return
@@ -834,14 +790,6 @@ watch(
   { immediate: true },
 )
 
-// A file opened from a chat while the split view is available docks beside
-// that chat instead of opening the viewer (stores/fileViewer.ts).
-watch(
-  [activePinKey, isMobile],
-  ([key, mobile]) => fileViewer.setDockTarget(mobile ? '' : key),
-  { immediate: true },
-)
-onBeforeUnmount(() => fileViewer.setDockTarget(''))
 const pinnedFilePath = computed(() => {
   if (isMobile.value) return ''
   return activePinKey.value ? store.pinnedFileFor(activePinKey.value) || '' : ''
@@ -903,7 +851,7 @@ const besideChat = computed(() => {
 const splitFits = computed(() => !isMobile.value && chatMainWidth.value !== null
   && chatMainWidth.value >= SPLIT_CHAT_MIN_PANE_PX)
 const besideInTile = computed(() => !!besideChat.value && splitFits.value)
-/** The pinned file keeps the slot unless a chat was opened beside after it. */
+/** Keep the file mounted behind a docked terminal. */
 const fileInTile = computed(() => !!panelPath.value && !besideInTile.value)
 // The socket and history follow what is on screen.
 watch(() => (besideInTile.value ? besideChat.value!.chat_id : null),
@@ -917,8 +865,7 @@ watch(() => store.bootstrapped && !!besideWanted.value
 watch(besideInTile, (on) => { if (!on) focusedPane.value = 'main' })
 
 /**
- * The terminal occupies the slot: no file or second chat has claimed it, and the pane is
- * wide enough to hold both columns.
+ * Keep the terminal mounted independently of the file and its own visibility.
  *
  * A hidden terminal keeps the slot — it is the same element either way, and
  * the shell it runs in is still there behind the hide.
@@ -926,11 +873,18 @@ watch(besideInTile, (on) => { if (!on) focusedPane.value = 'main' })
 const terminalInTile = computed(() => terminalMounted.value
   && !isMobile.value
   && terminalDockFits.value
-  && !fileInTile.value
   && !besideInTile.value)
+const terminalDocked = computed(() => terminalInTile.value && terminalOpen.value)
+// A file opened behind a docked terminal would silently replace the hidden pin.
+watch(
+  [activePinKey, isMobile, terminalDocked],
+  ([key, mobile, docked]) => fileViewer.setDockTarget(mobile || docked ? '' : key),
+  { immediate: true },
+)
+onBeforeUnmount(() => fileViewer.setDockTarget(''))
 /** The slot is on screen: a pinned file, a second chat, or an open terminal in the tile. */
 const sideSlotOccupied = computed(() => fileInTile.value || besideInTile.value
-  || (terminalInTile.value && terminalOpen.value))
+  || terminalDocked.value)
 /** The slot's tile exists whenever it has an occupant to keep, or the
  *  terminal is mounted: the pane stays in it across a hide. */
 const sideTileExists = computed(() => fileInTile.value || besideInTile.value || terminalMounted.value)
@@ -955,6 +909,10 @@ watch(terminalOpen, (open, wasOpen) => { if (open && !wasOpen && besideInTile.va
 
 async function openBeside(chatId: string): Promise<void> {
   if (!splitFits.value || !activePinKey.value || chatId === activePinKey.value) return
+  if (chatId !== besideChat.value?.chat_id || focusedPane.value !== 'beside') {
+    const leave = focusedPanel.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+  }
   if (terminalOpen.value) {
     // Loaded already: the terminal is open. The shell keeps running, as with the pane's own ×.
     const { useTerminalStore } = await import('../stores/terminal')
@@ -966,21 +924,45 @@ async function openBeside(chatId: string): Promise<void> {
 /** A chat picked for the second pane (a sidebar row while it has the keyboard, or its own
  *  title rail): that pane shows it. The main pane's chat takes the keyboard back instead of
  *  being shown twice. */
-function selectInBesidePane(chatId: string): void {
+async function selectInBesidePane(chatId: string): Promise<void> {
   if (chatId === activePinKey.value) focusPane('main', true)
   else if (chatId === besideChat.value?.chat_id) focusPane('beside', true)
-  else setBeside(chatId)
+  else {
+    const leave = besidePanelRef.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+    setBeside(chatId)
+  }
 }
-function closeBeside(): void {
+async function closeBeside(): Promise<void> {
+  const leave = besidePanelRef.value?.confirmDictationExit?.()
+  if (leave && !await leave) return
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
 }
-function focusPane(pane: 'main' | 'beside', moveFocus = false): void {
+async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<void> {
   if (!besideInTile.value) return
+  if (focusedPane.value !== pane) {
+    if (pendingConfirm.value) return
+    const leave = focusedPanel.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+  }
   focusedPane.value = pane
   if (moveFocus) (pane === 'beside' ? besidePanelRef.value : chatPanelRef.value)?.focusComposer?.()
 }
+const narrowArtifactId = computed(() => managedArtifactId(narrowSharedPin.value))
+const narrowArtifactTitle = ref('')
+watch([narrowArtifactId, () => store.activeWorkspace, () => fileViewer.isOpen], async ([id, workspace, open], _, cleanup) => {
+  narrowArtifactTitle.value = ''
+  if (!id || open) return
+  let live = true
+  cleanup(() => { live = false })
+  try {
+    const item = await api.get<Artifact>(artifactUrl(workspace, id))
+    if (live) narrowArtifactTitle.value = item.title
+  } catch { /* The pinned page can still open when metadata is unavailable. */ }
+}, { immediate: true })
 const narrowSharedPinBase = computed(() => {
+  if (narrowArtifactId.value) return narrowArtifactTitle.value || t('Artifact')
   const p = narrowSharedPin.value.replace(/[/\\]+$/, '')
   const idx = p.lastIndexOf('/')
   return idx === -1 ? p : p.slice(idx + 1)
@@ -1292,6 +1274,9 @@ function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): vo
   }
 }
 const removeNavigationOutcome = [
+  router.beforeEach((to, from) => {
+    if (to.path !== from.path) return focusedPanel.value?.confirmDictationExit?.()
+  }),
   router.afterEach((to, from, failure) => { if (failure) refuseChatNavigation(to, from.path) }),
   router.onError((_error, to, from) => refuseChatNavigation(to, from.path)),
 ]
@@ -1332,7 +1317,7 @@ const pullTarget = computed<'chat' | 'schedule' | 'project' | 'task'>(() =>
   viewMode.value === 'schedules' ? 'schedule'
     : viewMode.value === 'project' ? 'project'
       : viewMode.value === 'tasks' ? 'task' : 'chat')
-const pullHint = computed(() => pullTarget.value === 'schedule' ? 'Automations' : pullTarget.value === 'task' ? 'Tasks' : 'Home')
+const pullHint = computed(() => pullTarget.value === 'schedule' ? t('Automations') : pullTarget.value === 'task' ? t('Tasks') : t('Home'))
 const {
   pullY,
   pullStyle,
@@ -1358,7 +1343,9 @@ const {
 // one happens to be selected when its animation finishes.
 watch(() => [store.activeChatId, store.activeWorkspace, route.path, besideInTile.value, fileInTile.value], invalidatePull, { flush: 'sync' })
 
-function closeChat() {
+async function closeChat() {
+  const leave = focusedPanel.value?.confirmDictationExit?.()
+  if (leave && !await leave) return
   // With a second chat beside, closing the main one promotes that chat into the main pane.
   const promote = besideInTile.value && besideChat.value ? besideChat.value.chat_id : ''
   void store.closeChat()
@@ -1444,8 +1431,16 @@ function onUnreservedKeydown(e: KeyboardEvent) {
       // into: switching workspace there re-reads the page in place, and
       // navigating to `/` would throw the user off the surface they pressed a
       // number on.
+      const from = router.currentRoute.value
+      const leaveArtifactSchedules = viewMode.value === 'schedules' && !!route.query.artifact_id
+        && store.activeWorkspace !== workspace.name
       void store.switchWorkspace(workspace.name, {
-        transition: viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
+        transition: shortcutsActive.value || (viewMode.value === 'artifacts' && !!(route.params.artifactId || route.query.project_id)),
+      }).then(switched => {
+        if (!leaveArtifactSchedules || !switched || store.activeWorkspace !== workspace.name
+          || router.currentRoute.value !== from) return
+        showNewSchedule.value = false
+        return router.replace('/schedules')
       })
       return
     }
@@ -1474,7 +1469,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   // bell), so this never steals the key from them.
   if (matchesShortcut(e, 'closeChat')) {
     // The confirm dialog and the file viewer own Esc while they are up.
-    if (pendingConfirm.value || pendingPrompt.value || fileViewer.isOpen || itemPeek.isOpen) return
+    if (overlayOpen.value) return
     // Any open Reka layer (dialog, menu, popover) owns Esc: Reka marks each one
     // `data-dismissable-layer` and closes it from its own window listener,
     // which is registered after this one and so runs after it. Without this,
@@ -1502,6 +1497,11 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     if (viewMode.value === 'memory' && memoryMapStore.selectedId) {
       e.preventDefault()
       memoryMapStore.selectNode(null)
+      return
+    }
+    if (viewMode.value === 'artifacts') {
+      e.preventDefault()
+      if (!artifactRef.value?.dismiss?.()) void router.push(route.params.artifactId ? '/artifacts' : '/')
       return
     }
     if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'stats') {
@@ -1616,7 +1616,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     // lane's project menu moved the menu's focus *and* roamed the chat grid,
     // leaving the menu open with focus somewhere else entirely.
     if (e.defaultPrevented) return
-    if (homeRecentRef.value?.onArrow?.(e.key)) e.preventDefault()
+    if (homeRef.value?.onArrow?.(e.key)) e.preventDefault()
     return
   }
 
@@ -1625,7 +1625,12 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 function onShortcutKeydown(e: KeyboardEvent) {
   if (!shortcutsActive.value) return
   // See onUnreservedKeydown: the new-chat dialog owns the keyboard while open.
-  if (pendingNewChat.value || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph') || document.querySelector('[data-dismissable-layer]')) return
+  if (pendingNewChat.value || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return
+  // An open menu, dialog or popover owns the keyboard. The one exception is
+  // Recently opened on the chat title: its own chord steps through its rows.
+  const recentsOpen = !!document.querySelector('[data-dismissable-layer][data-recent-chats]')
+  if (document.querySelector('[data-dismissable-layer]:not([data-recent-chats])')
+    || (recentsOpen && !matchesShortcut(e, 'recentChats'))) return
   // Holding the chord repeats the keydown at OS speed. None of these actions
   // are meant to fire more than once per press: New Chat created a fresh
   // "New Chat" on every repeat (each POST racing the server's empty-chat
@@ -1633,6 +1638,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // chat instead of opening directly), and sidebar/model-picker
   // would otherwise toggle back and forth for as long as the key was held.
   if (e.repeat) {
+    if (recentsOpen && matchesShortcut(e, 'recentChats')) e.preventDefault()
     if (nativeMacShortcuts && store.activeChat && matchesShortcut(e, 'modelPicker')) e.preventDefault()
     if ((actionModifier(e) || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
       && store.activeChat && !besideInTile.value
@@ -1717,6 +1723,14 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
+  // Recently opened on the focused pane's title: opens it with the first row
+  // focused; pressed again while it is open, steps to the next row.
+  if (matchesShortcut(e, 'recentChats')) {
+    if (!store.activeChat) return
+    if (focusedPanel.value?.openRecentChats?.()) e.preventDefault()
+    return
+  }
+
   if (matchesShortcut(e, 'toggleSidebar')) {
     e.preventDefault()
     sidebarCollapsed.value = !sidebarCollapsed.value
@@ -1755,53 +1769,65 @@ function closeProject() {
   if (isMobile.value) sidebarCollapsed.value = false
 }
 
-// Edge-swipe to open the sidebar on mobile. Swipe-left on an open sidebar
-// closes it. Touch state is captured only when the gesture starts from the
+// Edge-swipe follows the visible page Back button, otherwise opens the drawer.
+// Swipe-left closes an open sidebar. Only track gestures starting from the
 // left edge (or from inside the open sidebar), so normal horizontal scrolling
 // inside messages / code blocks stays untouched.
-const EDGE_WIDTH = 24 // px from left where a swipe-to-open can begin
-const OPEN_THRESHOLD = 60 // px of rightward travel to count as "open"
+const EDGE_WIDTH = 24 // px from left where a right swipe can begin
+const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
 
-let touchStartX = 0
-let touchStartY = 0
-let touchTracking: 'open' | 'close' | null = null
+let touchTracking: { x: number; y: number; path: string; action: 'close' | 'open' | HTMLButtonElement; scrolled: () => boolean } | null = null
+
+function edgeAction(): 'open' | HTMLButtonElement {
+  // Home and the Settings index keep drawer access even with prior history.
+  // Only the main pane owns this gesture. Overflow menus and v-show-hidden
+  // headers (e.g. the task list under a detail page) have no visible arrow.
+  if (viewMode.value === 'chat') return 'open'
+  const selector = viewMode.value === 'settings'
+    ? '.chat-body > .settings-pane > button.settings-back'
+    : '.chat-body .pane-header > .header-lead > button.header-back'
+  for (const button of chatMainEl.value?.querySelectorAll<HTMLButtonElement>(selector) ?? []) {
+    if (button.getClientRects().length) return button
+  }
+  return 'open'
+}
+
+function swipeBlocked(e: TouchEvent) {
+  return !isMobile.value || e.defaultPrevented || overlayOpen.value
+    || !!document.querySelector('[data-dismissable-layer], [aria-modal="true"]')
+}
 
 function onTouchStart(e: TouchEvent) {
-  if (!isMobile.value) return
-  if (e.touches.length !== 1) { touchTracking = null; return }
-  const t = e.touches[0]
-  touchStartX = t.clientX
-  touchStartY = t.clientY
-  if (sidebarCollapsed.value && touchStartX <= EDGE_WIDTH) {
-    touchTracking = 'open'
-  } else if (!sidebarCollapsed.value) {
-    // Only start a close-tracker if the touch began inside the sidebar pane,
-    // not on the backdrop (backdrop has its own @click to close).
-    const target = e.target as HTMLElement | null
-    if (target && target.closest('.sidebar')) {
-      touchTracking = 'close'
-    } else {
-      touchTracking = null
-    }
-  } else {
-    touchTracking = null
-  }
+  touchTracking = null
+  if (e.touches.length !== 1) return
+  const { clientX: x, clientY: y } = e.touches[0]
+  // The backdrop has its own click-to-close.
+  if (sidebarCollapsed.value) {
+    if (x > EDGE_WIDTH) return
+  } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
+  if (swipeBlocked(e)) return
+  // A nested board or chip strip can consume a horizontal swipe itself.
+  const offsets = e.composedPath().filter(el => el instanceof Element).map(el => [el, el.scrollLeft] as const)
+  touchTracking = { x, y, path: route.fullPath, action: sidebarCollapsed.value ? edgeAction() : 'close',
+    scrolled: () => offsets.some(([el, left]) => el.scrollLeft !== left) }
 }
 
 function onTouchEnd(e: TouchEvent) {
-  if (!touchTracking) return
-  const t = e.changedTouches[0]
-  const dx = t.clientX - touchStartX
-  const dy = t.clientY - touchStartY
-  const horizontal = Math.abs(dy) < Math.abs(dx) * VERTICAL_TOLERANCE
-  if (touchTracking === 'open' && horizontal && dx > OPEN_THRESHOLD) {
-    sidebarCollapsed.value = false
-  } else if (touchTracking === 'close' && horizontal && dx < -CLOSE_THRESHOLD) {
-    sidebarCollapsed.value = true
-  }
+  const start = touchTracking
   touchTracking = null
+  if (!start || e.type === 'touchcancel' || e.touches.length || start.path !== route.fullPath || swipeBlocked(e) || start.scrolled()) return
+  const t = e.changedTouches[0]
+  const dx = t.clientX - start.x
+  const dy = t.clientY - start.y
+  const horizontal = Math.abs(dy) < Math.abs(dx) * VERTICAL_TOLERANCE
+  if (start.action === 'close' && horizontal && dx < -CLOSE_THRESHOLD) {
+    sidebarCollapsed.value = true
+  } else if (sidebarCollapsed.value && horizontal && dx > RIGHT_THRESHOLD && start.action === edgeAction()) {
+    if (start.action === 'open') sidebarCollapsed.value = false
+    else start.action.click()
+  }
 }
 
 onMounted(() => {
@@ -1822,6 +1848,9 @@ onMounted(() => {
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  if (macNavigation) void import('../lib/macAppSettings')
+    .then(m => m.bindMacSettingsNavigation(router, macNavigation.signal))
+    .catch(() => { /* The native menu stays available if the chunk cannot load. */ })
 })
 
 onBeforeUnmount(() => {
@@ -1836,6 +1865,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
+  macNavigation?.abort()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)
@@ -1864,6 +1894,14 @@ onBeforeUnmount(() => {
   contain: layout style;
 }
 
+.task-board-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
 /* The chat column: the route's content, and the box the panes answer to.
    PaneHeader must respond to the space left after the resizable sidebar and
    the slot beside it, not only to the browser viewport width, so this is the
@@ -1886,8 +1924,7 @@ onBeforeUnmount(() => {
   min-width: 240px;
   container-name: chat-pane chat-split;
 }
-/* The terminal's slot keeps the chat column at the width the drag holds it
-   to, so the two floors are the same number on both sides of the divider. */
+/* Match the chat column's drag limit. */
 .chat-body--terminal {
   min-width: 360px;
 }
@@ -1951,244 +1988,6 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* fetchAll() (workspaces/projects/chats) is still in flight here — a bare
-   header over an empty flex area used to read as broken rather than loading. */
-.home-boot-body {
-  flex: 1;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: var(--space-4);
-}
-
-/* Skeleton of the home screen while workspaces load: the same vertical
-   rhythm as the real thing (status line, tile, lane header, chat rows) so
-   the handover from skeleton to content is a fill-in, not a jump. */
-.home-boot-skeleton {
-  width: 100%;
-  max-width: var(--home-max);
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  animation: home-boot-enter 220ms ease-out both;
-}
-
-.boot-shimmer {
-  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
-  background-size: 200% 100%;
-  animation: home-boot-shimmer 1.4s ease-in-out infinite;
-}
-
-.boot-line {
-  display: block;
-  height: 13px;
-  border-radius: var(--radius-pill);
-}
-
-.boot-status {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  /* The promised status row sits inside the lane, under its header, in the
-     muted register the real row uses (HomeRecentChats.vue). */
-  padding: var(--space-2) 0;
-}
-
-.boot-status .boot-line {
-  margin: 8px 0;
-}
-
-.boot-tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.boot-lane {
-  display: flex;
-  flex-direction: column;
-}
-
-.boot-lane-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.boot-chip {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-sm);
-}
-
-.boot-pill {
-  width: 64px;
-  height: 28px;
-  margin-left: auto;
-  flex: 0 0 auto;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-strong);
-  background: none;
-  animation: none;
-}
-
-.boot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.boot-row:last-child {
-  border-bottom: none;
-}
-
-.boot-row .boot-line {
-  flex: 0 1 auto;
-}
-
-.boot-meta {
-  width: 72px;
-  height: 11px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-pill);
-}
-
-@keyframes home-boot-shimmer {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
-}
-
-@keyframes home-boot-enter {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-boot-skeleton {
-    animation: none;
-  }
-  .boot-shimmer {
-    animation: none;
-  }
-}
-
-/* Home is top-aligned: nothing here is vertically centred, so the composer and
-   the lists under it do not move when a row of "Needs you" appears, resolves or
-   is hidden. The workbench carries the page gutter itself (--page-gutter), so
-   the shell only keeps the device safe-area insets. */
-.empty-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: var(--space-3);
-  color: var(--fg2);
-  padding: var(--space-2) var(--safe-right) 0 var(--safe-left);
-  text-align: left;
-  overflow-y: auto;
-}
-
-/* Workbench composition (prototype A): the request column keeps the readable
-   measure, and the memory pulse sits in a quiet side rail on wide panes
-   instead of stacking another full-width band under the prompt. The rail holds
-   At a glance only; the single "Needs you" list sits in the main column above
-   the composer. */
-.home-workbench {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: var(--page-max);
-  margin: 0 auto;
-  padding: 48px var(--page-gutter) 18px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--page-rail);
-  align-items: start;
-  gap: 48px;
-}
-
-/* One column, one gap. Every section root here used to carry its own top
-   margin, and the result was three different distances between the composer
-   and the next thing depending on which notices were open — 12px next to a
-   notice, 42px down to the recent list, and the two summed wherever both
-   applied. The gap lives here; the roots below hand theirs back. */
-.home-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-/* Section roots give up their *block* margins so the gap is the only thing
-   separating them — `margin-block`, not `margin`: these are flex items, and
-   inline `auto` margins on a flex item absorb all the free space on the cross
-   axis, which re-centres the chip and shrinks the setup card to fit-content.
-   Their own inline margins (the three capped shells) stay as they were.
-   `:deep()` because these are other components' root elements (and
-   HousekeepingStrip's are a fragment, which inherits no scope id). Card,
-   heading and row spacing inside each section is untouched. */
-.home-main > :deep(.needs-you),
-.home-main > :deep(.home-welcome),
-.home-main > :deep(.home-setup),
-.home-main > :deep(.home-notice-reopen),
-.home-main > :deep(.home-recent) {
-  margin-block: 0;
-}
-
-.home-workbench .home-main > .home-intake {
-  width: 100%;
-  max-width: none;
-}
-
-/* Not sticky itself: a rail taller than the viewport would hide its own
-   bottom (At a glance) until the end of the page. It stretches to the row
-   height instead, and only the glance stays pinned. */
-.home-rail {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-/* The glance stays in view while the page scrolls. */
-.home-rail > :deep(.home-review-summary) {
-  position: sticky;
-  top: var(--space-2);
-}
-
-/* Keyed to the pane, not the viewport: with the resizable sidebar open, a
-   1280px window leaves the pane well under 980px, and a viewport query kept
-   the rail beside a request column too narrow for its own chips. */
-@container chat-pane (max-width: 940px) {
-  .home-workbench {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-5);
-    padding: var(--space-5) var(--page-gutter) var(--space-4);
-  }
-
-  .home-rail > :deep(.home-review-summary) {
-    position: static;
-  }
-}
-
-@container chat-pane (max-width: 700px) {
-  .home-workbench {
-    padding-top: var(--space-3);
-  }
-}
-
 .sidebar-backdrop {
   position: fixed;
   inset: 0;
@@ -2238,8 +2037,7 @@ onBeforeUnmount(() => {
 }
 
 /* Split-screen layout for the right-hand slot. The chat column and the tile
-   share it: a pinned file is in the tile, and so is the terminal when no
-   file has claimed it. Both panes share width 50/50 by default; min-width is
+   share width 50/50 by default; min-width is
    a soft floor during drag so a compressed window can still show chat and
    the tile side by side. */
 .chat-split {
@@ -2274,18 +2072,16 @@ onBeforeUnmount(() => {
 /* The terminal keeps its own floor in the slot: a shell narrower than that
    is not worth looking at. */
 .chat-split-side--terminal {
-  min-width: 360px;
+  min-width: 320px;
 }
-/* A chat in the tile is a full chat pane: the same 360px floor as the terminal, and the
+/* A chat in the tile is a full chat pane: the same 360px floor as the main chat, and the
    container names the chat's own queries answer to. */
 .chat-split-side--chat {
   min-width: 360px;
   container-type: inline-size;
   container-name: chat-pane chat-split;
 }
-/* The slot is closed — the terminal is hidden, or a file owns the tile and
-   the terminal is the drawer over the pane. The tile keeps the terminal
-   mounted behind it, so the shell it runs in survives a hide. */
+/* Hiding the slot keeps the shell mounted. */
 .chat-split-side--closed {
   display: none;
 }
@@ -2356,7 +2152,7 @@ onBeforeUnmount(() => {
   pointer-events: none !important;
 }
 
-@media (max-width: 768px) {
+@media (width < 768px) {
   .chat-layout { position: relative; }
   .chat-split-side { display: none; }
 }

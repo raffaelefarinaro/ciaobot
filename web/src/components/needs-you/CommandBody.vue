@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 /**
  * The body of a `command` needs-you card: the suggested command as literal
  * text, and the controls that type it into this chat's terminal. Nothing here
  * runs a command. Typing puts it at the prompt without Enter, and the user
- * presses Enter. The card owns Continue (done) and Not now.
+ * presses Enter. The card owns confirmation and dismissal.
  */
 import { onBeforeUnmount, ref } from 'vue'
 import { useRunInTerminal } from '../../composables/useRunInTerminal'
@@ -11,7 +12,8 @@ import { writeClipboard } from '../../lib/codeCopy'
 import { useProjectStore } from '../../stores/projects'
 import type { ChatAction } from '../../lib/types'
 
-const props = defineProps<{ chatId: string; action: ChatAction }>()
+const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
+const emit = defineEmits<{ ran: [] }>()
 
 const store = useProjectStore()
 const terminal = useRunInTerminal()
@@ -22,7 +24,6 @@ const error = ref('')
 const copiedOnce = ref(false)
 const typing = ref(false)
 const copying = ref(false)
-const marking = ref(false)
 /** True once the card is gone. A late answer must not touch it. */
 let disposed = false
 
@@ -35,6 +36,9 @@ function commandText(): string {
 }
 
 async function typeIt(): Promise<void> {
+  // Keep the opener focusable until the lazy pane takes the keyboard.
+  // A native disabled button drops focus to body in Chromium.
+  if (props.disabled || typing.value || busy.value) return
   error.value = ''
   message.value = ''
   const id = props.action.id
@@ -64,32 +68,19 @@ async function typeIt(): Promise<void> {
 
 async function copy(): Promise<void> {
   error.value = ''
-  message.value = ''
+  const id = props.action.id
   copying.value = true
   try {
     const ok = await writeClipboard(commandText())
-    if (disposed) return
+    if (disposed || props.action.id !== id) return
     if (ok) {
       copiedOnce.value = true
-      message.value = 'Copied.'
+      store.pushToast({ chat_id: '', title: t('Command copied'), body: '' })
     } else {
       error.value = 'The command could not be copied. Try again.'
     }
   } finally {
     copying.value = false
-  }
-}
-
-async function ran(): Promise<void> {
-  error.value = ''
-  const id = props.action.id
-  marking.value = true
-  try {
-    await store.startChatAction(props.chatId, id, { step: 'ran' })
-  } catch {
-    if (!disposed) error.value = 'Could not update the card. Try again.'
-  } finally {
-    marking.value = false
   }
 }
 </script>
@@ -100,11 +91,11 @@ async function ran(): Promise<void> {
       class="needs-you-command-text"
       tabindex="0"
       role="region"
-      aria-label="Suggested command"
+      :aria-label="t('Suggested command')"
     ><code>{{ action.params.command }}</code></pre>
 
     <p v-if="action.state === 'open'" class="needs-you-command-hint">
-      Opens this chat's terminal with the command at the prompt. Nothing runs until you press Enter.
+      {{ t('Opens this chat\'s terminal with the command at the prompt. Nothing runs until you press Enter.') }}
     </p>
 
     <div v-if="action.state !== 'done'" class="needs-you-command-actions">
@@ -112,33 +103,35 @@ async function ran(): Promise<void> {
         v-if="action.state !== 'working'"
         type="button"
         class="needs-you-btn needs-you-btn--primary"
-        :disabled="typing || busy"
+        :disabled="disabled"
+        :aria-disabled="typing || busy"
         @click="typeIt"
-      >Type it in a terminal</button>
+      >{{ t('Type it in a terminal') }}</button>
       <button
         v-else
         type="button"
         class="needs-you-btn needs-you-btn--primary"
-        :disabled="marking"
-        @click="ran"
-      >I ran it</button>
+        :disabled="disabled"
+        @click="emit('ran')"
+      >{{ t('I ran it') }}</button>
       <button
         type="button"
         class="needs-you-btn"
-        :disabled="copying"
+        :disabled="disabled || copying"
         @click="copy"
-      >Copy</button>
+      >{{ t('Copy') }}</button>
       <button
-        v-if="action.state !== 'working' && copiedOnce"
+        v-if="action.state !== 'working'"
         type="button"
         class="needs-you-btn"
-        :disabled="marking"
-        @click="ran"
-      >I ran it</button>
+        :class="{ 'needs-you-command-ran-pending': !copiedOnce }"
+        :disabled="disabled || typing || !copiedOnce"
+        @click="emit('ran')"
+      >{{ t('I ran it') }}</button>
     </div>
 
-    <p v-if="message" class="needs-you-command-message" role="status">{{ message }}</p>
-    <p v-if="error" class="needs-you-command-error" role="alert">{{ error }}</p>
+    <p v-if="message" class="needs-you-command-message" role="status">{{ t(message) }}</p>
+    <p v-if="error" class="needs-you-command-error" role="alert">{{ t(error) }}</p>
   </div>
 </template>
 
@@ -184,5 +177,9 @@ async function ran(): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+/* Revealing the follow-up must not push the wrapping action row onto a new line. */
+.needs-you-command-ran-pending {
+  visibility: hidden;
 }
 </style>

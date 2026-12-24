@@ -360,26 +360,16 @@ describe('HomeSetupCard', () => {
     const view = await mountCard()
 
     expect(view.text()).toContain('Use on your phone')
-    expect(view.text()).toContain('Install Tailscale')
     expect(view.text()).toContain('Ciaobot iPhone app')
-    expect(
-      view.findAllComponents(RouterLinkStub).some(l => l.props('to') === '/settings/devices#other-devices'),
-    ).toBe(true)
+    expect(linkTo(view, '/settings/devices#other-devices').text()).toBe('Connect')
   })
 
-  it('keeps phone instructions behind a closed disclosure', async () => {
+  it('leaves the pairing steps to the Devices page', async () => {
     const view = await mountCard()
 
-    const disclosure = view.find('details.home-setup-phone')
-    expect(disclosure.exists()).toBe(true)
-    expect(disclosure.attributes('open')).toBeUndefined()
-    // The row still says what it is; the instructions wait behind the summary.
-    expect(disclosure.find('summary').text()).toBe('Use on your phone')
-    expect(view.text()).toContain('Install Tailscale')
-    expect(view.text()).toContain('Make Ciaobot reachable from the phone')
-    expect(view.text()).toContain('Ciaobot iPhone app')
-    const phone = linkTo(view, '/settings/devices#other-devices')
-    expect(phone.element.closest('details')?.classList.contains('home-setup-phone')).toBe(true)
+    // Steps copied here went stale when pairing changed; the QR code page owns them.
+    expect(view.find('details').exists()).toBe(false)
+    expect(view.text()).not.toContain('Tailscale')
   })
 
   it('hides the phone setup row on a remote browser', async () => {

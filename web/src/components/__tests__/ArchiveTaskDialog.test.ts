@@ -92,6 +92,7 @@ describe('ArchiveTaskDialog', () => {
     pendingArchiveTask.value?.resolve('cancel')
     wrapper?.unmount()
     wrapper = null
+    vi.unstubAllGlobals()
   })
 
   it('offers Cancel, Keep task open and Complete task… naming the task', async () => {
@@ -157,6 +158,33 @@ describe('ArchiveTaskDialog', () => {
     })
   })
 
+  it('uses the dictated resolution when marking a task done', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    apiPost.mockResolvedValueOnce({ task: { revision: FRESH } })
+    const { answer } = await open()
+    button('Complete task…').click()
+    await settle()
+    await vi.dynamicImportSettled()
+    await settle()
+    find<HTMLButtonElement>('[aria-label="Dictate"]').click()
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'Verify' } }))
+    await settle()
+    expect(button('Mark done').disabled).toBe(true)
+    button('Mark done').click()
+    expect(apiPost).not.toHaveBeenCalled()
+    find<HTMLButtonElement>('[aria-label="Stop dictation"]').click()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Verified' } }))
+    await settle()
+    expect(apiPost).not.toHaveBeenCalled()
+    button('Mark done').click()
+    button('Mark done').click()
+    await expect(answer).resolves.toBe('marked-done')
+    expect(apiPost).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/complete', expect.objectContaining({ resolution: 'Verified' }))
+  })
+
   it('a blank note completes with an empty resolution', async () => {
     const { answer } = await open(task({ attempt_id: '', live_attempt_id: '' }))
     button('Complete task…').click()
@@ -178,7 +206,7 @@ describe('ArchiveTaskDialog', () => {
     const dialog = find<HTMLElement>('[role="dialog"]')
     expect([...dialog.querySelectorAll('button')].map(b => b.textContent?.trim())).toEqual(['Back', 'Mark done'])
     expect(dialog.textContent).not.toContain('Complete without note')
-    expect(find('label[for="archive-task-resolution"]').textContent).toBe('How was this completed? (optional)')
+    expect(find('label[for="archive-task-resolution"]').textContent).toBe('Anything worth remembering? (optional)')
   })
 
   it('a 409 shows the refusal and keeps the dialog open', async () => {

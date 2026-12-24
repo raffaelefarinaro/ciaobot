@@ -25,6 +25,7 @@ export interface ScheduleCreateInput {
   intervalMinutes?: number
   webChatId?: string | null
   webProjectId?: string | null
+  artifactId?: string
   chatId?: number
   threadId?: number | null
   model?: string
@@ -54,6 +55,7 @@ export interface ScheduleUpdate {
   run_at_date?: string | null
   web_chat_id?: string | null
   web_project_id?: string | null
+  artifact_id?: string
   workspace?: string
   model?: string
   provider?: RuntimeProvider | ''
@@ -125,6 +127,8 @@ export const useTaskStore = defineStore('tasks', () => {
   const scheduleLoading = ref(false)
   const scheduleLoadError = ref('')
   const schedulesLoaded = ref(false)
+  // Bumped only for an engine announcement, not an ordinary list read.
+  const scheduleEventVersion = ref(0)
   let scheduleRequestId = 0
   let scheduleUpdateVersion = 0
   let activeScheduleRead: { promise: Promise<void>; supersede: () => void } | null = null
@@ -206,7 +210,10 @@ export const useTaskStore = defineStore('tasks', () => {
     status.value = await api.get<StatusResponse>('/api/status')
   }
 
-  async function fetchModels(workspace = projects.activeWorkspace): Promise<ModelFetchResult> {
+  async function fetchModels(
+    workspace = projects.activeWorkspace,
+    options: { refresh?: boolean } = {},
+  ): Promise<ModelFetchResult> {
     if (!modelWorkspaceEligible.value || workspace !== projects.activeWorkspace) {
       return { status: 'superseded', workspace, generation: null }
     }
@@ -219,7 +226,9 @@ export const useTaskStore = defineStore('tasks', () => {
     modelResult.value = null
     modelStale.value = models.value !== null
     try {
-      const response = await api.get<ModelsResponse>(`/api/models?${new URLSearchParams({ workspace })}`)
+      const query = new URLSearchParams({ workspace })
+      if (options.refresh) query.set('refresh', '1')
+      const response = await api.get<ModelsResponse>(`/api/models?${query}`)
       if (!current()) return { status: 'superseded', workspace, generation }
       models.value = withoutProviderCatalogs(response, [...new Set([...uncertainAtStart, ...uncertainModelProviders.value])])
       modelResult.value = 'success'
@@ -277,7 +286,10 @@ export const useTaskStore = defineStore('tasks', () => {
     if (input.runAtDate) body.run_at_date = input.runAtDate
     if (input.model) body.model = input.model
     if (input.provider) body.provider = input.provider
-    if (input.webProjectId) {
+    if (input.artifactId) {
+      body.artifact_id = input.artifactId
+      body.workspace = projects.activeWorkspace
+    } else if (input.webProjectId) {
       body.web_project_id = input.webProjectId
       body.chat_id = 0
     } else if (input.webChatId) {
@@ -309,8 +321,12 @@ export const useTaskStore = defineStore('tasks', () => {
   async function runScheduleNow(
     scheduleId: string,
   ): Promise<{ schedule_id: string; chat_id?: string; status?: string }> {
+    const row = schedules.value.find(s => s.schedule_id === scheduleId)
+    const guard = row?.last_status === 'error' && row.revision
+      ? `?${new URLSearchParams({ failed_dispatch: row.last_dispatch_id ?? '', revision: row.revision })}`
+      : ''
     return await api.post<{ schedule_id: string; chat_id?: string; status?: string }>(
-      `/api/schedule-run/${scheduleId}`,
+      `/api/schedule-run/${scheduleId}${guard}`,
     )
   }
 
@@ -360,7 +376,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   return {
     schedules, schedulesByChat, status, models, loading, modelLoading, modelError, modelResult, modelStale, uncertainModelProviders, modelCatalogUncertain, modelEmpty, modelTransition, modelWorkspaceEligible, updatingSchedules,
-    scheduleLoading, scheduleLoadError, schedulesLoaded,
+    scheduleLoading, scheduleLoadError, schedulesLoaded, scheduleEventVersion,
     fetchSchedules, fetchStatus, fetchModels, fetchAll,
     markModelCatalogUncertain, clearModelCatalogUncertainty,
     createSchedule, createScheduleDraft, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,

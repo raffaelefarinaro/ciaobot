@@ -65,7 +65,9 @@
   }
   document.querySelectorAll('[data-theme-toggle]').forEach(function (button) {
     function label() {
-      button.setAttribute('aria-label', current() === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
+      button.setAttribute('aria-label', current() === 'light'
+        ? button.dataset.labelDark || 'Switch to dark mode'
+        : button.dataset.labelLight || 'Switch to light mode');
     }
     label();
     // Without a stored choice the theme follows the OS, so the label must too.
@@ -80,9 +82,9 @@
 
 // The Ciaobot mark: the C spins and its two dots glide onto its open ends and
 // spread like clay until the ring is closed. createRing(root) returns draw(p)
-// for p in 0..1; the home hero drives it from the scroll, the header C from hover.
+// for p in 0..1; the home hero drives it from the scroll.
 // Geometry matches web/src/components/CiaoMark.vue.
-function createRing(root, dotsFadeIn) {
+function createRing(root) {
   var spin = root.querySelector('[data-ring-spin]');
   var segA = root.querySelector('[data-ring-a]');
   var segB = root.querySelector('[data-ring-b]');
@@ -111,8 +113,6 @@ function createRing(root, dotsFadeIn) {
     var tipA = A0 + (MEET - A0) * grow, tipB = A1 + (MEET - A1) * grow;
     segA.setAttribute('d', grow > 0 ? arc(A0, tipA) : '');
     segB.setAttribute('d', grow > 0 ? arc(tipB, A1) : '');
-    // The header C is a plain letter at rest; its dots appear as the motion starts.
-    var seen = dotsFadeIn ? smooth(p / 0.12) : 1;
     [[DA, dotA, A0, tipA], [DB, dotB, A1, tipB]].forEach(function (d) {
       var dot = d[0], el = d[1];
       var ang = grow > 0 ? d[3] : lerp(dot.a, d[2], land);
@@ -120,7 +120,6 @@ function createRing(root, dotsFadeIn) {
       el.setAttribute('cx', CX + dist * Math.cos(rad(ang)));
       el.setAttribute('cy', CY + dist * Math.sin(rad(ang)));
       el.setAttribute('r', lerp(dot.r, 55, land));
-      el.setAttribute('opacity', seen);
     });
     spin.setAttribute('transform', 'rotate(' + (360 * inOut(p)) + ' ' + CX + ' ' + CY + ')');
   };
@@ -146,38 +145,23 @@ function followTarget(draw, reduce) {
 (function () {
   var stage = document.querySelector('[data-ring-scroll]');
   if (!stage) return;
+  var mark = stage.querySelector('.home-mark');
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  var set = followTarget(createRing(stage, false), reduce);
+  var set = followTarget(createRing(stage), reduce);
   function measure() {
     var box = stage.getBoundingClientRect();
     var span = stage.offsetHeight - window.innerHeight;
     if (span < 200) span = stage.offsetHeight;
     return Math.max(0, Math.min(1, -box.top / span));
   }
-  function update() { set(measure()); }
+  function update() { if (mark.offsetWidth) set(measure()); }
   window.addEventListener('scroll', update, { passive: true });
   window.addEventListener('resize', update);
   reduce.addEventListener('change', update);
   update();
 })();
 
-// Header C: closes into the ring while the pointer (or keyboard focus) is on it,
-// and opens back into the C when it leaves. Clicking it goes home like the rest
-// of the logo, since the whole wordmark is one link.
-(function () {
-  var mark = document.querySelector('[data-brand-ring]');
-  if (!mark) return;
-  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  var set = followTarget(createRing(mark, true), reduce);
-  var link = mark.closest('a');
-  set(0);
-  mark.addEventListener('mouseenter', function () { set(1); });
-  mark.addEventListener('mouseleave', function () { set(0); });
-  link.addEventListener('focus', function () { set(1); });
-  link.addEventListener('blur', function () { set(0); });
-})();
-
-// Home lead: the agent name cycles Claude Code → Codex → OpenCode. Screen
+// Home lead: the agent name cycles through the supported CLIs. Screen
 // readers get the full list once; reduced motion shows that list as text.
 (function () {
   var box = document.querySelector('[data-rotator]');
@@ -215,12 +199,24 @@ function followTarget(draw, reduce) {
   function set(open) {
     header.classList.toggle('is-open', open);
     button.setAttribute('aria-expanded', String(open));
-    button.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    button.setAttribute('aria-label', open
+      ? button.dataset.labelClose || 'Close menu'
+      : button.dataset.labelOpen || 'Open menu');
   }
   button.addEventListener('click', function () { set(!header.classList.contains('is-open')); });
   header.querySelectorAll('.site-nav a').forEach(function (a) { a.addEventListener('click', function () { set(false); }); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && header.classList.contains('is-open')) { set(false); button.focus(); }
+  });
+})();
+
+// Language menu: a click elsewhere or Escape closes it. It opens without JavaScript.
+(function () {
+  var menu = document.querySelector('[data-language-menu]');
+  if (!menu) return;
+  document.addEventListener('click', function (e) { if (!menu.contains(e.target)) menu.open = false; });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); }
   });
 })();
 

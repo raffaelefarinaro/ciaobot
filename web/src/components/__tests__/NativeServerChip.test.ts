@@ -13,6 +13,16 @@ describe('NativeServerChip', () => {
     expect(mount(NativeServerChip).find('button').exists()).toBe(false)
   })
 
+  it('keeps a usable picker when an older shell cannot provide a saved name', async () => {
+    const switchServer = vi.fn()
+    g.ciaobotNative = { platform: 'ios', switchServer }
+    const wrapper = mount(NativeServerChip, { props: { homePicker: true } })
+    expect(wrapper.get('.server-name').text()).toBe('Servers')
+    await wrapper.get('button').trigger('click')
+    expect(switchServer).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('names the server, follows updates from the app and opens the switcher', async () => {
     const switchServer = vi.fn()
     g.ciaobotNative = { platform: 'ios', switchServer }
@@ -32,6 +42,21 @@ describe('NativeServerChip', () => {
 
     await button.trigger('click')
     expect(switchServer).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('keeps the Home picker name without a tile when native status arrives', async () => {
+    g.ciaobotNative = { platform: 'ios', serverLabel: async () => 'Home MacMini' }
+    const wrapper = mount(NativeServerChip, { props: { homePicker: true } })
+    await vi.waitFor(() => expect(wrapper.get('button').text()).toBe('Home MacMini'))
+    expect(wrapper.find('.server-tile').exists()).toBe(false)
+    g.__ciaobotServer = { label: 'Home MacMini', monogram: 'H', tint: '#4CAF50', status: 'live', othersNeedYou: 1 }
+    window.dispatchEvent(new Event('ciaobot-native-server'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('button').text()).toBe('Home MacMini')
+    expect(wrapper.find('.server-tile').exists()).toBe(false)
+    expect(wrapper.find('.server-dot--live').exists()).toBe(true)
+    expect(wrapper.find('.server-others').exists()).toBe(true)
     wrapper.unmount()
   })
 

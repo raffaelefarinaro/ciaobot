@@ -156,11 +156,34 @@ class PendingPermission:
     tool_call_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class PermissionDetails:
+    title: str
+    tool_input: str
+    shell_command: bool = False
+    shell_cwd: str = ""
+
+
+PermissionAdapter = Callable[[Mapping[str, Any]], PermissionDetails | None]
+
+
+def permission_details(tool_call: Mapping[str, Any]) -> PermissionDetails | None:
+    shell, command, cwd = _shell_command(tool_call)
+    title = _title(tool_call)
+    if shell:
+        return PermissionDetails(title, command, True, cwd or "") if command is not None else None
+    return PermissionDetails(title, _tool_input(tool_call, title))
+
+
 class PermissionBroker:
     """Holds one session's unanswered permission prompts."""
 
-    def __init__(self, emit: Callable[[StreamEvent], None], *, interactive: bool = True) -> None:
+    def __init__(
+        self, emit: Callable[[StreamEvent], None], *, interactive: bool = True,
+        adapter: PermissionAdapter | None = None,
+    ) -> None:
         self.emit = emit
+        self._details = adapter or permission_details
         self._interactive = interactive
         self._pending: dict[str, PendingPermission] = {}
         self._tool_call_pending: dict[tuple[str, str], str] = {}
@@ -188,9 +211,8 @@ class PermissionBroker:
             ))
             if not previous.future.done():
                 previous.future.set_result({"outcome": "cancelled"})
-        shell_command, command, shell_cwd = _shell_command(tool_call)
-        title = _title(tool_call)
-        if shell_command and command is None:
+        details = self._details(tool_call)
+        if details is None:
             return {"outcome": "cancelled"}
         if _usable_allow_once(stored) is None:
             return {"outcome": "cancelled"}
@@ -204,11 +226,11 @@ class PermissionBroker:
             self._tool_call_pending[tool_call_key] = request_id
         self.emit(PermissionRequestEvent(
             type="permission_request",
-            message=title,
-            tool_name=title,
-            tool_input=command if shell_command and command is not None else _tool_input(tool_call, title),
-            shell_command=shell_command,
-            shell_cwd=shell_cwd or "",
+            message=details.title,
+            tool_name=details.title,
+            tool_input=details.tool_input,
+            shell_command=details.shell_command,
+            shell_cwd=details.shell_cwd,
             request_id=request_id,
             session_id=session_id,
         ))

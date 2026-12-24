@@ -130,6 +130,7 @@ describe('NotificationBell', () => {
     expect(btn.getAttribute('aria-expanded')).toBe('true')
     expect(dialog()?.getAttribute('aria-label')).toBe('Notifications')
     expect(dialog()?.querySelector('h2')?.textContent).toContain('Notifications')
+    await vi.dynamicImportSettled()
     expect(dialog()?.querySelector('.notif-row')).not.toBeNull()
     btn.click()
     await flushPromises()
@@ -168,6 +169,7 @@ describe('NotificationBell', () => {
     const { router } = await mountBell({ chats: 1 })
     bellButton().click()
     await flushPromises()
+    await vi.dynamicImportSettled()
     ;(dialog()!.querySelector('.notif-row') as HTMLElement).click()
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/chat/c0')
@@ -205,6 +207,7 @@ describe('NotificationBell', () => {
     document.addEventListener('keydown', outer)
     bellButton().click()
     await flushPromises()
+    await vi.dynamicImportSettled()
     const child = dialog()!.querySelector('.notif-summary')!
     child.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await flushPromises()

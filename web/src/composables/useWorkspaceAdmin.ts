@@ -1,3 +1,4 @@
+import { formatLocale } from '../i18n'
 import { computed, nextTick, onScopeDispose, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { apiErrorMessage, errorMessage } from '../lib/errorMessage'
@@ -348,7 +349,7 @@ export function useWorkspaceAdmin(deps: {
   function formatArchivedAt(iso: string): string {
     const date = new Date(iso)
     if (Number.isNaN(date.getTime())) return iso
-    return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    return date.toLocaleString(formatLocale.value, { dateStyle: 'medium', timeStyle: 'short' })
   }
 
   async function restoreWorkspace(item: ArchivedWorkspace) {

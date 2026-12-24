@@ -37,11 +37,140 @@ class SessionMessage:
     parent_agent_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class SessionTurnTail:
+    """The last turn's outcome markers from Claude Code's native session JSONL.
+
+    Every field is a bounded token from the CLI's own protocol; message text,
+    prompts and tool content never leave the file through this reader.
+    """
+
+    result_subtype: str = ""
+    terminal_reason: str = ""
+    stop_reason: str = ""
+    assistant_timestamp: str = ""
+    hook_prevented: bool = False
+    hook_failed: bool = False
+    found: bool = False
+
+
+_TAIL_BYTES = 256 * 1024
+_TAIL_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_TAIL_TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]{5,24}Z?$")
+
+
+def _tail_token(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    token = value.strip()
+    return token if _TAIL_TOKEN_RE.fullmatch(token) else ""
+
+
+def _tail_time(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    token = value.strip()
+    return token if _TAIL_TIME_RE.fullmatch(token) else ""
+
+
+def _tail_lines(path: Path) -> list[str]:
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > _TAIL_BYTES:
+                handle.seek(size - _TAIL_BYTES)
+                data = handle.read()
+                newline = data.find(b"\n")
+                data = data[newline + 1:] if newline != -1 else b""
+            else:
+                data = handle.read()
+    except OSError:
+        return []
+    return data.decode("utf-8", "replace").splitlines()[-4000:]
+
+
+def session_turn_tail(
+    session_id: str, directory: str | None = None
+) -> SessionTurnTail:
+    """Read the latest result/assistant markers from a Claude session's JSONL tail.
+
+    Returns an empty ``SessionTurnTail`` when the id is not a UUID, the file is
+    missing, or no marker was written. The scan is reverse-chronological and
+    bounded to the tail, so it stays cheap during a failure path.
+    """
+    if not validate_uuid(session_id):
+        return SessionTurnTail()
+    path = _resolve_session_file_path(session_id, directory)
+    if path is None:
+        return SessionTurnTail()
+    result_subtype = terminal_reason = stop_reason = assistant_stop = ""
+    assistant_timestamp = ""
+    hook_prevented = hook_failed = False
+    seen_hook = False
+    for line in reversed(_tail_lines(path)):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        entry_type = entry.get("type")
+        if entry_type == "result":
+            if not result_subtype:
+                result_subtype = _tail_token(entry.get("subtype"))
+            if not terminal_reason:
+                terminal_reason = _tail_token(entry.get("terminal_reason"))
+            if not stop_reason:
+                stop_reason = _tail_token(
+                    entry.get("stop_reason", entry.get("stopReason"))
+                )
+        elif (
+            entry_type == "assistant"
+            and entry.get("isSidechain") is not True
+            and not assistant_stop
+        ):
+            message = entry.get("message")
+            if isinstance(message, dict):
+                assistant_stop = _tail_token(
+                    message.get("stop_reason", message.get("stopReason"))
+                )
+            assistant_timestamp = _tail_time(entry.get("timestamp"))
+        elif (
+            entry_type == "system"
+            and entry.get("subtype") == "stop_hook_summary"
+            and not seen_hook
+        ):
+            seen_hook = True
+            hook_prevented = entry.get("preventedContinuation") is True
+            errors = entry.get("hookErrors")
+            hook_failed = bool(errors) if isinstance(errors, list) else False
+            failed_indexes = entry.get("failedHookErrorIndexes")
+            if isinstance(failed_indexes, list) and failed_indexes:
+                hook_failed = True
+        if (
+            (result_subtype or terminal_reason)
+            and (stop_reason or assistant_stop)
+            and seen_hook
+        ):
+            break
+    return SessionTurnTail(
+        result_subtype=result_subtype,
+        terminal_reason=terminal_reason,
+        stop_reason=stop_reason or assistant_stop,
+        assistant_timestamp=assistant_timestamp,
+        hook_prevented=hook_prevented,
+        hook_failed=hook_failed,
+        found=True,
+    )
+
+
 _UUID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     re.IGNORECASE,
 )
-
 
 _SANITIZE_RE = re.compile(r"[^a-zA-Z0-9]")
 

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { snapshot } from '../test/agUiFixtures'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { readChatDraft, writeChatDraft } from '../lib/chatDrafts'
@@ -13,9 +14,27 @@ beforeEach(() => {
   post.mockReset()
   get.mockReset()
   get.mockImplementation((url: string) => url.includes('/messages')
-    ? Promise.resolve({ items: [], total: 0 })
+    ? Promise.resolve({ events: snapshot([]), total: 0 })
     : Promise.resolve({ chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }))
   setActivePinia(createPinia())
+})
+
+it('checks draft eligibility before seeding or navigating to a late or mismatched chat', async () => {
+  const store = useProjectStore()
+  post.mockResolvedValueOnce({ chat_id: 'wrong', project_id: 'other' })
+  await expect(store.createChat('p', 'Setup', 'private draft', undefined, {
+    requireNew: true, shouldSeed: chat => chat.project_id === 'p',
+  })).rejects.toThrow('Could not open the chat draft.')
+  expect(readChatDraft('wrong')).toBeFalsy()
+  expect(store.activeChatId).not.toBe('wrong')
+})
+
+it('passes the care identity to General chat creation without drafting', async () => {
+  const store = useProjectStore()
+  post.mockResolvedValueOnce({ chat_id: 'new', project_id: 'p' })
+  await store.createChat('p', 'Care', undefined, undefined, { careKey: 'k', deferOpen: true, manualApproval: true })
+  expect(post).toHaveBeenCalledWith('/api/projects/p/chats', { title: 'Care', care_key: 'k', mode: 'normal' })
+  expect(readChatDraft('new')).toBeFalsy()
 })
 
 it('saves a separate draft without navigating when the request is overtaken', async () => {
@@ -197,7 +216,7 @@ it.each(['renamed', 'history'])('refuses a partial chat with cross-device %s', a
   failure.mockRestore()
   let finish!: (value: unknown) => void
   get.mockImplementation((url: string) => url.includes('/messages')
-    ? Promise.resolve({ items: change === 'history' ? [{ role: 'user', content: 'elsewhere' }] : [], total: change === 'history' ? 1 : 0 })
+    ? Promise.resolve({ events: snapshot(change === 'history' ? [{ role: 'user', content: 'elsewhere' }] : []), total: change === 'history' ? 1 : 0 })
     : new Promise(resolve => { finish = resolve }))
   const retry = store.createChat('p', partial.title, 'search draft', undefined, options)
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'))

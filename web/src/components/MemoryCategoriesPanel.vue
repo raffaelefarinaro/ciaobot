@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatLocale, t } from '../i18n'
+import DictationField from './DictationField.vue'
 /**
  * The vault's category list (`/memory/categories`).
  *
@@ -226,12 +228,13 @@ const idError = computed(() => {
  * it is the first screen of the form, and a red line on it says nothing. */
 const labelError = computed(() => {
   if (form.label.trim()) return ''
-  return form.label ? 'A category needs a label.' : ''
+  return form.label ? t('A category needs a label.') : ''
 })
 
 /** What blocks a save. A missing label blocks it whether or not the field has
  * been touched — only the *sentence* about it waits for that. */
-const formValid = computed(() => !idError.value && form.label.trim() !== '')
+const recording = ref({ label: false, description: false })
+const formValid = computed(() => !recording.value.label && !recording.value.description && !idError.value && form.label.trim() !== '')
 
 function parseAliases(value: string): string[] {
   return value.split(',').map((alias) => alias.trim()).filter(Boolean)
@@ -309,13 +312,12 @@ async function saveDraft() {
     <header class="cat-head">
       <!-- The count is an answer, so it waits: a placeholder line, not "0 of 0". -->
       <h2 v-if="catLoading" id="cat-heading" class="cat-h">
-        <span class="sr-only">Categories</span>
+        <span class="sr-only">{{ t('Categories') }}</span>
         <span class="sk-line sk-line--title" aria-hidden="true" style="width: 150px"></span>
       </h2>
-      <h2 v-else id="cat-heading" class="cat-h">{{ onCount }} of {{ visibleRows.length }} categories on</h2>
+      <h2 v-else id="cat-heading" class="cat-h">{{ t('{on} of {total} categories on').replace('{on}', String(onCount)).replace('{total}', String(visibleRows.length)) }}</h2>
       <p class="cat-lede">
-        A category is a kind of note, usually with its own folder (People, Projects,
-        and so on), and the <code>type:</code> each note is written with.
+        {{ t('A category is a kind of note, usually with its own folder (People, Projects, and so on), and the') }} <code>type:</code> {{ t('each note is written with.') }}
       </p>
     </header>
 
@@ -324,28 +326,18 @@ async function saveDraft() {
          a failure too, so it must never be read as a claim about an empty
          registry (#979). Static text, no request, no state. -->
     <section class="cat-why" aria-labelledby="cat-why-heading">
-      <h3 id="cat-why-heading" class="cat-why-h">When and where notes are saved</h3>
+      <h3 id="cat-why-heading" class="cat-why-h">{{ t('When and where notes are saved') }}</h3>
       <ul class="cat-why-list">
         <li>
-          <strong>When.</strong> After you archive a chat, the memory pass files what
-          it is sure about, and Workspace care tidies once a day. What it is unsure
-          about waits in Memory &rsaquo; Unsure, and nothing is saved for it until
-          you approve. Nothing from an automated run is saved. A pattern seen in fewer than
-          three chats waits on the Unsure list until it has shown up in three.
+          <strong>{{ t('When.') }}</strong> {{ t('After you archive a chat, the memory pass files what it is sure about, and Workspace care tidies once a day. What it is unsure about waits in Memory › Unsure, and nothing is saved for it until you approve. Nothing from an automated run is saved. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three.') }}
         </li>
         <li>
-          <strong>Where.</strong> A fact about a person goes to
-          <code>People/&lt;name&gt;.md</code>, a project fact goes to that project's
-          note, and other notes go to the folder of the matching category. Reusable
-          how-to lessons go to <code>Workspace/Learnings.md</code>. Your general
-          rules and preferences go to the short block in <code>AGENTS.md</code>
-          that every chat loads.
+          <strong>{{ t('Where.') }}</strong> {{ t('A fact about a person goes to') }}
+          <code>People/&lt;name&gt;.md</code>{{ t(', a project fact goes to that project\'s note, and other notes go to the folder of the matching category. Reusable how-to lessons go to') }} <code>Workspace/Learnings.md</code>{{ t('. Your general rules and preferences go to the short block in') }} <code>AGENTS.md</code>
+          {{ t('that every chat loads.') }}
         </li>
         <li>
-          <strong>Changing the list.</strong> Turning a category off keeps its notes
-          but stops new ones being filed there. Adding one gives future notes of that
-          kind their own folder. No empty folders are created. A note that fits no
-          category is raised on the Unsure list as a question to add one.
+          <strong>{{ t('Changing the list.') }}</strong> {{ t('Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created. A note that fits no category is raised on the Unsure list as a question to add one.') }}
         </li>
       </ul>
       <p class="cat-why-foot">
@@ -354,12 +346,12 @@ async function saveDraft() {
           :href="MEMORY_CATEGORIES_GUIDE_URL"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Read how memory works, opens the website in a new tab"
-        >Read how memory works</a>
+          :aria-label="t('Read how memory works, opens the website in a new tab')"
+        >{{ t('Read how memory works') }}</a>
       </p>
     </section>
 
-    <SkeletonLoader v-if="catLoading" label="Loading categories" variant="custom">
+    <SkeletonLoader v-if="catLoading" :label="t('Loading categories')" variant="custom">
       <div class="cat-actions">
         <span class="sk-btn"></span>
         <span class="sk-btn"></span>
@@ -393,19 +385,19 @@ async function saveDraft() {
 
     <div v-else-if="catFailed" class="cat-failed" role="alert">
       <p class="cat-failed-text">{{ store.loadError }}</p>
-      <button type="button" class="cat-btn" @click="store.reload(workspace)">Retry</button>
+      <button type="button" class="cat-btn" @click="store.reload(workspace)">{{ t('Retry') }}</button>
     </div>
 
     <template v-else>
       <!-- A refresh that failed keeps the rows it had; saying so beats
            replacing a list the user can still act on with an error card. -->
       <p v-if="store.loadError" class="cat-stale" role="status">
-        <span>{{ store.loadError }} These are the categories as they were last read.</span>
-        <button type="button" class="cat-link" @click="store.reload(workspace)">Retry</button>
+        <span>{{ store.loadError }} {{ t('These are the categories as they were last read.') }}</span>
+        <button type="button" class="cat-link" @click="store.reload(workspace)">{{ t('Retry') }}</button>
       </p>
 
       <div class="cat-actions">
-        <button type="button" class="cat-btn" @click="openDrawerEmpty()">Add category</button>
+        <button type="button" class="cat-btn" @click="openDrawerEmpty()">{{ t('Add category') }}</button>
         <!-- Pink marks the one action worth taking, so it only wears it while
              there is something to save; a quiet "Saved" says the same thing
              without competing with the list for attention. -->
@@ -415,21 +407,21 @@ async function saveDraft() {
           :class="{ 'cat-btn--primary': dirty }"
           :disabled="!dirty || store.saving"
           @click="saveDraft"
-        >{{ store.saving ? 'Saving…' : dirty ? 'Save changes' : 'Saved' }}</button>
+        >{{ store.saving ? t('Saving…') : dirty ? t('Save changes') : t('Saved') }}</button>
         <p v-if="store.error" class="cat-error" role="alert">{{ store.error }}</p>
       </div>
 
-      <p v-if="catEmpty" class="hint">This vault has no categories yet.</p>
+      <p v-if="catEmpty" class="hint">{{ t('This vault has no categories yet.') }}</p>
 
-      <div v-else class="cat-table-wrap" tabindex="0" role="region" aria-label="Categories">
+      <div v-else class="cat-table-wrap" tabindex="0" role="region" :aria-label="t('Categories')">
         <table>
           <thead>
             <tr>
-              <th scope="col">Category</th>
-              <th scope="col" class="cat-col-wide">Kind</th>
-              <th scope="col">Folder</th>
-              <th scope="col" class="cat-num">Notes</th>
-              <th scope="col" class="cat-actions-col">On</th>
+              <th scope="col">{{ t('Category') }}</th>
+              <th scope="col" class="cat-col-wide">{{ t('Kind') }}</th>
+              <th scope="col">{{ t('Folder') }}</th>
+              <th scope="col" class="cat-num">{{ t('Notes') }}</th>
+              <th scope="col" class="cat-actions-col">{{ t('On') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -446,17 +438,17 @@ async function saveDraft() {
                 <button
                   type="button"
                   class="cat-name-btn"
-                  :aria-label="`Edit ${row.label}`"
+                  :aria-label="`${t('Edit')} ${row.label}`"
                   @click.stop="openDrawerFor(row)"
                 >{{ row.label }}</button>
                 <span class="badge" :class="row.builtin ? 'badge--builtin' : 'badge--muted'">
-                  {{ row.builtin ? 'Built-in' : 'Custom' }}
+                  {{ row.builtin ? t('Built-in') : t('Custom') }}
                 </span>
-                <span v-if="changedIds.has(row.id)" class="cat-flag">Unsaved</span>
+                <span v-if="changedIds.has(row.id)" class="cat-flag">{{ t('Unsaved') }}</span>
               </td>
-              <td class="cat-muted cat-col-wide">{{ row.kind === 'entity' ? 'Entity' : 'Note' }}</td>
+              <td class="cat-muted cat-col-wide">{{ row.kind === 'entity' ? t('Entity') : t('Note') }}</td>
               <td class="cat-muted"><code>{{ row.folder || '—' }}</code></td>
-              <td class="cat-num">{{ row.note_count.toLocaleString() }}</td>
+              <td class="cat-num">{{ row.note_count.toLocaleString(formatLocale) }}</td>
               <td class="cat-actions-col">
                 <button
                   type="button"
@@ -467,7 +459,7 @@ async function saveDraft() {
                   :aria-disabled="row.core ? 'true' : undefined"
                   :disabled="row.core"
                   :title="row.core ? `${row.label} is required by Ciaobot and stays on` : undefined"
-                  :aria-label="row.core ? `${row.label} is required and always on` : `${row.enabled ? 'Disable' : 'Enable'} ${row.label}`"
+                  :aria-label="row.core ? `${row.label} is required and always on` : `${row.enabled ? t('Disable') : t('Enable')} ${row.label}`"
                   @click.stop="setEnabled(row.id, !row.enabled)"
                 >
                   <!-- The button is the tap target and the track inside it is
@@ -495,12 +487,12 @@ async function saveDraft() {
         :aria-labelledby="adding ? 'cat-add-title' : 'cat-edit-title'"
       >
         <header class="cat-drawer-head">
-          <h3 :id="adding ? 'cat-add-title' : 'cat-edit-title'">{{ adding ? 'Add category' : form.label }}</h3>
-          <button type="button" class="cat-close" aria-label="Close" @click="closeDrawer">×</button>
+          <h3 :id="adding ? 'cat-add-title' : 'cat-edit-title'">{{ adding ? t('Add category') : form.label }}</h3>
+          <button type="button" class="cat-close" :aria-label="t('Close')" @click="closeDrawer">×</button>
         </header>
 
         <div v-if="adding && availablePresets.length" class="cat-presets">
-          <p class="cat-presets-label" id="cat-presets-label">Start from</p>
+          <p class="cat-presets-label" id="cat-presets-label">{{ t('Start from') }}</p>
           <div class="cat-preset-row" role="group" aria-labelledby="cat-presets-label">
             <button
               v-for="preset in availablePresets"
@@ -511,7 +503,7 @@ async function saveDraft() {
             >{{ preset.label }}</button>
           </div>
           <p v-if="takenPresets.length" class="cat-presets-note">
-            Already in your list: {{ takenPresets.join(', ') }}.
+            {{ t('Already in your list:') }} {{ takenPresets.join(', ') }}.
           </p>
         </div>
 
@@ -531,55 +523,58 @@ async function saveDraft() {
             <p v-if="idError" id="cat-id-error" class="cat-field-error" role="alert">{{ idError }}</p>
             <p v-else id="cat-id-help" class="cat-field-note">
               {{ idReadOnly
-                ? 'The id is how notes name this category, so it cannot change once it exists.'
-                : 'What a note writes as type:. Lower-case, hyphen-separated.' }}
+                ? t('The id is how notes name this category, so it cannot change once it exists.')
+                : t('What a note writes as type:. Lower-case, hyphen-separated.') }}
             </p>
           </div>
 
           <div class="cat-field">
-            <label for="cat-label">Label</label>
-            <input
-              id="cat-label"
-              ref="labelField"
-              v-model="form.label"
-              type="text"
-              autocomplete="off"
-              :aria-invalid="labelError ? 'true' : undefined"
-              :aria-describedby="labelError ? 'cat-label-error' : undefined"
-            />
+            <label for="cat-label">{{ t('Label') }}</label>
+            <DictationField @recording="recording.label = $event">
+              <input
+                id="cat-label"
+                ref="labelField"
+                v-model="form.label"
+                type="text"
+                autocomplete="off"
+                :aria-invalid="labelError ? 'true' : undefined"
+                :aria-describedby="labelError ? 'cat-label-error' : undefined"
+              />
+            </DictationField>
             <p v-if="labelError" id="cat-label-error" class="cat-field-error" role="alert">{{ labelError }}</p>
           </div>
 
           <div class="cat-field">
-            <label for="cat-description">Use this when…</label>
-            <textarea id="cat-description" v-model="form.description" rows="2"></textarea>
+            <label for="cat-description">{{ t('Use this when…') }}</label>
+            <DictationField @recording="recording.description = $event">
+              <textarea id="cat-description" v-model="form.description" rows="2"></textarea>
+            </DictationField>
           </div>
 
           <div class="cat-field">
-            <label for="cat-folder">Folder</label>
+            <label for="cat-folder">{{ t('Folder') }}</label>
             <input id="cat-folder" v-model="form.folder" type="text" autocomplete="off" />
-            <p class="cat-field-note">Where new notes of this type go. Two categories cannot share one.</p>
+            <p class="cat-field-note">{{ t('Where new notes of this type go. Two categories cannot share one.') }}</p>
           </div>
 
           <div class="cat-field">
-            <label for="cat-aliases">Aliases</label>
+            <label for="cat-aliases">{{ t('Aliases') }}</label>
             <input id="cat-aliases" v-model="form.aliases" type="text" autocomplete="off" />
-            <p class="cat-field-note">Comma-separated. Other spellings a note might use for this type.</p>
+            <p class="cat-field-note">{{ t('Comma-separated. Other spellings a note might use for this type.') }}</p>
           </div>
 
           <div class="cat-field">
-            <label for="cat-kind">Kind</label>
+            <label for="cat-kind">{{ t('Kind') }}</label>
             <select id="cat-kind" v-model="form.kind">
-              <option value="entity">Entity — a record of the thing</option>
-              <option value="note">Note — a document about something</option>
+              <option value="entity">{{ t('Entity — a record of the thing') }}</option>
+              <option value="note">{{ t('Note — a document about something') }}</option>
             </select>
           </div>
 
           <!-- What the two fields do, in one line: the registry is read when
                notes are filed and when the vault is linted. -->
           <p class="cat-scope">
-            The folder is where new notes of this kind are filed. Aliases are
-            other spellings of the type that count as this category.
+            {{ t('The folder is where new notes of this kind are filed. Aliases are other spellings of the type that count as this category.') }}
           </p>
 
           <p v-if="store.error" class="cat-error" role="alert">{{ store.error }}</p>
@@ -591,17 +586,17 @@ async function saveDraft() {
               class="cat-btn cat-btn--danger"
               :disabled="store.saving"
               @click="removeRow(editingRow)"
-            >Delete category</button>
+            >{{ t('Delete category') }}</button>
             <span v-else-if="!adding" class="cat-field-note">
-              A built-in category can be turned off, but not deleted.
+              {{ t('A built-in category can be turned off, but not deleted.') }}
             </span>
             <span class="cat-drawer-spacer"></span>
-            <button type="button" class="cat-btn" :disabled="savingFromDrawer" @click="closeDrawer">Cancel</button>
+            <button type="button" class="cat-btn" :disabled="savingFromDrawer" @click="closeDrawer">{{ t('Cancel') }}</button>
             <button
               type="submit"
               class="cat-btn cat-btn--primary"
               :disabled="!formValid || savingFromDrawer"
-            >{{ savingFromDrawer ? 'Saving…' : 'Save' }}</button>
+            >{{ savingFromDrawer ? t('Saving…') : t('Save') }}</button>
           </div>
         </form>
       </div>

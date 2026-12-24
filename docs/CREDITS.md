@@ -10,6 +10,7 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 
 - [Claude Code](https://github.com/anthropics/claude-code) through [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) (Apache-2.0), which installs the [Claude Agent SDK for TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript) with the adapter (npm licence: `SEE LICENSE IN README.md`)
 - [Codex CLI](https://github.com/openai/codex) through [codex-acp](https://github.com/agentclientprotocol/codex-acp) (Apache-2.0)
+- [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) through `agy acp`
 - [OpenCode](https://opencode.ai) through `opencode acp`
 - [Agent Client Protocol Python SDK](https://github.com/agentclientprotocol/python-sdk) (Apache-2.0)
 - [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python) (MIT): the Claude session-file reader is ported from it
@@ -25,6 +26,7 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 
 - [Starlette](https://starlette.dev) and [Uvicorn](https://uvicorn.dev) (BSD-3-Clause), [HTTPX](https://www.python-httpx.org) (BSD-3-Clause)
 - [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT)
+- [AG-UI](https://github.com/ag-ui-protocol/ag-ui) (MIT): chat events in Python and the web app
 - [pywebpush](https://github.com/web-push-libs/pywebpush) (MPL-2.0), [cryptography](https://cryptography.io) (Apache-2.0 or BSD-3-Clause), [itsdangerous](https://itsdangerous.palletsprojects.com) (BSD-3-Clause)
 - [PyYAML](https://pyyaml.org) (MIT), [python-dotenv](https://github.com/theskumar/python-dotenv) (BSD-3-Clause), [markdown-it-py](https://github.com/executablebooks/markdown-it-py) (MIT), [tzdata](https://github.com/python/tzdata) (Apache-2.0)
 
@@ -39,6 +41,9 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 ## Mac app and installers
 
 - [Sparkle](https://sparkle-project.org) (MIT): Mac app updates
+- [FluidAudio](https://github.com/altic-dev/FluidAudio) (Apache-2.0): on-device speech recognition
+- [Gradium Phonon voices](https://huggingface.co/gradium/phonon-voices/tree/da6c9ec0d47be8df5c87c730a3aa97187f3229c3) (Apache-2.0): voice models for spoken replies
+- [Gradium ptts](https://github.com/gradium-ai/xn-ptts/tree/0fbffa0444ec0b55190dc26397d476887fa16227) and [xn](https://crates.io/crates/xn/0.2.16) (MIT or Apache-2.0): on-device speech synthesis. See the [Rust dependency notices](../mac/Phonon/RustNotices.txt).
 - [python-build-standalone](https://github.com/astral-sh/python-build-standalone): the Mac app's bundled Python
 - [uv](https://github.com/astral-sh/uv) (MIT or Apache-2.0): the Linux installer
 

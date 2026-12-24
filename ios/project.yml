@@ -1,4 +1,8 @@
 name: Ciaobot
+packages:
+  FluidAudio:
+    url: https://github.com/altic-dev/FluidAudio.git
+    revision: 74810d00fe2c92ad675a339d2a9ee61b5a2b03a7
 options:
   bundleIdPrefix: com.raffaelefarinaro
   deploymentTarget:
@@ -9,8 +13,8 @@ settings:
     SWIFT_VERSION: "5.10"
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "13"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
@@ -18,7 +22,20 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: ../mac/Phonon/Sources/CiaoPhonon
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
+      - path: ../mac/Sources/CiaobotMac/LiveSpeechAnalyzer.swift
+      - path: ../mac/Sources/CiaobotMac/FluidSpeech.swift
+      - path: ../mac/Sources/CiaobotMac/FluidInput.swift
+      - path: ../mac/Sources/CiaobotMac/FluidSpeechAssets.swift
+      - path: ../mac/Sources/CiaobotMac/DictationModelBridge.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceModel.swift
+      - path: ../mac/Sources/CiaobotMac/Resources/fluid-speech.sha256
+        buildPhase: resources
+      - path: ../mac/Sources/CiaobotMac/Resources/FluidSpeechPro-Attribution.txt
+        buildPhase: resources
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
@@ -30,7 +47,24 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
+      - path: Widgets/QuickActionsView.swift
+    preBuildScripts:
+      - name: Embed Swift dependency notices
+        basedOnDependencyAnalysis: false
+        script: |
+          sh "$SRCROOT/../mac/scripts/embed-swift-licenses.sh" \
+            "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ThirdPartyLicenses" \
+            "${BUILD_DIR%/Build/*}/SourcePackages/checkouts" ios
+      - name: Build and provision Toby Q8
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$PLATFORM_NAME" = iphoneos ]; then
+            # Cargo builds host tools for macOS before cross-compiling for iOS.
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            sh "$SRCROOT/../mac/scripts/phonon.sh" ios "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Phonon"
+          fi
     dependencies:
+      - package: FluidAudio
       - target: CiaobotWidgets
       - target: CiaobotShare
     entitlements:
@@ -47,6 +81,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
         NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.
+        NSMicrophoneUsageDescription: Ciaobot uses the microphone for voice conversations and dictating chat messages.
+        NSSpeechRecognitionUsageDescription: Ciaobot turns your speech into chat text on this device.
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.raffaelefarinaro.ciaobot.refresh]
@@ -58,6 +94,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_INCLUDE_PATHS: '"$(SRCROOT)/../mac/Phonon/Imports"'
+        OTHER_LDFLAGS[sdk=iphoneos*]: '$(inherited) "$(SRCROOT)/../mac/.build/toby/aarch64-apple-ios/release/libciao_toby.a" -framework Accelerate -framework Security -lc++ -liconv'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -140,6 +179,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: '"$(SRCROOT)/../mac/Phonon/Imports"'
 schemes:
   Ciaobot:
     build:

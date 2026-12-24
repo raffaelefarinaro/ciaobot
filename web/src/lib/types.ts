@@ -11,7 +11,7 @@ export type WorkspaceName = string
  * autocomplete for the providers that ship today while still accepting any id
  * the backend reports, so adding a provider does not mean editing this union.
  */
-export type RuntimeProvider = 'claude' | 'opencode' | (string & {})
+export type RuntimeProvider = 'claude' | 'opencode' | 'codex' | 'agy' | (string & {})
 
 /**
  * What a runtime provider supports, mirroring `ProviderCapabilities` in
@@ -85,11 +85,20 @@ export interface WorkspaceInfo {
   shared_brains?: SharedBrainLink[]
 }
 
+export interface SharedBrainRouting {
+  project_ids?: string[]
+  purpose?: string
+  audience?: string
+  include_topics?: string
+  exclude_topics?: string
+  git_push?: boolean
+}
+
 /**
  * A save row for one shared-brain folder. The name is optional and taken from the
  * repository when absent; it is set once, at link time.
  */
-export interface SharedBrainRow {
+export interface SharedBrainRow extends SharedBrainRouting {
   path: string
   name?: string
   /** Omitted keeps a retained row's kind; new rows default to local-only. */
@@ -135,7 +144,9 @@ export interface SharedBrainUpdate {
 }
 
 /** Live state of one linked brain, from `GET /api/workspaces/{name}/shared-brains`. */
-export interface SharedBrainState {
+export interface SharedBrainState extends SharedBrainRouting {
+  /** Exact verified Git destination for consent. Never sent back in a save row. */
+  push_origin?: string
   name: string
   kind: SharedBrainKind
   /** Off keeps the brain registered but out of chats and the memory pass. */
@@ -276,6 +287,10 @@ export interface ChatInfo {
   session_id: string
   created_at: string
   archived: boolean
+  /** This chat started as an Unsure discussion, even if its finding is gone. */
+  unsure_discussion?: true
+  archive_eligible?: boolean
+  archive_suggested?: boolean
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.
@@ -296,6 +311,7 @@ export interface ChatInfo {
   // The failed turn never reached the agent: Retry re-sends the original
   // request (`resend_failed`) instead of recovering with "continue".
   resend_eligible?: boolean
+  replay_eligible?: boolean
   user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand
@@ -315,12 +331,9 @@ export interface ChatInfo {
   // chat receiving the live WS stream. Cleared by the server on answer or
   // turn end.
   pending_permission?: string
-  // Follow-ups parked when a turn ended without flushing them (Stop, error,
-  // question pause, native question, retry, task-board stop). Each entry is
-  // {id, text, images}. Parked entries are never re-seeded by a later send:
-  // they leave only through Send now, edit, remove or reorder, so the list
-  // is the chat's waiting chips.
-  pending_queue?: Array<{ id: string; text: string; images?: string[] }>
+  // Manual holds (Stop, error, question or retry) and automatic holds
+  // while the agent's own reply finishes. Only the latter carry settling.
+  pending_queue?: Array<{ id: string; text: string; images?: string[]; settling?: boolean; held?: boolean }>
   pending_takes?: Array<{ entry_id: string; text: string; images?: string[] }>
   retry?: ChatRetryInfo | null
   forked_from_chat_id?: string
@@ -450,6 +463,9 @@ export interface ChatRetryInfo {
   mode?: 'continue_recovery' | 'literal'
   schedule_id?: string
   manual_only?: boolean
+  /** When the run that left this retry failed, and its number when a loop ran it. */
+  failed_at?: string
+  loop_run?: number
 }
 
 /** Who the engine wrote an injected user turn for (ChatInfo.user_turn_origin). */
@@ -459,10 +475,13 @@ export type TurnOrigin =
   | 'loop_stop'
 
 export interface ChatMessage {
+  /** Background notes can update occupancy without changing the reply footer. */
+  contextReport?: Record<string, string>
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: string
   tool_name?: string
+  workflow_tool_use_id?: string
   is_error?: boolean
   effective_model?: string
   // Populated when tool_name === '_subagent': one subagent call's card, rendered in the
@@ -515,80 +534,23 @@ export interface ChatMessage {
   // absolute index in the server's full assembled history; `lazy` marks a
   // pruned row whose full content must be fetched from the part endpoint.
   i?: number
+  // Run pages count the whole run as one index. Distinguish its rendered rows.
+  run_row?: number
+  activity?: { revision: string; step: string | number; count?: number }
   lazy?: boolean
   full_length?: number
 }
 
-// ── WebSocket events ────────────────────────────────────────────────────
-
-export type WsEvent =
-  // parent_tool_use_id is set when the event came from inside a Task
-  // subagent. Its value is the parent's tool_use_id for the Task dispatch,
-  // so the client can look up the subagent's description and label the
-  // line in the trace ("[Explore] $ Bash …").
-  | {
-      type: 'text_delta';
-      text: string;
-      parent_tool_use_id?: string;
-      phase?: 'commentary' | 'final_answer';
-    }
-  | {
-      type: 'tool_use';
-      tool_name: string;
-      tool_input?: string;
-      tool_use_id?: string;
-      parent_tool_use_id?: string;
-      request_id?: string;
-      session_id?: string;
-      // Set by the backend when the tool mutates a file on disk. The PWA
-      // renders this as a standalone inline preview card instead of folding
-      // it into the generic _activity row. Path may be workspace-relative
-      // or absolute; the viewer enforces file-type and size allowlists.
-      file_touch?: { file_path: string; action: string };
-      // Populated when one shell command creates/overwrites multiple files.
-      file_touches?: Array<{ file_path: string; action: string }>;
-      // A shell call (ACP execute kind): its card is keyed by tool_use_id, `tool_input` is the command.
-      shell?: boolean;
-      shell_background?: boolean;
-    }
-  // A call's completion, as its own frame. OpenCode emits one after every
-  // call; Claude emits none. It marks the call's existing trace line
-  // instead of painting a second one (#1416).
-  | {
-      type: 'tool_result';
-      tool_name?: string;
-      tool_use_id?: string;
-      is_error?: boolean;
-      detail?: string;
-      parent_tool_use_id?: string;
-      session_id?: string;
-      // A subagent's launch acknowledgement: the subagent keeps running.
-      background?: boolean;
-      // A subagent's terminal child status (completed, failed, interrupted).
-      subagent_status?: string;
-      // A shell call's facts; each is sent only when set.
-      exit_code?: number;
-      output_tail?: string;
-      shell_id?: string;
-      shell_pid?: number;
-      output_path?: string;
-      // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
-      schedule?: ScheduleCardRef;
-    }
-  | { type: 'thinking'; text: string; parent_tool_use_id?: string }
-  | { type: 'status'; message: string }
-  | { type: 'model_changed'; model: string }
+// Application-specific AG-UI CUSTOM payloads on the chat socket.
+export type ChatControl =
+  | { name: 'ciao.status'; value: { message: string } }
+  | { name: 'ciao.model_changed'; value: { model: string } }
   // Running token totals for the in-flight turn (cumulative, monotonic).
   // Emitted from partial stream events so the live trace can show a token
   // count as the model works; the authoritative totals still land on `result`.
-  | { type: 'token_usage'; input_tokens: number; output_tokens: number }
-  // `stopped` marks the synthetic result a user Stop publishes: a real turn
-  // never carries it. The partial text still renders, but the turn is not an
-  // answer, so it must not raise an unread badge on a backgrounded tab.
-  | { type: 'result'; text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; sent_at?: string; completed_at?: string; duration_ms?: number }
-  | { type: 'permission_request'; tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string }
-  | {
-      type: 'permission_response_result';
+  | { name: 'ciao.token_usage'; value: { input_tokens: number; output_tokens: number } }
+  | { name: 'ciao.permission_request'; value: { tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string } }
+  | { name: 'ciao.permission_response_result'; value: {
       request_id: string;
       session_id?: string;
       ok: boolean;
@@ -596,13 +558,12 @@ export type WsEvent =
       retryable?: boolean;
       expired?: boolean;
       already_resolved?: boolean;
-    }
-  | { type: 'permission_resolved'; request_id: string; session_id?: string }
+    } }
+  | { name: 'ciao.permission_resolved'; value: { request_id: string; session_id?: string } }
   // The selected model cannot see the attached images; the engine asks the
   // user to pick a vision-capable model before dispatching. Answered via a
   // `capability_response` client message (action switch | picker | cancel).
-  | {
-      type: 'model_capability_question';
+  | { name: 'ciao.model_capability_question'; value: {
       request_id: string;
       missing: string;
       current_model: string;
@@ -613,10 +574,9 @@ export type WsEvent =
         disabled?: boolean;
       }>;
       timeout_s: number;
-    }
-  | { type: 'chat_title'; chat_id: string; title: string }
-  | {
-      type: 'user_echo';
+    } }
+  | { name: 'ciao.chat_title'; value: { chat_id: string; title: string } }
+  | { name: 'ciao.user_echo'; value: {
       text: string;
       images?: string[];
       turn_index?: number;
@@ -630,17 +590,16 @@ export type WsEvent =
       // True when the engine already owns this send id: the frame was a
       // repeat of a turn that ran, and no second turn was started.
       duplicate?: boolean;
-    }
+    } }
   // The notice a provider's own continuation answers (background work that
   // finished). History serves it as a system row with the same origin and no
   // turn index, so the live view draws exactly that row.
-  | { type: 'wake_notice'; text: string; origin: TurnOrigin }
+  | { name: 'ciao.wake_notice'; value: { text: string; origin: TurnOrigin } }
   // A tool call was refused (user Deny, or the auto-deny on an unattended
   // run). The call never executed, so any file card already painted for this
   // tool_use_id has to be retracted.
-  | { type: 'tool_denied'; tool_use_id: string }
-  | {
-      type: 'question_response_result';
+  | { name: 'ciao.tool_denied'; value: { tool_use_id: string } }
+  | { name: 'ciao.question_response_result'; value: {
       request_id: string;
       session_id?: string;
       ok: boolean;
@@ -649,28 +608,39 @@ export type WsEvent =
       retryable?: boolean;
       delivered_as_message?: boolean;
       already_resolved?: boolean;
-    }
-  | { type: 'question_resolved'; request_id: string; session_id?: string }
-  | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; send_id?: string }
-  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean }> }
-  | { type: 'queue_take_result'; request_id: string; entry_id: string; ok: boolean; text: string; images: string[] }
+    } }
+  | { name: 'ciao.question_resolved'; value: { request_id: string; session_id?: string } }
+  | { name: 'ciao.queued'; value: { id?: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; send_id?: string } }
+  | { name: 'ciao.queue_state'; value: { queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; held?: boolean }> } }
+  | { name: 'ciao.queue_take_result'; value: { request_id: string; entry_id: string; ok: boolean; text: string; images: string[] } }
+  | { name: 'ciao.queue_send_error'; value: { message: string; entry_ids?: string[] } }
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
-  | { type: 'prompt_cancelled'; turn_index: number }
-  | { type: 'error'; message: string; retryable?: boolean; send_id?: string }
-  | { type: 'auth_required'; message?: string }
+  | { name: 'ciao.prompt_cancelled'; value: { turn_index: number } }
+  | { name: 'ciao.handover'; value: ChatMessage }
+  | { name: 'ciao.auth_required'; value: { message?: string } }
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
-  | { type: 'server_restarting'; message: string; send_id?: string }
-  | { type: 'chat_retry'; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
+  | { name: 'ciao.server_restarting'; value: { message: string; send_id?: string } }
+  | { name: 'ciao.chat_retry'; value: { status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean } }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
-  | { type: 'keepalive' }
+  | { name: 'ciao.keepalive'; value: Record<string, never> }
+
+/** A running turn the agent has sent nothing for in a long time. */
+export interface StalledTurn {
+  since: string
+  /** A tool or subagent is still open, so the silence may be a long step. */
+  step_open: boolean
+  /** `full` now, `was_full` around the moment it went silent. */
+  disk: '' | 'full' | 'was_full'
+}
 
 // Global awareness events from /ws/events
 export type EventsWsMessage =
   | { type: 'keepalive' }
-  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; stalled?: Record<string, StalledTurn>; result_pending?: string[]; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'chat_result_pending'; chat_id: string; pending: boolean }
   | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; revision: string }
   | ({ type: 'appearance_settings_changed' } & AppearancePayload)
   | { type: 'chat_pin_changed'; chat_id: string; path: string; dismissed_paths: string[]; revision: number }
@@ -678,6 +648,8 @@ export type EventsWsMessage =
   // How many background shells the chat's live agent session runs now; 0 clears the mark.
   | { type: 'chat_shells'; chat_id: string; project_id: string; running_shells: number }
   | { type: 'chat_agents'; chat_id: string; project_id: string; running_agents: number }
+  // A running turn went silent; null once it speaks again.
+  | { type: 'chat_stalled'; chat_id: string; project_id: string; stalled: StalledTurn | null }
   | { type: 'chat_created'; chat: ChatInfo }
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
   | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }
@@ -690,7 +662,7 @@ export type EventsWsMessage =
   | { type: 'chat_archived'; chat_id: string; project_id: string; archive_path?: string }
   | { type: 'chat_postprocess'; chat_id: string; project_id: string; postprocess: ChatPostprocess | null }
   | { type: 'chat_deleted'; chat_id: string; project_id: string; reason?: string }
-  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
+  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; failed_at?: string; loop_run?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   | { type: 'project_created'; project: ProjectInfo }
   | { type: 'project_updated'; project: ProjectInfo }
   | { type: 'project_deleted'; project_id: string }
@@ -711,6 +683,8 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  errorSource?: import('./fixError').ErrorSource
+  queueEntryIds?: string[]
   notificationEventId?: string
   notificationKind?: 'result' | 'approval' | 'question'
   id: number
@@ -806,10 +780,12 @@ export interface Schedule {
   // network retry in the run chat; the retried turn writes 'ok' or 'error'
   // (schedules.RUN_STATUS_RETRYING).
   last_status?: '' | 'running' | 'ok' | 'error' | 'busy' | 'missing-chat' | 'skipped' | 'retrying'
+  loop_error_superseded?: boolean
   day_of_month: number | null
   run_at_date: string | null
   web_chat_id: string | null
   web_project_id: string | null
+  artifact_id?: string | null
   workspace: WorkspaceName
   model: string
   provider?: RuntimeProvider
@@ -953,7 +929,7 @@ export interface StatusResponse {
 export interface ModelsResponse {
   models: string[]
   default: string
-  // Keyed by provider id: claude, opencode.
+  // Keyed by runtime provider id.
   provider_models: Record<string, string[]>
   provider_defaults: Record<string, string>
   // Models reachable through opencode's connected backends, already
@@ -1013,6 +989,8 @@ export type HostTerminalAction =
   | 'opencode-login'
   | 'codex-install'
   | 'codex-login'
+  | 'agy-install'
+  | 'agy-login'
   | 'skills-update'
   | 'opencode-update'
   | 'claude-update'
@@ -1083,7 +1061,7 @@ export interface ProviderConnection {
   path_command?: string
   /** Terminal action that runs the command shown for this row, when the engine offers one. */
   terminal_action?: HostTerminalAction
-  /** The agent CLI's launch command (`claude`, `opencode`, `codex`), typed into the in-app terminal. Absent when the CLI is not installed. */
+  /** The agent CLI's launch command, typed into the in-app terminal. Absent when the CLI is not installed. */
   mcp_command?: string
   /** The input typed after the CLI has started, once it has drawn its screen: the slash command that opens its MCP view (`/mcp`, or `/mcps` for OpenCode). */
   mcp_slash?: string

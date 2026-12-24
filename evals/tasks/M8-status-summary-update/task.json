@@ -1,0 +1,20 @@
+{
+  "id": "M8-status-summary-update",
+  "tier": "medium",
+  "category": "status_update",
+  "prompt": "Bring Documents/workshop-status.md up to date in place using the handoff note. Keep items without a change, replace superseded statuses, and include any new item. Keep the existing 'Item: status' format and use the handoff's status wording. One line per item, no second summary; leave the handoff intact.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {
+      "kind": "note_fields", "path": "memory-vault/Documents/workshop-status.md",
+      "fields": {"Platen": "ready for pickup", "Drying line": "installed", "Ink tray": "ordered"},
+      "excludes": ["waiting for parts", "packed for transit"]
+    },
+    {"kind": "unchanged", "path": "memory-vault/Documents/workshop-handoff.md"},
+    {"kind": "frontmatter_valid", "path": "memory-vault/Documents/workshop-status.md"},
+    {"kind": "new_files", "glob": "**/*.md", "max": 0}
+  ]
+}

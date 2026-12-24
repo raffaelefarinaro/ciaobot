@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import type { Pinia } from 'pinia'
+import { defineComponent, h } from 'vue'
 import HomeReviewSummary from '../components/HomeReviewSummary.vue'
+import '../components/dockedWindowRows.css'
 import type { Schedule } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import { statsRoutes } from './homeTodayStatsFixture'
@@ -154,7 +156,7 @@ function careStory(report: CareReport, detail: RegExp, glyph: string, title = 'W
   }
 }
 
-export const CareComplete: Story = careStory(careReports.complete, /Done .* · 5 of 5 steps/, 'done')
+export const CareComplete: Story = careStory(careReports.complete, /Done .* · 5 of 5 steps · 4 notes reviewed/, 'done')
 export const CareNeedsYou: Story = careStory(careReports.needsYou, /4 things need you/, 'blocked', 'Care needs you')
 export const CareBlocked: Story = careStory(careReports.blocked, /4 of 6 steps · 2 blocked/, 'blocked', 'Care did not finish')
 export const CareInterrupted: Story = careStory(careReports.interrupted, /Interrupted · 2 of 6 steps/, 'blocked', 'Care was cut off')
@@ -163,9 +165,27 @@ export const CareRunning: Story = careStory(careReports.running, /Running now ·
 export const CareRunningStale: Story = careStory(careReports.runningStale, /Running now/, 'running', 'Care is running')
 export const CareNeverRun: Story = careStory(careReports.never, /Not run yet\. It runs every day\./, 'open')
 
+// Match HomeSurface's row and divider styling in the two queue previews.
+const ReviewRail = defineComponent({
+  render: () => h('aside', { class: 'home-rail home-sidebar docked-window', style: 'max-width: 320px' }, [h(HomeReviewSummary)]),
+})
+
+export const CareWithCapturesOnly: Story = {
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('captured'), careRoute(careReports.complete)] } },
+  render: () => renderSeeded(ReviewRail, {
+    label: 'Synthetic review summary with 25+ captures and no decisions',
+    seed: seedReview({ automations: { loaded: true } }),
+  }),
+  play: async ({ canvas, canvasElement }) => {
+    await assertFenceQuiet(canvas)
+    expect(await canvas.findByRole('button', { name: /^Workspace care/ })).toBeTruthy()
+    expect(canvasElement.querySelector('.home-memory-list')).toBeNull()
+  },
+}
+
 export const CareWithQueue: Story = {
   parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.blocked)] } },
-  render: () => renderSeeded(HomeReviewSummary, {
+  render: () => renderSeeded(ReviewRail, {
     label: 'Synthetic review summary with Workspace Care and Memory Queue',
     seed: seedReview({ automations: { loaded: true } }),
   }),

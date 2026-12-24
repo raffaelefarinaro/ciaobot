@@ -27,10 +27,14 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html" aria-current="page">Memory</a>
         <a href="features.html">Features</a>
+        <a href="releases.html">What’s new</a>
         <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
@@ -147,14 +151,14 @@
       <ol class="steps">
         <li><strong>Checks it can run.</strong> If this version of Ciaobot lacks a command the run needs, it stops at once with “Care cannot run … update Ciaobot” and changes nothing.</li>
         <li><strong>Writes a checklist.</strong> It reads the last report, runs read-only checks, and writes one unticked line per step that is due into <code>Workspace/Care-Report.md</code>. When nothing is due it says so and stops.</li>
-        <li><strong>Runs each due step, one at a time.</strong> Each step runs in a fresh subagent that is told only the folder, the date, and two files to read: the rules below and that step's instructions.</li>
+        <li><strong>Runs each due step, one at a time.</strong> Care follows the shared rules and the instructions for each step.</li>
         <li><strong>Checks the work, then ticks.</strong> The run itself runs the step's check and ticks the line only with the step's evidence and the check's output. Otherwise the line is marked blocked, with the reason.</li>
-        <li><strong>Tries a blocked step once more.</strong> After a second block it stays blocked. The run does not finish while any line is still open.</li>
+        <li><strong>Tries a blocked step once more.</strong> The older-notes review waits for the next daily run instead. Other steps stay blocked after a second attempt. The run does not finish while any line is still open.</li>
         <li><strong>Counts and reports.</strong> It adds a numbered “What needs you” list to the report: one decision per item, in plain words, each naming the file to open. What you need not act on (work a limit left for the next run, a step that runs again tomorrow) goes in a separate “Notes” list instead. Then it ends with a reply of a few short lines: how many steps finished and how many things need you, then those things, each saying which button to use in the app.</li>
       </ol>
 
       <h3 id="care-steps-h">The steps</h3>
-      <p>Two steps run when their daily check finds work; four are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
+      <p>Three steps run when their daily check finds work; three are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
       <ol class="care-steps" role="list">
           <li id="step-unsure">
             <h4>Apply the lines you ticked <code>unsure</code></h4>
@@ -177,11 +181,11 @@
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-2-regions.md">curation-pass-2-regions.md</a></p>
           </li>
           <li id="step-stale">
-            <h4>Re-check notes nobody has checked in a while <code>stale</code></h4>
+            <h4>Review older notes <code>stale</code></h4>
             <dl>
-              <dt>Runs when</dt><dd>weekly, when the memory audit lists stale notes in this workspace.</dd>
-              <dt>What it does</dt><dd><p>Takes up to five stale notes, oldest first. For each it reads the note and the notes related to it, and judges each fact against real sources: those related notes and the files and projects the note names. Reading the note alone does not count as checking it. It fixes what the sources plainly contradict, in the note, citing the source, and marks a sentence <code>[verified: date]</code> only after checking that sentence. Once every fact in a note is checked that way, it sets the note's <code>updated:</code> date to today, which is what takes the note off the stale list; a note with any fact left unchecked keeps its old date. It keeps a list of the notes it checked, so a note left in doubt waits 30 days and the next run moves on to others. A doubt, or two sources that disagree (both quoted), goes on the Unsure list. It never retires or deletes a note; it writes a proposal to retire it.</p></dd>
-              <dt>Checked by</dt><dd>it runs the audit again: no note it says it re-checked in full may still be listed as stale.</dd>
+              <dt>Runs when</dt><dd>daily, when this workspace has eligible notes.</dd>
+              <dt>What it does</dt><dd><p>Reviews up to 10 eligible notes, oldest first. This counts as one step on Home. The Map shows all notes due for review, before this limit. Notes qualify after 30 days, excluding logs, journals, Workspace records, templates and completed projects. For each it reads the note and the notes related to it, and judges each fact against real sources: those related notes and the files and projects the note names. Reading the note alone does not count as checking it. It fixes what the sources plainly contradict, in the note, citing the source, and marks a sentence <code>[verified: date]</code> only after checking that sentence. Once every fact in a note is checked that way, it sets the note's <code>updated:</code> date to today. Otherwise it keeps the old date. Either way, Care waits 30 days before reviewing the note again. The Map can still flag individual facts. Missing evidence leaves a fact unchanged; conflicting durable sources go to Unsure. Care can propose retirement but never deletes a note.</p></dd>
+              <dt>Checked by</dt><dd>Care checks the review log and reruns the audit. It also checks the date and fact stamps of each note it reports as fully verified.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md">curation-pass-3-stale-notes.md</a></p>
           </li>
@@ -215,7 +219,7 @@
       </ol>
 
       <h3 id="care-weekly">Weekly steps and retries</h3>
-      <p>The four weekly steps (stale, hygiene, guide review and rules) are due when the report's “Weekly done” date is missing or seven or more days old. That date moves to today only when every weekly line of the run is ticked or blocked. A weekly step that ends blocked is retried on its own on the next run, without the rest of the weekly batch, and the report counts the runs. A retry that succeeds is dropped; after three runs blocked it stops retrying and is listed under “What needs you” with its reason.</p>
+      <p>The three weekly steps (hygiene, guide review and rules) are due when the report's “Weekly done” date is missing or seven or more days old. That date moves to today only when every weekly line of the run is ticked or blocked. A weekly step that ends blocked is retried on its own on the next run, without the rest of the weekly batch, and the report counts the runs. A retry that succeeds is dropped; after three runs blocked it stops retrying and is listed under “What needs you” with its reason.</p>
 
       <h3 id="care-rules">Rules every step follows</h3>
       <ul>
@@ -232,7 +236,7 @@
 
       <h3 id="care-results">Where to see what it did</h3>
       <ul>
-        <li><strong>Home.</strong> Look for the care status in <em>At a glance</em> or <em>Needs you</em>, depending on the layout. It opens the Care report.</li>
+        <li><strong>Home.</strong> Under <em>At a glance</em>, select <em>Workspace care</em> to open the Care report. On a narrow screen, expand <em>At a glance</em> below your chats first.</li>
         <li><strong>Care report.</strong> What needs you comes first, with links to Unsure, an exact proposal, or the relevant note or report section. The checklist and the run's notes are below. <strong>Run care again</strong> rechecks what is due.</li>
         <li><strong>Memory → Changes.</strong> See logged replacements and removals, completed Care steps, skill suggestions and notes created through Queue. <strong>Undo</strong>, where offered, opens a draft chat so you can decide whether to restore the earlier text.</li>
         <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> records the run, <code>Workspace/Unsure.md</code> holds the existing Unsure list, <code>Workspace/Proposals/</code> holds file-based proposals, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
@@ -270,7 +274,7 @@
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
       <span>Last updated 30 November 2026</span>
-      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
   <script src="assets/site.js" defer></script>

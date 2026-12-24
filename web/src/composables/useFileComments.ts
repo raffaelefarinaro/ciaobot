@@ -1,7 +1,9 @@
 import { computed, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
+import { commentTriggerDock } from '../lib/popoverAnchor'
+import { useCommentDraftAnchor } from './useCommentDraftAnchor'
 import { formatCommentLocation } from '../lib/commentContext'
-import { cleanCommentSelection, findCommentTextMatch, highlightCommentText } from '../lib/commentHighlight'
+import { cleanCommentSelection, commentTextOccurrenceIndex, findCommentTextMatch, highlightCommentText } from '../lib/commentHighlight'
 import type { CsvCellComment, CsvCellRef } from '../components/CsvViewer.vue'
 
 // Shared file-comment subsystem for FileViewerModal and PinnedFilePanel.
@@ -18,7 +20,8 @@ import type { CsvCellComment, CsvCellRef } from '../components/CsvViewer.vue'
 // state, image/pdf/CSV exclusions) and are wired in via `setApplyHighlights`
 // so the shared save/cancel paths re-render highlights per surface.
 
-export type Anchor = { top: number; left: number }
+/** `dock`: where the Comment button itself goes on touch, away from the system's Copy menu. */
+export type Anchor = { top: number; left: number; dock?: { top: number; left: number } }
 export type LineRange = { start: number; end: number } | null
 export type CellRef = { row: number; colIndex: number; colHeader: string } | null
 
@@ -27,6 +30,7 @@ export type FileComment = {
   id: string
   path: string
   selection: string
+  occurrenceIndex?: number
   comment: string
   lineStart?: number | null
   lineEnd?: number | null
@@ -41,10 +45,12 @@ export type FileComment = {
  *  `container`, clamped so it never spills past the container's right edge (a
  *  no-op in the wide modal, required in the narrow pinned panel). Shared by
  *  the Markdown/text selection and the HTML artifact selection, so both put
- *  the same button in the same place. */
+ *  the same button in the same place. On touch the button docks in `area`, the
+ *  visible reading area in viewport coordinates. */
 export function placeCommentTrigger(
   endRect: { top: number; bottom: number; left: number; right: number },
   container: HTMLElement,
+  area: DOMRect,
 ): Anchor {
   const containerRect = container.getBoundingClientRect()
   const triggerWidth = 110  // approximate; matches the rendered "💬 Comment" pill
@@ -53,7 +59,9 @@ export function placeCommentTrigger(
   const idealLeft = endRect.right - containerRect.left + 6
   const maxLeft = container.clientWidth - triggerWidth - panelPad
   const left = Math.max(panelPad, Math.min(idealLeft, maxLeft))
-  return { top, left }
+  const dock = commentTriggerDock(endRect, area)
+  if (!dock) return { top, left }
+  return { top, left, dock: { top: dock.top - containerRect.top, left: dock.left - containerRect.left } }
 }
 
 /** True when `node` sits inside a read-only CSV cell (CsvViewer's td.csv-cell-wrap). */
@@ -64,6 +72,7 @@ function isInsideCsvCell(node: Node | null): boolean {
 
 export type CommentDraft = {
   selection: string
+  occurrenceIndex?: number
   text: string
   lines: LineRange
   cell: CellRef
@@ -138,7 +147,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
 
   // ── Selection → comment draft state ────────────────────────────────
   const selectionAnchor = ref<Anchor | null>(null)
-  const draftAnchor = ref<Anchor | null>(null)
+  const { draftAnchor, followSelection } = useCommentDraftAnchor()
   const commentDraft = ref<CommentDraft | null>(null)
   const composeText = computed({
     get: () => commentDraft.value?.text ?? '',
@@ -147,6 +156,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
     },
   })
   let lastSelectionText = ''
+  let lastOccurrence: number | undefined
   let lastSelectionLines: LineRange = null
   let lastSelectionRange: Range | null = null
   let lastCsvCell: CsvCellRef | null = null
@@ -245,7 +255,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
   //     substring-search the source markdown for the first ~50 chars (start
   //     line) and the last ~50 chars (end line) of the selection. Falls back
   //     to a single line when the second search misses.
-  function computeSelectionLines(range: Range, selectionText: string): LineRange {
+  function computeSelectionLines(range: Range, selectionText: string, occurrenceIndex?: number): LineRange {
     const src = content()
     if (!src) return null
 
@@ -268,10 +278,15 @@ export function useFileComments(options: UseFileCommentsOptions) {
     // Markdown branch: best-effort substring lookup.
     const trimmed = selectionText.trim()
     if (!trimmed) return null
-    const sourceMatch = findCommentTextMatch(src, trimmed)
+    // Count formatted copies too. Removing inline delimiters preserves line
+    // numbers, but offsets must be measured in the same stripped string.
+    const prose = /[*`~]|__/.test(trimmed) ? src : src
+      .replace(/\[([^[\]\n]+)\]\([^\n)]*\)/g, '$1')
+      .replace(/\*+|`+|~~|__|(?<!\w)_|_(?!\w)/g, '')
+    const sourceMatch = findCommentTextMatch(prose, trimmed, occurrenceIndex)
     if (sourceMatch) {
-      const start = lineAt(src, sourceMatch.start)
-      const end = lineAt(src, Math.max(sourceMatch.start, sourceMatch.end - 1))
+      const start = lineAt(prose, sourceMatch.start)
+      const end = lineAt(prose, Math.max(sourceMatch.start, sourceMatch.end - 1))
       return { start, end: Math.max(end, start) }
     }
     const head = trimmed.slice(0, 60)
@@ -323,7 +338,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
       return
     }
 
-    selectionAnchor.value = placeCommentTrigger(endRect, container)
+    selectionAnchor.value = placeCommentTrigger(endRect, container, bodyRect)
   }
 
   // Track the live selection for the floating trigger. Only reacts to
@@ -365,7 +380,10 @@ export function useFileComments(options: UseFileCommentsOptions) {
       return
     }
     lastSelectionText = text
-    lastSelectionLines = computeSelectionLines(range, text)
+    const md = mdEl.value
+    const offset = md && charOffsetFrom(md, range.startContainer, range.startOffset)
+    lastOccurrence = md && offset != null ? commentTextOccurrenceIndex(md.textContent ?? '', text, offset) : undefined
+    lastSelectionLines = computeSelectionLines(range, text, lastOccurrence)
     lastSelectionRange = range.cloneRange()
     updateSelectionAnchorFromRange(range)
   }
@@ -448,9 +466,10 @@ export function useFileComments(options: UseFileCommentsOptions) {
   function openCommentForSelection(initialText = ''): void {
     if (!selectionAnchor.value || !lastSelectionText) return
     closeReadPopover?.()
-    draftAnchor.value = toViewportAnchor(selectionAnchor.value)
+    followSelection(toViewportAnchor(selectionAnchor.value), lastSelectionRange, mdEl.value)
     commentDraft.value = {
       selection: lastSelectionText,
+      occurrenceIndex: lastOccurrence,
       text: initialText,
       lines: lastSelectionLines,
       cell: null,
@@ -491,6 +510,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
     projectsStore.addPendingComment({
       path: path(),
       selection: draft.selection,
+      occurrenceIndex: draft.occurrenceIndex,
       comment: note,
       lineStart: draft.lines?.start ?? null,
       lineEnd: draft.lines?.end ?? null,

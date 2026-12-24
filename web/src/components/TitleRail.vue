@@ -60,7 +60,14 @@
           position-strategy="fixed"
           @close-auto-focus="finishTabExit"
         >
-          <div :aria-labelledby="recentHeadingId" class="title-rail-recents" @keydown.capture="tabOutOfRecents">
+          <div
+            ref="recentsEl"
+            :aria-labelledby="recentHeadingId"
+            class="title-rail-recents"
+            data-recent-chats
+            @keydown.capture="tabOutOfRecents"
+            @keydown="onRecentsKeydown"
+          >
             <slot name="recent" :close="closeRecents" :heading-id="recentHeadingId" />
           </div>
         </PopoverContent>
@@ -87,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import {
   RAIL_SETTLE_MS,
@@ -126,10 +133,46 @@ const emit = defineEmits<{
 }>()
 
 const neighbours = computed(() => railNeighbours(props.items.map(i => i.id), props.currentId))
+const slots = useSlots()
 const recentOpen = ref(false)
+const recentsEl = ref<HTMLElement | null>(null)
 const recentHeadingId = useId()
 
 function closeRecents(): void { recentOpen.value = false }
+
+function recentRows(): HTMLButtonElement[] {
+  return Array.from(recentsEl.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+}
+
+// Focus a row of the open popover: a step wraps; from outside the rows, +1 is the first.
+function focusRecentRow(to: 1 | -1 | 'first' | 'last'): boolean {
+  const rows = recentRows()
+  if (!rows.length) return false
+  const at = rows.indexOf(document.activeElement as HTMLButtonElement)
+  const index = to === 'first' ? 0 : to === 'last' ? rows.length - 1
+    : at < 0 ? (to === 1 ? 0 : rows.length - 1)
+    : (at + to + rows.length) % rows.length
+  rows[index].focus()
+  return true
+}
+
+function onRecentsKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const to = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1
+    : event.key === 'Home' ? 'first' : event.key === 'End' ? 'last' : null
+  if (to !== null && focusRecentRow(to)) event.preventDefault()
+}
+
+/**
+ * The keyboard way into Recently opened: opens the popover (Reka's open
+ * auto-focus lands on the first row); while it is open, steps to the next row.
+ */
+function openRecents(): boolean {
+  if (!slots.recent) return false
+  if (!recentOpen.value) { recentOpen.value = true; return true }
+  focusRecentRow(1)
+  return true
+}
 
 // Reka loops Tab in the popup. At either end, continue in the header's natural
 // tab order instead. Escape still uses Reka's normal focus return.
@@ -275,7 +318,7 @@ function slide(direction: -1 | 1): boolean {
   return true
 }
 
-defineExpose({ slide })
+defineExpose({ slide, openRecents })
 
 function settle(): void {
   timer = null
@@ -518,7 +561,7 @@ onBeforeUnmount(() => {
    items are columns, where that basis is a height. Keep it a 10rem by 12px bar on the
    title line. */
 .title-rail-item .chat-title-shimmer { flex: none; width: 10rem; max-width: 100%; height: 12px; margin-block: calc((var(--text-lg) * 1.25 - 12px) / 2); }
-.title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--fg3); }
+.title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--ink-project, var(--fg3)); }
 /* A phone header is one row: the menu, this title and the ⋯ control. The title
    steps down to body size there so more of it fits between the two buttons; it
    stays one line, with the project beneath it. Same breakpoint as PaneHeader's

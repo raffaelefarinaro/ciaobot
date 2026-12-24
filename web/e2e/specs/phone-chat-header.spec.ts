@@ -82,7 +82,7 @@ test.describe('phone chat header', () => {
     await expect(page.locator('#chat-work-rail .chat-repo-section .chat-repo-row').first()).toBeVisible()
   })
 
-  test('the ⋯ menu holds Chat details, Notifications and Back', async ({ page }) => {
+  test('the ⋯ menu holds Chat details, Notifications, Archive and Back', async ({ page }) => {
     // Back needs in-app history, so reach the chat from Home through the inbox
     // (its row navigates), not by a full load.
     await seedInbox(page, {
@@ -105,7 +105,7 @@ test.describe('phone chat header', () => {
     const names = menu.getByRole('menuitem')
     await expect(names.filter({ hasText: 'Chat details' })).toBeVisible()
     await expect(names.filter({ hasText: 'Notifications' })).toBeVisible()
-    await expect(names.filter({ hasText: 'Archive' })).toHaveCount(0)
+    await expect(menu.getByRole('menuitem', { name: 'Archive', exact: true })).toBeVisible()
     await expect(names.filter({ hasText: /^Back to/ })).toBeVisible()
     for (const item of await names.all()) {
       expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)

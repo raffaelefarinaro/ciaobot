@@ -70,7 +70,17 @@ version_patch=${version_rest#*.}
     || { echo "pyproject.toml version $short_version: minor and patch must each be below 100" >&2; exit 1; }
 bundle_build=$((version_major * 10000 + version_minor * 100 + version_patch))
 
-swift build -c release
+# Keep the Rust decoder out of ordinary SwiftPM tests and extensions.
+phonon=
+if [ -f Phonon/Package.swift ] && [ "$(uname -m)" = arm64 ]; then
+    phonon=yes
+    swift build -c release --product CiaobotChatWidget
+    swift build -c release --product CiaobotShareExtension
+    sh scripts/phonon.sh mac
+else
+    echo "Building without Phonon (requires Apple Silicon)"
+    swift build -c release
+fi
 binary_dir=$(swift build -c release --show-bin-path)
 [ -d "$build_dir" ] && [ ! -L "$build_dir" ] \
     || { echo "refusing symlinked build directory: $build_dir" >&2; exit 1; }
@@ -123,6 +133,14 @@ mkdir -p "$frameworks"
 [ -d "$frameworks" ] && [ ! -L "$frameworks" ] \
     || { echo "Frameworks is not a real directory: $frameworks" >&2; exit 1; }
 scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" >/dev/null
+# Every SwiftPM app build has a manifest. The standalone staging fixture
+# supplies stub executables with no Swift package or dependency checkouts.
+if [ -f Package.swift ]; then
+    sh scripts/embed-swift-licenses.sh "$resources/ThirdPartyLicenses"
+fi
+if [ -n "$phonon" ]; then
+    sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
+fi
 
 command -v otool >/dev/null || { echo "otool is required to verify Sparkle linkage" >&2; exit 1; }
 otool -L "$bundle/Contents/MacOS/CiaobotMac" \
@@ -230,6 +248,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Ciaobot uses the microphone when you dictate a chat message.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Ciaobot transcribes your dictation on this Mac using on-device speech recognition.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 $update_plist
 </dict></plist>
@@ -254,15 +274,34 @@ xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotChatWidget.swi
     -I "$binary_dir" -I "$binary_dir/Modules" \
     -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
     -Xfrontend -emit-const-values-path -Xfrontend "$intent_values" "$intent_source"
+# The foreground intent is statically linked from the shared SwiftPM module.
+# Both bundles need its descriptor, but only the widget gets Edit Widget.
+quick_source="$PWD/Sources/CiaobotWidgetData/QuickActionIntent.swift"
+quick_values="$staging_root/quick.swiftconstvalues"
+xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotWidgetData.swiftmodule" \
+    -parse-as-library -module-name CiaobotWidgetData -target "$triple" -sdk "$sdk" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
+    -Xfrontend -emit-const-values-path -Xfrontend "$quick_values" "$quick_source"
+printf '%s\n' "$quick_source" > "$staging_root/widget.sources"
+printf '%s\n' "$quick_values" > "$staging_root/widget.constants"
+extract_intents() {
+    output=$1
+    module=$2
+    shift 2
+    xcrun appintentsmetadataprocessor --output "$output" \
+        --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
+        --module-name "$module" --sdk-root "$sdk" \
+        --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
+        --platform-family macOS --deployment-target "$minimum_system_version" \
+        --target-triple "$triple" \
+        --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants" "$@"
+    plutil -extract actions.QuickActionIntent xml1 -o /dev/null "$output/Metadata.appintents/extract.actionsdata"
+}
+extract_intents "$resources" CiaobotWidgetData
+printf '%s\n' "$resources/Metadata.appintents/extract.actionsdata" > "$staging_root/widget.static"
 printf '%s\n' "$intent_source" > "$staging_root/widget.sources"
 printf '%s\n' "$intent_values" > "$staging_root/widget.constants"
-xcrun appintentsmetadataprocessor --output "$widget/Resources" \
-    --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
-    --module-name CiaobotChatWidget --sdk-root "$sdk" \
-    --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
-    --platform-family macOS --deployment-target "$minimum_system_version" \
-    --target-triple "$triple" \
-    --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants"
+extract_intents "$widget/Resources" CiaobotChatWidget --static-metadata-file-list "$staging_root/widget.static"
 plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
 cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

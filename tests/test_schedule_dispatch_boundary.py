@@ -34,7 +34,7 @@ from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef
 from ciao.models import BridgeMode, ResultEvent
 from ciao.provider_service import ProviderService
 from ciao.schedule_command import CommandRun
-from ciao.schedules import ScheduleEntry
+from ciao.schedules import ScheduleEntry, ScheduleManager, ScheduleStore
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.app import create_app
@@ -50,6 +50,7 @@ from tests.test_workspace_archive import _manager as workspace_manager
 
 class _Stream:
     user_stopped = False
+    loop_not_started = False
     care_dispatch_token: object | None = None
 
     def __init__(self, events: list[dict[str, object]]) -> None:
@@ -82,6 +83,9 @@ class _MutatingStream(_Stream):
 
 class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
+
+    def chat_stream_active(self, chat_id: str) -> bool:
+        return False
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
         self.loop_dispatches: list[tuple[str, str]] = []
@@ -271,7 +275,10 @@ class _ScheduleHost:
         self.care_in_flight.discard(chat_id)
         self.care_calls.append(("end", chat_id))
 
-    async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None:
+    async def archive_chat(self, chat_id: str, *, commit_guard=None) -> ArchiveOutcome | None:
+        if commit_guard:
+            with commit_guard():
+                pass
         self.archives.append(chat_id)
         return None
 
@@ -443,6 +450,42 @@ async def test_a_run_without_a_denial_is_unchanged(
 
     assert result == {"chat_id": "chat-1", "status": "ok"}
     assert rows[0].status == "ok" and rows[0].error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_restart_during_archive_classification_does_not_replay_completed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, superseded: bool,
+) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = store.create(
+        daily_time_utc="08:00", timezone_name="UTC", prompt="Brief me", model="opus",
+        chat_id=0, frequency="daily", web_project_id="project-1", archive_policy="auto",
+    )
+    entry.created_at = "2026-09-01T00:00:00Z"
+    store.replace(entry)
+    manager = ScheduleManager(store=store)
+    await manager.tick(now=datetime(2026, 9, 2, 8, tzinfo=UTC))
+    running = store.get(entry.schedule_id)
+    assert running is not None and running.last_status == "running"
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "done", "is_error": False}])
+    host.schedule_store = store
+
+    async def interrupted_classifier(entry, outcome, *, chat_id):
+        assert outcome.final_text == "done"
+        if superseded:
+            await manager.dispatch_now(entry.schedule_id, now=datetime(2026, 9, 2, 8, 1, tzinfo=UTC))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(host, "_schedule_run_needs_user", interrupted_classifier)
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    with pytest.raises(asyncio.CancelledError):
+        await dispatcher.dispatch_schedule(running, running.prompt, "opus", "auto", "claude")
+
+    restarted = ScheduleManager(store=ScheduleStore(tmp_path))
+    assert await restarted.catch_up(now=datetime(2026, 9, 2, 8, 37, tzinfo=UTC)) == []
+    assert store.get(entry.schedule_id).last_status == ("error" if superseded else "ok")
+    assert store.get(entry.schedule_id).last_completed_on == "2026-09-02"
 
 
 @pytest.mark.asyncio
@@ -1479,6 +1522,79 @@ async def test_a_clean_care_run_that_took_no_lease_stays_ok(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["nothing", "weekly", "failed", "replaced"])
+async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatch, case):
+    from starlette.testclient import TestClient
+
+    from ciao.care_report import fresh_report_stamp, publish_shared_health
+    from tests.session import signed_in
+    from tests.test_shared_brain_graph import approved_identity
+
+    rows = _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path.resolve() / "install")
+    workspace = config.workspace("personal")
+    brain = tmp_path.resolve() / "secret-root"
+    brain.mkdir()
+    workspace.shared_brains.append(SharedBrainLink(
+        name="restricted-brain", path=str(brain), identity=f"folder:{brain}", kind="folder",
+        directory_identity=approved_identity(brain), project_ids=("secret-project",),
+    ))
+    config.persist_workspace_registry()
+    source = brain / "Restricted.md"
+    source.write_text("---\nupdated: 2000-01-01\n---\n# Secret title\nConfidential body")
+    report = Path(config.workspace_vault_root("personal")) / "Workspace" / "Care-Report.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    text = "2026-12-01\nWeekly done: 2026-12-01\n"
+    text += "- [x] hygiene: Review — done; verify: clean\n" if case == "weekly" else "Nothing due\n"
+    text += "## Notes\n- Keep this line.\n"
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "Finished", "is_error": case == "failed"}])
+    host._config = config
+    original = host.start_stream
+
+    def start(*args, **kwargs):
+        report.write_text(text)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(host, "start_stream", start)
+    if case == "replaced":
+        from ciao import shared_brain_review
+        check = shared_brain_review.project_health
+
+        def replace(*args):
+            report.write_text("Nothing due\n## Notes\n- Replaced.\n")
+            return check(*args)
+
+        monkeypatch.setattr(shared_brain_review, "project_health", replace)
+    entry = dataclasses.replace(_curation_entry(), scope="system", last_dispatch_id="care-aggregates")
+    result = await ScheduleDispatcher(host).dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    client = signed_in(TestClient(create_app(config)))
+    url = "/api/care-report?workspace=personal"
+    body = client.get(url).json()
+    assert body["notes"][0] == ("Replaced." if case == "replaced" else "Keep this line.")
+    assert body["counts"]["total"] == int(case == "weekly")
+    assert CaptureStore(config.state_path.parent, workspace).review_page() == ([], None)
+    directory = config.state_path.parent / "care-health"
+    if case in ("failed", "replaced"):
+        assert len(body["notes"]) == 1 and not directory.exists()
+        return
+    assert result["status"] == "ok"
+    assert "Shared brains checked: 1. Notes sampled: 1." in body["notes"]
+    assert any("Stale (1)" in line for line in body["notes"])
+    assert not any("Queue" in line for line in body["notes"])
+    record, = directory.glob("*.json")
+    for secret in ("secret-root", "restricted-brain", "secret-project", "Restricted.md", "Secret title", "Confidential"):
+        assert secret not in repr((body, result, host.started, rows[0].extra, record.read_text()))
+    assert report.read_text() == text and source.read_text().endswith("Confidential body")
+    before = record.stat().st_ino
+    started = datetime.fromisoformat(rows[0].started_at)
+    stamp = fresh_report_stamp(config, workspace, started)
+    publish_shared_health(config, workspace, started, stamp, rows[0].extra)
+    assert record.stat().st_ino == before and client.get(url).json()["notes"] == body["notes"]
+    report.write_text("Nothing due\n")
+    assert client.get(url).json()["notes"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [
     "clean", "failed", "permission-requested", "user-schedule", "moved",
     "stopped", "prompt-cancelled", "reused-stream", "changed-revision-at-review", "missing-follow-up",
@@ -1505,7 +1621,7 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         ]
         assert active_registry_owner(config.state_path.parent) is not None
         external_checks.append(run_id)
-        return {"external_care": "completed"}
+        return {"external_care": "completed", "external_care_counts": {"new": 1, "stale": 1}}
 
     monkeypatch.setattr("ciao.web.schedule_dispatch.capture_external_care", check_external)
     queues = {}
@@ -1581,8 +1697,13 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         _curation_entry(), scope="user" if mode == "user-schedule" else "system", last_dispatch_id="care-1",
     )
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
-    await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    result = await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
     assert "QUEUE_CONTENT_OUTSIDE_PROVIDER" not in repr(host.started)
+
+    for name in ("work", "personal"):
+        guide = config.agent_root(name) / "AGENTS.md"
+        text = guide.read_text() if guide.exists() else ""
+        assert ("Holder" in text) == (name == "personal" and mode in {"clean", "follow-up"})
 
     store, source = queues["personal"]
     proposal, = store.get(source.capture_id).proposals
@@ -1592,6 +1713,8 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         assert (proposal.care_review.run_id, proposal.care_review.revision) == ("care-1", 1)
         assert records[0].extra["managed_queue_reviewed"] == 1
         assert external_checks == ["care-1"]
+        assert "Verify notes" in result["external_care_report"]
+        assert len(host.run_end_notices) == 1 and "Memory → Queue" in host.run_end_notices[0][1]
     else:
         assert proposal.care_review is None
         assert "managed_queue_review" not in records[0].extra
@@ -1730,6 +1853,66 @@ async def test_managed_care_reads_a_real_drain_that_finished_before_subscription
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("takeover", ["never", "report", "queue", "transcript"])
+async def test_care_archives_only_while_it_owns_the_terminal_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takeover: str,
+) -> None:
+    _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "Care finished.", "is_error": False}])
+    host._config = config
+    chat = host._chats["chat-1"]
+    manager = workspace_manager(tmp_path, config)
+    manager._chats = host._chats
+    manager._projects = host._projects
+    manager._save()
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    entry = dataclasses.replace(_curation_entry(archive_policy="auto"), scope="system", last_dispatch_id="care-run")
+    loop = asyncio.get_running_loop()
+    taken = threading.Event()
+
+    def send() -> None:
+        chat.user_turn_ids[str(chat.user_turn_count)] = "person"
+        chat.user_turn_count += 1
+        taken.set()
+
+    async def report(*args):
+        if takeover == "report":
+            send()
+        return {"total": 1, "done": 1}, 1
+
+    def review(*args):
+        if takeover == "queue":
+            loop.call_soon_threadsafe(send)
+            assert taken.wait(2)
+        return {}
+
+    def render(*args, staging_directory=None):
+        if takeover == "transcript":
+            loop.call_soon_threadsafe(send)
+            assert taken.wait(2)
+        path = (staging_directory or tmp_path) / "care.md"
+        path.write_text("Care transcript")
+        return ArchiveOutcome(path=path, turn_count=1)
+
+    monkeypatch.setattr(dispatcher, "_care_report_progress", report)
+    monkeypatch.setattr("ciao.web.schedule_dispatch._review_managed_queue", review)
+    monkeypatch.setattr(manager, "_read_archive_inputs", render)
+    if takeover in {"never", "transcript"}:
+        monkeypatch.setattr(host, "archive_chat", manager.archive_chat)
+    result = await dispatcher.dispatch_schedule(entry, entry.prompt, "model", "auto", "claude")
+    if takeover == "never":
+        assert result["status"] == "ok" and not host.run_end_notices
+        assert chat.archived and Path(result["archived_to"]).read_text() == "Care transcript"
+        return
+    assert taken.is_set() and chat.turn_reference(1) == (1, "person")
+    assert not host.archives and not chat.archived and "archived_to" not in result
+    assert not list(tmp_path.rglob("care.md"))
+    assert result["status"] == "skipped" and not host.run_end_notices
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arm_at", ["never", "classifier", "queue-lock"])
 async def test_managed_care_rechecks_real_retry_at_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm_at: str,
@@ -1815,7 +1998,10 @@ def _archiving_host(tmp_path: Path, events: list[dict[str, object]]) -> _Schedul
     host = _ScheduleHost(tmp_path, events)
     archive = ArchiveOutcome(path=tmp_path / "archive.md", turn_count=1)
 
-    async def archive_chat(chat_id: str) -> ArchiveOutcome | None:
+    async def archive_chat(chat_id: str, *, commit_guard=None) -> ArchiveOutcome | None:
+        if commit_guard:
+            with commit_guard():
+                pass
         host.archives.append(chat_id)
         return archive
 
@@ -1849,11 +2035,21 @@ def fast_poll(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fast_poll")
+@pytest.mark.parametrize("launch", [
+    _LAUNCH_TURN,
+    [
+        # The wrapper succeeded before the first journal poll found a child.
+        {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "w1"},
+        {"type": "tool_result", "tool_use_id": "w1"},
+        {"type": "result", "text": "Workflow launched."},
+    ],
+], ids=["agent", "workflow-before-first-poll"])
 async def test_a_background_subagent_run_is_graded_and_archived_on_its_follow_up_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    launch: list[dict[str, object]],
 ) -> None:
-    host = _archiving_host(tmp_path, _LAUNCH_TURN)
+    host = _archiving_host(tmp_path, launch)
     host.follow_up_pending = True
     rows = _capture_run_records(monkeypatch)
     archived_during_follow_up: list[list[str]] = []
@@ -2102,6 +2298,12 @@ def test_the_cut_off_message_names_the_cap() -> None:
              "shell_id": "b1"},
             {"type": "result", "text": "done", "is_error": False},
         ],
+        [
+            {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "w1"},
+            {"type": "tool_result", "tool_use_id": "w1", "is_error": True},
+            {"type": "tool_result", "tool_use_id": "other"},
+            {"type": "result", "text": "done", "is_error": False},
+        ],
     ],
 )
 async def test_a_run_with_no_background_subagent_never_waits(
@@ -2267,6 +2469,62 @@ async def test_a_held_shell_notice_keeps_the_run_waiting_with_the_real_predicate
     assert archived_at_wake == [[]]
     assert host.classified_text == ["All 7 steps done."]
     assert result["status"] == "ok" and rows[0].status == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["reply", "no-reply", "stale", "wake", "second-reply", "multiple", "no-child"])
+async def test_care_workflow_activity_precedes_native_reply(tmp_path: Path, case: str) -> None:
+    from ciao.web import chat_service
+    from ciao.web.schedule_dispatch import _CareChildRounds, _consume_run_stream
+
+    children = [] if case == "no-child" else ["workflow:call:a"]
+    if case == "multiple":
+        children.append("workflow:call:b")
+    host = _ScheduleHost(tmp_path, [
+        {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "call"},
+        {"type": "tool_result", "tool_use_id": "call"},
+        {"type": "result", "text": "Launched."},
+    ])
+    chat = host._chats["chat-1"]
+    first = host.start_stream(chat.chat_id, "Care", _care_dispatch_token=object())
+    rounds = _CareChildRounds()
+    outcome = chat_service.ScheduleRunOutcome()
+    assert await _consume_run_stream(first, outcome, execution=first.execution, child_rounds=rounds)
+    watch = host._broker.watch_dispatch(chat.chat_id)
+    assert watch is not None
+    for child in children:
+        batch = ChatStream(background=True)
+        batch.admitted_turn = first.admitted_turn
+        execution = batch.start_execution(batch.admitted_turn)
+        batch.publish({"type": "child_round", "round_id": child, "status": "started"}, execution=execution)
+        batch.publish({
+            "type": "child_round", "round_id": "workflow:other:a" if case == "stale" else child,
+            "status": "completed",
+        }, execution=execution)
+        host._broker.publish_activity(chat.chat_id, batch)
+    assert host._broker.get(chat.chat_id) is None
+
+    if case == "wake":
+        chat.user_turn_ids[str(chat.user_turn_count)] = "other-wake"
+        chat.user_turn_count += 1
+    for index in range(0 if case == "no-reply" else 2 if case == "second-reply" else 1):
+        reply = ChatStream(background=case != "wake")
+        if case == "wake":
+            reply.foreground_origin = "background_run"
+        reply.admitted_turn = chat.turn_reference(chat.user_turn_count - 1)
+        reply.publish({"type": "result", "text": f"Reply {index}"},
+                      execution=reply.start_execution(reply.admitted_turn))
+        host._broker.register(chat.chat_id, reply)
+        reply.finish()
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    terminal = await dispatcher._await_follow_up_turns(
+        chat.chat_id, outcome, first=first, stops=host.stops, watch=watch, child_rounds=rounds,
+    )
+    if case in {"reply", "multiple"}:
+        assert terminal is reply
+        assert outcome.final_text == "Reply 0"
+    else:
+        assert terminal is None
 
 
 def _acp_child_feed(tmp_path: Path):

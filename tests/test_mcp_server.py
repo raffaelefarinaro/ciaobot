@@ -151,6 +151,66 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert registry._by_token == {}
 
 
+def test_late_execution_requires_a_clean_discovered_link() -> None:
+    registry = AgentSessionRegistry(ttl_seconds=60)
+    first, _ = registry.issue(chat_id="chat-1", project_id="p", workspace="personal", provider="claude")
+    credential = "process-credential"
+    registry.link(credential, first)
+    assert registry.mark_discovered(credential, expected_token=first)
+    assert registry.begin_execution(first, unattended=False)
+    registry.complete_linked_turn(credential, first)
+    assert registry.resolve(credential) == ""
+
+    late, _ = registry.issue(
+        chat_id="chat-1", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert registry.begin_late_execution(credential, late, unattended=False) is True
+    assert registry.execution_active(late)
+    registry.finish_late_execution(credential, late)
+    assert registry.resolve(credential) == "" and not registry.execution_active(late)
+
+    registry.note_rejected(credential)
+    stale, _ = registry.issue(
+        chat_id="chat-1", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert registry.begin_late_execution(credential, stale, unattended=False) is False
+    assert not registry.execution_active(stale)
+
+    other = AgentSessionRegistry(ttl_seconds=60)
+    old, _ = other.issue(chat_id="chat-2", project_id="p", workspace="personal", provider="claude")
+    other.link(credential, old)
+    assert other.mark_discovered(credential, expected_token=old)
+    other.revoke(old)
+    next_token, _ = other.issue(
+        chat_id="chat-2", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert other.begin_late_execution(credential, next_token, unattended=False) is False
+    assert not other.execution_active(next_token)
+
+
+@pytest.mark.parametrize("state", ["stopped", "started", "revoked", "rejected", "superseded", "undiscovered"])
+def test_late_reply_cannot_take_an_ineligible_foreground_link(state: str) -> None:
+    registry = AgentSessionRegistry()
+    scope = dict(chat_id="chat", project_id="p", workspace="personal", provider="opencode")
+    token, _ = registry.issue(**scope)
+    registry.link("process", token)
+    if state != "undiscovered":
+        assert registry.mark_discovered("process")
+    if state == "stopped":
+        registry.stop_execution(token)
+    elif state == "started":
+        assert registry.begin_execution(token, unattended=False)
+    elif state == "revoked":
+        registry.revoke(token)
+    elif state == "rejected":
+        registry.note_rejected("process")
+    elif state == "superseded":
+        registry.issue(**scope, fresh=True)
+    assert not registry.release_for_late_reply("process", token)
+    assert registry.resolve("process") == token
+    assert registry.execution_active(token) == (state == "started")
+
+
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
     registry = AgentSessionRegistry(ttl_seconds=60)
     token, principal = registry.issue(
@@ -750,7 +810,7 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), project_id="project-work")
     with pytest.raises(ControlPlaneError):
-        plane.schedule_draft(_chat_create_principal(), command="rm")
+        plane.schedule_draft(_chat_create_principal(), target_current_chat=True)
     chat.archived = True
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), title="No")
@@ -779,6 +839,12 @@ def test_command_draft_is_inert_and_targets_only_its_source_chat(tmp_path: Path)
     assert schedules.list_entries() == []
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), command="git status", chat_id="other-chat")
+    # Without the source chat it is a proposal for a project schedule: still inert.
+    draft = plane.schedule_draft(_chat_create_principal(), prompt="Plan the day.", command=" ./day-off.sh ")["data"]
+    assert schedules._store.get_draft(draft["draft_id"])["fields"] == {
+        "prompt": "Plan the day.", "command": "./day-off.sh",
+    }
+    assert schedules.list_entries() == []
 
 
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
@@ -1547,19 +1613,6 @@ def test_unknown_frequency_is_refused(tmp_path: Path) -> None:
     assert excinfo.value.code == "invalid_frequency"
 
 
-def test_chat_archive_target_defaults_to_caller_chat() -> None:
-    principal = McpPrincipal(
-        token_id="t1",
-        chat_id="chat-active-123",
-        project_id="p1",
-        workspace="personal",
-        provider="claude",
-    )
-    for target in ("", "  ", "this chat", "This", "current", "self"):
-        assert CiaoControlPlane._archive_target(principal, target) == "chat-active-123"
-    assert CiaoControlPlane._archive_target(principal, "chat_other_999") == "chat_other_999"
-
-
 def test_project_and_chat_resolution_defaults() -> None:
     from ciao.config import CiaoConfig
 
@@ -1592,7 +1645,11 @@ def test_project_and_chat_resolution_defaults() -> None:
     assert p_res2["ok"] is True
     assert p_res2["data"]["project_id"] == "proj-active-123"
 
-    # chat_get defaults to active chat when empty or 'this chat'
+    # Archive and chat_get use the same resolver for self references and explicit IDs.
+    for target in ("", "  ", "this chat", "This", "current", "self"):
+        assert control_plane._chat_id(principal, target) == "chat-active-123"
+    assert control_plane._chat_id(principal, "chat_other_999") == "chat_other_999"
+
     c_res1 = asyncio.run(control_plane.chat_get(principal, ""))
     assert c_res1["ok"] is True
     assert c_res1["data"]["chat_id"] == "chat-active-123"
@@ -1724,21 +1781,17 @@ def test_operation_table_declares_destructive_operations() -> None:
     assert destructive, "no _DESTRUCTIVE operations found"
 
 
-class _StreamPcm:
-    """Fake pcm exposing only what `_file_surface_signal` and `file_surface` use.
+class _SurfacePcm:
+    """Fake manager recording calls to `surface_chat_file`.
 
     `surface_chat_file` is recorded rather than stubbed to a no-op: the plane
     calls it after its own scoped validation, and a test that could not see the
     call could not tell whether the canonical path was ever persisted.
     """
 
-    def __init__(self, stream: Any = None) -> None:
-        self._stream = stream
+    def __init__(self) -> None:
         self.surfaced: list[tuple[str, str]] = []
         self.dismissed: list[str] = []
-
-    def get_active_stream(self, chat_id: str) -> Any:
-        return self._stream
 
     def surface_chat_file(self, chat_id: str, path: str) -> dict[str, Any]:
         self.surfaced.append((chat_id, path))
@@ -1747,17 +1800,7 @@ class _StreamPcm:
         return {"path": "", "dismissed_paths": list(self.dismissed), "revision": 1}
 
 
-def _fake_ws(host: str) -> SimpleNamespace:
-    return SimpleNamespace(client=SimpleNamespace(host=host, port=1), headers={})
-
-
-def _file_surface_plane(
-    tmp_path: Path,
-    *,
-    stream: Any = None,
-    connection_tracker: Any = None,
-    pcm: Any = None,
-) -> CiaoControlPlane:
+def _file_surface_plane(tmp_path: Path) -> CiaoControlPlane:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     # `file_surface` roots at the principal's agent root (the workspace
@@ -1769,46 +1812,9 @@ def _file_surface_plane(
     )
     return CiaoControlPlane(
         config,
-        project_chat_manager=_StreamPcm(stream) if pcm is None else pcm,
+        project_chat_manager=_SurfacePcm(),
         schedule_manager=SimpleNamespace(),
-        connection_tracker=connection_tracker,
     )
-
-
-def test_file_surface_signal_distinguishes_states(tmp_path: Path) -> None:
-    """The old bug collapsed "no stream", "stream with a stuck/absent
-    client", and "stream with a real client" into one int. The caller must
-    now be able to tell them apart."""
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    tracker = ConnectionTracker()
-    conn_id = tracker.register(_fake_ws("10.0.0.5"), "chat", chat_id="chat-1")
-
-    # No active stream, empty chat_id: the plain zero case.
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=tracker)
-    assert plane._file_surface_signal("") == (0, "none")
-
-    # No active stream, but a real client socket for this chat.
-    assert plane._file_surface_signal("chat-1") == (1, "none")
-
-    # Active stream, but the tracker sees nobody for THIS chat_id: the
-    # orphaned-subscriber case that used to read as "viewers: 0" no matter
-    # which chat the real client was stuck watching.
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=tracker)
-    assert plane._file_surface_signal("chat-2") == (0, "active")
-
-    # Active stream AND a real client for this chat: the healthy case.
-    assert plane._file_surface_signal("chat-1") == (1, "active")
-
-    tracker.unregister(conn_id)
-    assert plane._file_surface_signal("chat-1") == (0, "active")
-
-
-def test_file_surface_signal_without_connection_tracker(tmp_path: Path) -> None:
-    """A lifecycle path that never wired a tracker must degrade to 0
-    viewers, not raise."""
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=None)
-    assert plane._file_surface_signal("chat-1") == (0, "active")
 
 
 def _chat_principal(chat_id: str) -> McpPrincipal:
@@ -1821,29 +1827,34 @@ def _chat_principal(chat_id: str) -> McpPrincipal:
     )
 
 
-def test_file_surface_returns_honest_signal_fields(tmp_path: Path) -> None:
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    tracker = ConnectionTracker()
-    tracker.register(_fake_ws("10.0.0.5"), "chat", chat_id="chat-1")
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=tracker)
+def test_file_surface_mcp_reports_pin_without_client_diagnostics(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    plane = _file_surface_plane(tmp_path)
+    plane.pcm = SimpleNamespace(
+        get_chat=lambda _: SimpleNamespace(
+            project_id="project-1", provider="opencode", archived=False,
+        ),
+        get_project=lambda _: SimpleNamespace(workspace="personal"),
+        surface_chat_file=plane.pcm.surface_chat_file,
+    )
+    service.bind(plane)
     (plane.config.workspace_root / "note.md").write_text("hi", encoding="utf-8")
 
-    principal = McpPrincipal(
-        token_id="t",
-        chat_id="chat-1",
-        project_id="p",
-        workspace="personal",
-        provider="opencode",
-    )
-    result = plane.file_surface(principal, "note.md")
-    assert result["ok"] is True
-    assert result["data"] == {
-        "path": "note.md",
-        "viewers": 1,
-        "stream_state": "active",
-        "pinned": True,
-        "dismissed": False,
+    tool = service.tool_for(service.operation_table["file_surface"])
+    description = " ".join(tool.description.split())
+    assert (
+        "On `pinned: true`, say the file was pinned and continue without "
+        "asking the user to check the panel."
+    ) in description
+
+    result = _dispatcher_call(service, "file_surface", {"path": "note.md"})
+
+    assert result == {
+        "status": 200,
+        "envelope": {
+            "ok": True,
+            "data": {"path": "note.md", "pinned": True, "dismissed": False},
+        },
     }
 
 
@@ -1857,9 +1868,9 @@ def test_file_surface_persists_the_canonical_path_only_for_a_chat_principal(
     workspace-relative string would never match. A principal with no chat has
     nothing to pin, so it validates and reports without mutating any chat.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     root = plane.config.workspace_root
     (root / "reports").mkdir(parents=True)
     (root / "reports" / "october.md").write_text("b", encoding="utf-8")
@@ -1871,8 +1882,7 @@ def test_file_surface_persists_the_canonical_path_only_for_a_chat_principal(
     assert chat_result["data"]["pinned"] is True
     assert chat_result["data"]["dismissed"] is False
 
-    # No chat principal: validation and the honest signal fields still happen,
-    # but no chat's pin state is touched.
+    # No chat principal: the path is validated without touching any chat's pin.
     result = plane.file_surface(_chat_principal(""), "reports/october.md")
     assert result["ok"] is True
     assert result["data"]["path"] == "reports/october.md"
@@ -1890,9 +1900,9 @@ def test_file_surface_reports_a_dismissed_path(tmp_path: Path) -> None:
     agent must be able to tell it did not pin, so it can ask the user to pin
     the file themselves.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     root = plane.config.workspace_root
     (root / "note.md").write_text("hi", encoding="utf-8")
     pcm.dismissed = [(root / "note.md").as_posix()]
@@ -1909,9 +1919,9 @@ def test_file_surface_does_not_pin_a_rejected_path(tmp_path: Path) -> None:
     Otherwise a `file_not_found` miss would leave a pin on a path that does not
     exist, which is the state a user then has to dismiss by hand.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     (plane.config.workspace_root / "reports").mkdir(parents=True)
 
     with pytest.raises(ControlPlaneError):
@@ -1930,7 +1940,7 @@ def test_file_surface_suggests_nearest_paths_on_a_miss(tmp_path: Path) -> None:
     The caller can offer a concrete correction instead of guessing, so the
     18–32% `file_not_found` rate is not a dead end on either surface.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     root = plane.config.workspace_root
     (root / "reports").mkdir(parents=True)
     (root / "logs").mkdir(parents=True)

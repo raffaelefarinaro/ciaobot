@@ -64,3 +64,19 @@ def test_annotate_reauth_leaves_other_errors_and_is_idempotent() -> None:
     assert annotate_reauth("", "claude") == ""
     once = annotate_reauth(raw, "claude")
     assert annotate_reauth(once, "claude") == once
+
+
+def test_acp_auth_required_does_not_claim_sign_in_expired() -> None:
+    from ciao.providers.acp.provider import _AUTH_REQUIRED_REASON
+
+    assert classify_connection_error(_AUTH_REQUIRED_REASON) == "auth"
+    text = f"opencode could not complete the turn. {_AUTH_REQUIRED_REASON}"
+    assert annotate_reauth(text, "opencode", "openai/gpt-6.2-sol-fast") == text
+
+
+def test_explicit_opencode_sign_in_expiry_is_annotated() -> None:
+    text = "This ChatGPT sign-in has expired or was revoked. Connect again."
+    assert classify_connection_error(text) == "reauth"
+    assert annotate_reauth(text, "opencode", "openai/gpt-6.2-sol-fast") == (
+        f"{text} (provider: opencode openai, action: sign in again)"
+    )

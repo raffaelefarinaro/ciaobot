@@ -9,11 +9,19 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     @Published private(set) var servers: [Server] = []
-    @Published var selectedID: UUID?
-    @Published var showingAddServer = false
+    @Published var selectedID: UUID? {
+        didSet { if oldValue != selectedID { webViews.stopVoice() } }
+    }
+    @Published var showingAddServer = false {
+        didSet { if showingAddServer { webViews.stopVoice() } }
+    }
     @Published private(set) var addServerStart: AddServerStart = .scan
-    @Published var showingServers = false
-    @Published var sidebarServers = Set<UUID>()
+    @Published var showingServers = false {
+        didSet { if showingServers { webViews.stopVoice() } }
+    }
+    @Published var serversWithHomeSwitcher = Set<UUID>()
+    /// The colours each server's page last painted, for the area around it.
+    @Published var pageAppearance: [UUID: PageAppearance] = [:]
     @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
     @Published private(set) var feeds: [UUID: ChatFeed] = [:]
@@ -37,7 +45,6 @@ final class AppModel: ObservableObject {
 
     init() {
         reload()
-        NewChatIntent.handler = { [weak self] in self?.handle(DeepLink.newChat(server: nil).url) }
         #if DEBUG
         // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
         // server, `-CiaobotDebugLabel name` names it, and
@@ -115,6 +122,7 @@ final class AppModel: ObservableObject {
     /// The server can't show its page (down, or a gateway error): cover the
     /// web view with the reason and Try Again, even if it had loaded before.
     func pageFailed(_ reason: String, for serverID: UUID) {
+        if selected?.id == serverID { webViews.stopVoice() }
         pageState[serverID] = .failed(reason)
     }
 
@@ -137,6 +145,7 @@ final class AppModel: ObservableObject {
         let server = store.add(origin)
         reload()
         select(server.id)
+        WidgetReloads.request(QuickAction.widgetKind)
         Haptic.success.play()
         return server
     }
@@ -145,12 +154,18 @@ final class AppModel: ObservableObject {
         guard selectedID != id else { return }
         selectedID = id
         store.selectedID = id
+        WidgetReloads.request(QuickAction.widgetKind)
         visibleChatID = nil
         Haptic.selection.play()
     }
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
+        if let page = webViews.loadedView(for: id), let server = store.server(id: id),
+           page.url.map(server.origin.matches) == true {
+            WebViewPool.notifyServerRename(in: page)
+        }
+        WidgetReloads.request(QuickAction.widgetKind)
         reload()
     }
 
@@ -160,10 +175,11 @@ final class AppModel: ObservableObject {
         webViews.discard(id)
         store.remove(id)
         feeds[id] = nil
-        sidebarServers.remove(id)
+        serversWithHomeSwitcher.remove(id)
+        pageAppearance[id] = nil
         pageState[id] = nil
         reload()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -175,13 +191,12 @@ final class AppModel: ObservableObject {
 
     func handle(_ url: URL) {
         guard let link = DeepLink(url: url) else { return }
+        webViews.cancelQuickAction()
         switch link {
         case .open: break
         case .addServer: addServer(.scan)
         case .newChat(let server):
-            guard let target = store.linkTarget(server) else { return }
-            select(target.id)
-            Task { await openNewChat(on: target) }
+            QuickActionDispatcher.shared.submit(.chat, server: server)
         case .task(let server, let workspace, let id):
             guard servers.contains(where: { $0.id == server }), let path = TaskGlance.path(workspace: workspace, task: id) else { return }
             select(server)
@@ -193,24 +208,19 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Creates an empty chat in the default project and opens it, like the
-    /// PWA's own New chat. Falls back to the home page when that fails
-    /// (signed out, offline), where sign-in or the intake take over.
-    private func openNewChat(on server: Server) async {
-        do {
-            let client = CiaoClient(server: server)
-            guard let project = try await client.defaultProject() else { throw CiaoClientError.invalidResponse }
-            let chatID = try await client.createChat(projectID: project.id, title: "New Chat")
-            webViews.navigate(server.id, path: "/chat/\(chatID)")
-        } catch {
-            ciaoLog.error("New chat failed: \(error.localizedDescription, privacy: .public)")
-            webViews.navigate(server.id, path: "/")
-        }
+    func start(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
+        webViews.stopVoice()
+        guard let target = store.linkTarget(server) else { return }
+        showingAddServer = false
+        showingServers = false
+        select(target.id)
+        webViews.start(action, on: target, deadline: deadline)
     }
 
     // MARK: - Sign-in
 
     func sessionChanged(_ session: SessionVault.Session?, for serverID: UUID) {
+        webViews.sessionChanged(session, for: serverID)
         if let session {
             let changed = SessionVault.session(serverID: serverID) != session
             SessionVault.save(session, serverID: serverID)
@@ -220,6 +230,7 @@ final class AppModel: ObservableObject {
                 Notifications.requestAuthorizationIfNeeded()
             }
         } else if SessionVault.session(serverID: serverID) != nil {
+            if selected?.id == serverID { webViews.stopVoice() }
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
@@ -240,6 +251,7 @@ final class AppModel: ObservableObject {
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        if sceneIsActive && phase != .active { webViews.interruptQuickAction() }
         sceneIsActive = phase == .active
         switch phase {
         case .active:
@@ -255,6 +267,7 @@ final class AppModel: ObservableObject {
                 }
             }
         case .background:
+            webViews.backgroundVoice()
             isActive = false
             // Keep the sockets for the short grace iOS gives, so a turn that
             // finishes right after you leave still reaches its notification
@@ -318,9 +331,8 @@ final class AppModel: ObservableObject {
                 let feed = await refreshFeed(server.id)
                 let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
                 guard !memoryPass, !quietLoopRun else { return }
-                // The chat on screen also answers with a haptic. Every result
-                // is posted; whether it is shown is decided when iOS presents
-                // it (`ForegroundPresentationPolicy`), from the screen then.
+                // The chat on screen also answers with a haptic, even when
+                // system notifications are turned off.
                 let watching = server.id == selected?.id && chatID == visibleChatID
                     && ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, foregroundSnapshot)
                 if watching {

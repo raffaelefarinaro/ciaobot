@@ -143,6 +143,27 @@ export async function horizontalOverflow(page: Page) {
 }
 
 /**
+ * The composer-bar chips (project, model) whose content runs past their own
+ * border: a chip wider inside than out, or a child (the dropdown arrow, the
+ * label) whose box ends outside the chip's. Each entry names the chip and the
+ * overhang in px, so a failure says which chip spilled and by how much.
+ */
+export async function spillingComposerChips(page: Page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('.composer-bar .composer-chip')].flatMap((chip) => {
+      const box = chip.getBoundingClientRect()
+      const overhang = Math.max(
+        chip.scrollWidth - chip.clientWidth,
+        ...[...chip.children].map((child) => {
+          const r = child.getBoundingClientRect()
+          return r.width === 0 ? 0 : Math.max(box.left - r.left, r.right - box.right)
+        }),
+      )
+      return overhang > 0.5 ? [{ chip: chip.className, overhang: Math.round(overhang) }] : []
+    }))
+}
+
+/**
  * Resolve once the page has stopped changing underneath a measurement: web
  * fonts loaded, every `<link rel=stylesheet>` applied, finite animations and
  * transitions finished, and the element count and document height unchanged
@@ -214,13 +235,11 @@ export const INBOX_DIALOG = '[role="dialog"][aria-label="Notifications"]'
 /** One inbox row. */
 export const ROWS = '.notif-row'
 
-/**
- * Open Chat details the way the viewport offers it: from the ⋯ menu below
- * 768px, where the header trigger is hidden, and from the header button above.
- */
+/** Phones and narrow desktop splits put Chat details under ⋯. */
 export async function openChatDetails(page: Page): Promise<void> {
-  if (page.viewportSize()!.width < 768) {
-    await page.getByRole('button', { name: /^More chat actions/ }).click()
+  const more = page.getByRole('button', { name: /^More chat actions/ })
+  if (await more.isVisible()) {
+    await more.click()
     await page.getByRole('menuitem', { name: 'Chat details' }).click()
     return
   }

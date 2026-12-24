@@ -3,6 +3,54 @@ import Combine
 import Foundation
 import WebKit
 
+extension QuickAction {
+    @MainActor
+    func dispatch(to view: WKWebView, target: URL) async throws -> Bool {
+        try await view.callAsyncJavaScript("""
+            if (location.href !== new URL(expected).href || document.hidden || window.__ciaobotQuickActionsReady !== true)
+                return false;
+            window.dispatchEvent(new CustomEvent('ciaobot-quick-action', { detail: { action } }));
+            return true;
+            """, arguments: ["expected": target.absoluteString, "action": rawValue],
+            in: nil, contentWorld: .page) as? Bool == true
+    }
+}
+
+struct QuickActionGate {
+    private var action: QuickAction?
+    private let navigation: AnyObject
+    private let origin: Origin
+    private let url: URL
+    private var committed = false
+
+    init(action: QuickAction, navigation: AnyObject, origin: Origin, url: URL) {
+        self.action = action
+        self.navigation = navigation
+        self.origin = origin
+        self.url = url
+    }
+
+    mutating func commit(_ token: AnyObject?) {
+        committed = navigation === token
+        if !committed { action = nil }
+    }
+
+    func matches(_ candidate: URL?) -> Bool {
+        guard let candidate, let components = URLComponents(url: candidate, resolvingAgainstBaseURL: false),
+              components.percentEncodedPath == url.path, components.query == nil, components.fragment == nil
+        else { return false }
+        return origin.navigation(candidate, userInitiated: false) == .inWindow
+    }
+
+    mutating func take(url: URL?, foreground: Bool, ready: Bool) -> QuickAction? {
+        guard committed else { return nil }
+        guard foreground, matches(url) else { action = nil; return nil }
+        guard ready else { return nil }
+        defer { action = nil }
+        return action
+    }
+}
+
 /// The only connection fact the menu bar is allowed to show. It is reported by
 /// the connection screen after its credential-free probe succeeds and cleared
 /// when that session is left or fails. It is not a sign-in state, a chat count,
@@ -32,6 +80,180 @@ final class AppSessionStatus: ObservableObject {
     /// Invalidates a queued attach load when a newer selection or connection
     /// change supersedes it.
     private var chatNavigationGeneration = 0
+    private var quickActionTask: Task<Void, Never>?
+    private(set) var quickActionID: UUID?
+    private var quickActionRoute: NSKeyValueObservation?
+
+    func cancelQuickAction() {
+        quickActionRoute = nil
+        quickActionTask?.cancel()
+        quickActionTask = nil
+        quickActionID = nil
+    }
+
+    /// A same-document pushState away and back is also a superseding navigation.
+    private func watchQuickActionRoute(_ view: WKWebView, id: UUID, allowing move: (from: URL, to: URL)? = nil) {
+        quickActionRoute = view.observe(\.url, options: [.old, .new]) { [weak self] _, change in
+            guard change.oldValue != change.newValue else { return }
+            if let move, change.oldValue == move.from, change.newValue == move.to { return }
+            MainActor.assumeIsolated {
+                if self?.quickActionID == id { self?.cancelQuickAction() }
+            }
+        }
+    }
+
+    func openQuickAction(_ action: QuickAction, server: String, targets: ShareTargetProviding,
+                         deadline: ContinuousClock.Instant) {
+        cancelQuickAction()
+        pendingPicker = nil
+        pendingChatURL = nil
+        dropVoiceStart()
+        chatNavigationGeneration += 1
+        let id = UUID()
+        quickActionID = id
+        let coldStart = webView == nil
+        quickActionTask = Task { [weak self] in
+            await self?.runQuickAction(action, id: id, server: server, targets: targets,
+                                       coldStart: coldStart, deadline: deadline)
+            // The route guard also covers asynchronous permission and
+            // analyzer preparation after the page has requested a listen.
+            if self?.quickActionID == id { self?.quickActionTask = nil }
+        }
+    }
+
+    /// Stay in the live PWA: Home drafts and pending files belong to this
+    /// document. A missing, rejected or failed router call must never reload it.
+    static func routeQuickChat(in view: WKWebView, from source: URL, chatID: String, target: URL) async -> Bool {
+        (try? await view.callAsyncJavaScript("""
+            if (document.hidden || location.href !== new URL(source).href ||
+                typeof window.__ciaobotOpenQuickChat !== 'function') return false;
+            const opened = await window.__ciaobotOpenQuickChat(chatID);
+            return opened === true && !document.hidden && location.href === new URL(target).href;
+            """, arguments: ["source": source.absoluteString, "chatID": chatID, "target": target.absoluteString],
+            in: nil, contentWorld: .page) as? Bool) == true
+    }
+
+    private func runQuickAction(_ action: QuickAction, id: UUID, server: String, targets: ShareTargetProviding,
+                                coldStart: Bool, deadline: ContinuousClock.Instant) async {
+        // A cold launch may still be connecting. Never switch servers or
+        // carry an intent through a sign-in, disconnect or replacement.
+        while quickActionID == id, .now < deadline {
+            if let current = targets.currentServerID, current != server { return }
+            guard let view = webView, !view.isLoading, Self.foreground(view),
+                  let coordinator = view.navigationDelegate as? WebWindow.Coordinator,
+                  let generation = coordinator.currentGeneration,
+                  let committed = coordinator.committedNavigation as? WKNavigation,
+                  let origin = currentOrigin, coordinator.documentIsOnOrigin(view.url),
+                  let source = view.url, targets.currentServerID == server else {
+                try? await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            guard source.path != "/login", source.path != "/onboarding" else { return }
+            watchQuickActionRoute(view, id: id)
+            @MainActor func unchanged() -> Bool {
+                quickActionID == id && webView === view && currentOrigin == origin && .now < deadline &&
+                    targets.currentServerID == server && Self.foreground(view) &&
+                    view.url == source && coordinator.currentGeneration == generation
+            }
+            let script = "document.getElementById('ciao-app')?.dataset.workspaceName"
+            let workspace = try? await view.evaluateJavaScript(script) as? String
+            guard unchanged() else { return }
+            guard let workspace, !workspace.isEmpty else {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard unchanged() else { return }
+                continue
+            }
+            guard let target = try? targets.target(for: server), target.origin == origin else { return }
+            let client = ShareDelivery(transport: ShareHTTPClient.transport(for: target))
+            guard let chat = try? await client.createGeneralChat(workspace: workspace), unchanged(),
+                  (try? await view.evaluateJavaScript(script) as? String) == workspace, unchanged(),
+                  let url = ChatLink.url(origin: origin, chatID: chat) else { return }
+            let navigation: WKNavigation
+            if coldStart {
+                quickActionRoute = nil
+                guard let load = view.load(URLRequest(url: url)) else { return }
+                navigation = load
+            } else {
+                guard let destination = URL(string: url.path, relativeTo: source)?.absoluteURL else { return }
+                watchQuickActionRoute(view, id: id, allowing: (source, destination))
+                guard await Self.routeQuickChat(in: view, from: source, chatID: chat, target: url),
+                      quickActionID == id, webView === view, currentOrigin == origin,
+                      coordinator.committedNavigation(for: generation) === committed,
+                      targets.currentServerID == server, view.url == destination, Self.foreground(view) else { return }
+                navigation = committed
+            }
+            // Only the cold load is expected to start a new document.
+            await dispatchQuickAction(action, id: id, view: view, coordinator: coordinator,
+                                      generation: coldStart ? generation + 1 : generation,
+                                      navigation: navigation, url: url, deadline: deadline)
+            return
+        }
+    }
+
+    private func dispatchQuickAction(_ action: QuickAction, id: UUID, view: WKWebView,
+                                     coordinator: WebWindow.Coordinator, generation: Int, navigation: WKNavigation,
+                                     url: URL, deadline: ContinuousClock.Instant) async {
+        guard let origin = currentOrigin else { return }
+        var gate = QuickActionGate(action: action, navigation: navigation, origin: origin, url: url)
+        while quickActionID == id, .now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard quickActionID == id, webView === view, Self.foreground(view), .now < deadline else { return }
+            guard !view.isLoading else { continue }
+            guard coordinator.committedNavigation(for: generation) === navigation, gate.matches(view.url) else { return }
+            if quickActionRoute == nil { watchQuickActionRoute(view, id: id) }
+            let ready = try? await view.evaluateJavaScript("window.__ciaobotQuickActionsReady === true && !document.hidden") as? Bool
+            guard quickActionID == id, webView === view, .now < deadline else { return }
+            gate.commit(coordinator.committedNavigation(for: generation))
+            guard let selected = gate.take(url: view.url, foreground: Self.foreground(view), ready: ready == true) else { continue }
+            if selected != .chat {
+                coordinator.activateQuickAction(selected) { [weak self, weak view, weak coordinator, gate] in
+                    guard let self, let view else { return false }
+                    return self.quickActionID == id && .now < deadline &&
+                        self.currentOrigin == origin && self.webView === view && Self.foreground(view) &&
+                        coordinator?.committedNavigation(for: generation) === navigation && gate.matches(view.url)
+                }
+            }
+            if (try? await selected.dispatch(to: view, target: url)) != true, quickActionID == id {
+                cancelQuickAction()
+            }
+            return
+        }
+    }
+
+    private static func foreground(_ view: WKWebView) -> Bool {
+        NSApp.isActive && view.window?.isKeyWindow == true && view.window?.isVisible == true &&
+            view.window?.isMiniaturized == false && !view.isHiddenOrHasHiddenAncestor
+    }
+
+    /// A chat the New Chat panel created with Start voice mode. Once its
+    /// document has loaded in the main view, the page is asked to open voice
+    /// mode (`ciaobot-voice-start`, web/src/lib/voiceHandoff.ts). Any newer
+    /// navigation request or connection change drops it.
+    private var pendingVoiceStart: (chatID: String, url: URL)?
+    private var voiceStartObservation: AnyObject?
+
+    /// Event the PWA's main document listens for (web/src/lib/voiceHandoff.ts).
+    static let voiceStartEvent = "ciaobot-voice-start"
+
+    /// Seams for the voice handoff. Production observes `isLoading` and
+    /// dispatches the event in the page world; tests replace them.
+    var observeLoading: (WKWebView, @escaping @MainActor (Bool) -> Void) -> AnyObject = { webView, changed in
+        webView.observe(\.isLoading, options: [.initial, .new]) { view, _ in
+            let loading = view.isLoading
+            MainActor.assumeIsolated { changed(loading) }
+        }
+    }
+    var documentURL: (WKWebView) -> URL? = { $0.url }
+    var dispatchVoiceStart: (WKWebView, String, String) -> Void = { webView, chatID, path in
+        webView.callAsyncJavaScript(
+            """
+            if (location.pathname !== path) return;
+            window.dispatchEvent(new CustomEvent(name, { detail: { chatId } }));
+            """,
+            arguments: ["name": AppSessionStatus.voiceStartEvent, "chatId": chatID, "path": path],
+            in: nil, in: .page, completionHandler: nil
+        )
+    }
 
     /// The one place a chat URL is handed to this session's own view.
     /// Production calls `WKWebView.load`; tests replace it to observe the exact
@@ -48,12 +270,14 @@ final class AppSessionStatus: ObservableObject {
     }
 
     func reportConnected(_ origin: Origin, dataStore: WKWebsiteDataStore? = nil,
-                         tlsIdentity: LocalEngineTLSIdentity? = nil) {
+                          tlsIdentity: LocalEngineTLSIdentity? = nil) {
+        if currentOrigin != nil { cancelQuickAction() }
         if currentOrigin?.canonicalKey != origin.canonicalKey {
             webView = nil
         }
         pendingPicker = nil
         pendingChatURL = nil
+        dropVoiceStart()
         chatNavigationGeneration += 1
         currentOrigin = origin
         self.dataStore = dataStore
@@ -62,12 +286,14 @@ final class AppSessionStatus: ObservableObject {
     }
 
     func reportDisconnected() {
+        cancelQuickAction()
         pendingPicker = nil
         currentOrigin = nil
         dataStore = nil
         tlsIdentity = nil
         webView = nil
         pendingChatURL = nil
+        dropVoiceStart()
         chatNavigationGeneration += 1
         connection = .disconnected
     }
@@ -92,6 +318,7 @@ final class AppSessionStatus: ObservableObject {
                   self.currentOrigin?.canonicalKey == origin.canonicalKey,
                   let webView = self.webView else { return }
             self.loadChatURL(webView, url)
+            self.watchVoiceStart(webView, url: url, generation: generation)
         }
     }
 
@@ -100,17 +327,20 @@ final class AppSessionStatus: ObservableObject {
     /// view's navigation delegate then re-checks it like any other navigation.
     /// If the view is not attached yet, the request is queued for the next
     /// attach on this same origin and reported as accepted, not as opened.
+    /// `startVoice`: the New Chat panel's Start voice mode created the chat;
+    /// its page opens voice mode once loaded.
     @discardableResult
-    func openChat(chatID: String) -> Bool {
+    func openChat(chatID: String, startVoice: Bool = false) -> Bool {
         guard let origin = currentOrigin,
               let url = ChatLink.url(origin: origin, chatID: chatID) else { return false }
-        openChatURL(url)
+        openChatURL(url, voiceChatID: startVoice ? chatID : nil)
         return true
     }
 
     /// Ask the current page to open its project picker without navigating
     /// away from the current chat or discarding its draft.
     func openNewChat(workspace: String? = nil) {
+        cancelQuickAction()
         guard let origin = currentOrigin, let webView, let url = webView.url,
               origin.navigation(url, userInitiated: false) == .inWindow else { return }
         webView.callAsyncJavaScript(
@@ -131,6 +361,19 @@ final class AppSessionStatus: ObservableObject {
         case .task(let workspace, let id): openWidgetTask(workspace: workspace, id: id)
         case .newChat: pendingPicker = target
         }
+    }
+
+    var canOpenMacSettings: Bool {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow,
+              let coordinator = webView.navigationDelegate as? WebWindow.Coordinator else { return false }
+        return coordinator.canOpenMacSettings
+    }
+
+    func openMacSettings() {
+        guard canOpenMacSettings else { return }
+        // Let the router run unsaved-edit guards instead of reloading the view.
+        webView?.evaluateJavaScript("window.dispatchEvent(new Event('ciaobot-open-mac-settings'))")
     }
 
     func openWidgetTask(workspace: String, id: String?) {
@@ -180,13 +423,50 @@ final class AppSessionStatus: ObservableObject {
         }
     }
 
-    private func openChatURL(_ url: URL) {
+    private func openChatURL(_ url: URL, voiceChatID: String? = nil) {
+        cancelQuickAction()
         chatNavigationGeneration += 1
+        dropVoiceStart()
+        if let voiceChatID { pendingVoiceStart = (voiceChatID, url) }
         guard let webView else {
             pendingChatURL = url
             return
         }
         pendingChatURL = nil
         loadChatURL(webView, url)
+        watchVoiceStart(webView, url: url, generation: chatNavigationGeneration)
+    }
+
+    private func dropVoiceStart() {
+        pendingVoiceStart = nil
+        voiceStartObservation = nil
+    }
+
+    /// Waits for the load that `loadChatURL` started to finish, then asks
+    /// that document to start voice mode, once. A load that ends anywhere but
+    /// the chat drops the request.
+    private func watchVoiceStart(_ webView: WKWebView, url: URL, generation: Int) {
+        guard let pending = pendingVoiceStart, pending.url == url, let origin = currentOrigin else { return }
+        var sawLoading = false
+        voiceStartObservation = observeLoading(webView) { [weak self, weak webView] loading in
+            guard let self, let webView else { return }
+            if loading {
+                sawLoading = true
+                return
+            }
+            guard sawLoading else { return }
+            guard self.chatNavigationGeneration == generation, self.webView === webView,
+                  self.currentOrigin == origin, let pending = self.pendingVoiceStart, pending.url == url else {
+                return
+            }
+            // Released on the next turn, not inside its own callback.
+            let finished = self.voiceStartObservation
+            DispatchQueue.main.async { withExtendedLifetime(finished) {} }
+            self.dropVoiceStart()
+            guard let loaded = self.documentURL(webView),
+                  origin.navigation(loaded, userInitiated: false) == .inWindow,
+                  loaded.path == url.path else { return }
+            self.dispatchVoiceStart(webView, pending.chatID, url.path)
+        }
     }
 }

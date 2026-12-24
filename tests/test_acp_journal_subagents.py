@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from ciao.web import transcript_service
@@ -29,6 +30,37 @@ def _call(call_id: str, summary: str, tool: str = "Agent", parent: str | None = 
 
 def _result(call_id: str, **flags: object) -> dict:
     return {"type": "tool_result", "tool_name": "", "tool_use_id": call_id, **flags}
+
+
+def test_repeated_edits_resolve_once_per_render(tmp_path, monkeypatch) -> None:
+    agent = tmp_path / "repo"
+    agent.mkdir()
+    link = agent / "current"
+    link.symlink_to("first")
+    records = [
+        {**_call(str(i), "", "Edit"), "file_touch": {"file_path": "current", "action": "edited"}}
+        for i in range(3)
+    ]
+    resolved = []
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        resolved.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    def paths():
+        rows = transcript_service._render_acp_journal(
+            records, CHAT, start_user_idx=0, workspace_root=tmp_path, agent_root=agent,
+        )
+        return [row["file_path"] for row in rows]
+
+    assert paths() == ["repo/first"] * 3
+    assert len(resolved) == 3  # workspace, agent, target
+    link.unlink()
+    link.symlink_to("second")
+    assert paths() == ["repo/second"] * 3
 
 
 def test_old_journal_shape_renders_one_card_with_no_description() -> None:
@@ -147,6 +179,19 @@ def test_an_orphan_child_keeps_the_subagent_marker_on_its_line() -> None:
 
     (activity,) = [row for row in rows if row.get("tool_name") == "_activity"]
     assert activity["content"] == "↳ ⚙️ bash ls"
+
+
+def test_child_activity_without_a_loaded_card_preserves_the_whole_answer() -> None:
+    rows = _render([
+        {"type": "text_delta", "text": "Read the notes (section 2"},
+        _call("k1", "ls", tool="bash", parent="missing"),
+        {**_call("k2", "", tool="Edit", parent="missing"),
+         "file_touch": {"file_path": "notes.md", "action": "edited"}},
+        {"type": "text_delta", "text": "), then reply."},
+        {"type": "result"},
+    ])
+    assert [row["content"] for row in rows if row["role"] == "assistant"] == ["Read the notes (section 2), then reply."]
+    assert [row.get("tool_name") for row in rows if row["role"] == "system"] == ["_activity", "_filecard"]
 
 
 def test_a_child_with_several_files_keeps_one_step_per_file_and_none_on_a_re_announce() -> None:

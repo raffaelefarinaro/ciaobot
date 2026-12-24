@@ -15,10 +15,13 @@ import shlex
 import threading
 import uuid
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.execution_modes import MODE_RANK
+from ciao.web.conversation_events import Conversation, control
 from ciao.models import (
     ManagedMcpAttachment,
     AssistantTextDelta,
@@ -134,10 +137,12 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["origin"] = str(entry["origin"])
     if isinstance(entry.get("evidence_excluded"), bool):
         flushed["evidence_excluded"] = entry["evidence_excluded"]
-    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"]).strip()):
+    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"])):
         flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
+    if entry.get("run_id"):
+        flushed["run_id"] = str(entry["run_id"])
     if entry.get("send_ids"):
         flushed["send_ids"] = list(entry["send_ids"])
     if entry.get("unattended") is True:
@@ -179,11 +184,17 @@ def transcript_input_origin(origin: str, *, excluded: bool) -> str:
     return origin or ("excluded" if excluded else "")
 
 
+def queued_prompt_text(entry: dict) -> str:
+    """Skip blank parts but preserve Markdown indentation and hard breaks."""
+    text = str(entry.get("text") or "")
+    return text if text.strip() else ""
+
+
 def queued_prompt_parts(entries: list[dict]) -> PromptParts:
     """Preserve the exact parked send boundaries, including unknown legacy entries."""
     parts: list[tuple[str, str]] = []
     for entry in entries:
-        text = str(entry.get("text", "")).strip()
+        text = queued_prompt_text(entry)
         if not text:
             continue
         stored = verified_prompt_parts(entry.get("prompt_parts"), text)
@@ -210,7 +221,8 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
 
     ``waiting`` entries are parked on the chat (Stop, an error, a question
     pause): they come first and carry ``waiting: true``, so a client never has
-    to infer which chips are held.
+    to infer which chips are held. ``held`` marks a waiting entry that will not
+    run on its own after the current reply (see ``ChatInfo.waiting_view``).
     """
     return [
         {
@@ -218,9 +230,14 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
             "text": entry.get("text", ""),
             "images": list(entry.get("images") or []),
             "waiting": is_waiting,
+            **({"settling": True} if is_waiting and entry.get("background_batch") else {}),
+            **({"held": True} if is_waiting and entry.get("held") else {}),
         }
         for is_waiting, group in ((True, waiting or []), (False, entries))
         for entry in group
+        # An automatic notice never becomes an editable chip, even during
+        # a long native reply. Manual holds still need recovery controls.
+        if entry.get("origin") != "background_run" or (is_waiting and not entry.get("background_batch"))
     ]
 
 
@@ -453,6 +470,7 @@ def normalize_file_touch_paths(
     workspace_root: Path | None = None,
     *,
     agent_root: Path | None = None,
+    resolved_paths: dict[str, Path] | None = None,
 ) -> list[dict]:
     """Canonicalise file-card paths and discard invalid surface requests.
 
@@ -473,8 +491,19 @@ def normalize_file_touch_paths(
     """
     if not touches:
         return touches
-    root = workspace_root.resolve() if workspace_root is not None else None
-    base = agent_root.resolve() if agent_root is not None else root
+
+    def resolve(path: Path) -> Path:
+        # History replays many edits in one synchronous render. Never retain
+        # resolutions between renders or across live tool events.
+        if resolved_paths is None:
+            return path.resolve()
+        key = str(path)
+        if key not in resolved_paths:
+            resolved_paths[key] = path.resolve()
+        return resolved_paths[key]
+
+    root = resolve(workspace_root) if workspace_root is not None else None
+    base = resolve(agent_root) if agent_root is not None else root
     normalized: list[dict] = []
     seen: set[str] = set()
     for touch in touches:
@@ -487,7 +516,7 @@ def normalize_file_touch_paths(
         if not raw_path.is_absolute() and base is not None:
             target = base / raw_path
         try:
-            resolved = target.resolve()
+            resolved = resolve(target)
         except (OSError, RuntimeError):
             resolved = target
 
@@ -587,7 +616,7 @@ def apply_file_touches_to_payload(
 
 
 def event_to_json(event: StreamEvent) -> dict | None:
-    """Convert a StreamEvent into the JSON payload sent to WS clients."""
+    """Extract provider facts for enrichment before conversation publication."""
     if isinstance(event, PromptCancelledEvent):
         # Host bookkeeping only: the drive loop parks the prompt in the
         # chat's waiting queue.
@@ -637,9 +666,13 @@ def event_to_json(event: StreamEvent) -> dict | None:
             if event.schedule:
                 # A schedule the call saved: the chat's schedule card (transcript_service `_schedule`).
                 payload["schedule"] = dict(event.schedule)
+            if event.artifact and not event.is_error and not event.parent_tool_use_id:
+                payload["artifact"] = dict(event.artifact)
             if event.tool_input:
                 payload["detail"] = event.tool_input
-            if event.parent_tool_use_id:
+            if event.workflow_tool_use_id:
+                payload["workflow_tool_use_id"] = event.workflow_tool_use_id
+            elif event.parent_tool_use_id:
                 payload["parent_tool_use_id"] = event.parent_tool_use_id
             if event.session_id:
                 payload["session_id"] = event.session_id
@@ -655,7 +688,9 @@ def event_to_json(event: StreamEvent) -> dict | None:
             payload["shell"] = True
             if event.shell_background:
                 payload["shell_background"] = True
-        if event.parent_tool_use_id:
+        if event.workflow_tool_use_id:
+            payload["workflow_tool_use_id"] = event.workflow_tool_use_id
+        elif event.parent_tool_use_id:
             payload["parent_tool_use_id"] = event.parent_tool_use_id
         if event.request_id:
             payload["request_id"] = event.request_id
@@ -709,6 +744,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
             payload["recovered_with_pending"] = True
         if event.background_progress:
             payload["background_progress"] = True
+        if event.warning:
+            payload["warning"] = event.warning
         if event.quota:
             payload["quota"] = event.quota
         return payload
@@ -775,6 +812,37 @@ def frame_execution(payload: dict) -> ExecutionIdentity | None:
     return payload.execution if isinstance(payload, _ExecutionFrame) else None
 
 
+def _dispatch_fact(event: dict) -> dict | None:
+    """Project canonical replay into the facts used by schedule and control-plane observers."""
+    kind = event["type"]
+    extra = event.get("ciao", {})
+    fact: dict
+    if kind == "CUSTOM":
+        fact = {"type": event["name"].removeprefix("ciao."), **event["value"]}
+    elif kind == "RUN_FINISHED" and "result" in event:
+        fact = {"type": "result", **event["result"]}
+    elif kind == "RUN_ERROR":
+        # Failed provider terminals still settle a scheduled execution with
+        # a result. A stream error has no such evidence.
+        if extra.get("is_error"):
+            fact = {"type": "result", **extra}
+        else:
+            fact = {"type": "error", "message": event["message"], **extra}
+    elif kind in {"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT"}:
+        fact = {"type": "thinking" if kind == "REASONING_MESSAGE_CONTENT" else "text_delta",
+                "text": event["delta"], **extra}
+    elif kind == "TOOL_CALL_START":
+        fact = {"type": "tool_use", "tool_name": event["toolCallName"], "tool_use_id": event["toolCallId"], **extra}
+    elif kind == "TOOL_CALL_RESULT":
+        fact = {"type": "tool_result", "tool_use_id": event["toolCallId"], **extra}
+        if event["content"]:
+            fact["detail"] = event["content"]
+    else:
+        return None
+    execution = frame_execution(event)
+    return _ExecutionFrame(fact, execution) if execution is not None else fact
+
+
 FIRST_EXECUTION = 1
 
 
@@ -792,6 +860,7 @@ class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 
     __slots__ = (
+        "conversation",
         "_events",
         "_subs",
         "_done",
@@ -816,14 +885,21 @@ class ChatStream:
         "archive_prompt_parts",
         "include_memory_draft",
         "followup_scope",
+        "opening_scope",
         "followup_entry",
         "followup_position",
         "exclude_queue_starter",
         "care_dispatch_token",
         "loop_dispatch",
+        "loop_not_started",
         "admitted_turn",
+        "pending_budget_reset",
+        "admitted_chat_identity",
+        "activity_only",
         "execution",
         "completed_execution",
+        "archive_suggestion",
+        "previous_archive_suggestion",
         "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
@@ -844,14 +920,18 @@ class ChatStream:
         # image-capability pre-flight, resolved via `resolve_capability`.
         "pending_capability",
         "reload_continue",
+        "reload_continue_unattended",
         "network_retry_turn",
         "network_retry_armed",
         "retry_generation",
     )
 
-    def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
+    def __init__(self, prompt_text: str = "", *, background: bool = False,
+                 chat_id: str = "", run_id: str = "", activity_only: bool = False) -> None:
+        self.conversation = Conversation(chat_id, run_id, activity_only=activity_only)
         self._managed_mcp: ManagedMcpAttachment | None = None
         self.loop_dispatch: tuple[str, str] | None = None
+        self.loop_not_started = False
         self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()
@@ -891,6 +971,8 @@ class ChatStream:
         self.archive_prompt_parts: PromptParts = ()
         self.include_memory_draft = False
         self.followup_scope: BackgroundFollowupScope | None = None
+        # Admission before ACP has opened or reconnected. Never owns a queued batch.
+        self.opening_scope: BackgroundFollowupScope | None = None
         self.followup_entry: dict | None = None
         self.followup_position: int | None = None
         self.exclude_queue_starter = False
@@ -898,8 +980,13 @@ class ChatStream:
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
+        self.pending_budget_reset: tuple[TurnReference, bool] | None = None
+        self.admitted_chat_identity: int | None = None
+        self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
+        self.archive_suggestion: tuple[ExecutionIdentity, int] | None = None
+        self.previous_archive_suggestion = False
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
         # Cleared by the drive loop the moment it decides this stream is over.
@@ -912,6 +999,9 @@ class ChatStream:
         self.accepting_queue: bool = True
         self.pending_capability: dict[str, dict] | None = None
         self.reload_continue: bool = False
+        # The reload this stream owes came from an unattended run (a superseded
+        # pending continuation): the hidden pass after it stays unattended.
+        self.reload_continue_unattended: bool = False
         # True when this turn began with a network retry pending on the chat: the
         # retried turn itself, or a user turn that just cleared it. Its end settles
         # the schedule row (ProjectChatManager._settle_schedule_retry).
@@ -928,6 +1018,7 @@ class ChatStream:
         origin: str = "",
         send_id: str = "",
         *,
+        run_id: str = "",
         evidence_excluded: bool = False,
         unattended: bool = False,
         hops: int = 0,
@@ -954,6 +1045,8 @@ class ChatStream:
         entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
+        if run_id:
+            entry["run_id"] = run_id
         if unattended:
             entry["unattended"] = True
         if hops > 0:
@@ -1050,11 +1143,7 @@ class ChatStream:
 
     @property
     def subscriber_count(self) -> int:
-        """Clients currently attached to this stream.
-
-        Zero means nothing this turn emits reaches a browser right now, which is
-        how ``file_surface`` can tell that its pin request went nowhere.
-        """
+        """Clients currently attached to this turn's stream."""
         return len(self._subs)
 
     @property
@@ -1062,8 +1151,18 @@ class ChatStream:
         return self._done
 
     def buffered_events(self) -> list[dict]:
-        """Return a shallow copy of currently buffered events."""
-        return list(self._events)
+        """Dispatch evidence for the retained executions."""
+        return [fact for event in self._events if (fact := _dispatch_fact(event)) is not None]
+
+    def stage_run_budget(
+        self, turn: TurnReference | None, *, origin: str, hops: int, unattended: bool, is_retry: bool = False,
+    ) -> None:
+        """Only a written new run resets budgets. Only a fresh typed turn resets agent retries too."""
+        self.pending_budget_reset = None
+        if turn is None or origin in CONTINUATION_ORIGINS or (is_retry and (hops > 0 or unattended)):
+            return
+        typed = not (hops > 0 or unattended or origin or is_retry)
+        self.pending_budget_reset = (turn, typed)
 
     def start_execution(self, turn: TurnReference | None = None) -> ExecutionIdentity:
         """Identify one foreground or background execution on this stream."""
@@ -1072,10 +1171,28 @@ class ChatStream:
         return self.execution
 
     def publish(self, payload: dict, *, execution: ExecutionIdentity | None = None) -> None:
-        """Record an event and fan-out to subscribers."""
-        if execution is not None:
-            payload = _ExecutionFrame(payload, execution)
-        self._events.append(payload)
+        """Create and persist the canonical events once, before replay or live delivery."""
+        self._record(self.conversation.publish(payload), execution)
+
+    def _record(self, events: list[dict], execution: ExecutionIdentity | None) -> None:
+        if not events:
+            return
+        if self.conversation.chat_id:
+            from ciao.web.conversation_log import append_events
+
+            try:
+                append_events(self.conversation.chat_id, events)
+            except (OSError, ValueError) as exc:
+                # An already admitted prompt must run even when the replay store
+                # fails. Never log the event, provider text or filesystem path.
+                logger.error("Could not persist conversation events (%s)", type(exc).__name__)
+        for event in events:
+            if execution is not None:
+                event = _ExecutionFrame(event, execution)
+            self._events.append(event)
+            self._fanout(event)
+
+    def _fanout(self, payload: dict) -> None:
         for queue in list(self._subs):
             try:
                 queue.put_nowait(payload)
@@ -1091,15 +1208,13 @@ class ChatStream:
         """
         if self._done or not queue:
             return
+        if self.waiting is not None:
+            queue = self.waiting()
         self.publish({"type": "queue_state", "queue": public_queue([], queue)})
 
     def publish_live(self, payload: dict) -> None:
         """Fan out an ephemeral control event without adding it to replay."""
-        for queue in list(self._subs):
-            try:
-                queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                logger.warning("Chat stream subscriber queue full, dropping event")
+        self._fanout(control(payload))
 
     def deny_tool_use(self, tool_use_id: str) -> None:
         """Retract the file card for a tool call that was refused.
@@ -1114,9 +1229,9 @@ class ChatStream:
         if not tool_use_id:
             return
         for ev in self._events:
-            if ev.get("type") == "tool_use" and ev.get("tool_use_id") == tool_use_id:
-                ev.pop("file_touch", None)
-                ev.pop("file_touches", None)
+            if ev["type"] == "TOOL_CALL_START" and ev["toolCallId"] == tool_use_id:
+                ev["ciao"].pop("file_touch", None)
+                ev["ciao"].pop("file_touches", None)
         self.publish({"type": "tool_denied", "tool_use_id": tool_use_id})
 
     def resolve_permission(self, request_id: str, session_id: str = "") -> bool:
@@ -1138,9 +1253,9 @@ class ChatStream:
             ev
             for ev in self._events
             if not (
-                ev.get("type") == "permission_request"
-                and ev.get("request_id") == request_id
-                and (not session_id or ev.get("session_id") == session_id)
+                ev.get("name") == "ciao.permission_request"
+                and ev["value"].get("request_id") == request_id
+                and (not session_id or ev["value"].get("session_id") == session_id)
             )
         ]
         removed = len(self._events) < before
@@ -1156,16 +1271,13 @@ class ChatStream:
         if not request_id:
             return False
         before = len(self._events)
-        self._events = [
-            ev
-            for ev in self._events
-            if not (
-                ev.get("type") == "tool_use"
-                and ev.get("tool_name") == "AskUserQuestion"
-                and ev.get("request_id") == request_id
-                and (not session_id or ev.get("session_id") == session_id)
-            )
-        ]
+        calls = {
+            ev["toolCallId"] for ev in self._events
+            if ev.get("toolCallName") == "AskUserQuestion"
+            and ev["ciao"].get("request_id") == request_id
+            and (not session_id or ev["ciao"].get("session_id") == session_id)
+        }
+        self._events = [ev for ev in self._events if ev.get("toolCallId") not in calls]
         removed = len(self._events) < before
         self.publish_live({
             "type": "question_resolved",
@@ -1210,8 +1322,8 @@ class ChatStream:
             ev
             for ev in self._events
             if not (
-                ev.get("type") == "model_capability_question"
-                and ev.get("request_id") == request_id
+                ev.get("name") == "ciao.model_capability_question"
+                and ev["value"].get("request_id") == request_id
             )
         ]
         if entry is None:
@@ -1246,6 +1358,7 @@ class ChatStream:
             self.publish_active = False
             self.publish_turn_index = None
             self.running_turn_index = None
+        self._record(self.conversation.finish(), self.execution)
         for queue in list(self._subs):
             try:
                 queue.put_nowait(None)  # sentinel
@@ -1298,7 +1411,13 @@ class ChatStream:
             self.running_turn_index = None
 
     async def subscribe(self) -> AsyncIterator[dict]:
-        """Iterate buffered + future events until the stream finishes."""
+        """Internal dispatch subscription; execution attribution stays off the wire."""
+        async for event in self.conversation_events():
+            if (fact := _dispatch_fact(event)) is not None:
+                yield fact
+
+    async def conversation_events(self) -> AsyncIterator[dict]:
+        """Replay and follow the same canonical AG-UI events."""
         queue: asyncio.Queue[dict | None] = asyncio.Queue()
         # Replay the buffer before accepting live events.
         for ev in self._events:
@@ -1316,7 +1435,7 @@ class ChatStream:
                     # Idle gap (e.g. a background tool with no parent-side
                     # events). Emit a keepalive so the socket has traffic and
                     # a dead one is detected on the next send.
-                    yield {"type": "keepalive"}
+                    yield control({"type": "keepalive"})
                     continue
                 if item is None:
                     return
@@ -1326,6 +1445,7 @@ class ChatStream:
 
 
 _MAX_RETAINED_DISPATCH_STREAMS = 8
+_MAX_ACTIVITY_BATCHES = 32
 
 
 class DispatchStreamWatch:
@@ -1371,6 +1491,31 @@ class ChatStreamBroker:
     def __init__(self) -> None:
         self._streams: dict[str, ChatStream] = {}
         self._dispatch_watches: dict[str, DispatchStreamWatch] = {}
+        self._activity: dict[str, set[asyncio.Queue[ChatStream]]] = {}
+
+    @contextmanager
+    def watch_activity(self, chat_id: str) -> Iterator[asyncio.Queue[ChatStream]]:
+        """Keep short, already finished activity batches for this socket between attachments."""
+        queue: asyncio.Queue[ChatStream] = asyncio.Queue(maxsize=_MAX_ACTIVITY_BATCHES)
+        listeners = self._activity.setdefault(chat_id, set())
+        listeners.add(queue)
+        try:
+            yield queue
+        finally:
+            listeners.remove(queue)
+            if not listeners:
+                del self._activity[chat_id]
+
+    def publish_activity(self, chat_id: str, batch: ChatStream) -> None:
+        """Activity has no active turn. Only this chat's sockets and dispatch watch see it."""
+        batch.activity_only = True
+        batch.finish()
+        if watch := self._dispatch_watches.get(chat_id):
+            watch.add(batch)
+        for queue in self._activity.get(chat_id, ()):
+            if queue.full():
+                queue.get_nowait()  # Prefer recent settlements; history holds every card.
+            queue.put_nowait(batch)
 
     def watch_dispatch(self, chat_id: str) -> DispatchStreamWatch | None:
         """Watch future registrations, with at most one owner per chat."""
@@ -1409,6 +1554,7 @@ class ChatStreamBroker:
         call, so cleanup normally lands a tick later — a race window, not a
         guarantee.
         """
+        stream.conversation.chat_id = chat_id
         previous = self._streams.get(chat_id)
         if previous is not None and previous is not stream:
             previous.invalidate_note_effects()
@@ -1416,6 +1562,12 @@ class ChatStreamBroker:
         if watch is not None and self._streams.get(chat_id) is not stream:
             watch.add(stream)
         self._streams[chat_id] = stream
+        # A short run may finish and leave the broker before the next socket poll.
+        if previous is not stream:
+            for queue in self._activity.get(chat_id, ()):
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait(stream)
 
     def clear(self, chat_id: str, stream: ChatStream | None = None) -> None:
         """Drop the stream for this chat (only if it matches, to avoid racing).

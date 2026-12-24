@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { COMPOSER, boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { COMPOSER, boot, horizontalOverflow, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
 /**
  * The command card, in a real browser.
@@ -33,7 +33,22 @@ async function pendingInputs(page: Page): Promise<string[]> {
 test.describe('the command card', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('types the command at the prompt and waits for the user to press Enter', async ({ page }, testInfo) => {
+  test('Home keeps keyboard focus on the chat when a mixed request becomes a command', async ({ page }, testInfo) => {
+    await isolate(page, `home-command-focus-${testInfo.workerIndex}`)
+    await raiseCommand(page, 'echo review-only')
+    const response = await page.request.post('/__fixture__/chat-action', {
+      data: { chat_id: CHAT_ID, kind: 'restart', params: {} },
+    })
+    const { action } = await response.json()
+    await boot(page, '/', '.home-answer .review')
+    await page.locator('.home-answer .review').focus()
+    // Another client dismisses the other card while this control has focus.
+    const dismissed = await page.request.post(`/api/chats/${CHAT_ID}/actions/${action.id}/dismiss`, { data: {} })
+    expect(dismissed.ok()).toBe(true)
+    await expect(page.getByRole('button', { name: /Review command/ })).toBeFocused()
+  })
+
+  test('waits for Enter, then I ran it continues the chat and closes the terminal pane', async ({ page }, testInfo) => {
     await isolate(page, `needs-you-command-${testInfo.workerIndex}`)
     await raiseCommand(page, 'echo needs-you')
     await boot(page, CHAT_PATH, COMPOSER)
@@ -42,13 +57,30 @@ test.describe('the command card', () => {
     await expect(card.locator('.needs-you-card-title')).toHaveText(TITLE)
     await expect(card.locator('.needs-you-command-text code')).toHaveText('echo needs-you')
 
+    const copy = card.getByRole('button', { name: 'Copy', exact: true })
+    const dismiss = card.getByRole('button', { name: 'Not now', exact: true })
+    const [copyBox, dismissBox] = await Promise.all([copy.boundingBox(), dismiss.boundingBox()])
+    expect(dismissBox!.y).toBe(copyBox!.y)
+    expect(dismissBox!.x).toBeGreaterThan(copyBox!.x + copyBox!.width)
+
     await card.getByRole('button', { name: 'Type it in a terminal', exact: true }).click()
     await expect(page.locator('.terminal-pane')).toBeVisible()
     await expect.poll(() => pendingInputs(page)).toContain('echo needs-you')
 
     await expect(card.locator('.needs-you-card-title'))
       .toHaveText('Review it, then press Enter in the terminal')
-    await expect(card.getByRole('button', { name: 'I ran it', exact: true })).toBeVisible()
+
+    await page.locator('.terminal-pane .xterm-helper-textarea').press('Enter')
+    await expect.poll(() => pendingInputs(page)).toEqual([''])
+
+    const continued = page.waitForResponse(response =>
+      /\/actions\/[^/]+\/continue$/.test(response.url()) && response.request().method() === 'POST',
+    )
+    await card.getByRole('button', { name: 'I ran it', exact: true }).click()
+    await expect(card).toHaveCount(0)
+    expect((await continued).ok()).toBe(true)
+    await expect(page.locator('.terminal-pane')).toBeHidden()
+    await expect.poll(() => pendingInputs(page)).toEqual([''])
   })
 
   test('shows markup in a command as text, never as an element', async ({ page }, testInfo) => {
@@ -61,6 +93,101 @@ test.describe('the command card', () => {
     await expect(card.locator('img')).toHaveCount(0)
   })
 })
+
+for (const { width, height, mobile } of [
+  { width: 1440, height: 900, mobile: false },
+  { width: 390, height: 844, mobile: true },
+]) {
+  test.describe(`a suggested command at ${width}px`, () => {
+    test.use({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile })
+
+    test('Home keeps microphone review inside the chat row', async ({ page }, testInfo) => {
+      await isolate(page, `home-mic-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.request.post('/__fixture__/inbox', { data: { chats: {
+        [CHAT_ID]: { title: 'Ciao release 2.3', last_activity_at: new Date().toISOString() },
+      } } })
+      await page.request.post('/__fixture__/chat-action', { data: {
+        chat_id: CHAT_ID, kind: 'system_setting', params: { setting: 'microphone' },
+      } })
+      await boot(page, '/', '.home-command-review')
+      const row = page.getByRole('button', { name: /Review Microphone/ })
+      await settled(row)
+      await expect(page.locator('.chat-line').filter({ has: row }).locator('button:not(.home-chat-action)')).toHaveCount(1)
+      expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`mic-${width}.png`) })
+      if (mobile) await row.tap()
+      else await row.press('Enter')
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-card-title')).toContainText('Microphone')
+    })
+
+    test('Home opens the command for review without typing or accepting it', async ({ page }, testInfo) => {
+      await isolate(page, `home-command-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      const outcome = mobile ? 'needs_input' : 'blocked'
+      await page.request.post('/__fixture__/inbox', { data: {
+        chats: {
+          [CHAT_ID]: { title: 'Ciao release 2.3', last_activity_at: new Date().toISOString(), schedule_id: 'alpha-daily-brief' },
+        },
+        tasks: { alpha: [{
+          id: 'release', title: 'Release', status: 'in_progress', assignee: 'agent', chat_id: CHAT_ID,
+          attempt_id: 'attempt', live_attempt_id: 'attempt', attempt_state: 'needs_you', attempt_outcome: outcome,
+        }] },
+      } })
+      await raiseCommand(page, 'echo review-only')
+      const writes: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url().includes('/actions/')) writes.push(request.url())
+      })
+      await boot(page, '/', '.home-command-review')
+      const row = page.getByRole('button', { name: /Review command/ })
+      await settled(row)
+      await expect(row).toContainText('Ciao release 2.3')
+      await expect(row.locator('.home-chat-status')).toHaveText(outcome.replace('_', ' '))
+      const review = row.locator('.home-command-review')
+      const project = (await row.locator('.home-chat-project').boundingBox())!
+      const label = (await review.boundingBox())!
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      if (mobile) expect(label.y).toBeGreaterThanOrEqual(project.y + project.height)
+      else expect(label.x).toBeGreaterThan(project.x + project.width)
+      await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`home-${width}.png`) })
+      if (mobile) await review.tap()
+      else await row.press('Enter')
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-command-text code')).toHaveText('echo review-only')
+      await expect(page.locator('.needs-you-card-title')).toHaveText(TITLE)
+      await expect(page.locator('.needs-you-command-text code')).toBeInViewport()
+      expect(await pendingInputs(page)).toEqual([])
+      expect(writes).toEqual([])
+    })
+
+    test('shows a banner without resizing the card', async ({ page, context }, testInfo) => {
+      await isolate(page, `needs-you-command-copy-${width}-${testInfo.workerIndex}`)
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      await raiseCommand(page, 'echo needs-you')
+      await boot(page, CHAT_PATH, COMPOSER)
+
+      const card = page.locator('.needs-you-card')
+      const ran = card.getByRole('button', { name: 'I ran it', exact: true })
+      await settled(card)
+      await expect(ran).toBeHidden()
+      const before = (await card.boundingBox())!
+
+      await card.getByRole('button', { name: 'Copy', exact: true }).click()
+      const banner = page.getByRole('status').filter({ hasText: 'Command copied' })
+      await expect(banner).toBeVisible()
+      await expect(card.getByRole('status')).toHaveCount(0)
+      await expect(ran).toBeVisible()
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('echo needs-you')
+      await settled(card)
+      expect((await card.boundingBox())!.height).toBe(before.height)
+
+      await ran.click()
+      await expect(card).toHaveCount(0)
+    })
+  })
+}
 
 test.describe('the command card on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })

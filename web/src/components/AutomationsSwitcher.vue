@@ -2,7 +2,7 @@
   <!-- Where the sidebar's sub-navigation is out of sight (a phone, whose
        sidebar is a drawer, or a collapsed desktop sidebar), each Automations
        page starts with the same three destinations as one segmented control. -->
-  <nav class="automations-switcher" aria-label="Automations sections">
+  <nav class="automations-switcher" :aria-label="t('Automations sections')">
     <RouterLink
       v-for="page in AUTOMATIONS_PAGES"
       :key="page.id"
@@ -10,11 +10,12 @@
       class="automations-switcher-item"
       :class="{ 'automations-switcher-item--current': page.id === current }"
       :aria-current="page.id === current ? 'page' : undefined"
-    >{{ page.label }}</RouterLink>
+    >{{ t(page.label) }}</RouterLink>
   </nav>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { RouterLink } from 'vue-router'
 import { AUTOMATIONS_PAGES, type AutomationsPage } from '../lib/automationsNav'
 

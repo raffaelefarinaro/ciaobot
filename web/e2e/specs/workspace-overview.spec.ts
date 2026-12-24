@@ -7,9 +7,8 @@ import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR }
  * that changes what the page shows. jsdom has no layout, so only a real engine
  * can say whether the cards fit at phone width and the keys reach the control.
  */
-// The active workspace and the registry of every workspace share one page.
 const OVERVIEW = '/settings/workspace'
-const WORKSPACES = OVERVIEW
+const WORKSPACES = '/settings/workspace#settings-all-workspaces'
 const READY = '.settings-main .section-title'
 
 test.describe('workspace overview', () => {
@@ -21,15 +20,11 @@ test.describe('workspace overview', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await boot(page, OVERVIEW, READY)
 
-    await expect(page.locator('.page-tag')).toContainText('· Workspace')
-    const rail = page.locator('.settings-toc-item')
-    await expect(rail.first()).toBeVisible()
-    const labels = await rail.allTextContents()
-    for (const title of ['Workspace', 'Shared brains']) {
-      expect(labels).toContain(title)
-    }
-    expect(labels).toContain('All workspaces')
-    expect(labels).not.toContain('Google account')
+    await expect(page.locator('.page-tag')).toContainText('› Workspace')
+    const labels = await page.locator('.settings-main .section-title').allTextContents()
+    expect(labels).toContain('Workspace')
+    expect(labels).not.toContain('Shared brains')
+    expect(labels).not.toContain('All workspaces')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
 
@@ -39,11 +34,30 @@ test.describe('workspace overview', () => {
     await expect(name).not.toHaveValue(first)
   })
 
+  test('retained search replaces workspace assets outside the extensions page', async ({ page }) => {
+    await page.route('**/api/admin/skills?*', route => {
+      const workspace = new URL(route.request().url()).searchParams.get('workspace')
+      return route.fulfill({ json: { skills: [{ name: `inventory-${workspace}`, label: 'custom' }] } })
+    })
+    await boot(page, OVERVIEW, '#workspace-name-input')
+    const name = page.locator('#workspace-name-input')
+    const first = await name.inputValue()
+    const search = page.getByRole('searchbox')
+    await search.fill('inventory-')
+    const result = page.locator('.settings-nav-item')
+    await expect(result).toContainText(`inventory-${first}`)
+    await activeWorkspaceButton(page).click()
+    await page.locator('#workspace-scope-menu [role="menuitem"]').filter({ hasNotText: new RegExp(first, 'i') }).first().click()
+    await expect(name).not.toHaveValue(first)
+    await expect(search).toHaveValue('inventory-')
+    await expect(result).toContainText(`inventory-${await name.inputValue()}`)
+  })
+
   test('the switcher lists the settings entries and Workspace settings opens the Workspace page', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await boot(page, OVERVIEW, READY)
-    await expect(page.locator('.page-tag')).toContainText('· Workspace')
-    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'Workspace', exact: true })).toBeVisible()
+    await expect(page.locator('.page-tag')).toContainText('› Workspace')
+    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'General', exact: true })).toBeVisible()
 
     await activeWorkspaceButton(page).click()
     const items = page.locator('#workspace-scope-menu [role="menuitem"]')
@@ -52,7 +66,7 @@ test.describe('workspace overview', () => {
     expect(texts).not.toContain('Manage workspaces')
     await page.locator('#workspace-scope-menu').getByRole('menuitem', { name: 'Workspace settings' }).click()
     await expect(page).toHaveURL(/\/settings\/workspace$/)
-    await expect(page.locator('.page-tag')).toContainText('· Workspace')
+    await expect(page.locator('.page-tag')).toContainText('› Workspace')
   })
 
   test('Workspace settings in the switcher opens the Workspace page from another settings page', async ({ page }) => {
@@ -61,7 +75,7 @@ test.describe('workspace overview', () => {
     await activeWorkspaceButton(page).click()
     await page.locator('#workspace-scope-menu').getByRole('menuitem', { name: 'Workspace settings' }).click()
     await expect(page).toHaveURL(/\/settings\/workspace$/)
-    await expect(page.locator('.page-tag')).toContainText('· Workspace')
+    await expect(page.locator('.page-tag')).toContainText('› Workspace')
   })
 
   test('Rename in All workspaces focuses the name field', async ({ page }) => {
@@ -82,7 +96,7 @@ test.describe('workspace overview', () => {
     const label = (await link.getAttribute('aria-label')) ?? ''
     const name = label.replace('Settings for workspace ', '')
     await link.click()
-    await expect(page.locator('.page-tag')).toContainText(new RegExp(name, 'i'))
+    await expect(page.locator('.settings-heading')).toContainText(new RegExp(name, 'i'))
     await expect.poll(() => body.evaluate(el => el.scrollTop)).toBe(0)
   })
 
@@ -97,12 +111,12 @@ test.describe('workspace overview', () => {
     await page.setViewportSize({ width: 640, height: 450 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await boot(page, WORKSPACES, '.workspace-row')
-    await page.getByRole('button', { name: 'Open sidebar' }).click()
-    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workspace', exact: true })
+    await page.locator('.settings-back').click()
+    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'General', exact: true })
     await expect.poll(async () => (await registry.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0)
     await registry.focus()
     await page.keyboard.press('Tab')
-    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Extensions', exact: true })
+    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Chats & models', exact: true })
     await expect(overview).toBeFocused()
     expect(await overview.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none')
     expect((await overview.boundingBox())!.x).toBeGreaterThanOrEqual(0)
@@ -129,7 +143,7 @@ test.describe('workspace switcher entries on a phone', () => {
   })
 
   test('every menu item is at least 44px tall', async ({ page }) => {
-    await boot(page, OVERVIEW, READY)
+    await boot(page, '/settings', '.settings-nav-list.mobile')
     await page.getByRole('button', { name: 'Open sidebar' }).click()
     await activeWorkspaceButton(page).click()
     const items = page.locator('.workspace-scope-menu [role="menuitem"]')

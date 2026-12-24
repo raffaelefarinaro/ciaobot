@@ -1,17 +1,18 @@
 <template>
   <div class="settings-form-panel guidance">
-    <p class="hint">{{ note || DEFAULT_NOTE }}</p>
+    <p class="hint">{{ note || t(DEFAULT_NOTE) }}</p>
     <code>{{ command }}</code>
     <div class="guidance-actions">
-      <button type="button" class="set-link" :aria-label="`Copy sign-in command for ${context}`" @click="copyCommand">Copy</button>
-      <button type="button" class="set-link" :aria-label="`Open browser terminal for ${context}`" @click="openTerminal">Open browser terminal</button>
+      <button type="button" class="set-link" :aria-label="t('Copy sign-in command for {context}').replace('{context}', () => context)" @click="copyCommand">{{ t('Copy') }}</button>
+      <button type="button" class="set-link" :aria-label="t('Open browser terminal for {context}').replace('{context}', () => context)" @click="openTerminal">{{ t('Open browser terminal') }}</button>
     </div>
-    <p class="hint">The terminal runs on the engine host. Workspace grouping is not isolation; shell startup files may run. Remote access is subject to terminal policy.</p>
-    <p v-if="message" class="hint" role="status">{{ message }}</p>
+    <p class="hint">{{ t('The terminal runs on the engine host. Workspace grouping is not isolation; shell startup files may run. Remote access is subject to terminal policy.') }}</p>
+    <p v-if="message" class="hint" role="status">{{ t(message) }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { ref, onUnmounted, watch } from 'vue'
 import { writeClipboard } from '../../lib/codeCopy'
 import { useTerminalStore } from '../../stores/terminal'

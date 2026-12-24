@@ -1,40 +1,35 @@
 <template>
-  <div class="card">
+  <div id="settings-start-at-sign-in" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title">Start at sign-in</h2>
+      <h2 class="section-title">{{ t('Start at sign-in') }}</h2>
       <!-- Three separate things, kept separate: what this control changes (the
            next sign-in), what it never touches (the engine running now), and
            the optional app window that SettingsAppInstall owns. -->
-      <p v-if="appOwnsLogin" class="hint">Use the Ciaobot menu bar: <strong>Settings → Start at Login</strong>.</p>
+      <p v-if="appOwnsLogin" class="hint">Ciaobot for Mac: {{ t('Settings') }} → {{ t('Preferences') }} → {{ t('This Mac') }} → {{ t('Start at sign-in') }}</p>
       <p v-else-if="loaded" class="hint">
-        Whether the Ciaobot engine service on this host is registered to start by itself when you
-        sign in to this computer. That is the <em>next</em> sign-in: changing it here never starts or
-        stops the engine you are talking to now.
+        {{ t('Whether the Ciaobot engine service on this host is registered to start by itself when you sign in to this computer. That is the next sign-in: changing it here never starts or stops the engine you are talking to now.') }}
         <template v-if="!desktop">
-          Installing Ciaobot as an app is a separate,
-          optional thing &mdash; a window onto this same address, explained in
-          <strong>Use Ciaobot as an app</strong> below.
+          {{ t('Installing Ciaobot as an app is a separate, optional thing — a window onto this same address, explained in Use Ciaobot as an app below.') }}
         </template>
         <template v-else>
-          Ciaobot for Mac&rsquo;s own <strong>Start at Login</strong>, in the menu bar under
-          Settings, is separate: it starts Ciaobot for Mac when you sign in.
+          {{ t('To start the Mac app separately, use This Mac → Start at sign-in.') }}
         </template>
       </p>
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!loaded && !appOwnsLogin" label="Checking this host" variant="login" :count="1" />
+    <SettingsListSkeleton v-if="!loaded && !appOwnsLogin" :label="t('Checking this host')" variant="login" :count="1" />
 
     <!-- First-load failure: the error and a retry. "Could not ask the machine"
          and "the machine says no" are different answers, so neither is ever
          derived from the other. -->
     <template v-else-if="!appOwnsLogin && loadError && !status">
       <p class="action-result action-result--error" role="alert">
-        Could not read this host&rsquo;s sign-in state: {{ loadError }}
+        {{ t('Could not read this host’s sign-in state:') }} {{ loadError }}
       </p>
       <div class="action-row settings-actions">
         <button type="button" class="btn-secondary btn-small" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking…' : 'Check again' }}
+          {{ loading ? t('Checking…') : t('Check again') }}
         </button>
       </div>
     </template>
@@ -43,15 +38,15 @@
       <!-- A failed refresh over a row that is already on screen keeps it, and
            says it is the last known one: only the read failed. -->
       <p v-if="loadError" class="hint hint--warn" role="alert">
-        Could not refresh: {{ loadError }}. Showing the last known state.
+        {{ t('Could not refresh:') }} {{ loadError }}{{ t('. Showing the last known state.') }}
         <button type="button" class="set-link" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking…' : 'Check again' }}
+          {{ loading ? t('Checking…') : t('Check again') }}
         </button>
       </p>
 
       <div class="login-rows">
         <div class="login-row">
-          <span class="login-key">This host</span>
+          <span class="login-key">{{ t('This host') }}</span>
           <span class="login-value">
             <!-- A state is a dot plus words. The words carry the position and
                  the colour only repeats it, so the row is readable in either
@@ -76,7 +71,7 @@
               :aria-busy="pending ? 'true' : undefined"
               :aria-label="actionLabel"
               @click="toggle"
-            >{{ pending ? 'Working…' : actionLabel }}</button>
+            >{{ pending ? t('Working…') : actionLabel }}</button>
           </span>
         </div>
       </div>
@@ -88,7 +83,7 @@
         <div class="login-command">
           <code class="login-command-text">{{ setupCommand }}</code>
           <button type="button" class="btn-secondary btn-small" @click="copyCommand">
-            {{ copiedCommand ? 'Copied' : 'Copy' }}
+            {{ copiedCommand ? t('Copied') : t('Copy') }}
           </button>
         </div>
       </div>
@@ -100,7 +95,7 @@
       <p v-if="actionError" class="action-result action-result--error" role="alert">
         {{ actionError }}
         <button type="button" class="set-link set-link--quiet" :disabled="loading" @click="load()">
-          {{ loading ? 'Checking…' : 'Check again' }}
+          {{ loading ? t('Checking…') : t('Check again') }}
         </button>
       </p>
     </template>
@@ -109,11 +104,12 @@
          keeps a line on screen rather than going blank between the click and the
          answer. Last in the chain on purpose: a read over a row that is already
          there is a refresh, and that keeps the row. -->
-    <SettingsListSkeleton v-else-if="!appOwnsLogin && loading" label="Checking this host" variant="login" :count="1" />
+    <SettingsListSkeleton v-else-if="!appOwnsLogin && loading" :label="t('Checking this host')" variant="login" :count="1" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../lib/api'
 import { isDesktopClient } from '../../lib/pwaPlatform'
@@ -121,7 +117,6 @@ import { COPY_FEEDBACK_MS, writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
-const props = defineProps<{ appManaged?: boolean }>()
 const desktop = isDesktopClient()
 const LOGIN_ROUTE = '/api/service/login'
 
@@ -200,28 +195,28 @@ function readStatus(value: unknown): LoginStatus | null {
  */
 const stateView = computed<{ label: string; tone: Tone; detail: string }>(() => {
   const current = status.value
-  if (!current) return { label: 'Unknown', tone: 'off', detail: '' }
+  if (!current) return { label: t('Unknown'), tone: 'off', detail: '' }
   const reason = current.reason.trim()
   if (current.installed === false) {
     return {
-      label: 'Not installed for this user',
+      label: t('Not installed for this user'),
       tone: 'warn',
-      detail: reason || 'There is no engine service on this host yet, so there is nothing to start at sign-in.',
+      detail: reason || t('There is no engine service on this host yet, so there is nothing to start at sign-in.'),
     }
   }
   if (!current.supported) {
     return {
-      label: 'Not read on this platform',
+      label: t('Not read on this platform'),
       tone: 'warn',
-      detail: reason || 'This platform has no service backend Ciaobot can read or change.',
+      detail: reason || t('This platform has no service backend Ciaobot can read or change.'),
     }
   }
-  if (current.enabled === true) return { label: 'Starts when I sign in', tone: 'ok', detail: '' }
-  if (current.enabled === false) return { label: 'Does not start when I sign in', tone: 'off', detail: '' }
+  if (current.enabled === true) return { label: t('Starts when I sign in'), tone: 'ok', detail: '' }
+  if (current.enabled === false) return { label: t('Does not start when I sign in'), tone: 'off', detail: '' }
   // Tri-state, and this is the branch that matters: `null` is what the machine
   // did not say, so it reads as Unknown with the reason. It is never drawn as a
   // position in either direction.
-  return { label: 'Unknown', tone: 'warn', detail: reason }
+  return { label: t('Unknown'), tone: 'warn', detail: reason }
 })
 
 /** The write needs both a licence and a position to invert. */
@@ -230,19 +225,19 @@ const showAction = computed(
 )
 
 const actionLabel = computed(() => (
-  status.value?.enabled ? 'Disable at sign-in' : 'Enable at sign-in'
+  status.value?.enabled ? t('Disable at sign-in') : t('Enable at sign-in')
 ))
 
 // A Mac client can also be connected to a Linux host with its own service.
 const appOwnsLogin = computed(() => (
-  props.appManaged || (desktop && status.value?.platform === 'macos' && status.value.installed === false)
+  desktop && status.value?.platform === 'macos' && status.value.installed === false
 ))
 const setupCommand = computed(() => status.value?.setup_command || '')
 
 const setupLead = computed(() => (
   status.value?.installed === false
-    ? 'Set the service up by running this on this computer:'
-    : 'To look at the registered task yourself, run this on this computer:'
+    ? t('Set the service up by running this on this computer:')
+    : t('To look at the registered task yourself, run this on this computer:')
 ))
 
 async function load(): Promise<void> {
@@ -255,12 +250,12 @@ async function load(): Promise<void> {
   loading.value = true
   try {
     const next = readStatus(await api.get<LoginStatus>(LOGIN_ROUTE))
-    if (!next) throw new Error('the route answered with a state this page cannot read')
+    if (!next) throw new Error(t('the route answered with a state this page cannot read'))
     status.value = next
   } catch (err) {
     // A failed read keeps the last known state: it is still the best answer
     // the user has, and clearing it would read as "nothing to start".
-    loadError.value = errorMessage(err, 'the request failed')
+    loadError.value = errorMessage(err, t('the request failed'))
   } finally {
     loaded.value = true
     loading.value = false
@@ -281,13 +276,13 @@ async function toggle(): Promise<void> {
     // what the row becomes. Nothing is flipped locally: the position on screen
     // is only ever one the engine read back.
     const next = readStatus(body)
-    if (!next) throw new Error('the route answered with a state this page cannot read')
+    if (!next) throw new Error(t('the route answered with a state this page cannot read'))
     status.value = next
     outcome.value = next.enabled === true
-      ? 'The engine service is now set to start when you sign in.'
+      ? t('The engine service is now set to start when you sign in.')
       : next.enabled === false
-        ? 'The engine service is now set not to start when you sign in.'
-        : 'The engine service was changed, but this host no longer reports a sign-in state.'
+        ? t('The engine service is now set not to start when you sign in.')
+        : t('The engine service was changed, but this host no longer reports a sign-in state.')
   } catch (err) {
     // A 409/503 body carries the freshest status beside the reason. That status
     // is the machine's own answer and replaces what is on screen, which is how
@@ -295,7 +290,7 @@ async function toggle(): Promise<void> {
     // asked for.
     const fresh = readStatus(errorPayload(err))
     if (fresh) status.value = fresh
-    actionError.value = apiErrorMessage(err, 'The change did not happen.')
+    actionError.value = apiErrorMessage(err, t('The change did not happen.'))
   } finally {
     pending.value = false
   }
@@ -305,7 +300,7 @@ async function copyCommand(): Promise<void> {
   const command = setupCommand.value
   if (!command) return
   if (!(await writeClipboard(command))) {
-    actionError.value = 'The browser blocked the copy. Select the command above and copy it by hand.'
+    actionError.value = t('The browser blocked the copy. Select the command above and copy it by hand.')
     return
   }
   copiedCommand.value = true
@@ -317,7 +312,7 @@ async function copyCommand(): Promise<void> {
 }
 
 onMounted(() => {
-  if (!props.appManaged) void load()
+  void load()
 })
 onUnmounted(() => {
   if (revertTimer) clearTimeout(revertTimer)

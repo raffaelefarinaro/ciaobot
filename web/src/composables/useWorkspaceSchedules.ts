@@ -5,13 +5,12 @@ import { scheduleInWorkspace } from '../lib/automationWorkspace'
 import type { Schedule } from '../lib/types'
 
 /** The selected workspace's automations: what the sidebar lists, the overview shows and the title rail walks. */
-export function useWorkspaceSchedules(): ComputedRef<Schedule[]> {
+export function useWorkspaceSchedules(artifactId?: () => string): ComputedRef<Schedule[]> {
   const store = useProjectStore()
   const taskStore = useTaskStore()
-  return computed(() => taskStore.schedules.filter(s => scheduleInWorkspace(
-    s,
-    store.activeWorkspace,
-    store.chats,
-    store.projects,
-  )))
+  return computed(() => {
+    const target = artifactId?.()
+    return taskStore.schedules.filter(s => (!target || s.artifact_id === target)
+      && scheduleInWorkspace(s, store.activeWorkspace, store.chats, store.projects))
+  })
 }

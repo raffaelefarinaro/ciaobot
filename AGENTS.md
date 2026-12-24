@@ -6,6 +6,9 @@
   [Development](docs/DEVELOPMENT.md). Keep changes scoped and tested.
 - PWA: read [web/README.md](web/README.md) and [DESIGN.md](DESIGN.md). Keep the
   design contract in sync; use production tokens and update affected stories or app tests.
+  Every new or changed page needs a layout-matched skeleton for lazy loading
+  and initial data waits. Test both with delayed responses, including mobile.
+  Preserve visible content on refresh and verify empty, error and retry states.
 - Mac: read [mac/AGENTS.md](mac/AGENTS.md) before changing anything under `mac/`.
 - API, WebSocket or host-only access: read [Remote boundary](docs/REMOTE_BOUNDARY.md).
   One engine, one origin, one session. Preserve the signed session cookie for `/api/*`
@@ -33,6 +36,8 @@
   other `CIAO_*` variables: unset or override them to the disposable workspace
   before starting any engine.
   Live `python -m evals` requires a detached worktree and its own venv.
+- When renaming an eval, remove its empty old directory. The catalog reads
+  every task directory, including untracked empty ones, and requires `task.json`.
 - Use a branch off `develop`, preferably in a worktree. If reusing the main
   checkout's editable venv, set `PYTHONPATH=$PWD` from the worktree root.
   Remove any linked `web/node_modules` before staging; ignore rules cover the directory only.
@@ -43,9 +48,19 @@
   [CI and reruns](docs/DEVELOPMENT.md#branching-and-releases) and [ci.yml](.github/workflows/ci.yml).
   Backend work needs venv `mypy ciao` and full `pytest -n auto tests/` before
   it is complete. Use `cd web && npm test` to get the Node preflight before
-  Vitest, and `npm run build` for PWA changes. Avoid overlapping full suites.
+  Vitest, and `npm run build` for PWA changes. Run `npm run check:bundle` there
+  when a change adds code to Home or chat. Avoid overlapping full suites.
+- Archive tests: `_unlink_chat_images` resets `user_turn_count` to zero. Use
+  the archived transcript for turn counts; setting `archived=True` alone
+  misses that cleanup.
 - UI: use the [browser QA checklist](web/README.md#testing) before pushing.
   OpenCode provider changes: follow [ACP verification](docs/DEVELOPMENT.md#provider-context-and-native-memory).
+- For [linked project skills](docs/DEVELOPMENT.md#skills-subagents-and-slash-commands),
+  verify both picker scope and the outgoing ACP prompt. Keep contributor skills
+  in the linked checkout, outside workspace sync.
+- Antigravity or managed MCP changes: verify an actual `context` call in a
+  disposable chat. AGY can complete `tools/list` and then drop every tool if
+  `notifications/roots/list_changed` is rejected.
 - Document new explicit routes in [PWA_API.md](PWA_API.md). New POST/PATCH/DELETE
   `/api/*` routes need an Agent recipe or a justified `BROWSER_OR_INTERNAL_ROUTES`
   entry in `tests/test_pwa_api_docs.py`.
@@ -60,6 +75,8 @@
   A known failure of a required `develop` check stops merges until cleared.
 - Record maintenance findings in [UPKEEP.md](docs/UPKEEP.md). Explain defects or
   worthwhile enhancements to the user and [suggest filing an issue](CONTRIBUTING.md#opening-a-github-issue).
+- On every release cut or refresh, follow the release runbook's upkeep,
+  notes, website and demo checks, including features added after the first cut.
 
 <!-- ciao:memory:start cap=3000 -->
 ## Agent memory

@@ -58,30 +58,56 @@ carried by the session.
   managed-agent grant with the `ciaobot` scope. An ACP agent process presents one
   fixed credential for its lifetime; the registry resolves it to the grant of the
   turn that process runs now (`AgentSessionRegistry.link`), and to nothing once
-  that grant is revoked at turn end or the process is gone. Duplicate authority, authorization or length headers
+  that grant is revoked at turn end or the process is gone. A still-linked process
+  between turns receives 409 even after a deferred or interrupted prompt
+  on a discovered session. Other linked grants refused by the
+  registry receive 403, both without an OAuth challenge; an unknown or
+  unlinked bearer receives 401. Either is refused before reading the body.
+  Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
   and a browser or DNS-rebound page can also be local. A browser session cookie
   confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
-  before SDK dispatch. Discovery and calls recheck the live grant.
-  `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
+  before SDK dispatch. Discovery and calls recheck the live grant. The only
+  accepted notifications are `notifications/initialized` and
+  `notifications/roots/list_changed`, both without metadata or payload.
+  A roots notification never changes the workspace grant.
+  `memory` region edits, `vault {action:'create_note'}`, `chat {action:'follow_up'}` and `chat {action:'archive'}` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
-  the synchronous admission. Managed `chat_archive` only queues the caller's
-  own chat outside plan mode, regardless of turn origin. The deferred request
+  the synchronous admission. Archiving another chat requires an idle target
+  in the same workspace at or below the caller's mode. At the metadata commit
+  the caller must still have the original live grant and the target must still
+  be idle and unchanged. Self-archive queues the caller's own chat outside
+  plan mode, regardless of turn origin. The deferred request
   must still match the workspace lifetime and the same successfully completed
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
+  `chat {action:'follow_up'}` requests one managed continuation for previously
+  authorized work; `after_background:true` on self-archive requests an archive
+  review using the same mechanism. Both must be requested while
+  a person’s turn has tracked background work. A provider-native late turn
+  receives its own fresh grant linked to the live process only while that
+  late turn is open. The grant uses the chat’s stored unattended flag, starts
+  no turn budget over, and is revoked when the late turn closes or on Stop,
+  archive, chat scope change or provider disconnect. It can use the same
+  workspace and mode checks but cannot request `after_background` follow-ups.
+  It is armed only for a clean between-turns link with intact discovery; a
+  credential rejected or left linked to a failed turn is not rearmed.
+  A native drain may finish during the wait for a managed review; that review
+  gets its own grant after the engine rechecks the original execution,
+  session, workspace lifetime and absence of newer user activity. Only a
+  separate ordinary archive request can commit an archive.
   Schedule, loop, and webhook writes, and the chat, project and task control
-  tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
-  `chat_retry`, `chat_handover`, `chat_stop`, `file_surface`,
-   `project` create, repository-link review, `project_action complete`, `task_create`, `task_delegate`,
-  `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
+  tools (`chat {action:'create'}`, `chat {action:'update'}`, `chat {action:'send'}`, `chat {action:'continue'}`,
+  `chat {action:'retry'}`, `chat {action:'handover'}`, `chat {action:'stop'}`, `file_surface`,
+  `project` create, name-only rename, repository-link review, `project {action:'complete'}`, `task {action:'create'}`, `task {action:'delegate'}`,
+  `task {action:'link'}`, `task {action:'report'}`, `task {action:'add_update'}`, `task` (stop, resume, retry, detach)),
   require a current active execution
   grant for the grant's own live chat and the same workspace and permission
   mode checks regardless of how the turn started. A chat in another workspace
-  answers `chat_not_found`, like one that does not exist. `chat_send` turns
+  answers `chat_not_found`, like one that does not exist. `chat {action:'send'}` turns
   are tagged `agent_send` and never count as a person-typed turn. Turns an
   agent starts are limited to 3 hops in a row from a person, 10
   turn-starting calls per run (a turn plus the wakes, resumes and retries
@@ -92,19 +118,24 @@ carried by the session.
   10 per workspace, 5-minute minimum interval, paused after 288 runs; agent
   webhook triggers: 10 per workspace, 48 launches a day, 288 in all) until a person resumes
   or re-enables it. A run the person did not type creates at most 20
-  chats, tasks and projects (`create_limit`). A `chat_create` model must be
+  chats, tasks and projects (`create_limit`). A `chat {action:'create'}` model must be
   a configured id (for a provider with its own catalog, a well-formed one),
   and a project name must name a vault folder: no path separators, control,
   invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
-  `chat_delete` and `project_action delete` only return the item's address
-   for the user to confirm deletion in the app. `project` with `action=update`
+  `chat {action:'delete'}` and `project {action:'delete'}` only return the item's address
+   for the user to confirm deletion in the app. Task deletion also defaults to
+   review. Permanent removal requires an active attended grant, a writable
+   mode, the original user message explicitly naming a single task by ID,
+   `/tasks/<id>` or unique exact title, the same registered workspace and
+   the current task revision. Agent-sent, background
+   and unattended turns cannot authorize it. `project` with `action=update`
    and only `repo_path` returns a same-workspace review link for an active
    grant, including plan mode. The app pre-fills the requested path, then
    validates and links it only on the signed-in user's explicit confirmation.
    If the checkout resolves to a different path, its canonical path replaces
    the suggestion and requires another explicit confirmation.
    A loop wake can omit the loop ID to stop its current dispatch.
-  Unattended `memory_update` is available during the initial
+  Unattended `memory` region editing is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still
   match that dispatch. Registry ownership is held through the synchronous edit.
@@ -112,6 +143,16 @@ carried by the session.
   The SDK uses stateless JSON responses in the app lifespan; unsupported methods at the exact
   endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
   There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
+- `GET /api/voice-models` and `GET /api/voice-models/{model_id}/files/{index}`
+  use the signed session, including from a remote device. Any signed-in client
+  can read these optional assets. The Mac reads only catalog entries below
+  `~/Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml`
+  and `~/Library/Application Support/Ciaobot/VoiceModels/<catalog-id>`.
+  Requests select a known ID and file ordinal, never a path or URL. Directory
+  traversal uses no-follow descriptors; files must be single-link regular
+  files matching pinned lengths and SHA-256 or Git blob SHA-1 digests.
+  The verified descriptor supplies the uncached response. These routes
+  cannot install files, contact model providers or process audio or text.
 - `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,
   accepts no repository or command input, and reads only the registered chat
   checkout. Git runs with isolated metadata and configuration; the endpoint
@@ -225,7 +266,7 @@ carried by the session.
   shell startup files run. The explicit CLI update action in Home and Settings
   starts a fresh shell and sends the provider's verified update line over its
   granted socket. Session creation still accepts no command or path.
-- **Workspace diagnostics stop at the workspace.** `context_logs` and a
+- **Workspace diagnostics stop at the workspace.** `context {action:'logs'}` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's
   workspace. That value is the execution ownership captured at run time, not
@@ -235,7 +276,7 @@ carried by the session.
   provenance, so they are omitted from both surfaces even on an install with
   one workspace: there is no content, path, count or "only one workspace"
   heuristic, and no fallback to current ownership or archived folders.
-  `context_logs` keeps `version`, `lines` and the three log fields for API
+  `context {action:'logs'}` keeps `version`, `lines` and the three log fields for API
   compatibility, but each field is always an empty string and `scope` /
   `omitted` state the reason; `failed_jobs` keeps only exact matches, and each
   returned job error is redacted, capped and fenced as untrusted data. A user
@@ -263,7 +304,12 @@ carried by the session.
 - Model-authored HTML is served from `/api/workspace-html` under a sandboxing
   CSP (`sandbox allow-scripts`, no `allow-same-origin`, `connect-src 'none'`,
   `form-action 'none'`), so an artifact cannot reach the API or the local-only
-  feeds at all. Coverage is in `tests/test_workspace_html.py`.
+  feeds at all. GET and HEAD enforce a 10 MiB ordinary preview limit. A 413
+  exposes the resolved path and byte size to the authenticated caller.
+  `/api/workspace-binary?download=1` streams exact `.html` and `.htm` originals
+  without a size cap as `application/octet-stream` attachments with `nosniff`
+  and `no-store`. All other downloads retain the 50 MiB cap. Coverage is in
+  `tests/test_workspace_html.py` and `tests/test_workspace_binary.py`.
 - Native Finder drops still send only a short-lived grant id, bounded display
   names, and opaque file references; the absolute path list stays in the
   server-side grant and is expanded only in the provider prompt.
@@ -282,7 +328,7 @@ carried by the session.
   `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
   peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
   `command` to run on the host.
-- **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `usage_stats` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
+- **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `context {action:'usage'}` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
 
 A second device installs its own engine and reads `GET /api/addresses` to find
@@ -303,7 +349,7 @@ What each CLI still enforces:
 - Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
 - Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, live execution and workspace confinement), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
 
-The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and the size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session.
+The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and applicable size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session. Exact HTML attachment downloads have no size cap.
 
 `POST /api/chats/search` is a signed-session, same-origin, no-store read. Its body scopes a literal query to one registered workspace. The engine filters internal helper chats and system projects before scanning, then reads only registered active-chat transcripts and located archives through no-follow regular-file descriptors. Each request examines at most 100 chats, reads at most 8 MiB total and 512 KiB per transcript, and returns bounded plain-text excerpts; it stores no index or excerpts.
 

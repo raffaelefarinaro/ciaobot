@@ -94,6 +94,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The in-window Settings bridge. Created here so the connected main window
     /// can be handed it before the menu-bar controller exists.
     let appSettings = AppSettingsBridge()
+    /// The views that use the connection's store: the main window's and the
+    /// New Chat panel's. Forget waits for all of them.
+    let sessionViews = SessionViewTracker()
+    /// The New Chat panel, created with the production menu bar.
+    private var quickPanel: QuickPanelController?
+    /// The global New Chat shortcut; nil on an addressed test launch.
+    private var newChatShortcut: NewChatShortcutController?
     /// The stored engine-mode choice (`CiaobotEngineMode`).
     let engineMode: EngineModeStoring
     /// The server the window shows: `local` is This Mac's bundled engine,
@@ -552,8 +559,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
-            let shareInbox = ShareInbox(targets: AppShareTargets(
-                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts))
+            appSettings.bindWidgetFeed(widgetFeed)
+            let targets = AppShareTargets(
+                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
+            QuickActionIntent.open = { [weak self] action, server, deadline in
+                guard let self, self.presenter.present() else { return }
+                self.session.openQuickAction(action, server: server, targets: targets, deadline: deadline)
+            }
+            let shareInbox = ShareInbox(targets: targets)
             self.shareInbox = shareInbox
             shareInbox?.start()
             // One feed pair bound to the connected server feeds both the tray and the widget.
@@ -562,12 +575,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
             )
             serverOverviewFeed = chatList
-            let activity = ChatActivityModel(context: session)
+            let activity = ChatActivityModel(context: session, refreshChats: { [weak chatList] in
+                chatList?.refresh()
+            })
             widgetFeed?.start(list: chatList, activity: activity, session: session)
+            let quickPanel = QuickPanelController(session: session, presentMain: present, sessionViews: sessionViews)
+            self.quickPanel = quickPanel
+            // An addressed DEBUG test launch registers no system-wide hotkey:
+            // neither the registrar nor the controller exists.
+            #if DEBUG
+            let addressedTestLaunch = TestLaunch.addressed()
+            #else
+            let addressedTestLaunch = false
+            #endif
+            let shortcut: NewChatShortcutController? = addressedTestLaunch ? nil
+                : NewChatShortcutController(defaults: .standard, registrar: CarbonHotKeyRegistrar(),
+                                            onPress: { [weak quickPanel] in quickPanel?.toggle() })
+            self.newChatShortcut = shortcut
             let nativeMenu = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
+                newChat: { [weak quickPanel] in quickPanel?.show() },
+                newChatShortcut: shortcut,
                 chatList: chatList,
                 dockBadge: dockBadge,
                 openChat: { session.openChat(chatID: $0) },
@@ -586,9 +616,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 localEngineAvailable: localEngineAvailable,
                 ownPorts: ownPorts,
                 serverSwitch: ConnectionMenuActions.switchServer(present: present),
-                widgetFeed: widgetFeed
+                widgetFeed: widgetFeed,
+                keepAwake: addressedTestLaunch ? nil : KeepAwake(defaults: .standard),
+                settingsReady: { session.canOpenMacSettings },
+                openSettings: {
+                    if present() { session.openMacSettings() }
+                }
             )
             appSettings.bindDeviceSettings(nativeMenu)
+            shortcut?.start()
             controller = nativeMenu
         }
         controller.start()
@@ -596,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        QuickActionIntent.open = nil
         #if DEBUG
         testWindowReporter?.stop()
         testWindowReporter = nil
@@ -608,6 +645,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         widgetFeed = nil
         shareInbox?.stop()
         shareInbox = nil
+        newChatShortcut?.stop()
+        newChatShortcut = nil
+        quickPanel?.tearDown()
+        quickPanel = nil
         menuBar?.stop()
         menuBar = nil
     }
@@ -662,6 +703,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presenter.present()
         }
         return true
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        session.cancelQuickAction()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

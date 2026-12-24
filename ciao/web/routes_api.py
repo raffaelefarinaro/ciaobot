@@ -7,7 +7,9 @@ import contextlib
 import dataclasses
 import errno
 import functools
+import gzip
 import hashlib
+import hmac
 import html
 import json
 import logging
@@ -27,11 +29,13 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator, cast
 
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
 # the annotations need the name at module scope.
 if TYPE_CHECKING:
+    from ciao.memory_audit import EntryVerdict
+    from ciao.note_entries import EntryDocument
     from ciao import operator_actions
 
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -48,6 +52,8 @@ from ciao.git_proc import EXACT_BYTES
 from ciao.os_support.media_types import guess_type as guess_media_type
 from ciao import host_terminal
 from ciao import shared_brain
+from ciao.brain_management import StarterConflict
+from ciao.brain_review import Proposal, Reviews, revision as _shared_brains_revision
 from ciao import service_backend
 from ciao import backup_service
 from ciao import entity_types
@@ -180,7 +186,7 @@ from ciao.web import chat_service
 # And again for the transcript read path: everything that turns a provider's
 # stored messages into the rows the PWA renders. The handlers below keep the
 # query params, the pagination envelope and the part cache.
-from ciao.web import transcript_service
+from ciao.web import conversation_log, transcript_service
 
 logger = logging.getLogger(__name__)
 
@@ -323,13 +329,29 @@ async def _workspace_from_request_async(
     return _workspace_from_request(data, config=config, existing=existing)
 
 
-def _shared_brains_revision(workspace: WorkspaceConfig) -> str:
-    """Opaque precondition for the particular workspace and link lifetimes."""
-    state = [workspace.name, workspace.lifetime_id, [shared_brain_row(link) for link in workspace.shared_brains]]
-    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+def _brain_reviews(request: Request) -> Reviews:
+    service = getattr(request.app.state, "mcp_service", None)
+    plane = getattr(service, "control_plane", None)
+    if plane is None or plane.config is not request.app.state.config:
+        raise ValueError("Missing review")
+    reviews: Reviews = plane.brain_reviews
+    return reviews
+
+
+def _review_projects(request: Request, proposal: Proposal) -> None:
+    if proposal.action == "brain_unlink" or (proposal.action == "brain_scope" and not proposal.enabled):
+        return
+    if not set(proposal.project_ids).issubset(
+        p.project_id for p in request.app.state.project_chat_manager.list_projects(proposal.workspace)
+        if p.workspace == proposal.workspace
+    ):
+        raise ValueError("Project unavailable")
 
 
 _SHARED_BRAINS_CHANGED = "Shared brains changed. Review the refreshed list and try again."
+_STARTER_CONFLICT = "This folder contains other files or changed starters. Keep them and choose a new empty folder."
+_STARTER_RETRY = ("Setup stopped. Check whether the brain is linked. If it is missing, request a new create "
+                  "review for the same path. Only unchanged starter files can be resumed.")
 
 
 async def workspace_shared_brains(request: Request) -> JSONResponse:
@@ -338,6 +360,30 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
     workspace = config.workspace(str(request.path_params.get("name", "")))
     if workspace is None:
         return JSONResponse({"error": "unknown workspace"}, status_code=404)
+    if "review" in request.query_params:
+        from ciao.fts_search import ConnectedWorkspaceChanged
+
+        try:
+            reviews = _brain_reviews(request)
+            key = request.query_params["review"]
+            proposal = reviews.pending[key]
+            proposal.rows(workspace)
+            _review_projects(request, proposal)
+            pin = await asyncio.to_thread(proposal.inspect, config, workspace)
+            if reviews.pending.get(key) is not proposal or config.workspace(workspace.name) is not workspace:
+                raise ValueError("Review expired")
+            confirmation = secrets.token_hex(32)
+            reviews.confirmations[key] = (confirmation, pin)
+            return JSONResponse({
+                "workspace": workspace.name, "action": proposal.action, "brain": proposal.brain,
+                "path": proposal.path, "enabled": proposal.enabled, "project_ids": proposal.project_ids,
+                "confirmation": confirmation,
+            }, headers={"Cache-Control": "no-store"})
+        except StarterConflict:
+            return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+        except (KeyError, ValueError, OSError, ConnectedWorkspaceChanged):
+            return JSONResponse({"error": "Review expired or folder unavailable. Check the path and request a new review."},
+                                status_code=409)
     revision = _shared_brains_revision(workspace)
     states = [
         await asyncio.to_thread(shared_brain.brain_state, link, config, workspace.name)
@@ -393,6 +439,20 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return JSONResponse({"error": "expected an object"}, status_code=400)
     route_name = request.path_params.get("name")
+    proposal: Proposal | None = None
+    pin = ""
+    if "brain_review" in body:
+        try:
+            if (request.method != "PATCH" or not route_name or set(body) != {"brain_review", "confirmation"}
+                    or not all(isinstance(v, str) for v in body.values())):
+                raise ValueError("Invalid confirmation")
+            reviewed_workspace = config.workspace(route_name)
+            if reviewed_workspace is None:
+                raise ValueError("Unknown workspace")
+            proposal, pin = _brain_reviews(request).confirm(body["brain_review"], body["confirmation"])
+            body = {"shared_brains_if": proposal.revision, "shared_brains": proposal.rows(reviewed_workspace)}
+        except (KeyError, ValueError, TypeError):
+            return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
     requested = str(body.get("name") or "").strip() if route_name else ""
     conditional = "shared_brains_if" in body
     if conditional and (
@@ -409,16 +469,22 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         renaming = bool(route_name and requested and requested != route_name)
         from ciao.workspaces import workspace_registry_lock  # noqa: PLC0415
 
+        from ciao.config import SHARED_BRAIN_SETTINGS
         from ciao.workspaces import check_requested_brain_kinds, requested_brain_rows
 
         requested_rows = []
         if "shared_brains" in body:
             try:
                 requested_rows = requested_brain_rows(body["shared_brains"])
+                if proposal is not None and requested_rows != proposal.rows(reviewed_workspace):
+                    raise ValueError("Reviewed paths changed")
             except (ValueError, OSError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
-            if not conditional and any("sync_approval" in row for row in requested_rows):
-                return JSONResponse({"error": "A picker approval requires a shared brain revision"}, status_code=400)
+            if not conditional and any(
+                "sync_approval" in row or any(key in row for key in SHARED_BRAIN_SETTINGS)
+                for row in requested_rows
+            ):
+                return JSONResponse({"error": "Shared brain settings require a shared brain revision"}, status_code=400)
             body = {**body, "shared_brains": requested_rows}
 
         while True:
@@ -447,11 +513,40 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     ):
                         raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
                 try:
+                    from ciao.fts_search import ConnectedWorkspaceChanged
+
                     if requested_rows:
-                        check_requested_brain_kinds(registry_owner, requested_rows, existing_links)
+                        check_requested_brain_kinds(
+                            registry_owner, requested_rows, existing_links, replacing=existing.name if existing else "",
+                        )
+                    if proposal is not None:
+                        assert existing is not None
+                        proposal.rows(existing)
+                        _review_projects(request, proposal)
+                        pin = await run_while_claimed(proposal.inspect, config, existing, create=True, expected=pin)
                     workspace = await _workspace_from_request_async(
                         {**body, "name": requested} if renaming else body, config=config, existing=editing
                     )
+                    if proposal is not None:
+                        assert existing is not None
+                        proposal.verify_candidate(existing, workspace, pin)
+                    if any("project_ids" in row for row in requested_rows):
+                        prior = {link.path: link.project_ids for link in existing_links}
+                        added = {
+                            pid for link in workspace.shared_brains for pid in link.project_ids
+                            if pid not in prior.get(link.path, ())
+                        }
+                        if added and not added.issubset(
+                            p.project_id for p in request.app.state.project_chat_manager.list_projects(workspace.name)
+                            if p.workspace == workspace.name
+                        ):
+                            raise ValueError("Select projects from this workspace")
+                except StarterConflict:
+                    return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+                except (OSError, ConnectedWorkspaceChanged):
+                    if proposal is None:
+                        raise
+                    return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
                 if not renaming and existing is not None and "shared_brains" in body:
@@ -470,6 +565,24 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         )
                 created = not renaming and workspace.name not in previous_workspaces
                 candidate_workspaces = {**previous_workspaces, workspace.name: workspace}
+                if proposal is not None:
+                    assert existing is not None
+                    try:
+                        if pin:
+                            await run_while_claimed(proposal.inspect, config, existing, expected=pin, initialize=True)
+                        proposal.rows(existing)
+                        _review_projects(request, proposal)
+                    except (StarterConflict, FileExistsError):
+                        return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+                    except (ValueError, OSError, ConnectedWorkspaceChanged) as exc:
+                        if proposal.action == "brain_create":
+                            import errno
+
+                            if isinstance(exc, OSError) and exc.errno in {errno.EXDEV, errno.ENOTSUP, errno.ENOSYS}:
+                                return JSONResponse({"error": "This volume cannot safely publish starter files. "
+                                                      "Choose a local folder on the system volume."}, status_code=409)
+                            return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
+                        return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
                 with workspace_registry_lock(config):
                     onboarding_target = None
                     if created:
@@ -495,7 +608,12 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         except ValueError as exc:
                             return JSONResponse({"error": str(exc)}, status_code=400)
                     else:
-                        _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        try:
+                            _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        except (OSError, WorkspaceRegistryConflict):
+                            if proposal is not None and proposal.action == "brain_create":
+                                return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
+                            raise
                         config.workspaces[workspace.name] = workspace
                 if not renaming and existing is not None and "shared_brains" in body:
                     from ciao.memory_queue_external_care import revoke_removed_links
@@ -1302,15 +1420,14 @@ async def provider_connection_action(request: Request) -> JSONResponse:
         finally:
             adapter.invalidate_model_catalog()
     if action == "logout":
-        adapter = provider_registry.require(provider).factory()
+        descriptor = provider_registry.require(provider)
+        if not descriptor.logout_args:
+            return JSONResponse({"error": "unsupported action"}, status_code=404)
+        adapter = descriptor.factory()
         adapter.invalidate_model_catalog()
         logout_worker: asyncio.Task[subprocess.CompletedProcess[str]] | None = None
         try:
-            # auth_command is `[binary, "auth", "login"]`, so dropping the last
-            # element yields `[binary, "auth", "logout"]`. `[:1] + ["logout"]`
-            # would run the obsolete top-level `claude logout`, which prints a
-            # "did you mean" hint and exits 0 without signing out.
-            logout_command = _auth_command_for_provider(provider)[:-1] + ["logout"]
+            logout_command = [_auth_command_for_provider(provider)[0], *descriptor.logout_args]
             async def run_logout() -> subprocess.CompletedProcess[str]:
                 worker = asyncio.current_task()
                 try:
@@ -1560,7 +1677,9 @@ async def project_chats(request: Request) -> JSONResponse:
             "offset": offset,
             "limit": limit,
         })
-    return JSONResponse([c.to_dict() for c in chats])
+    rows = [c.to_dict() for c in chats]
+    await pcm.add_archive_flags(rows)
+    return JSONResponse(rows)
 
 
 async def project_files_list(request: Request) -> JSONResponse:
@@ -2064,12 +2183,13 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 return JSONResponse({"error": "chat not found"}, status_code=404)
             return _desktop_drop_in_place(request, pcm, chat, paths)
 
-        image_paths = [
-            path
-            for path in paths
-            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS | HEIF_EXTENSIONS
-        ]
-        regular_paths = [path for path in paths if path not in image_paths]
+        image_paths: list[tuple[int, Path]] = []
+        regular_paths: list[Path] = []
+        for index, path in enumerate(paths):
+            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS | HEIF_EXTENSIONS:
+                image_paths.append((index, path))
+            else:
+                regular_paths.append(path)
         errors: list[dict[str, str]] = []
         notices: list[dict[str, str]] = []
         file_refs: list[dict[str, str]] = []
@@ -2082,7 +2202,10 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             return JSONResponse({"error": "chat not found"}, status_code=404)
         project_id = chat.project_id
         image_refs: list[str] = []
-        for path in image_paths:
+        # Match the original Finder selection even when names repeat or a
+        # preceding photo becomes a file. Never send paths back to the page.
+        image_source_indices: list[int] = []
+        for index, path in image_paths:
             heif = path.suffix.lower() in HEIF_EXTENSIONS
             try:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
@@ -2100,6 +2223,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                     raise
                 attachment = await asyncio.to_thread(pcm.save_image_upload, image_data, path.name)
                 image_refs.append(attachment.path.name)
+                image_source_indices.append(index)
             except HeifNotConverted as exc:
                 # The dropped file is on this host already: hand the agent that
                 # path, as for any other non-image drop, not the media copy.
@@ -2151,6 +2275,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             {
                 "file_refs": file_refs,
                 "image_refs": image_refs,
+                "image_source_indices": image_source_indices,
                 "errors": errors,
                 "notices": notices,
             }
@@ -2173,6 +2298,30 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    if "care_key" in body:
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project else None
+        key = body["care_key"]
+        if (not workspace or not project.is_auto or project.name != "General"
+                or not isinstance(key, str) or set(body) - {"title", "care_key", "model", "mode", "provider"}):
+            return JSONResponse({"error": "Invalid care discussion."}, status_code=400)
+        vault = config.workspace_vault_root(workspace.name)
+        scope = discussion_scope(workspace, vault)
+        report = await asyncio.to_thread(read_care_report, vault)
+        current = config.workspace(workspace.name)
+        if (pcm.get_project(project_id) is not project or not current
+                or discussion_scope(current, config.workspace_vault_root(current.name)) != scope
+                or key not in _care_keys(report, scope)
+                or key in pcm.care_discussions(workspace.name)):
+            return JSONResponse({"error": "The care item changed. Refresh Workspace care."}, status_code=409)
+        try:
+            chat = pcm.create_chat(project_id, title=body.get("title", "Workspace care"),
+                                   model=body.get("model"), mode=body.get("mode"),
+                                   provider=body.get("provider"), _care_key=key)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(chat.to_dict(local=True), status_code=201)
     if "unsure_item_id" in body:
         item_id = body["unsure_item_id"]
         project = pcm.get_project(project_id)
@@ -2197,9 +2346,11 @@ async def create_project_chat(request: Request) -> JSONResponse:
                 if (not finding_key or not any(i["id"] == item_id and i["section"] == body["unsure_section"] for i in items)
                         or (queue is not None and queue.question_for_item(item_id) is not None)):
                     return JSONResponse({"error": "This finding is no longer available for discussion."}, status_code=409)
-                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key)
+                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key, [])
+                if len(existing) > 1:
+                    return JSONResponse({"error": "More than one discussion is linked to this finding."}, status_code=409)
                 if existing:
-                    return JSONResponse({**pcm.get_chat(existing).to_dict(local=True), "discussion_reused": True})
+                    return JSONResponse({**pcm.get_chat(existing[0]).to_dict(local=True), "discussion_reused": True})
                 chat = pcm.create_chat(project_id, title=body.get("title", "Unsure discussion"),
                                        _unsure_scope=scope, _unsure_finding_key=finding_key,
                                        _initial_pin=(vault.resolve() / CARE_UNSURE_PATH).as_posix())
@@ -2330,6 +2481,16 @@ def _chat_pin_request(body: dict) -> tuple[str, int]:
     return raw_path.strip(), revision
 
 
+def _unsupported_file_type(operation: str, extension: str) -> JSONResponse:
+    if extension in {"", "."}:
+        reason = "the file has no extension"
+    elif re.fullmatch(r"\.[a-z0-9_+-]{1,32}", extension):
+        reason = f"the {extension} file extension is unsupported"
+    else:
+        reason = "the file extension is unsupported"
+    return JSONResponse({"error": f"Cannot {operation}: {reason}."}, status_code=415)
+
+
 def _resolve_pin_path(config, raw_path: str, *, agent_root: Path | None = None) -> Path | Response:
     """Resolve a nonempty manual pin path to the identity that gets stored.
 
@@ -2345,8 +2506,9 @@ def _resolve_pin_path(config, raw_path: str, *, agent_root: Path | None = None) 
     resolved = _resolve_workspace_path(roots, raw_path, allow_fuzzy=False)
     if isinstance(resolved, Response):
         return resolved
-    if resolved.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_PINNABLE_EXTS:
+        return _unsupported_file_type("pin this file", extension)
     return resolved
 
 
@@ -2371,20 +2533,20 @@ async def list_all_chats(request: Request) -> JSONResponse:
     # `?active_only=1` skips archived chats. The PWA's frequent syncLatest poll
     # uses it: the archive can be huge (thousands of rows) and is not needed to
     # keep the sidebar/home in sync — archived rows are already held locally and
-    # loaded on demand. Filter BEFORE the per-chat `is_session_local` probe
-    # (filesystem stat) so the poll never touches the archived rows at all.
+    # loaded on demand. Filter before sorting and skip session probes.
     active_only = request.query_params.get("active_only") in {"1", "true"}
     if active_only:
-        chats = [c for c in pcm.list_chats() if not c.archived]
         rows = []
-        for chat in chats:
+        for chat in pcm.list_chats(active_only=True):
             row = chat.to_dict(local=True)
             source = _chat_memory_source(pcm, chat)
             if source is not None:
                 row["memory_source"] = source
             rows.append(row)
-        return JSONResponse(rows)
-    return JSONResponse(pcm.list_chats_dicts())
+    else:
+        rows = pcm.list_chats_dicts()
+    await pcm.add_archive_flags(rows)
+    return JSONResponse(rows)
 
 
 async def search_chats(request: Request) -> JSONResponse:
@@ -2443,6 +2605,7 @@ async def chat_detail(request: Request) -> Response:
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
         row = chat.to_dict(local=True if chat.archived else pcm.is_session_local(chat))
+        await pcm.add_archive_flags([row])
         source = _chat_memory_source(pcm, chat)
         if source is not None:
             row["memory_source"] = source
@@ -2487,6 +2650,14 @@ async def chat_detail(request: Request) -> Response:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    if "archive_suggestion_dismissed" in body:
+        if len(body) != 1 or body["archive_suggestion_dismissed"] is not True:
+            return JSONResponse({"error": "expected archive_suggestion_dismissed: true"}, status_code=400)
+        chat = pcm.get_chat(chat_id)
+        if chat is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        pcm.dismiss_archive_suggestion(chat)
+        return JSONResponse(chat.to_dict(local=pcm.is_session_local(chat)))
     # A pin write is its own body shape, not another `update_chat` field
     # (#1118). It never falls through to `update_chat`, so `path: ""` cannot be
     # read as "no change" there.
@@ -2749,7 +2920,7 @@ async def _chat_recovery_request(
                 cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        return result
+        return cast(tuple[dict[str, Any], bool], result)
 
     with contextlib.ExitStack() as lifetime:
         try:
@@ -2859,16 +3030,14 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
                 return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
-    elif action == "resend_failed":
-        # A failed turn whose prompt never reached the agent: send the original
-        # request again (there is nothing to "continue").
+    elif action in {"resend_failed", "confirm_replay"}:
         failure_id = body.get("failure_id")
         if set(body) != {"action", "failure_id"} or not isinstance(failure_id, str) or not failure_id:
             return JSONResponse({"error": "only action and failure_id are accepted"}, status_code=400)
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        if pcm.resend_unsent_failure(chat_id, failure_id) is None:
+        if pcm.resend_failed_turn(chat_id, failure_id, confirm_replay=action == "confirm_replay") is None:
             return JSONResponse(
                 {"error": "failure changed, chat is busy, or a retry is pending"}, status_code=409,
             )
@@ -2916,8 +3085,8 @@ async def chat_prompt(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
     body = await request.json()
-    prompt = body.get("prompt", "").strip()
-    if not prompt:
+    prompt = body.get("prompt", "")
+    if not isinstance(prompt, str) or not prompt.strip():
         return JSONResponse({"error": "prompt is required"}, status_code=400)
 
     chat = pcm.get_chat(chat_id)
@@ -3033,6 +3202,15 @@ async def chats_mark_all_read(request: Request) -> JSONResponse:
 async def chat_archive(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
+    try:
+        body = await request.json() if await request.body() else {}
+    except ValueError:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict) or body.keys() - {"archive_if_unchanged"}:
+        return JSONResponse({"error": "invalid archive request"}, status_code=400)
+    expected = body.get("archive_if_unchanged")
+    if body and (not isinstance(expected, str) or not expected.strip()):
+        return JSONResponse({"error": "expected last_activity_at string"}, status_code=400)
     # Capture chat/project metadata BEFORE archive_chat() mutates the chat
     # (it flips ``archived=True`` but leaves project_id intact).
     chat_meta = pcm.get_chat(chat_id)
@@ -3040,7 +3218,12 @@ async def chat_archive(request: Request) -> JSONResponse:
         pcm.get_project(chat_meta.project_id) if chat_meta is not None else None
     )
     try:
-        outcome = await pcm.archive_chat(chat_id)
+        if expected is not None:
+            outcome = await pcm.archive_if_unchanged(chat_meta, expected) if chat_meta else None
+            if outcome is None:
+                return JSONResponse({"error": "chat no longer available"}, status_code=409)
+        else:
+            outcome = await pcm.archive_chat(chat_id)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     if outcome is not None:
@@ -3060,10 +3243,25 @@ async def chat_archive(request: Request) -> JSONResponse:
 
 
 _MSG_PAGE_DEFAULT_LIMIT = 50
+_HISTORY_GZIP_MIN_BYTES = 16 * 1024
 _MSG_PAGE_MAX_LIMIT = 200
-_PART_CACHE_TTL_SECONDS = 1.2
-_PART_CACHE_MAX_ENTRIES = 256
-_PART_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def accepts_gzip(value: str) -> bool:
+    """Require an explicit gzip token with positive quality."""
+    for item in value.split(","):
+        token, _, parameters = item.strip().partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        for parameter in parameters.split(";"):
+            key, equals, raw = parameter.strip().partition("=")
+            if equals and key.strip().lower() == "q":
+                try:
+                    return 0 < float(raw.strip()) <= 1
+                except ValueError:
+                    return False
+        return True
+    return False
 
 
 def _request_params(request: Request) -> QueryParams:
@@ -3076,21 +3274,143 @@ def _request_params(request: Request) -> QueryParams:
     return QueryParams(parse_qsl(raw.decode("latin-1")))
 
 
-def _messages_json_response(
-    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
-) -> JSONResponse:
-    """Serve history rows, paginated from the newest end when asked.
+def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
+    digest = hashlib.sha256(f"{key}:{slot}:".encode())
+    digest.update(json.dumps(run, ensure_ascii=False, separators=(",", ":")).encode())
+    return digest.hexdigest()
 
-    Without ``offset``/``limit`` params this returns the legacy flat array so
-    older clients keep working. With either param the response becomes
-    ``{items, total, offset, limit, hasMore, nextOffset}`` where ``offset``
-    counts rows back from the newest end (offset 0 is the live tail), and
-    pruning + lazy markers are applied.
+
+def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
+    """Keep the reducer's text boundaries, visible cards and terminal facts.
+
+    Detail replays one run in isolation. An earlier run's child tool would
+    become a foreground row there, shifting every subsequent tool ordinal.
+    Keep such runs intact so expansion and forks use the page's grouping.
     """
-    if "offset" not in params and "limit" not in params:
-        return JSONResponse(rows)
+    if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
+            or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
+        return run
+    result = [run[0]]
+    preserved: set[str] = set()
+    skills: set[str] = set()
+    agents: set[str] = set()
+    workflows: set[str] = set()
+    workflow_agents: set[str] = set()
+    nested: set[str] = set()
+    shells: set[str] = set()
+    ordinary: set[str] = set()
+    batch: dict | None = None
+    previous_call = ""
+    thinking = False
+    deferred = False
+    for index, event in enumerate(run[1:], 1):
+        kind = event["type"]
+        if kind in {"RUN_FINISHED", "RUN_ERROR"}:
+            result.extend(run[index:])
+            break
+        details = event.get("ciao") or {}
+        child = event.get("subagentRunId") or details.get("parent_tool_use_id")
+        call = event.get("toolCallId", "")
+        if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
+            parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
+            if parent and parent not in agents and parent not in workflow_agents:
+                return run
+        if kind == "REASONING_MESSAGE_CONTENT":
+            if not child and not thinking and event["delta"].strip():
+                result.append({**event, "delta": "…"})
+                thinking = deferred = True
+                batch = None
+            continue
+        if kind == "TEXT_MESSAGE_CONTENT":
+            if child:
+                continue
+            batch = None
+            thinking = False
+            last = result[-1]
+            if (last["type"] == kind and last["messageId"] == event["messageId"]
+                    and last.get("ciao") == event.get("ciao")):
+                last["delta"].append(event["delta"])
+            else:
+                result.append({**event, "delta": [event["delta"]]})
+            continue
+        if kind.startswith(("REASONING_", "TEXT_MESSAGE_")):
+            continue
+        if kind == "TOOL_CALL_START":
+            name = event["toolCallName"].strip().lower()
+            if name == "workflow" and not child:
+                workflows.add(call)
+            if name in {"agent", "subagent", "task"}:
+                workflow = details.get("workflow_tool_use_id")
+                if not workflow:
+                    agents.add(call)
+                elif workflow in workflows:
+                    # Workflow cards keep nested steps inline. A late launch
+                    # depends on the earlier wrapper to create its card.
+                    workflow_agents.add(call)
+            elif child in agents and not details.get("workflow_tool_use_id"):
+                nested.add(call)
+                deferred = True
+                continue
+            if not child and name in {"workflow", "askuserquestion"}:
+                # History never renders a question form or workflow script.
+                if name == "workflow":
+                    batch = None
+                    thinking = False
+            elif child or details.get("workflow_tool_use_id") or call in agents:
+                preserved.add(call)
+                if not child and not details.get("workflow_tool_use_id"):
+                    batch = None
+                    thinking = False
+            elif details.get("file_touch") or details.get("file_touches") or details.get("shell"):
+                batch = None
+                thinking = False
+                if details.get("shell"):
+                    shells.add(call)
+                    deferred = True
+            elif name == "skill" or "_" in name:
+                # Chat details needs skill identifiers and connector names.
+                # Keep only skill arguments; tool results remain deferred.
+                if name == "skill":
+                    skills.add(call)
+                batch = None
+                thinking = False
+                deferred = True
+            else:
+                thinking = False
+                deferred = True
+                if batch is None:
+                    batch = {"activity_count": 0}
+                    result.extend([
+                        {"type": kind, "toolCallId": call, "toolCallName": "Activity", "ciao": batch},
+                        {"type": "TOOL_CALL_END", "toolCallId": call},
+                    ])
+                # A provider may re-announce the same call with more detail.
+                if not batch["activity_count"] or call != previous_call:
+                    batch["activity_count"] += 1
+                previous_call = call
+                ordinary.add(call)
+                continue
+        elif kind == "TOOL_CALL_ARGS" and call not in preserved and call not in skills:
+            continue
+        elif kind == "TOOL_CALL_END" and (call in ordinary or call in nested):
+            continue
+        elif kind == "TOOL_CALL_RESULT":
+            if details.get("schedule") or details.get("artifact"):
+                batch = None
+            elif call in ordinary or call in nested:
+                continue
+            if call in shells or call in agents or (call not in preserved and not child and not details.get("subagent_status")):
+                event = {**event, "content": "", "ciao": {k: v for k, v in details.items() if k != "output_tail"}}
+        result.append(event)
+    for event in result:
+        if event["type"] == "TEXT_MESSAGE_CONTENT" and isinstance(event["delta"], list):
+            event["delta"] = "".join(event["delta"])
+    if deferred:
+        result[0] = {**run[0], "ciao": {"activity_revision": _activity_revision(key, slot, run)}}
+    return result
 
-    total = len(rows)
+
+def _history_window(params: QueryParams, slot: int | None = None) -> conversation_log.HistoryWindow:
     try:
         limit = int(params.get("limit", _MSG_PAGE_DEFAULT_LIMIT))
     except ValueError:
@@ -3100,15 +3420,34 @@ def _messages_json_response(
         offset = int(params.get("offset", 0))
     except ValueError:
         offset = 0
-    offset = max(0, offset)
+    return conversation_log.HistoryWindow(limit, max(0, offset), slot)
 
-    wire = transcript_service._prune_rows_for_wire(rows)
+
+def _messages_json_response(
+    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
+    *, chat_id: str, runs: list[list[dict]], history_key: str = "",
+    window: conversation_log.HistoryWindow | None = None,
+) -> JSONResponse:
+    """Page migrated messages and whole runs so deltas never lose their start."""
+    if "offset" not in params and "limit" not in params:
+        events = [conversation_log.snapshot(chat_id, rows)] if rows else []
+        events.extend(event for run in runs for event in run)
+        return JSONResponse(events)
+
+    page = window or _history_window(params)
+    total = len(rows) + (page.total_runs if window else len(runs))
+    limit, offset = page.limit, page.offset
+
     end = max(0, total - offset)
     start = max(0, end - limit)
-    items = wire[start:end]
+    items = transcript_service._prune_rows_for_wire(rows[start:end], start=start)
+    events = [conversation_log.snapshot(chat_id, items, start)] if items else []
+    for slot in range(max(start, len(rows)), end):
+        run = runs[slot - len(rows) - page.first_run]
+        events.extend(_collapsed_run(run, history_key, slot) if history_key else run)
     has_more = start > 0
     return JSONResponse({
-        "items": items,
+        "events": events,
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -3119,40 +3458,52 @@ def _messages_json_response(
 
 
 async def chat_messages(request: Request) -> JSONResponse:
-    """Return conversation history for a chat.
-
-    Claude chats read the SDK session file via ``get_session_messages``.
-    ACP chats, opencode included, read the session history from their session journal. Both
-    fall back to the durable ``.runtime`` transcript when the provider-side session
-    is unreadable.
-
-    When a chat is archived, provider-side session storage is deleted to reclaim
-    disk space (Claude SDK blob or opencode session). In that case we fall back to the
-    durable markdown transcript in the vault so the PWA can still render the
-    conversation read-only.
-
-    Pagination: without ``offset``/``limit`` query params the response is the
-    legacy flat array. With either param it becomes a
-    ``{items, total, offset, limit, hasMore, nextOffset}`` envelope where
-    ``offset=0`` is the newest tail; oversized ``_thinking`` rows are pruned
-    and flagged ``lazy`` (fetch the full row from the part endpoint).
-    """
+    """Return chronological AG-UI events, optionally paginated from the tail."""
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
     chat = pcm.get_chat(chat_id)
     if chat is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     params = _request_params(request)
+    slot = None
+    if "activity_slot" in params:
+        try:
+            slot = int(params["activity_slot"])
+        except ValueError:
+            return JSONResponse({"error": "Invalid activity slot"}, status_code=400)
+        if not re.fullmatch(r"[0-9a-f]{64}", params.get("revision", "")):
+            return JSONResponse({"error": "Invalid activity revision"}, status_code=400)
+    compact = params.get("activity") == "summary" and ("limit" in params or "offset" in params)
     requested_ids = params.getlist("send_id")
     if len(requested_ids) > MAX_SEND_IDS_PER_TURN:
         return JSONResponse({"error": f"Request at most {MAX_SEND_IDS_PER_TURN} send IDs."}, status_code=400)
-    if params.get("offset") in (None, "", "0"):
+    if slot is None and params.get("offset") in (None, "", "0"):
         pcm.schedule_repo_location_refresh(chat_id)
-    rows = await transcript_service._assemble_chat_messages(
-        pcm, request.app.state.config, chat
-    )
+    try:
+        key = conversation_log.history_key(pcm, chat) if compact or slot is not None else ""
+        window = _history_window(params, slot) if compact or slot is not None else None
+        rows, runs = await conversation_log.history(pcm, chat, window)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
+
+    def current() -> bool:
+        try:
+            return pcm.get_chat(chat_id) is chat and conversation_log.history_key(pcm, chat) == key
+        except ValueError:
+            return False
+
+    if key and not current():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if slot is not None:
+        if not runs:
+            return JSONResponse({"error": "Activity unavailable"}, status_code=404)
+        run = runs[0]
+        revision = await asyncio.to_thread(_activity_revision, key, slot, run)
+        if revision != params.get("revision"):
+            return JSONResponse({"error": "Activity changed"}, status_code=409)
+        response = await asyncio.to_thread(JSONResponse, {"events": run, "revision": revision})
     receipts = None
-    if requested_ids and ("limit" in params or "offset" in params):
+    if slot is None and requested_ids and ("limit" in params or "offset" in params):
         # Use the same ownership checks as a duplicate WebSocket send, after
         # the asynchronous history read. An absent ID may have aged out.
         receipts = {}
@@ -3162,27 +3513,28 @@ async def chat_messages(request: Request) -> JSONResponse:
                 receipts[send_id] = {"turn_index": turn["turn_index"]}
             elif pcm.has_pending_send(chat_id, send_id):
                 receipts[send_id] = {"pending": True}
-    return _messages_json_response(params, rows, receipts)
-
-
-async def _cached_assembled_messages(pcm: Any, config: Any, chat: Any) -> list[dict]:
-    """Assemble full history with a tiny TTL cache for part fetches.
-
-    Expanding a lazy row rebuilds the whole assembly otherwise; consecutive
-    expands within the TTL reuse one build. The list endpoint never uses this
-    cache — polls must stay fresh.
-    """
-    chat_id = chat.chat_id
-    now = time.monotonic()
-    hit = _PART_CACHE.get(chat_id)
-    if hit is not None and now - hit[0] < _PART_CACHE_TTL_SECONDS:
-        return hit[1]
-    rows = await transcript_service._assemble_chat_messages(pcm, config, chat)
-    if len(_PART_CACHE) >= _PART_CACHE_MAX_ENTRIES:
-        oldest = min(_PART_CACHE, key=lambda k: _PART_CACHE[k][0])
-        _PART_CACHE.pop(oldest, None)
-    _PART_CACHE[chat_id] = (now, rows)
-    return rows
+    # A single page can include thousands of tool events. Project and
+    # compress large pages off the event loop. Never mix reflected
+    # send IDs with private history in a compressed response.
+    if slot is None:
+        response = await asyncio.to_thread(
+            _messages_json_response, params, rows, receipts, chat_id=chat_id, runs=runs, history_key=key, window=window,
+        )
+        if receipts is not None or ("limit" not in params and "offset" not in params):
+            if key and not current():
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return response
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Accept-Encoding"
+    if len(response.body) >= _HISTORY_GZIP_MIN_BYTES and accepts_gzip(request.headers.get("accept-encoding", "")):
+        packed = await asyncio.to_thread(gzip.compress, bytes(response.body), compresslevel=1)
+        if len(packed) < len(response.body):
+            response.body = packed
+            response.headers["Content-Length"] = str(len(packed))
+            response.headers["Content-Encoding"] = "gzip"
+    if key and not current():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return response
 
 
 async def chat_message_part(request: Request) -> JSONResponse:
@@ -3202,9 +3554,10 @@ async def chat_message_part(request: Request) -> JSONResponse:
         idx = int(_request_params(request).get("i", ""))
     except ValueError:
         return JSONResponse({"error": "invalid i"}, status_code=400)
-    rows = await _cached_assembled_messages(
-        pcm, request.app.state.config, chat
-    )
+    try:
+        rows, _ = await conversation_log.history(pcm, chat)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Conversation history unavailable"}, status_code=503)
     if idx < 0 or idx >= len(rows):
         return JSONResponse({"error": "out of range"}, status_code=404)
     row = dict(rows[idx])
@@ -3420,8 +3773,9 @@ async def chat_file_path(request: Request) -> Response:
     if isinstance(result, Response):
         return result
     extensions = _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS | _WORKSPACE_BINARY_EXTS
-    if result.suffix.lower() not in extensions:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = result.suffix.lower()
+    if extension not in extensions:
+        return _unsupported_file_type("open this file from chat", extension)
     return JSONResponse({"path": result.as_posix()})
 
 
@@ -3666,7 +4020,7 @@ def _mention_file_path(canon: Path) -> str | None:
     """The canonical path if it is a regular file the viewers serve, within its size cap."""
     suffix = canon.suffix.lower()
     if suffix in _WORKSPACE_FILE_EXTS:
-        cap = _WORKSPACE_FILE_MAX_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
+        cap = _WORKSPACE_FILE_DISPLAY_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
     elif suffix in _WORKSPACE_IMAGE_EXTS:
         cap = _WORKSPACE_IMAGE_MAX_BYTES
     elif suffix in _WORKSPACE_BINARY_EXTS:
@@ -3929,9 +4283,10 @@ async def workspace_file(request: Request) -> Response:
     if display == "large" and resolved != Path(raw):
         return JSONResponse({"error": "file location changed"}, status_code=404)
 
-    if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
-    if resolved.suffix.lower() not in _HTML_FILE_EXTS and display in {"normal", "large"}:
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_FILE_EXTS:
+        return _unsupported_file_type("preview as text", extension)
+    if extension not in _HTML_FILE_EXTS and display in {"normal", "large"}:
         return _workspace_text_display(resolved, large=display == "large", head=request.method == "HEAD")
     if resolved.stat().st_size > _WORKSPACE_FILE_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
@@ -4015,8 +4370,9 @@ async def workspace_file_path(request: Request) -> Response:
     result = _resolve_workspace_path(_allowed_roots(config), raw, allow_fuzzy=False)
     if isinstance(result, Response):
         return result
-    if result.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = result.suffix.lower()
+    if extension not in _WORKSPACE_PINNABLE_EXTS:
+        return _unsupported_file_type("pin this file", extension)
     return JSONResponse({"path": result.as_posix()}, headers={"Cache-Control": "no-store"})
 
 
@@ -4124,6 +4480,32 @@ def _artifact_error_page(status_code: int, message: str) -> Response:
     )
 
 
+def _managed_html_store(config, path: Path):
+    """Only the entry point of a registered artifact can load its data."""
+    if (path.name != "index.html" or path.parent.parent.name not in ("active", "archived")
+            or path.parent.parent.parent.name != "Artifacts"):
+        return None
+    from ciao.artifacts import ArtifactStore
+
+    vault = path.parents[3]
+    if any(config.workspace_vault_root(name).resolve() == vault for name in config.workspace_names()):
+        if (path.parent / ".artifact.json").is_file():
+            return ArtifactStore(vault)
+    return None
+
+
+def _html_too_large(path: Path, size: int) -> Response:
+    limit_mib = _WORKSPACE_FILE_DISPLAY_BYTES // (1024 * 1024)
+    error = _artifact_error_page(
+        413,
+        f"This page is {size / (1024 * 1024):.1f} MiB, over the {limit_mib} MiB preview limit. "
+        "Use the ⋯ menu → Download to open it in your browser.",
+    )
+    error.headers["X-Ciao-File-Size"] = str(size)
+    error.headers["X-Ciao-Display-Path"] = quote(path.as_posix(), safe="", errors="surrogateescape")
+    return error
+
+
 async def workspace_html(request: Request) -> Response:
     """Serve a workspace ``.html`` file as a renderable page, not as source.
 
@@ -4138,10 +4520,8 @@ async def workspace_html(request: Request) -> Response:
     silently blocked. A frame loaded from a URL gets its own CSP from these
     response headers instead.
 
-    The size cap is deliberately the same 2 MB as the text viewer and the
-    snapshot store, so there is no state where a file renders but has no
-    history, or has history but refuses to render. Over the cap, and on every
-    other error, the response is a small frameable HTML page
+    Ordinary previews share the normal display cap, independent of source
+    editing and snapshots. On error the response is a small frameable HTML page
     (``_artifact_error_page``) with the same status, so the Preview frame shows
     why instead of the browser's blocked-frame page.
 
@@ -4153,7 +4533,9 @@ async def workspace_html(request: Request) -> Response:
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=True)
+    # An archived pin must never fall through to another dashboard's index.html.
+    managed_pin = raw.endswith("/index.html") and "/Artifacts/" in f"/{raw}"
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not managed_pin)
     if isinstance(result, Response):
         return _artifact_error_page(
             result.status_code,
@@ -4165,13 +4547,29 @@ async def workspace_html(request: Request) -> Response:
 
     if resolved.suffix.lower() not in _WORKSPACE_HTML_EXTS:
         return _artifact_error_page(415, _ARTIFACT_ERROR_MESSAGES[415])
-    size = resolved.stat().st_size
-    if size > _WORKSPACE_FILE_MAX_BYTES:
-        return _artifact_error_page(
-            413,
-            f"This page is {size / (1024 * 1024):.1f} MB, over the 2 MB preview limit. "
-            "Use the ⋯ menu → Download to open it in your browser.",
-        )
+    store = _managed_html_store(config, resolved)
+    head = request.method == "HEAD"
+    if store is None:
+        limit = _WORKSPACE_FILE_DISPLAY_BYTES
+        try:
+            size = resolved.stat().st_size
+            if size > limit:
+                return _html_too_large(resolved, size)
+            if not head:
+                with resolved.open("rb") as stream:
+                    # A concurrent rewrite can grow the file after stat.
+                    data = stream.read(limit + 1)
+                    if len(data) > limit:
+                        return _html_too_large(resolved, max(len(data), os.fstat(stream.fileno()).st_size))
+                source = data.decode("utf-8", errors="replace")
+        except OSError:
+            return _artifact_error_page(404, _ARTIFACT_ERROR_MESSAGES[404])
+    elif not head:
+        from ciao.file_kernel import QueueLockError
+        try:
+            source = await asyncio.to_thread(store.render, resolved.parent.name)
+        except (OSError, ValueError, QueueLockError):
+            return _artifact_error_page(409, "Could not load this artifact. Check its files and try again.")
 
     # The bridge script is what makes the rendered page commentable: it watches
     # selections inside the sandboxed frame and posts anchors to the panel via
@@ -4180,18 +4578,21 @@ async def workspace_html(request: Request) -> Response:
     # a fragment without <head> still gets the bridge prepended. Injecting
     # model-authored text is not a concern: we append our own markup, never
     # user content.
-    from ciao.web.artifact_bridge import inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge, inject_managed_bridge
 
-    # Decode leniently rather than with the default strict codec: a workspace
-    # can hold a cp1252/latin-1 HTML export, and a strict decode raises inside
-    # the handler for a file that used to stream fine as a FileResponse. A
-    # replacement char in one artifact beats a 500 for the whole page.
-    source = resolved.read_bytes().decode("utf-8", errors="replace")
-
-    return Response(
-        content=inject_bridge(source),
+    template_headers: dict[str, str] = {}
+    content: str | bytes = b""
+    if not head:
+        if store is None:
+            content = inject_bridge(source)
+        else:
+            content, template = await asyncio.to_thread(inject_managed_bridge, source)
+            template_headers["X-Artifact-Template"] = template
+    response = Response(
+        content=content,
         media_type="text/html; charset=utf-8",
         headers={
+            **template_headers,
             "Content-Security-Policy": _ARTIFACT_CSP,
             # SecurityHeadersMiddleware sets X-Frame-Options: DENY through
             # setdefault, so an explicit value here wins and lets the PWA
@@ -4204,6 +4605,10 @@ async def workspace_html(request: Request) -> Response:
             "Cache-Control": "no-cache",
         },
     )
+    if head:
+        # The rendered length is unknown until the bridge is injected.
+        del response.headers["content-length"]
+    return response
 
 
 _VAULT_MD_EXCLUDE_DIRS = frozenset({"Logs", "Templates", ".obsidian"})
@@ -4494,6 +4899,125 @@ async def vault_backlinks(request: Request) -> JSONResponse:
 # the alternative is a node card the height of a note with fifty overdue
 # bullets, inside a graph that is a picture of the whole vault.
 _MAP_ENTRY_FINDINGS = 3
+_MAP_FACT_KEY = secrets.token_bytes(32)
+
+
+def _sign_map_fact(workspace: str, path: str, digest: str) -> str:
+    payload = json.dumps([workspace, path, digest]).encode()
+    return digest + "." + hmac.digest(_MAP_FACT_KEY, payload, "sha256").hex()
+
+
+def _map_fact_ids(
+    document: EntryDocument, findings: tuple[EntryVerdict, ...], info: os.stat_result | None,
+) -> dict[str, str]:
+    """Only attest to a complete, unambiguous assertion the card shows."""
+    if info is None or not findings:
+        return {}
+    from ciao.note_entries import DIAG_STAMP_DUPLICATE, strip_markdown_noise
+
+    visible = {v.identity: v for v in findings[:_MAP_ENTRY_FINDINGS]}
+    ids = {}
+    for entry in document.entries:
+        verdict = visible.get(entry.identity)
+        if not verdict or DIAG_STAMP_DUPLICATE in entry.diagnostics:
+            continue
+        # Compare the complete card prose (including link labels) before
+        # the audit's excerpt cap. The signed revision still covers the URLs.
+        if len(entry.text.rstrip("\r\n").splitlines()) != 1:
+            continue
+        assertion = " ".join(strip_markdown_noise(entry.text).split())
+        if not assertion or assertion != verdict.excerpt:
+            continue
+        digest = _map_fact_digest(verdict, info)
+        ids[entry.identity] = _sign_map_fact(entry.workspace, verdict.path, digest)
+    return ids
+
+
+def _map_fact_digest(verdict: EntryVerdict, info: os.stat_result) -> str:
+    # Identity distinguishes duplicate bullets but deliberately survives a
+    # re-stamp. Bind the whole file too, including the inherited age clock.
+    key = f"{verdict.identity}:{verdict.revision}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _read_map_note(root: Path, relative: Path) -> tuple[str, os.stat_result]:
+    from ciao.os_support.folder_io import open_chain, read_regular
+
+    parent, _ = open_chain(str(root), relative.parts)
+    try:
+        size = os.stat(relative.name, dir_fd=parent, follow_symlinks=False).st_size
+        raw, info = read_regular(parent, relative.name, size + 1)
+        if info.st_nlink != 1 or len(raw) != info.st_size or len(raw) != size:
+            raise ValueError("Unsafe or changed note")
+        return raw.decode("utf-8"), info
+    finally:
+        os.close(parent)
+
+
+def _confirm_memory_fact(config: Any, workspace: str, path: str, fact_id: str) -> None:
+    from ciao import file_kernel, memory_audit, note_entries
+
+    digest = fact_id.partition(".")[0]
+    if not fact_id.isascii() or not hmac.compare_digest(fact_id, _sign_map_fact(workspace, path, digest)):
+        raise ValueError("Invalid confirmation")
+    [(root, prefix)] = [(root, prefix) for root, name, prefix in config.vault_scan_targets()
+                        if name == workspace]
+    relative = Path(path).relative_to(prefix)
+    if (relative.suffix != ".md" or ".." in relative.parts or Path(path).as_posix() != path
+            or memory_audit.never_aged(path) or not config.ciao_owned_vault_index(workspace)):
+        raise ValueError("Not a writable graph note")
+    target = root / relative
+    with file_kernel.queue_lock(target):
+        text, info = _read_map_note(root, relative)
+        # Use the graph's own ignore rules, type inference and detector on
+        # this one locked snapshot, without rescanning the whole workspace.
+        notes = scan_vault(root, workspace=workspace, path_prefix=prefix,
+                           captured={relative: text.replace("\r\n", "\n")})
+        if len(notes) != 1 or notes[0].path_key != path:
+            raise ValueError("Not a graph note")
+        note = notes[0]
+        today = datetime.now(UTC).date()
+        _, findings, document = memory_audit.note_entry_coverage(
+            text, note_type=note.type, updated=note.updated, mtime=info.st_mtime,
+            note_path=relative.as_posix(), rendered=path, title=note.title,
+            workspace=workspace, today=today,
+        )
+        ids = _map_fact_ids(document, findings, info)
+        entry = next((e for e in document.entries if ids.get(e.identity) == fact_id), None)
+        if entry is None:
+            raise ValueError("Fact changed")
+        updated = note_entries.verify_entry(document, entry, today)
+
+        @contextlib.contextmanager
+        def unchanged() -> Iterator[None]:
+            current, stat = _read_map_note(root, relative)
+            if current != text or not os.path.samestat(info, stat) or info.st_ctime_ns != stat.st_ctime_ns:
+                raise ValueError("Note changed during confirmation")
+            yield
+
+        file_kernel.write_queue_atomically(
+            target, updated, publish_guard=unchanged,
+            mtime_ns=None if memory_audit.parse_verified_date(note.updated) else info.st_mtime_ns,
+        )
+
+
+async def confirm_memory_fact(request: Request) -> JSONResponse:
+    config = request.app.state.config
+    workspace = request.query_params.get("workspace", "").strip()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if (not workspace or config.workspace(workspace) is None or not isinstance(body, dict)
+            or not all(isinstance(body.get(k), str) and body[k] for k in ("path", "fact_id"))):
+        return JSONResponse({"error": "Expected workspace, path and fact_id"}, status_code=400)
+    try:
+        await asyncio.to_thread(_confirm_memory_fact, config, workspace, body["path"], body["fact_id"])
+    except QueueLockError:
+        return JSONResponse({"error": "The note is busy"}, status_code=503)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "The note changed or cannot be safely confirmed"}, status_code=409)
+    return JSONResponse({"ok": True})
 
 
 def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
@@ -4526,6 +5050,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
                 logger.warning("Cannot build the local index for %s: %s", name, exc)
                 connected[name] = []
     entries, absolute = scan_targets(scan_list, connected=connected)
+    writable = {name: (root, prefix) for root, name, prefix in scan_list if name and name not in connected}
     if in_scope:
         # The picker lists every workspace, and this scan only saw one. Taken
         # from the targets whose vault exists, which is the same set the full
@@ -4566,24 +5091,23 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
     # Aging uses the one predicate the audit and ``note_related`` also use. Notes
     # that are bookkeeping (Workspace/ files, templates, completed projects) and
     # exempt types (logs, journals) keep their age but are never flagged.
-    from ciao.memory_audit import never_aged, note_verification
+    from ciao.entity_types import load_entity_types
+    from ciao.memory_audit import never_aged, note_review_due, note_verification, recent_care_checks
 
-    current_date = datetime.now(UTC).date()
+    current_date = datetime.now().date()
+    checks = {name: recent_care_checks(root, current_date) for root, name, _ in scan_list}
+    registries = {name: load_entity_types(root) for root, name, _ in scan_list}
+    prefixes = {name: prefix for _, name, prefix in scan_list}
 
-    def _entry_coverage_for(e) -> dict[str, Any] | None:
+    def _entry_coverage_for(e, relative: str) -> dict[str, Any] | None:
         """One node's per-entry freshness, from the audit's own detector.
 
         ``None`` for a node whose body could not be read, which is the honest
         answer: this node cannot say what is inside the note, and a coverage
         figure of zero would read as "nothing to check".
 
-        The counts come from :func:`ciao.memory_audit.note_entry_coverage`, the
-        same function the care run's ``stale_entry`` pass and ``os-audit`` call, so
-        the map, the audit and the plan cannot disagree about which bullet is
-        overdue. A node whose note is exempt (a journal is as true as the day it
-        was written) or one the review queue would never show still reports its
-        counts — the map has always shown an exempt note's age — but the map's
-        own "unchecked" flag stays off it, exactly as it does for notes.
+        Like ``os-audit``, report overdue bullets independently of whole-note
+        eligibility. A Care review does not verify every bullet.
 
         The findings list is capped: the map is a picture of the whole vault, and
         a note with fifty overdue bullets must not become a fifty-row card. The
@@ -4592,22 +5116,24 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
         from ciao.memory_audit import note_entry_coverage
 
         # Bookkeeping notes are never flagged, so their entries are not worth parsing.
-        if never_aged(e.path_key):
+        if never_aged(relative):
             return None
         target = absolute.get(e.path_key)
         if target is None:
             return None
+        info = None
         try:
-            text = target.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            if e.workspace in writable:
+                root, prefix = writable[e.workspace]
+                tail = e.path.relative_to(prefix)
+                relative = tail.as_posix()
+                text, info = _read_map_note(root, tail)
+            else:
+                text = target.read_bytes().decode("utf-8")
+                relative = target.relative_to(config.workspace_vault_root(e.workspace)).as_posix()
+        except (OSError, ValueError):
             return None
-        try:
-            relative = target.relative_to(
-                Path(config.workspace_vault_root(str(e.workspace or ""))).resolve()
-            ).as_posix()
-        except (AttributeError, ValueError, OSError):
-            relative = e.path_key
-        coverage, selected, _document = note_entry_coverage(
+        coverage, selected, document = note_entry_coverage(
             text,
             note_type=e.type or "",
             updated=e.updated or "",
@@ -4617,7 +5143,9 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             title=e.title,
             workspace=str(e.workspace or ""),
             today=current_date,
+            registry=registries[e.workspace],
         )
+        fact_ids = _map_fact_ids(document, selected, info)
         return {
             "entries": coverage.entries,
             "checked": coverage.checked,
@@ -4638,6 +5166,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             "stale_entries": [
                 {
                     "identity": verdict.identity,
+                    **({"fact_id": fact_ids[verdict.identity]} if verdict.identity in fact_ids else {}),
                     "excerpt": verdict.excerpt,
                     "reason": verdict.reason_code,
                     "detail": verdict.reason,
@@ -4655,54 +5184,20 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
         }
 
     def _staleness_fields(e) -> dict[str, Any]:
-        """One node's aging, and what the managed pass concluded about it.
-
-        ``stale`` is the age rule, and the check state only ever *clears* it. A
-        note somebody checked inside its cooldown is not "unchecked" however old
-        its own ``updated:`` reads, and neither is one a proposal is waiting on:
-        in both cases the question has been asked and the queue has deliberately
-        stopped asking. Leaving the flag on would put this map and the queue it
-        links to into open disagreement about the same notes, which is the one
-        thing the shared predicate above exists to prevent.
-
-        The check rides along either way, so the map can say *why* a note is not
-        being asked about again rather than silently dropping it off the
-        "unchecked" count.
-
-        ``entry_coverage`` is the same honesty one level in, and the reason a
-        ``stale`` note is not the only thing this route can say. A note whose
-        ``updated:`` was re-stamped yesterday clears the flag above while still
-        holding a fact from two years ago; without this block the map would show
-        that note as clean, and the reader would have no way to learn otherwise
-        from the surface that sent them there. It never *raises* the flag — the
-        flag is the whole-note verdict, and the entry worklist is where a stale
-        bullet becomes a plan — it reports beside it.
-        """
+        """Care defers a reviewed path without changing note age or fact coverage."""
+        relative = e.path.relative_to(prefixes[e.workspace]).as_posix()
+        recent = checks[e.workspace]
+        checked = recent.get(relative)
         verification = note_verification(
-            e.type or "", e.updated or "", _mtime(e.path_key), today=current_date
+            e.type or "", e.updated or "", _mtime(e.path_key), today=current_date,
+            registry=registries[e.workspace],
         )
-        if verification is None:
-            return {
-                "stale": False,
-                "age_days": None,
-                "threshold_days": None,
-                "check": None,
-                # Reported even here. A note with no usable date has no age to
-                # show, but its *entries* can each carry their own `[verified:]`
-                # stamp and be current or not on that — the one case where the
-                # whole-note answer is "I cannot tell" and the entry answer is
-                # not.
-                "entry_coverage": _entry_coverage_for(e),
-            }
-        stale = verification.stale and not never_aged(e.path_key)
         return {
-            "stale": stale,
-            # The horizon travels with the flag so the map can name the rule
-            # without keeping its own copy of the thresholds table.
-            "age_days": verification.age_days,
-            "threshold_days": verification.threshold_days,
-            "check": None,
-            "entry_coverage": _entry_coverage_for(e),
+            "stale": note_review_due(relative, verification, recent),
+            "age_days": verification.age_days if verification else None,
+            "threshold_days": verification.threshold_days if verification else None,
+            "check": {"checked_on": checked} if checked else None,
+            "entry_coverage": _entry_coverage_for(e, relative),
         }
 
     nodes = [
@@ -4820,6 +5315,17 @@ def _parse_iso(value: str) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _care_keys(report: dict[str, Any], scope: str) -> dict[str, dict[str, Any]]:
+    """Match the finding across reads, even if another item was removed or reordered."""
+    rows: dict[str, dict[str, Any]] = {}
+    for group, fields in (("needs_you", ("title", "detail", "path", "section")), ("steps", ("id",))):
+        for item in report[group]:
+            identity = json.dumps([group, *(item[field] for field in fields)])
+            key = scope + ":" + hashlib.sha256(identity.encode()).hexdigest()
+            rows[key] = item
+    return rows
+
+
 async def care_report(request: Request) -> JSONResponse:
     """GET one workspace's Workspace care report, parsed (read-only).
 
@@ -4843,7 +5349,14 @@ async def care_report(request: Request) -> JSONResponse:
         # The detail can name an absolute path: it goes to the log, not the client.
         logger.warning("care report: vault for %s unavailable: %s", workspace, exc)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
-    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
+    body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault, config=config, workspace_name=workspace)
+    pcm = getattr(request.app.state, "project_chat_manager", None)
+    discussions = pcm.care_discussions(workspace) if pcm else {}
+    scope = discussion_scope(config.workspace(workspace), vault)
+    for key, row in _care_keys(body, scope).items():
+        row["care_key"] = key
+        if key in discussions:
+            row["chat_id"] = discussions[key]
     references = durable_memory_guide_path().parent / "references"
     for step in body["steps"]:
         name = CARE_STEP_FILES.get(step["id"]) or LEGACY_CARE_STEP_FILES.get(step["id"], "")
@@ -4872,7 +5385,10 @@ async def care_report(request: Request) -> JSONResponse:
                 "last_status": entry.last_status or "",
                 "last_run_at": entry.last_dispatched_at or "",
             }
-            if entry.last_status == "running":
+            recheck = getattr(sm, "care_rechecking_since", {}).get(schedule_id)
+            if recheck:
+                running = {"since": recheck, "step": "", "index": 0, "total": 0}
+            elif entry.last_status == "running":
                 since = _parse_iso(entry.last_dispatched_at or "")
                 written = _parse_iso(body["modified_at"])
                 fresh = since is not None and written is not None and written >= since
@@ -5032,7 +5548,11 @@ async def unsure_list(request: Request) -> JSONResponse:
     payload["discussion_token"] = discussion_token(scope, revision)
     if pcm is not None:
         discussions = pcm.unsure_discussions(workspace, scope)
-        linked = {item_id: discussions[key] for key, item_id in discussion_findings(payload["items"], revision).items() if key in discussions}
+        linked = {
+            item_id: chat_ids[0]
+            for key, item_id in discussion_findings(payload["items"], revision).items()
+            if len(chat_ids := discussions.get(key, [])) == 1
+        }
         for item in payload["items"]:
             if item["id"] in linked:
                 item["discussion_chat_id"] = linked[item["id"]]
@@ -5181,10 +5701,17 @@ async def memory_changes(request: Request) -> JSONResponse:
         logger.warning("memory changes: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
     passes = _finished_memory_passes(request, workspace)
+
     def read() -> dict[str, Any]:
+        from ciao.learning_opportunities import learning_summary
+
         receipts = managed_note_receipts(config, owner)
         body = read_changes(vault, passes, managed=receipts)
         body["managed_notes_available"] = receipts is not None
+        try:
+            body["learning"] = learning_summary(config, workspace)
+        except OSError as exc:
+            logger.warning("memory changes: learning summary unavailable: %s", type(exc).__name__)
         return body
 
     body = await asyncio.to_thread(read)
@@ -5213,8 +5740,9 @@ async def vault_delete_note(request: Request) -> JSONResponse:
     raw = request.query_params.get("path", "").strip()
     if not raw:
         return JSONResponse({"error": "missing path"}, status_code=400)
-    if Path(raw).suffix.lower() not in {".md", ".markdown"}:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = Path(raw).suffix.lower()
+    if extension not in {".md", ".markdown"}:
+        return _unsupported_file_type("delete as a vault note", extension)
 
     # The id is a path rendered by the scan, which is `memory-vault/...` on a
     # shared vault and `<root>/memory-vault/...` per agent root. Matching a fixed
@@ -5506,7 +6034,7 @@ def _entity_types_body(
 # packaged HTML cannot execute under the PWA origin. Other documents outside
 # the inline allowlist are served as downloads as well.
 _WORKSPACE_VIDEO_EXTS = frozenset({".mp4"})
-_WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_VIDEO_EXTS
+_WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS | _WORKSPACE_VIDEO_EXTS
 _WORKSPACE_INLINE_BINARY_EXTS = (
     frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"}) | _WORKSPACE_VIDEO_EXTS
 )
@@ -5545,8 +6073,9 @@ async def workspace_binary(request: Request) -> Response:
     if download:
         extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
     if source_ext not in extensions:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
-    if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
+        return _unsupported_file_type("download this file" if download else "preview as a binary file", source_ext)
+    html_download = download and source_ext in _HTML_FILE_EXTS
+    if not html_download and resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
     if download:
@@ -5679,8 +6208,9 @@ async def workspace_image(request: Request) -> Response:
         return result
     resolved = result
 
-    if resolved.suffix.lower() not in _WORKSPACE_IMAGE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_IMAGE_EXTS:
+        return _unsupported_file_type("display as an image", extension)
     if resolved.stat().st_size > _WORKSPACE_IMAGE_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
@@ -5793,8 +6323,9 @@ async def workspace_file_write(request: Request) -> Response:
             return JSONResponse({"error": "bad path"}, status_code=400)
     else:
         resolved = result
-    if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_FILE_EXTS:
+        return _unsupported_file_type("save as text", extension)
 
     if expected is not None:
         try:
@@ -5816,6 +6347,22 @@ async def workspace_file_write(request: Request) -> Response:
 
 
 # ── Schedules ───────────────────────────────────────────────────────────
+
+def _loop_error_superseded(entry: ScheduleEntry, chat: ChatInfo) -> bool:
+    """A later successful turn retires the warning, never the failed dispatch."""
+    if (entry.frequency != "interval" or entry.last_status != "error" or chat.archived
+            or entry.owner_chat_id != chat.chat_id or entry.last_run_chat_id != chat.chat_id):
+        return False
+    dispatched = _parse_iso(entry.last_dispatched_at or "")
+    if dispatched is None:
+        return False
+    success = chat.successful_turn()
+    sent = _parse_iso(success.get("sent_at") or "")
+    loop_dispatch = success.get("loop_dispatch_id")
+    return bool(sent and sent > dispatched and (
+        not loop_dispatch or (entry.last_dispatch_id and loop_dispatch != entry.last_dispatch_id)
+    ))
+
 
 def _enrich_schedule(
     entry: ScheduleEntry, pcm=None, *, now: datetime | None = None
@@ -5839,7 +6386,15 @@ def _enrich_schedule(
     # truthy label suppressed the "unavailable" indicator and a stale target
     # rendered as an ordinary one (previously as a bare `proj-...` id).
     entry_dict["context_available"] = True
-    if web_project_id and pcm:
+    if entry.artifact_id and pcm:
+        try:
+            artifact, _ = pcm.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+        except ValueError:
+            entry_dict["context_available"] = False
+            entry_dict["context_label"] = "Artifact unavailable"
+        else:
+            entry_dict["context_label"] = artifact["title"]
+    elif web_project_id and pcm:
         project = pcm.get_project(web_project_id)
         if project:
             entry_dict["context_label"] = f"{project.name} (new chat per run)"
@@ -5865,6 +6420,8 @@ def _enrich_schedule(
             # A chat-owned loop is never re-homed: it is available only while its
             # own chat is live.
             entry_dict["context_available"] = chat is not None and not chat.archived
+            if chat is not None and _loop_error_superseded(entry, chat):
+                entry_dict["loop_error_superseded"] = True
         else:
             entry_dict["context_available"] = chat is not None or (
                 pcm.resolve_automation_project(entry) is not None
@@ -5968,6 +6525,11 @@ def _schedule_create_values(body, pcm):
         return JSONResponse(_SCHEDULE_MODE_REMOVED, status_code=400)
     web_chat_id = body.get("web_chat_id")
     web_project_id = body.get("web_project_id")
+    artifact_id = body.get("artifact_id", "")
+    if not isinstance(artifact_id, str):
+        return JSONResponse({"error": "artifact_id must be a string"}, status_code=400)
+    if artifact_id and (web_chat_id or web_project_id or body.get("chat_id") or body.get("thread_id")):
+        return JSONResponse({"error": "choose one schedule target"}, status_code=400)
 
     refusal = _schedule_target_refusal(pcm, web_project_id, web_chat_id)
     if refusal:
@@ -5994,9 +6556,9 @@ def _schedule_create_values(body, pcm):
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        if not web_chat_id and not web_project_id:
+        if not web_chat_id and not web_project_id and not artifact_id:
             return JSONResponse(
-                {"error": "interval schedules require web_chat_id or web_project_id"},
+                {"error": "interval schedules require web_chat_id or web_project_id or artifact_id"},
                 status_code=400,
             )
         if web_chat_id and pcm.get_chat(web_chat_id) is None:
@@ -6035,6 +6597,11 @@ def _schedule_create_values(body, pcm):
     # stale; workspace survives). Explicit body override wins.
     known_workspaces = _known_workspace_names(pcm)
     workspace = registered_workspace_name(body.get("workspace"), known_workspaces)
+    if artifact_id:
+        try:
+            pcm.resolve_schedule_artifact(workspace, artifact_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     target_project = pcm.get_project(web_project_id) if web_project_id else None
     if workspace not in known_workspaces and web_project_id:
         workspace = target_project.workspace if target_project else ""
@@ -6067,6 +6634,7 @@ def _schedule_create_values(body, pcm):
             run_at_date=run_at_date,
             web_chat_id=web_chat_id,
             web_project_id=web_project_id,
+            artifact_id=artifact_id,
             web_project_name=target_project.name if target_project else "",
             archive_policy=archive_policy,
             workspace=workspace if workspace in known_workspaces else "",
@@ -6252,11 +6820,17 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if bool(project_id) == bool(chat_id):
             raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
         proposed_command = record["fields"].get("command")
-        if proposed_command and (
+        # A proposal bound to its source chat is approved exactly as written. Any
+        # other command is an ordinary field the person may edit or clear, but one
+        # an agent proposed never runs without their explicit approval.
+        chat_command = bool(proposed_command and record["fields"].get("chat_id"))
+        if chat_command and (
             body.get("approve_command") is not True or body.get("command") != proposed_command
             or workspace != record["workspace"] or chat_id != record["source_chat_id"]
         ):
             raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command and its original target."}, 400))
+        if proposed_command and body.get("command") and body.get("approve_command") is not True:
+            raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command."}, 400))
         target_chat = pcm.get_chat(chat_id) if chat_id else None
         target_project = pcm.get_project(project_id) if project_id else (
             pcm.get_project(target_chat.project_id) if target_chat else None
@@ -6278,7 +6852,7 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)
-        if proposed_command:
+        if chat_command:
             registration = pcm._config.workspace(workspace)
             if registration is None or not registration._lifetime_persisted:
                 raise _DraftCreateRefused(_draft_response({"error": "The original workspace is unavailable."}, 409))
@@ -6313,17 +6887,30 @@ async def run_schedule_now(request: Request) -> JSONResponse:
     # A routine whose target the app will not run in is refused here, with the
     # reason, rather than silently doing nothing: the run would otherwise be
     # skipped by the dispatch and the click would look like it worked.
-    entry = sm._store.get(schedule_id)
-    if entry is not None:
-        refusal = request.app.state.project_chat_manager.schedule_target_refusal(entry)
-        if refusal:
-            return JSONResponse({"error": refusal}, status_code=400)
-        # Workspace care rebuilds and ticks one report file; a second run on top
-        # of a live one would rewrite the checklist under it.
-        if is_care_schedule_id(entry.schedule_id) and entry.last_status == "running":
-            return JSONResponse({"error": "already running"}, status_code=409)
     try:
-        result = await sm.dispatch_now(schedule_id)
+        expected = None
+        if "failed_dispatch" in request.query_params:
+            expected = (request.query_params["failed_dispatch"], request.query_params.get("revision", ""))
+            current = sm._store.get_with_revision(schedule_id, expected_failure=expected)
+            if current is None:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            entry = current[0]
+        else:
+            entry = sm._store.get(schedule_id)
+        if entry is not None:
+            refusal = request.app.state.project_chat_manager.schedule_target_refusal(entry)
+            if refusal:
+                return JSONResponse({"error": refusal}, status_code=400)
+            # Workspace care rebuilds and ticks one report file; a second run on top
+            # of a live one would rewrite the checklist under it.
+            if is_care_schedule_id(entry.schedule_id) and entry.last_status == "running":
+                return JSONResponse({"error": "already running"}, status_code=409)
+        if expected is not None:
+            result = await sm.dispatch_now(schedule_id, expected_failure=expected)
+        else:
+            result = await sm.dispatch_now(schedule_id)
+    except ScheduleConflict:
+        return JSONResponse({"error": "The routine or failed run changed. Review its latest status."}, status_code=409)
     except MemoryProjectRefused as exc:
         # The target resolved to the app's own memory machinery, which the
         # app will not run a routine in. The schedule exists: say why.
@@ -6447,7 +7034,15 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # half-applied update would leave the entry pointing somewhere else. An
     # update that does not touch the target is always allowed, so an existing
     # invalid routine can still be paused, renamed or disabled.
-    retargeting = "web_project_id" in body or "web_chat_id" in body
+    if "artifact_id" in body:
+        if not isinstance(body["artifact_id"], str):
+            return JSONResponse({"error": "artifact_id must be a string"}, status_code=400)
+        if body["artifact_id"] and (body.get("web_project_id") or body.get("web_chat_id")
+                                    or body.get("chat_id") or body.get("thread_id")):
+            return JSONResponse({"error": "choose one schedule target"}, status_code=400)
+        if entry.owner_chat_id or entry.command_approval:
+            return JSONResponse({"error": "this schedule has a fixed chat"}, status_code=400)
+    retargeting = "web_project_id" in body or "web_chat_id" in body or "artifact_id" in body
     if retargeting:
         refusal = _schedule_target_refusal(
             request.app.state.project_chat_manager,
@@ -6520,6 +7115,28 @@ async def schedule_detail(request: Request) -> JSONResponse:
     if "workspace" in body:
         pcm = request.app.state.project_chat_manager
         entry.workspace = registered_workspace_name(body["workspace"], _known_workspace_names(pcm))
+    if "artifact_id" in body:
+        entry.artifact_id = body["artifact_id"]
+        if entry.artifact_id:
+            entry.web_chat_id = entry.web_project_id = entry.thread_id = None
+            entry.chat_id = 0
+            entry.web_project_name = ""
+            if "workspace" not in body:
+                entry.workspace = base.workspace
+        elif base.artifact_id and not (entry.web_project_id or entry.web_chat_id):
+            return JSONResponse({"error": "choose a replacement target"}, status_code=400)
+    elif body.get("web_chat_id") or body.get("web_project_id"):
+        entry.artifact_id = ""
+    target_changed = (entry.workspace, entry.artifact_id) != (base.workspace, base.artifact_id)
+    if target_changed or "enabled" in body:
+        entry.artifact_paused = False
+    if entry.artifact_id and (target_changed or body.get("enabled") or entry.chat_id or entry.thread_id):
+        if entry.chat_id or entry.thread_id:
+            return JSONResponse({"error": "choose one schedule target"}, status_code=400)
+        try:
+            request.app.state.project_chat_manager.resolve_schedule_artifact(entry.workspace, entry.artifact_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     if "model" in body:
         # Empty means "inherit workspace default" and must stay empty so the
         # next dispatch observes any workspace configuration change.
@@ -6542,7 +7159,7 @@ async def schedule_detail(request: Request) -> JSONResponse:
         entry.enabled = bool(body["enabled"])
     if entry.agent_hops and (
         (entry.enabled and not base.enabled)
-        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider"))
+        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider", "artifact_id"))
     ):
         # The person resumed it or changed what it runs: it is theirs now, at
         # depth 0, with no agent run cap.
@@ -6889,7 +7506,12 @@ async def settings_keyboard(request: Request) -> JSONResponse:
 
 
 _APPEARANCE_KEYS = frozenset(
-    {"text_contrast", "body_font", "theme", "font_scale", "custom_colors"}
+    {
+        "theme",
+        "color_theme",
+        "custom_themes",
+        "font_scale",
+    }
 )
 
 
@@ -7080,7 +7702,10 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
             continue
         activity = chat.last_activity_at or ""
         read = chat.last_read_at or ""
-        unread = bool(activity) and activity > read
+        # Progress can advance last_activity_at before the final reply.
+        # Keep it out of both the tray badge and widget attention count.
+        working = pcm.result_pending(chat.chat_id)
+        unread = not working and bool(activity) and activity > read
         needs_input = _menubar_chat_needs_input(
             chat.pending_question, getattr(chat, "pending_permission", "")
         )
@@ -7096,6 +7721,7 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
                 "last_activity_at": activity,
                 "unread": unread,
                 "needs_input": needs_input,
+                **({"working": True} if working else {}),
             }
         )
     rows.sort(key=lambda row: str(row.get("last_activity_at") or ""), reverse=True)
@@ -7189,10 +7815,8 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"error": "json object is required"}, status_code=400)
 
     restart = bool(body.get("restart", True))
-    # The wizard's primary question is the workspace: one root folder holding
-    # the vault (memory-vault/ by default) plus app data, all one git repo.
-    # vault_root is optional and only set when the second brain lives
-    # elsewhere (existing notes folder).
+    # The wizard supplies the operational root and asks only for the vault.
+    # Existing callers can still request the combined layout.
     workspace = str(body.get("workspace", "")).strip()
     if not workspace:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
@@ -7288,6 +7912,10 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         if notes_folder:
             from ciao.setup_transaction import SetupTransaction
 
+            # Like CLI setup, create the operational root only after preflight.
+            # The transaction records its identity before it creates .runtime.
+            if workspace == "~/Ciaobot" and not resolved_workspace.exists():
+                resolved_workspace.mkdir(mode=0o700)
             transaction = SetupTransaction(resolved_workspace, notes)
             transaction.begin(password, notes_identity)
             setup_kwargs["_transaction"] = transaction
@@ -7430,7 +8058,13 @@ def _dir_listing_response(request: Request, *, exact: bool = False) -> JSONRespo
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
     try:
-        return JSONResponse(_setup_dir_listing(target))
+        listing = _setup_dir_listing(target)
+        # iCloud Drive lives four levels down in ~/Library under a name nobody
+        # recognises, so the home listing offers it by the name Finder uses.
+        icloud = target / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+        if exact and target == Path.home().resolve() and icloud.is_dir():
+            listing["dirs"].insert(0, {"name": "iCloud Drive", "path": str(icloud)})
+        return JSONResponse(listing)
     except PermissionError:
         return JSONResponse({"error": f"permission denied: {target}"}, status_code=400)
     except OSError as exc:
@@ -7461,10 +8095,16 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
     raw = str(request.query_params.get("path") or "").strip()
     if not raw:
         return JSONResponse({"error": "path is required"}, status_code=400)
+    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     target = _resolve_setup_dir(raw)
+    # A fresh install has no operational directory until Finish. Only the
+    # default may be absent; inspection must never create either directory.
+    if target is None and notes_raw and raw == "~/Ciaobot":
+        default = Path.home() / "Ciaobot"
+        if not default.exists() and not default.is_symlink():
+            target = default
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
-    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     if notes_raw:
         try:
             notes = validate_external_setup_vault(target, notes_raw)
@@ -7473,7 +8113,10 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"path": str(target), "notes_resolved": str(notes),
                              "notes_identity": f"{notes_stat.st_dev}:{notes_stat.st_ino}",
-                             "cloud_sync_warning": cloud_sync_warning(target)})
+                             "cloud_sync_warning": cloud_sync_warning(target),
+                             "macos_access_note": (
+                                 macos_access_note(notes) if cli._verified_host_if_installed() is not None else ""
+                             )})
     # The same read-only selection finish and direct setup use, so the wizard
     # reports the location the finish will write. An ambiguous or unusable
     # location is refused here, with the same message finish returns.

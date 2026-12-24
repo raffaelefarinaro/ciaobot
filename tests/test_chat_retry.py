@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig
 from ciao.models import ResultEvent
+from ciao.schedules import ScheduleStore
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web import chat_service
@@ -25,7 +26,7 @@ from ciao.web.project_chats import ProjectChatManager
 from tests.conftest import attach_stub_mcp
 
 
-def _make_manager(tmp_path: Path) -> ProjectChatManager:
+def _make_manager(tmp_path: Path, *, schedule_store: ScheduleStore | None = None) -> ProjectChatManager:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     config = CiaoConfig(
@@ -41,6 +42,7 @@ def _make_manager(tmp_path: Path) -> ProjectChatManager:
         state_store=state,
         transcript_store=transcripts,
         path=runtime / "web_projects.json",
+        schedule_store=schedule_store,
     ))
 
 
@@ -79,7 +81,7 @@ def test_lifecycle_route_reports_persisted_claim_conflict(tmp_path: Path, operat
             before = owner._path.read_bytes()
             url = f"/chats/{chat.chat_id}"
             response = client.delete(url) if operation == "delete" else client.post(
-                f"{url}/{operation}", json={"provider": "claude", "model": "test"}
+                f"{url}/{operation}", json={"provider": "claude", "model": "test"} if operation == "handover" else None
             )
             assert response.status_code == 409
             assert response.json() == {"error": "recovery is in flight"}
@@ -118,7 +120,7 @@ def test_lifecycle_routes_do_not_mask_other_errors(tmp_path: Path, monkeypatch, 
     client = TestClient(app, raise_server_exceptions=False)
     url = f"/chats/{chat.chat_id}"
     response = client.delete(url) if operation == "delete" else client.post(
-        f"{url}/{operation}", json={"provider": "claude", "model": "test"}
+        f"{url}/{operation}", json={"provider": "claude", "model": "test"} if operation == "handover" else None
     )
     assert response.status_code == (400 if isinstance(error, ValueError) and operation in ("reset", "handover") else 500)
 
@@ -2351,6 +2353,15 @@ async def test_rate_limit_error_with_progress_arms_retry(tmp_path: Path) -> None
     pcm.stop_chat_retry(chat.chat_id)
 
 
+def test_output_truncation_does_not_arm_hourly_quota_retry() -> None:
+    from acp.exceptions import RequestError
+    from ciao.providers.acp.provider import _failure_reason
+    from ciao.web.chat_service import _is_retryable_quota_error
+
+    reason = _failure_reason(RequestError.internal_error({"errorKind": "max_output_tokens"}))
+    assert reason and not _is_retryable_quota_error(reason)
+
+
 def test_a_plainly_stated_usage_limit_arms_the_hourly_retry() -> None:
     """opencode/OpenAI states the limit without a 429 or a vendor phrasing.
 
@@ -2365,6 +2376,8 @@ def test_a_plainly_stated_usage_limit_arms_the_hourly_retry() -> None:
     assert _is_retryable_quota_error("Usage limit reached") is True
     assert _is_retryable_quota_error("You have exceeded your quota") is True
     assert _is_retryable_quota_error("Token limit exhausted for this key") is True
+    assert _is_retryable_quota_error("Antigravity quota exhausted") is True
+    assert _is_retryable_quota_error("AGY quota reached") is True
 
 
 def test_a_tool_quota_error_does_not_arm_the_provider_retry() -> None:

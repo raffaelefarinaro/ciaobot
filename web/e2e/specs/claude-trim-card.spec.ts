@@ -30,10 +30,40 @@ async function openCard(page: Page, id: string, patches: Array<Record<string, un
     }
     await route.fallback()
   })
-  await boot(page, '/settings/providers', '.trim-card')
+  await boot(page, '/settings/providers', '.provider-advanced > summary')
+  const summary = page.locator('.provider-advanced > summary')
+  await expect(page.locator('.trim-card')).toBeHidden()
+  for (const row of await page.locator('.provider-brings, .provider-advanced').all()) {
+    expect(await row.evaluate(el => el.clientHeight - el.querySelector('summary')!.offsetHeight)).toBeLessThanOrEqual(1)
+  }
+  await summary.press('Enter')
+  await expect(page.locator('.trim-card')).toBeVisible()
 }
 
 test.describe('Claude context trimming card', () => {
+  test('search excludes disabled Claude even with a catalog and focuses enabled controls', async ({ page }, info) => {
+    await isolate(page, `trim-search-${info.workerIndex}`)
+    await page.route('**/api/workspaces', async route => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), claude_trim_options: CATALOG } })
+    })
+    await page.route('**/api/settings/providers', route => route.fulfill({
+      json: { connections: { claude: { label: 'Claude', state: 'disabled' } } },
+    }))
+    await boot(page, '/settings/providers', '#connection-claude')
+    const search = page.getByRole('searchbox')
+    for (const term of ['Claude context trimming', 'Extra denied tools', 'Notebook editing']) {
+      await search.fill(term)
+      await expect(page.locator('.settings-nav-list [role="status"]')).toHaveText('No matching settings.')
+    }
+    await page.unroute('**/api/settings/providers')
+    await page.reload()
+    await expect(page.locator('.provider-advanced > summary')).toBeVisible()
+    await search.fill('Notebook editing')
+    await page.getByRole('link', { name: /Notebook editing.*Providers/ }).click()
+    await expect(page.getByRole('switch', { name: 'Notebook editing' })).toBeFocused()
+  })
+
   test('Overview workspace load failure offers retry', async ({ page }, testInfo) => {
     await isolate(page, `overview-error-${testInfo.workerIndex}`)
     let failing = true
@@ -61,6 +91,7 @@ test.describe('Claude context trimming card', () => {
     await page.locator('[data-testid="retry-provider-workspaces"]').locator('..').screenshot({ path: testInfo.outputPath('workspace-error.png') })
     failing = false
     await page.getByRole('button', { name: 'Retry workspaces' }).click()
+    await page.locator('.provider-advanced > summary').click()
     await expect(page.locator('.trim-card')).toBeVisible()
   })
 
@@ -86,7 +117,7 @@ test.describe('Claude context trimming card', () => {
     })
     expect(ring.matches).toBe(true)
     expect(ring.outlineStyle !== 'none' || ring.boxShadow !== 'none', JSON.stringify(ring)).toBe(true)
-    await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-desktop.png') })
+    await page.locator('.provider-advanced').screenshot({ path: testInfo.outputPath('trim-desktop.png') })
 
     await page.keyboard.press('Space')
     await expect(notebook).toHaveAttribute('aria-checked', 'true')
@@ -101,8 +132,9 @@ test.describe('Claude context trimming card', () => {
     const page = await context.newPage()
     try {
       await openCard(page, `trim-m-${testInfo.workerIndex}`, [])
-      await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-mobile.png') })
+      await page.locator('.provider-advanced').screenshot({ path: testInfo.outputPath('trim-mobile.png') })
       const targets = [
+        page.locator('.provider-advanced > summary'),
         page.getByRole('switch', { name: 'Notebook editing' }),
         page.locator('.trim-disclosure > summary').first(),
         page.locator('.trim-reset'),

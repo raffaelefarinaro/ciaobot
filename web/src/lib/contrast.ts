@@ -1,7 +1,7 @@
 /**
  * WCAG 2.x contrast maths and the derivation of a custom colour scheme.
  *
- * Pure helpers (no Vue): the Custom colours dialog uses them to refuse an
+ * Pure helpers (no Vue): the theme editor uses them to refuse an
  * unreadable pair, and `applyAppearanceToRoot` uses them to apply only a pair
  * that still passes. The server validates hex shape only; this is the one
  * implementation of the readability rule.
@@ -110,19 +110,20 @@ export type PairCheck =
   | { ok: false; reason: string; ratio: number | null }
 
 /** Whether body text in `pair` is readable on the background and on hover surfaces. */
-export function checkCustomPair(pair: ColorPair): PairCheck {
+export function checkCustomPair(pair: ColorPair, translate: (text: string) => string = text => text): PairCheck {
   const bg = parseHex(pair.bg)
   const fg = parseHex(pair.fg)
-  if (!bg || !fg) return { ok: false, reason: 'Enter colours like #1a1a2e.', ratio: null }
+  if (!bg || !fg) return { ok: false, reason: translate('Enter colours like #1a1a2e.'), ratio: null }
   const normal: ColorPair = { bg: toHex(bg), fg: toHex(fg) }
   const ratio = contrastRatio(normal.fg, normal.bg)
   if (ratio < AA_BODY) {
     const hint = relativeLuminance(fg) > relativeLuminance(bg)
-      ? 'Make the text lighter or the background darker.'
-      : 'Make the text darker or the background lighter.'
+      ? translate('Make the text lighter or the background darker.')
+      : translate('Make the text darker or the background lighter.')
     return {
       ok: false,
-      reason: `Text and background have a contrast of ${ratio.toFixed(1)}:1; body text needs at least 4.5:1 to be readable. ${hint}`,
+      reason: translate('Text and background have a contrast of {ratio}:1; body text needs at least 4.5:1 to be readable.')
+        .replace('{ratio}', ratio.toFixed(1)) + ` ${hint}`,
       ratio,
     }
   }
@@ -130,7 +131,7 @@ export function checkCustomPair(pair: ColorPair): PairCheck {
   if (contrastRatio(normal.fg, tokens['--bg3']) < AA_BODY) {
     return {
       ok: false,
-      reason: 'Text would be hard to read on hovered and raised surfaces. Increase the contrast a little.',
+      reason: translate('Text would be hard to read on hovered and raised surfaces. Increase the contrast a little.'),
       ratio,
     }
   }

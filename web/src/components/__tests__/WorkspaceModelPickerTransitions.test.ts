@@ -25,9 +25,39 @@ vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
 
+// Keep the deferred model responses and read counts independent of the
+// artifact picker. Its workspace transitions have their own form tests.
+vi.mock('../../composables/useScheduleArtifacts', async () => {
+  const { ref } = await import('vue')
+  return {
+    useScheduleArtifacts: () => ({
+      artifacts: ref([]), group: ref({ label: 'Artifacts', items: [] }),
+      loading: ref(false), failed: ref(false), retry: vi.fn(),
+    }),
+  }
+})
+
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.resetAllMocks()
+})
+
+it('forces a workspace-scoped catalog refresh from inside the Home picker', async () => {
+  const projects = useProjectStore()
+  projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces
+  projects.workspaceRegistryStatus = 'ready'
+  vi.mocked(api.get).mockResolvedValue({ models: ['alpha'], default: 'alpha', providers: PROVIDERS, provider_models: { claude: ['alpha'] } })
+  const wrapper = mount(HomeIntake, { attachTo: document.body })
+  await flushPromises()
+  await wrapper.get('.model-picker-summary').trigger('click')
+  await vi.dynamicImportSettled()
+  await flushPromises()
+  const refresh = wrapper.get<HTMLButtonElement>('.model-selector__refresh')
+  expect(refresh.attributes('aria-label')).toBe('Refresh models')
+  await refresh.trigger('click')
+  await flushPromises()
+  expect(api.get).toHaveBeenCalledWith('/api/models?workspace=personal&refresh=1')
+  wrapper.unmount()
 })
 
 it('closes an open Home model picker and starts a scoped read on a workspace switch', async () => {
@@ -36,11 +66,11 @@ it('closes an open Home model picker and starts a scoped read on a workspace swi
   projects.workspaceRegistryStatus = 'ready'
   vi.mocked(api.get).mockImplementation(() => new Promise(() => {}))
   const wrapper = mount(HomeIntake)
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
-  expect(wrapper.get('.home-intake-model-trigger').attributes('aria-expanded')).toBe('true')
+  await wrapper.get('.model-picker-summary').trigger('click')
+  expect(wrapper.get('.model-picker-summary').attributes('aria-expanded')).toBe('true')
   projects.activeWorkspace = 'work'
   await flushPromises()
-  expect(wrapper.get('.home-intake-model-trigger').attributes('aria-expanded')).toBe('false')
+  expect(wrapper.get('.model-picker-summary').attributes('aria-expanded')).toBe('false')
   expect(api.get).toHaveBeenCalledWith('/api/models?workspace=work')
   expect(wrapper.text()).toContain('Loading new chat models')
   wrapper.unmount()
@@ -52,7 +82,7 @@ it('rejects a delayed Home selection even after switching back to its original w
   projects.workspaceRegistryStatus = 'ready'
   vi.mocked(api.get).mockResolvedValue({ models: ['old'], default: 'old', providers: PROVIDERS, provider_models: { claude: ['old'] } })
   const wrapper = mount(HomeIntake)
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   const oldPicker = wrapper.getComponent(ModelSelector)
   const oldOption = wrapper.get<HTMLButtonElement>('[role="option"][data-model="old"]').element
@@ -62,7 +92,7 @@ it('rejects a delayed Home selection even after switching back to its original w
   oldOption.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   oldPicker.vm.$emit('select', 'old', 'claude')
   await flushPromises()
-  expect(wrapper.get('.home-intake-model-trigger').text()).not.toContain('old')
+  expect(wrapper.get('.model-picker-summary').text()).not.toContain('old')
   wrapper.unmount()
 })
 
@@ -72,14 +102,14 @@ it('returns focus to Home’s model opener only when the removed picker held foc
   projects.workspaceRegistryStatus = 'ready'
   vi.mocked(api.get).mockResolvedValue({ models: [], default: '', providers: PROVIDERS, provider_models: { claude: [] } })
   const wrapper = mount(HomeIntake, { attachTo: document.body })
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   const search = wrapper.get<HTMLInputElement>('.model-selector__search').element
   search.focus()
   expect(document.activeElement).toBe(search)
   projects.activeWorkspace = 'work'
   await flushPromises()
-  expect(document.activeElement).toBe(wrapper.get('.home-intake-model-trigger').element)
+  expect(document.activeElement).toBe(wrapper.get('.model-picker-summary').element)
   wrapper.unmount()
 })
 
@@ -89,7 +119,7 @@ it('does not steal focus when Home’s picker closes after focus moved elsewhere
   projects.workspaceRegistryStatus = 'ready'
   vi.mocked(api.get).mockResolvedValue({ models: [], default: '', providers: PROVIDERS, provider_models: { claude: [] } })
   const wrapper = mount(HomeIntake, { attachTo: document.body })
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   const other = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element
   other.focus()
@@ -100,7 +130,7 @@ it('does not steal focus when Home’s picker closes after focus moved elsewhere
 })
 
 it.each([
-  { name: 'Home', component: HomeIntake, trigger: '.home-intake-model-trigger', status: 'New chat models' },
+  { name: 'Home', component: HomeIntake, trigger: '.model-picker-summary', status: 'New chat models' },
   { name: 'new automation', component: NewScheduleForm, trigger: '.model-selector__trigger', status: 'Automation models' },
 ])('selects a model by keyboard and announces completion in $name', async ({ component, trigger, status }) => {
   const projects = useProjectStore()
@@ -121,7 +151,7 @@ it.each([
 })
 
 it.each([
-  { name: 'Home', component: HomeIntake, trigger: '.home-intake-model-trigger' },
+  { name: 'Home', component: HomeIntake, trigger: '.model-picker-summary' },
   { name: 'new automation', component: NewScheduleForm, trigger: '.model-selector__trigger' },
 ])('does not steal focus after navigation from $name during a transition', async ({ component, trigger }) => {
   const projects = useProjectStore()
@@ -149,7 +179,7 @@ it('does not restore Home picker focus after a second transition or a deliberate
   projects.workspaceRegistryStatus = 'ready'
   vi.mocked(api.get).mockResolvedValue({ models: [], default: '', providers: PROVIDERS, provider_models: { claude: [] } })
   const wrapper = mount(HomeIntake, { attachTo: document.body })
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   wrapper.get<HTMLInputElement>('.model-selector__search').element.focus()
   projects.activeWorkspace = 'work'
@@ -169,11 +199,11 @@ it('keeps the Home model draft and open picker when a guarded workspace switch i
   vi.mocked(api.get).mockResolvedValue({ models: ['chosen-model'], default: '', providers: PROVIDERS, provider_models: { claude: ['chosen-model'] } })
   const tasks = useTaskStore()
   const wrapper = mount(HomeIntake, { attachTo: document.body })
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   await wrapper.get('[role="option"][data-model="chosen-model"]').trigger('click')
   await wrapper.get('#home-intake-prompt').setValue('Keep this draft')
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   const transition = tasks.modelTransition
   const reads = vi.mocked(api.get).mock.calls.filter(([url]) => url.startsWith('/api/models')).length
   expect(await projects.switchWorkspace('work', { transition: false })).toBe(false)
@@ -181,7 +211,7 @@ it('keeps the Home model draft and open picker when a guarded workspace switch i
   expect(projects.activeWorkspace).toBe('personal')
   expect(tasks.modelTransition).toBe(transition)
   expect(vi.mocked(api.get).mock.calls.filter(([url]) => url.startsWith('/api/models'))).toHaveLength(reads)
-  expect(wrapper.get('.home-intake-model-trigger').text()).toContain('Chosen Model')
+  expect(wrapper.get('.model-picker-summary').text()).toContain('Chosen Model')
   expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Keep this draft')
   expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
   wrapper.unmount()
@@ -202,7 +232,7 @@ it('does not submit a selected personal model when starting a chat in work', asy
   const create = vi.spyOn(projects, 'newChatInProject').mockResolvedValue({ chat_id: 'new' } as never)
   vi.spyOn(projects, 'sendMessage').mockReturnValue(true)
   const wrapper = mount(HomeIntake, { attachTo: document.body })
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   await wrapper.get('[role="option"][data-model="personal-model"]').trigger('click')
   projects.activeWorkspace = 'work'
@@ -227,7 +257,7 @@ it('announces Home model failures outside the closed picker and retries', async 
     return { models: [], default: '', providers: PROVIDERS, provider_models: { claude: [] } }
   })
   const wrapper = mount(HomeIntake)
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toContain('Could not load models.')
   expect(wrapper.text()).not.toContain('secret-model-key')
@@ -242,7 +272,7 @@ it('announces Home model failures outside the closed picker and retries', async 
 })
 
 it.each([
-  { name: 'Home', component: HomeIntake, trigger: '.home-intake-model-trigger', label: 'New chat models', retry: 'Retry new chat models' },
+  { name: 'Home', component: HomeIntake, trigger: '.model-picker-summary', label: 'New chat models', retry: 'Retry new chat models' },
   { name: 'new automation', component: NewScheduleForm, trigger: '.model-selector__trigger', label: 'Automation models', retry: 'Retry automation models' },
 ])('exposes named loading, a single error, and completion for $name', async ({ component, trigger, label, retry }) => {
   const projects = useProjectStore()
@@ -294,7 +324,7 @@ it('labels Home’s last-good same-workspace models stale after a refresh failur
     return []
   })
   const wrapper = mount(HomeIntake)
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('Saved Model')
   await useTaskStore().fetchModels('personal')
@@ -309,7 +339,7 @@ it('recovers an open Home picker when the registry returns without changing the 
   const get = vi.mocked(api.get)
   get.mockResolvedValue({ models: ['ready-model'], default: '', providers: PROVIDERS, provider_models: { claude: ['ready-model'] } })
   const wrapper = mount(HomeIntake)
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await flushPromises()
   expect(get.mock.calls.filter(([url]) => url.startsWith('/api/models'))).toHaveLength(0)
   projects.workspaceRegistryStatus = 'error'
@@ -319,7 +349,7 @@ it('recovers an open Home picker when the registry returns without changing the 
   projects.workspaceRegistryStatus = 'ready'
   await flushPromises()
   expect(get).toHaveBeenCalledWith('/api/models?workspace=personal')
-  await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await wrapper.get('.model-picker-summary').trigger('click')
   await vi.dynamicImportSettled()
   await flushPromises()
   expect(wrapper.text()).toContain('Ready Model')

@@ -8,8 +8,14 @@ import App from '../../App.vue'
 import { useProjectStore } from '../../stores/projects'
 import { PROBE_TIMEOUT_MS } from '../../lib/engineStatus'
 
+// Mutable so a test can put App on the quick entry route.
+const routeState = await vi.hoisted(async () => {
+  const { reactive } = await import('vue')
+  return reactive({ path: '/', name: undefined as string | undefined })
+})
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/' }),
+  useRoute: () => routeState,
   useRouter: () => ({ push: vi.fn() }),
 }))
 
@@ -38,6 +44,7 @@ vi.mock('../../lib/engineStatus', async (importOriginal) => {
         start: engine.start,
         stop: engine.stop,
         retry: engine.retry,
+        confirmAlive: () => opts.onChange('ready'),
         get state() {
           return 'ready'
         },
@@ -73,6 +80,8 @@ async function mountApp(extraStubs: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  routeState.path = '/'
+  routeState.name = undefined
   engine.onChange = null
   engine.start.mockClear()
   engine.stop.mockClear()
@@ -88,6 +97,25 @@ afterEach(() => {
 })
 
 describe('engine offline screen wiring', () => {
+  it('leaves setup in charge of its own restart and recovery controls', async () => {
+    const wrapper = await mountApp({
+      'router-view': {
+        inject: ['setupRestarting', 'setupEngineAlive'],
+        template: '<button @click="if (setupRestarting) setupEngineAlive(); setupRestarting = !setupRestarting" />',
+      },
+    })
+    await wrapper.get('button').trigger('click')
+    engine.onChange?.('unreachable')
+    await nextTick()
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
+    engine.onChange?.('unreachable')
+    await nextTick()
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('hides while the engine answers and the startup view still owns the screen', async () => {
     const wrapper = await mountApp()
     expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
@@ -314,5 +342,54 @@ describe('engine offline screen wiring', () => {
     await nextTick()
     expect(nudge).toHaveBeenCalledTimes(1)
     nudge.mockRestore()
+  })
+
+  it('keeps the quick entry page free of the startup view, the restart notice and the offline curtain', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    routeState.name = 'quick'
+    const wrapper = await mountApp({
+      StartupView: startupStub,
+      RestartNotice: { template: '<div class="restart-stub" />' },
+    })
+
+    engine.onChange?.('unreachable')
+    await nextTick()
+    expect(wrapper.find('.engine-offline-stub').exists()).toBe(false)
+
+    engine.onChange?.('booting')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper.find('.startup-stub').exists()).toBe(false)
+
+    useProjectStore().serverRestarting = true
+    await nextTick()
+    expect(wrapper.find('.restart-stub').exists()).toBe(false)
+    expect(wrapper.find('.route-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not reconnect sockets on the quick page when the engine recovers', async () => {
+    routeState.name = 'quick'
+    await mountApp()
+    const nudge = vi.spyOn(useProjectStore(), 'reconnectNow')
+
+    engine.onChange?.('unreachable')
+    await nextTick()
+    engine.onChange?.('ready')
+    await nextTick()
+    expect(nudge).not.toHaveBeenCalled()
+    nudge.mockRestore()
+  })
+
+  it('does not remember the workspace colour on the quick page', async () => {
+    routeState.name = 'quick'
+    const setItem = vi.spyOn(localStorage, 'setItem')
+    await mountApp()
+    const store = useProjectStore()
+    store.workspaces = [{ name: 'personal', path: '/p', color: 'pink' }] as never
+    store.activeWorkspace = 'personal'
+    await nextTick()
+    expect(setItem.mock.calls.filter(([key]) => key === 'ciao-workspace-color')).toEqual([])
+    setItem.mockRestore()
   })
 })

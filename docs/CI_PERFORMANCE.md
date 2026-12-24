@@ -37,7 +37,9 @@ develop push that no longer runs those jobs as a faster copy of the
 "Develop push, full platforms" profile above. Compare that profile with the
 release PR instead.
 
-After the follow-up CI reduction, develop pushes do not trigger CI at all;
+After the follow-up CI reduction, develop pushes did not trigger CI at all. Since
+2026-12-23 they run the three Linux gates only, and the browser suites of a PR
+run as three parallel `linux-browser` jobs behind `linux-e2e`;
 compare develop PR checks with earlier PRs, and full nightly runs with release
 PRs rather than the former push profile.
 

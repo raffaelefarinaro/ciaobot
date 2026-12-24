@@ -19,6 +19,17 @@ const card = (overrides: Partial<Card> = {}): Card => ({
 const toggle = (wrapper: ReturnType<typeof mount>) => wrapper.get('.subagent-card-toggle')
 
 describe('SubagentCard', () => {
+  it('points each sibling disclosure at its own panel', () => {
+    const wrapper = mount({
+      components: { SubagentCard },
+      setup: () => ({ cards: ['a', 'b'].map(tool_use_id => card({ tool_use_id })) }),
+      template: '<SubagentCard v-for="item in cards" :key="item.tool_use_id" :card="item" />',
+    })
+    const ids = wrapper.findAll('.subagent-card-toggle').map(button => button.attributes('aria-controls'))
+    expect(new Set(ids).size).toBe(2)
+    expect(wrapper.findAll('.subagent-card-body').map(panel => panel.attributes('id'))).toEqual(ids)
+  })
+
   it('opens while running and shows the header with its type, state and step count', () => {
     const wrapper = mount(SubagentCard, { props: { card: card() } })
     const button = toggle(wrapper)

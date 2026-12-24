@@ -20,28 +20,29 @@
           :aria-describedby="mac.available ? undefined : reasonId"
           @click="check"
         >
-          Check for Updates&hellip;
+          {{ t('Check for Updates…') }}
         </button>
       </div>
     </div>
     <div class="mac-updates-row">
-      <span class="mac-updates-key">Install Updates Automatically</span>
+      <span class="mac-updates-key">{{ t('Install Updates Automatically') }}</span>
       <span class="mac-updates-value mac-updates-switch">
         <SettingsSwitch
           :checked="mac.automatic"
           :disabled="!mac.available || busy"
           :busy="busy"
-          aria-label="Install Updates Automatically"
+          :aria-label="t('Install Updates Automatically')"
           :aria-describedby="mac.available ? undefined : reasonId"
           @toggle="toggleAutomatic"
         />
       </span>
     </div>
-    <p v-if="actionError" class="action-result" role="alert">{{ actionError }}</p>
+    <p v-if="actionError" class="action-result" role="alert">{{ t(actionError) }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   MAC_APP_SETTINGS_CHANGED,
@@ -58,8 +59,8 @@ const reasonId = 'mac-updates-reason'
 const mac = ref<MacUpdateSettings | null>(null)
 const busy = ref(false)
 const actionError = ref('')
-const CHECK_REFUSED = 'Ciaobot for Mac did not start a check. Use Ciaobot > Settings > Check for Updates… in the menu bar.'
-const AUTOMATIC_REFUSED = 'Ciaobot for Mac did not change this setting. Use Ciaobot > Settings > Install Updates Automatically in the menu bar.'
+const CHECK_REFUSED = 'Ciaobot for Mac did not start a check. Try again.'
+const AUTOMATIC_REFUSED = 'The Mac app did not change this setting. Try again.'
 
 // `seq` ranks every request that may write the state, reads and actions alike,
 // so a reply that lands late cannot overwrite a newer snapshot. `actionSeq`
@@ -108,9 +109,9 @@ const tone = computed<Tone>(() => {
 const statusLabel = computed(() => {
   const m = mac.value
   if (!m) return ''
-  if (!m.available) return 'Updates are unavailable'
-  if (!m.canCheck) return 'Checking for updates'
-  return m.automatic ? 'Installs updates automatically' : 'Asks before installing updates'
+  if (!m.available) return t('Updates are unavailable')
+  if (!m.canCheck) return t('Checking for updates')
+  return m.automatic ? t('Installs updates automatically') : t('Asks before installing updates')
 })
 
 const statusDetail = computed(() => {

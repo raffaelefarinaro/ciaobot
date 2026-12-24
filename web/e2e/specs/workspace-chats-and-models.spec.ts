@@ -7,7 +7,7 @@ import { boot, horizontalOverflow, isolate } from '../support/app'
  * Overview page. Only a real engine can say they fit at phone width and that
  * an edit surfaces the page's single Save changes row.
  */
-const OVERVIEW = '/settings/workspace'
+const OVERVIEW = '/settings/workspace#settings-chats-and-models'
 const READY = '.workspace-models .section-title'
 
 test.describe('workspace chats and models', () => {

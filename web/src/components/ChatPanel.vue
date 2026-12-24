@@ -21,26 +21,27 @@
               class="chat-title-row"
               :class="{ 'chat-title-row--rail': !editingTitle, 'chat-title-row--editing': editingTitle }"
               :rail="!editingTitle"
-              :close-label="beside ? 'Close side chat' : 'Close chat'"
+              :close-label="beside ? t('Close side chat') : t('Close chat')"
               @close="$emit('close')"
             >
-              <input
-                v-if="editingTitle"
-                ref="titleInputEl"
-                class="title-input"
-                v-model="titleValue"
-                @keyup.enter="saveTitle"
-                @keydown.escape.stop.prevent="cancelEditTitle"
-                @blur="saveTitle"
-                @click.stop
-                autofocus
-              />
+              <DictationField v-if="editingTitle" :key="chat.chat_id" ref="titleDictation">
+                <input
+                  ref="titleInputEl"
+                  class="title-input"
+                  v-model="titleValue"
+                  @keyup.enter="saveTitle"
+                  @keydown.escape.stop.prevent="cancelEditTitle"
+                  @blur="saveTitle"
+                  @click.stop
+                  autofocus
+                />
+              </DictationField>
               <TitleRail
                 v-else
                 ref="titleRailRef"
                 class="title-rail"
                 :items="headerItems"
-                group-label="Chats in this workspace"
+                :group-label="t('Chats in this workspace')"
                 :current-id="chat.chat_id"
                 :busy="titleRail.switching.value"
                 @select="onTitleRailSelect"
@@ -50,6 +51,10 @@
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               >
                 <template #recent="{ close, headingId }">
+                  <div class="current-chat-name">
+                    <strong>{{ chat.title }}</strong>
+                    <div>{{ project?.name }}</div>
+                  </div>
                   <RecentChatList
                     :chat-id="chat.chat_id"
                     :workspace="project?.workspace ?? ''"
@@ -73,8 +78,8 @@
           class="btn-icon work-inspector-trigger work-inspector-trigger--header"
           :aria-expanded="inspectorOpen"
           :aria-controls="domId('chat-work-rail')"
-          aria-label="Show chat details"
-          title="Show chat details"
+          :aria-label="t('Show chat details')"
+          :title="t('Show chat details')"
           @click="toggleWorkDetails"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -86,18 +91,21 @@
           type="button"
           class="btn-icon chat-archive-btn"
           :class="{ 'chat-archive-btn--icon': !isWidePane }"
-          :title="ARCHIVE_ACTION_LABEL"
-          :aria-label="ARCHIVE_ACTION_LABEL"
+          :title="t(ARCHIVE_ACTION_LABEL)"
+          :aria-label="t(ARCHIVE_ACTION_LABEL)"
           @click="doArchive"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
-          <span class="chat-archive-label">Archive</span>
+          <span class="chat-archive-label">{{ t('Archive') }}</span>
         </button>
-        <!-- On phones ⋯ holds Chat details, Notifications and Back. -->
+        <!-- Phones and narrow desktop panes share the same action menu. -->
         <ChatHeaderMoreMenu
           ref="moreMenu"
           class="chat-more"
-          @details="showDetailsFromMenu"
+          :chat="chat"
+          @details="toggleWorkDetails"
+          @archive="doArchive"
+          @rename="id => { if (id === chat.chat_id) startEditTitle() }"
         />
       </template>
     </PaneHeader>
@@ -119,8 +127,8 @@
       class="btn-icon work-inspector-trigger"
       :aria-expanded="false"
       :aria-controls="domId('chat-work-rail')"
-      aria-label="Show chat details"
-      title="Show chat details"
+      :aria-label="t('Show chat details')"
+      :title="t('Show chat details')"
       @click="toggleWorkDetails"
     >
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -140,12 +148,12 @@
          rail shown the same sentence sits at its top instead. -->
     <p v-if="memoryPassOrigin && !railShown && !inspectorOpen" class="chat-origin-note">
       <AppIcon class="chat-origin-note-icon" name="spark" :size="16" />
-      <span>Memory insight for <button type="button" class="chat-origin-link" @click="openMemoryPassSource">{{ memoryPassOrigin.title }}</button>.</span>
+      <span>{{ t('Memory insight for') }} <button type="button" class="chat-origin-link" @click="openMemoryPassSource">{{ memoryPassOrigin.title }}</button>.</span>
     </p>
 
     <!-- Messages + comment sidebar -->
     <div class="chat-with-sidebar">
-    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @wheel.passive="noteReaderScroll" @touchmove.passive="noteReaderScroll" @keydown="noteReaderScroll" @pointerdown="holdReaderPointer" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
+    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @wheel.passive="onReaderWheel" @touchmove.passive="noteReaderScroll" @keydown="noteReaderScroll" @pointerdown="holdReaderPointer" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
@@ -163,7 +171,7 @@
           class="history-skeleton-stack"
           role="status"
           aria-live="polite"
-          aria-label="Loading conversation"
+          :aria-label="t('Loading conversation')"
           aria-busy="true"
         >
           <div class="skel-msg skel-msg--assistant" aria-hidden="true">
@@ -191,10 +199,10 @@
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
-        <h2 :id="domId('chat-empty-title')">Automation run failed</h2>
+        <h2 :id="domId('chat-empty-title')">{{ t('Automation run failed') }}</h2>
         <p class="chat-empty-context">{{ chat.last_error }}</p>
         <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
-          Open automation
+          {{ t('Open automation') }}
         </router-link>
       </section>
       <section
@@ -202,16 +210,18 @@
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
-        <h2 :id="domId('chat-empty-title')">Start with a request</h2>
+        <h2 :id="domId('chat-empty-title')">{{ t('Start with a request') }}</h2>
         <p class="chat-empty-context">
-          This chat gets {{ project?.name ? `${project.name}'s` : "the project's" }} context.
+          {{ project?.name
+            ? t("This chat gets {project}'s context.").replace('{project}', () => project!.name)
+            : t("This chat gets the project's context.") }}
           <button
             type="button"
             class="chat-empty-knowledge"
             @click="openProjectKnowledge"
-          >See what Ciao knows</button>
+          >{{ t('See what Ciao knows') }}</button>
         </p>
-        <div class="chat-empty-starters" aria-label="Suggested first requests">
+        <div class="chat-empty-starters" :aria-label="t('Suggested first requests')">
           <button
             v-for="starter in starterPrompts"
             :key="starter"
@@ -221,25 +231,29 @@
           >{{ starter }}</button>
         </div>
       </section>
-      <template v-if="!blockingHistoryLoad">
-      <template v-for="(item, i) in renderItems" :key="item.key">
+      <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
+           the live turn's clock tick, which re-render ChatPanel, skip them. -->
+      <ChatTranscriptTurns v-if="!blockingHistoryLoad" :items="renderItems">
+      <template #default="{ item, i }">
         <!-- Reasoning trace: intermediate assistant text + tool calls grouped.
              Rendering lives in ChatTurnActivity; ChatPanel keeps the open/closed
              map, the markdown cache and the file-viewer wiring. -->
         <ChatTurnActivity
           v-if="item.kind === 'trace'"
+          :chat-id="props.chatId"
           :steps="item.steps"
           :outputs="item.outputs"
           :outputs-open="Boolean(openOutputs[i])"
           :outputs-id="domId(`outputs-${i}`)"
-          :open="Boolean(openTraces[i])"
+          :open="Boolean(openTraces[traceKeys[i]])"
           :thinking-expanded="thinkingExpanded"
           :render-markdown="renderMarkdown"
           :render-activity-line="renderActivityLine"
           :duration-ms="turnDurationAfter(i)"
-          @toggle="toggleTrace(i)"
+          @toggle="toggleTrace(traceKeys[i])"
+          @reload-history="store.loadMessages(props.chatId, { background: true, refreshFrom: $event })"
           @toggle-thinking="toggleThinking"
-          @body-click="onTraceBodyClick(i, $event)"
+          @body-click="onTraceBodyClick(traceKeys[i], $event)"
           @toggle-outputs="toggleOutputs(i)"
           @open-file="openFileCard"
           @expand-step="expandLazyStep"
@@ -285,15 +299,15 @@
                     :key="img"
                     type="button"
                     class="message-image-link"
-                    :aria-label="`Open image ${ii + 1}`"
-                    title="Open image"
+                    :aria-label="t('Open image {n}').replace('{n}', String(ii + 1))"
+                    :title="t('Open image')"
                     @click="openMessageImage(img)"
                   >
                     <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
                     <span class="message-image-label">Image {{ ii + 1 }}</span>
                   </button>
                 </div>
-                <ul v-if="userAttachments(item.msg.content).length" class="message-files" aria-label="Attached files">
+                <ul v-if="userAttachments(item.msg.content).length" class="message-files" :aria-label="t('Attached files')">
                   <li v-for="(f, fi) in userAttachments(item.msg.content)" :key="fi" class="message-file" :title="f.path || f.name">
                     <AppIcon class="message-file-icon" name="doc" :size="14" />
                     <span class="message-file-name">{{ f.name }}</span>
@@ -307,7 +321,7 @@
               <div v-if="item.msg.unattended && !item.msg.origin" class="message-meta">
                 <span
                   class="unattended-mark"
-                  title="Sent automatically by an automation"
+                  :title="t('Sent automatically by an automation')"
                 >&#10227; auto</span>
               </div>
             </div>
@@ -321,13 +335,13 @@
               <button
                 type="button"
                 class="message-action-btn"
-                :title="copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy'"
-                :aria-label="copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy message'"
+                :title="copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy')"
+                :aria-label="copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy message')"
                 @click="copyMessageText(item.msg.content, `user-${i}`)"
               >
                 <svg v-if="copiedMessageKey === `user-${i}`" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                 <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>
-                <span>{{ copiedMessageKey === `user-${i}` ? 'Copied' : 'Copy' }}</span>
+                <span>{{ copiedMessageKey === `user-${i}` ? t('Copied') : t('Copy') }}</span>
               </button>
               </template>
             </div>
@@ -361,31 +375,31 @@
                   :disabled="!recoveryForError(i) || view.isStreaming"
                   :title="retryBlockedReason(i) || undefined"
                   @click="retryFromError(i)"
-                >Retry</button>
+                >{{ t('Retry') }}</button>
                 <!-- See errorBubbleAction for which fix a known error gets. -->
                 <button
                   v-if="errorBubbleAction(i, item.msg.content) === 'retry-hourly'"
                   class="retry-btn fix-btn"
                   :disabled="!recoveryForError(i) || view.isStreaming"
                   @click="retryHourlyFromError(i)"
-                >Retry every hour</button>
+                >{{ t('Retry every hour') }}</button>
                 <button
                   v-else-if="errorBubbleAction(i, item.msg.content) === 'switch-model'"
                   class="retry-btn fix-btn"
                   :disabled="view.isStreaming || !recoveryForError(i)"
                   @click="openRecoveryPicker(i)"
-                >Switch model</button>
+                >{{ t('Switch model') }}</button>
                 <button
                   v-else-if="errorBubbleAction(i, item.msg.content) === 'fix'"
                   class="retry-btn fix-btn"
                   @click="openFixChat(i)"
-                >Fix this error</button>
+                >{{ t('Fix this error') }}</button>
               </div>
               <p v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)" class="retry-note">{{ retryNote(i) }}</p>
               <ProviderSignInHint
                 v-if="!hasPendingRetry && isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
                 :provider="chat.provider"
-                action-label="Retry"
+                :action-label="t('Retry')"
                 :action-disabled="view.isStreaming || !recoveryForError(i)"
                 :chat-id="chat.chat_id"
                 @action="retryFromError(i)"
@@ -417,22 +431,13 @@
                   @click.stop="toggleOutputs(i)"
                 >
                   <span class="outputs-chevron" aria-hidden="true">{{ openOutputs[i] ? '▾' : '▸' }}</span>
-                  <span class="outputs-label">Outputs</span>
+                  <span class="outputs-label">{{ t('Outputs') }}</span>
                   <span class="outputs-count">&middot; {{ item.outputs.length }} {{ item.outputs.length === 1 ? 'file' : 'files' }}</span>
                   <span class="sr-only">, {{ openOutputs[i] ? 'expanded' : 'collapsed' }}</span>
                 </button>
                 <ul v-if="openOutputs[i]" :id="domId(`outputs-${i}`)" class="outputs-list">
-                  <li v-for="(f, fi) in item.outputs" :key="fi" class="outputs-row">
-                    <button
-                      type="button"
-                      class="outputs-link"
-                      @click.stop="openFileCard(f.file_path)"
-                      :title="f.file_path"
-                    >
-                      <span class="outputs-name">{{ fileCardBasename(f.file_path) }}</span>
-                      <span class="outputs-open" aria-hidden="true">&#8599;</span>
-                    </button>
-                    <span class="outputs-tag" :class="{ 'outputs-tag--new': outputActionTag(f.action) === 'new' }">{{ outputActionTag(f.action) }}</span>
+                  <li v-for="file in item.outputs" :key="file.file_path" class="outputs-row">
+                    <ChatOutputRow :output="file" @open-file="openFileCard" />
                   </li>
                 </ul>
               </div>
@@ -440,26 +445,43 @@
               <button
                 type="button"
                 class="message-action-btn"
-                :title="copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy'"
-                :aria-label="copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy message'"
+                :title="copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy')"
+                :aria-label="copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy message')"
                 @click="copyMessageText(item.msg.content, `assistant-${i}`)"
               >
                 <svg v-if="copiedMessageKey === `assistant-${i}`" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                 <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>
-                <span>{{ copiedMessageKey === `assistant-${i}` ? 'Copied' : 'Copy' }}</span>
+                <span>{{ copiedMessageKey === `assistant-${i}` ? t('Copied') : t('Copy') }}</span>
               </button>
               <button
                 type="button"
                 class="message-action-btn"
                 :class="{ 'message-action-btn--busy': forkLoadingKey === `assistant-${i}` }"
-                :title="forkLoadingKey === `assistant-${i}` ? 'Forking…' : 'Fork conversation from here'"
-                aria-label="Fork conversation from here"
+                :title="forkLoadingKey === `assistant-${i}` ? t('Forking…') : t('Fork conversation from here')"
+                :aria-label="t('Fork conversation from here')"
                 :disabled="forkLoadingKey !== null"
                 @click.stop="forkConversation(item.msg, `assistant-${i}`)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/></svg>
-                <span>{{ forkLoadingKey === `assistant-${i}` ? 'Forking…' : 'Fork' }}</span>
+                <span>{{ forkLoadingKey === `assistant-${i}` ? t('Forking…') : t('Fork') }}</span>
               </button>
+              <button
+                v-if="voice.canRead"
+                type="button"
+                class="message-action-btn"
+                :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
+                :aria-label="voice.playing === voiceKey(item) ? t('Stop reading') : t('Listen to message')"
+                @click.stop="readAnswer($event, item)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect v-if="voice.playing === voiceKey(item)" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+                  <path v-else d="M3 9h4l5-4v14l-5-4H3ZM16 8q4 4 0 8m3-11q7 7 0 14"/>
+                </svg>
+                <span>{{ voice.playing === voiceKey(item) ? t('Stop') : t('Listen') }}</span>
+              </button>
+              <span v-if="!voice.open && voice.progress && voice.playing === voiceKey(item)" role="status">
+                {{ voice.progress }}
+              </span>
               </template>
               <!-- One footer per turn, on its last bubble: the merged answer
                    carries the model and token usage, the turn's last row the
@@ -494,17 +516,37 @@
             :known-paths="knownFilePaths"
           />
         </div>
+        <details
+          v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
+          class="message reply-warning"
+          :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`"
+          :data-msg-index="i" data-msg-role="system"
+        >
+          <summary>
+            <AppIcon name="warning" :size="16" />
+            <span>
+              <strong>{{ t('Reply kept') }}</strong>
+              <span>{{ replyWarningText(item.msg.content) }}</span>
+            </span>
+            <AppIcon name="chevron" :size="14" />
+          </summary>
+          <p class="message-content">{{ item.msg.content }}</p>
+        </details>
         <div v-else-if="item.kind === 'system'" class="message system" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`" :data-msg-index="i" data-msg-role="system">
           <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
         </div>
       </template>
-      </template>
+      </ChatTranscriptTurns>
 
-      <div v-if="store.unknownRecoveryOutcomes[chat.chat_id] || store.recoveryOutcomeStorageUnavailable" class="message-wrap" role="alert">
-        The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
-        <button type="button" class="retry-btn" @click="checkUnknownRecovery">Check recovery status</button>
-        <button type="button" class="retry-btn" @click="stopObservedRecovery">Stop observed recovery</button>
-        <button v-if="!store.recoveryOutcomeStorageUnavailable" type="button" class="retry-btn" @click="acknowledgeUnknownRecovery">I checked the chat</button>
+      <div
+        v-if="store.recoveryOutcomeStorageUnavailable || (store.unknownRecoveryOutcomes[chat.chat_id] && !store.recoveryInFlight.has(chat.chat_id))"
+        class="message-wrap"
+        role="alert"
+      >
+        {{ t('The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.') }}
+        <button type="button" class="retry-btn" @click="checkUnknownRecovery">{{ t('Check recovery status') }}</button>
+        <button type="button" class="retry-btn" @click="stopObservedRecovery">{{ t('Stop observed recovery') }}</button>
+        <button v-if="!store.recoveryOutcomeStorageUnavailable" type="button" class="retry-btn" @click="acknowledgeUnknownRecovery">{{ t('I checked the chat') }}</button>
       </div>
       <!-- The stored reason does not prove that a transcript error owns this schedule. -->
       <div v-if="retryPending && chat.retry" class="message-wrap injected-prompt-wrap">
@@ -538,7 +580,8 @@
            only appears after the result event. -->
       <!-- The live turn starts as one expandable activity line. Full steps stay
            in its timeline; the answer bubble appears only after the result. -->
-      <div v-if="view.isStreaming" class="trace-block live" :class="{ open: liveTraceOpen }">
+      <ChatLiveTurn v-if="view.isStreaming">
+      <div class="trace-block live" :class="{ open: liveTraceOpen }">
         <button
           type="button"
           class="trace-summary"
@@ -546,9 +589,9 @@
           @click="toggleLiveTrace"
         >
           <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          <ActivityGlyph kind="working" />
-          <span class="trace-label">Working</span>
-          <span class="live-preview" aria-live="polite" aria-atomic="true">
+          <ActivityGlyph :kind="store.chatStalled(chat.chat_id) ? 'alert' : 'working'" />
+          <span class="trace-label">{{ store.chatStalled(chat.chat_id) ? t('Not responding') : t('Working') }}</span>
+          <span v-if="!store.chatStalled(chat.chat_id)" class="live-preview" aria-live="polite" aria-atomic="true">
             <Transition name="live-step" mode="out-in">
               <span :key="liveStepIdentity" class="live-preview-text" :aria-hidden="liveStepPreview === LIVE_STEP_PLACEHOLDER ? 'true' : undefined">{{ liveStepPreview }}</span>
             </Transition>
@@ -598,12 +641,12 @@
                 :aria-expanded="liveUpdateExpanded"
                 :aria-controls="domId('live-update-body')"
                 @click="toggleLiveUpdate"
-              >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+              >{{ liveUpdateExpanded ? t('Show less') : t('Show more') }}</button>
             </div>
           </div>
         </div>
         <div
-          v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
+          v-if="liveTraceOpen && (view.currentTimeline.length || liveUpdateStreaming || hasLiveThinking)"
           ref="liveTraceBodyEl"
           class="trace-body"
           @click="onLiveTraceBodyClick"
@@ -667,7 +710,7 @@
                   :aria-expanded="thinkingExpanded"
                   @click.stop="toggleThinking"
                 >
-                  <span>{{ thinkingExpanded ? 'Thought' : 'Thought (collapsed)' }}</span>
+                  <span>{{ thinkingExpanded ? t('Thought') : t('Thought (collapsed)') }}</span>
                 </button>
                 <div v-if="thinkingExpanded" class="trace-text trace-thinking" v-html="renderMarkdown(entry.content)"></div>
               </div>
@@ -682,7 +725,7 @@
               <div class="trace-text" v-html="renderMarkdown(entry.content)"></div>
             </div>
           </template>
-          <div v-if="view.currentStreamingThinking" class="trace-step trace-step--thought trace-step--now">
+          <div v-if="hasLiveThinking" class="trace-step trace-step--thought trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z" /></svg></span>
             <div class="thinking-block">
               <button
@@ -691,18 +734,37 @@
                 :aria-expanded="thinkingExpanded"
                 @click.stop="toggleThinking"
               >
-                <span>{{ thinkingExpanded ? 'Thinking' : 'Thinking (collapsed)' }}</span>
+                <span>{{ thinkingExpanded ? t('Thinking') : t('Thinking (collapsed)') }}</span>
               </button>
-              <div v-if="thinkingExpanded" class="trace-text trace-thinking trace-streaming" v-html="renderMarkdown(view.currentStreamingThinking)"></div>
+              <div v-if="thinkingExpanded" class="trace-text trace-thinking trace-streaming" v-html="liveThinkingHtml"></div>
             </div>
           </div>
-          <div v-if="view.currentStreamingText" class="trace-step trace-step--note trace-step--now">
+          <div v-if="liveUpdateStreaming" class="trace-step trace-step--note trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
-            <div class="trace-text trace-streaming" v-html="renderMarkdown(view.currentStreamingText)"></div>
+            <div class="trace-text trace-streaming" v-html="liveUpdateHtml"></div>
           </div>
         </div>
       </div>
+      </ChatLiveTurn>
+      <!-- Share Working's row so a wake changes the status in place. -->
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">
+        <span v-if="runningWork.agents.length">
+          <ActivityGlyph kind="working" />
+          {{ runningWork.agents.length === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(runningWork.agents.length)) }}
+        </span>
+        <span v-if="backgroundShells">
+          <ActivityGlyph kind="run" />
+          {{ runningShellsLabel(backgroundShells) }}
+        </span>
+      </div>
 
+      <ChatStalledTurn v-if="store.chatStalled(chat.chat_id) || restartingStalled" :key="`stalled-${chat.chat_id}`" :chat-id="chat.chat_id" @busy="restartingStalled = $event" />
+
+      <ArchiveSuggestion
+        v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
+          && !hasMessageOrRecording && !uploadsInFlight && !reviewImages && !view.currentQueued.length
+          && renderItems.at(-1)?.kind === 'assistant'"
+        :key="chat.chat_id" :chat="chat" />
       <div ref="scrollAnchor"></div>
 
       <!-- Floating "Comment" pill is teleported to body so it isn't clipped by
@@ -711,18 +773,19 @@
         <button
           v-if="selectionAnchor"
           class="chat-comment-trigger"
-          :style="{ top: selectionAnchor.top + 'px', left: selectionAnchor.left + 'px' }"
+          :style="commentTriggerStyle(selectionAnchor)"
           @mousedown.prevent
           @click="openCommentForSelection()"
           type="button"
-          title="Comment on this selection"
+          :title="t('Comment on this selection')"
         >
           <AppIcon class="chat-comment-trigger-icon" name="comment" />
-          Comment
+          {{ t('Comment') }}
         </button>
 
       </Teleport>
       <CommentComposePopover
+        v-if="commentDraft && draftAnchor"
         ref="commentComposeDraftRef"
         :anchor="commentDraft && draftAnchor ? draftAnchor : null"
         v-model="composeText"
@@ -736,6 +799,7 @@
            opened it rather than to a selection, since the text it annotates may
            be scrolled out of view. -->
       <CommentComposePopover
+        v-if="editingChatCommentId && chipEditAnchor"
         ref="commentComposeEditRef"
         :anchor="editingChatCommentId ? chipEditAnchor : null"
         v-model="editingChatCommentText"
@@ -768,14 +832,13 @@
         v-if="showScrollBtn"
         class="scroll-to-bottom-btn"
         @click="scrollToBottom"
-        title="Scroll to bottom"
-        aria-label="Scroll to bottom"
+        :title="t('Scroll to bottom')"
+        :aria-label="t('Scroll to bottom')"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
       </button>
     </div>
 
-    <div v-if="!view.isStreaming && hasRunningWork" class="background-activity" role="status">Background work running</div>
     <!-- AskUserQuestion picker. The model paused mid-turn to ask the user
          a structured question; we render an interactive option list so the
          answer flows back as the next user message. The SDK's built-in CLI
@@ -783,16 +846,16 @@
     <div v-if="questionCardVisible" ref="questionCardEl" class="question-card question-form-card">
       <div class="question-card-header">
         <AppIcon class="question-card-icon" name="question" :size="18" />
-        <span class="question-card-title">The model has a question</span>
-        <button class="question-card-dismiss" :disabled="questionSubmitting" @click="dismissQuestions" title="Dismiss">&times;</button>
+        <span class="question-card-title">{{ t('The model has a question') }}</span>
+        <button class="question-card-dismiss" :disabled="questionSubmitting" @click="dismissQuestions" :title="t('Dismiss')">&times;</button>
       </div>
-      <div class="question-form-body" role="region" aria-label="Question details" tabindex="0">
-      <p v-if="activeQuestions[0]?.stale" class="question-card-note">The engine restarted. Your answer will be sent as a message.</p>
+      <div class="question-form-body" role="region" :aria-label="t('Question details')" tabindex="0">
+      <p v-if="activeQuestions[0]?.stale" class="question-card-note">{{ t('The engine restarted. Your answer will be sent as a message.') }}</p>
       <template v-for="(q, qi) in activeQuestions" :key="qi">
         <div v-if="isQuestionActive(qi, q)" class="question-block">
           <div class="question-block-header">
           <span v-if="q.header" class="question-block-chip">{{ q.header }}</span>
-          <span v-if="q.multiSelect" class="question-block-multi">multi-select</span>
+          <span v-if="q.multiSelect" class="question-block-multi">{{ t('multi-select') }}</span>
         </div>
         <div v-if="q.question || !q.header" class="question-block-prompt">
           {{ questionPromptLabel(q, qi) }}
@@ -824,23 +887,26 @@
             </span>
           </button>
         </div>
-        <input
-          v-if="q.allowOther && isQuestionActive(qi, q)"
-          :type="q.isSecret ? 'password' : questionInputType(q)"
-          class="question-other"
-          placeholder="Other (free text)"
-          :disabled="questionSubmitting"
-          :minlength="q.minLength"
-          :maxlength="q.maxLength"
-          :pattern="q.pattern"
-          :min="q.minimum"
-          :max="q.maximum"
-          :step="q.type === 'integer' ? 1 : undefined"
-          :aria-invalid="Boolean(questionValidationMessage(q, qi))"
-          :value="questionAnswers[qi]?.other || ''"
-          @blur="markQuestionTouched(qi)"
-          @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
-        />
+        <DictationField v-if="q.allowOther && isQuestionActive(qi, q)"
+          :disabled="questionInputType(q) !== 'text' || !!q.pattern" :key="`${q.requestId}:${q.id}`"
+          @recording="dictatingAnswer = $event">
+          <input
+            :type="q.isSecret ? 'password' : questionInputType(q)"
+            class="question-other"
+            :placeholder="t('Other (free text)')"
+            :disabled="questionSubmitting"
+            :minlength="q.minLength"
+            :maxlength="q.maxLength"
+            :pattern="q.pattern"
+            :min="q.minimum"
+            :max="q.maximum"
+            :step="q.type === 'integer' ? 1 : undefined"
+            :aria-invalid="Boolean(questionValidationMessage(q, qi))"
+            :value="questionAnswers[qi]?.other || ''"
+            @blur="markQuestionTouched(qi)"
+            @input="setQuestionOther(qi, ($event.target as HTMLInputElement).value)"
+          />
+        </DictationField>
         <p
           v-if="questionValidationMessage(q, qi)"
           class="question-validation"
@@ -850,9 +916,9 @@
       <div v-if="questionError" class="question-card-error">{{ questionError }}</div>
       </div>
       <div class="question-card-actions">
-        <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
-        <button class="btn-primary btn-small" type="button" :disabled="questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
-          {{ questionSubmitting ? 'Sending…' : 'Send answer' }}
+        <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">{{ t('Cancel') }}</button>
+        <button class="btn-primary btn-small" type="button" :disabled="dictatingAnswer || questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
+          {{ questionSubmitting ? t('Sending…') : t('Send answer') }}
         </button>
       </div>
     </div>
@@ -866,7 +932,7 @@
     <div v-if="activeCapabilityQuestions.length" class="question-card capability-card">
       <div class="question-card-header">
         <span class="question-card-icon">&#128444;</span>
-        <span class="question-card-title">This model can't see images</span>
+        <span class="question-card-title">{{ t('This model can\'t see images') }}</span>
         <span class="capability-countdown">{{ capabilityRemaining(activeCapabilityQuestions[0]) }}s</span>
       </div>
       <div
@@ -880,7 +946,7 @@
           :disabled="capabilityExpired(q)"
           :active-models="[q.current_model]"
           searchable
-          placeholder="Pick a vision model..."
+          :placeholder="t('Pick a vision model...')"
           @select="(val) => handleCapabilityPickerSelect(q, val)"
         />
       </div>
@@ -890,7 +956,7 @@
           type="button"
           :disabled="capabilityExpired(activeCapabilityQuestions[0])"
           @click="cancelCapability(activeCapabilityQuestions[0])"
-        >Cancel</button>
+        >{{ t('Cancel') }}</button>
       </div>
     </div>
 
@@ -923,21 +989,21 @@
             <dd>{{ f.value }}</dd>
           </template>
         </dl>
-        <pre v-else-if="p.tool_input" class="permission-input" tabindex="0" :aria-label="p.shell_command ? 'Exact shell command awaiting approval' : 'Permission request details'">{{ p.shell_command ? p.tool_input : formatToolInput(p.tool_input) }}</pre>
-        <div v-if="p.shell_command" class="permission-cwd"><span>Working directory</span><code>{{ p.shell_cwd || 'Unknown' }}</code></div>
+        <pre v-else-if="p.tool_input" class="permission-input" tabindex="0" :aria-label="p.shell_command ? t('Exact shell command awaiting approval') : t('Permission request details')">{{ p.shell_command ? p.tool_input : formatToolInput(p.tool_input) }}</pre>
+        <div v-if="p.shell_command" class="permission-cwd"><span>{{ t('Working directory') }}</span><code>{{ p.shell_cwd || t('Unknown') }}</code></div>
         <div class="permission-actions">
           <button
             class="btn-deny"
             :aria-keyshortcuts="permissionShortcut('deny') || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, false, 'User denied', p.session_id || '')"
-          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>Deny</button>
+          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>{{ t('Deny') }}</button>
           <button
             class="btn-approve"
             :aria-keyshortcuts="permissionShortcut('approve') || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, true, '', p.session_id || '')"
-          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>Approve</button>
+          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>{{ t('Approve') }}</button>
         </div>
         <div v-if="permissionErrorFor(p.request_id, p.session_id)" class="question-card-error">{{ permissionErrorFor(p.request_id, p.session_id) }}</div>
       </div>
@@ -950,62 +1016,61 @@
 
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
-        <span class="queued-label">{{ draft.rejection ? 'Not sent' : 'Send unconfirmed' }}</span>
-        <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
-        <div v-if="draft.images?.length" class="queued-images">
-          <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
-        </div>
+        <span class="queued-label">{{ draft.rejection ? t('Not sent') : t('Send unconfirmed') }}</span>
+        <QueuedMessageContent :text="draft.text" :images="draft.images" :chat-id="chat.chat_id" />
       </div>
-      <span class="unsent-reason">{{ draft.rejection || 'Check the conversation before sending this again.' }}</span>
+      <span class="unsent-reason">{{ draft.rejection || t('Check the conversation before sending this again.') }}</span>
       <div class="queued-controls">
-        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">Retry send</button>
-        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">Dismiss</button>
+        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">{{ t('Retry send') }}</button>
+        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">{{ t('Dismiss') }}</button>
       </div>
     </div>
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
-      <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
-        <span class="queued-count">{{ view.currentQueued.length }} queued</span>
+      <div v-if="!view.isStreaming && waitingIds.length >= 2 && !view.currentQueued.some(q => q.settling)" class="queued-head">
+        <span class="queued-count">{{ t('{n} queued').replace('{n}', String(view.currentQueued.length)) }}</span>
         <button
           type="button"
           class="queued-send-all"
-          title="Request to send these together now"
+          :title="t('Request to send these together now')"
           @click="sendNow($event, waitingIds)"
-        >Send all now</button>
+        >{{ t('Send all now') }}</button>
       </div>
-      <div
-        v-for="(q, i) in view.currentQueued"
-        :key="q.id || i"
-        class="queued-chip"
-        tabindex="-1"
-        :data-queue-id="q.id"
-      >
-        <div class="queued-body">
-          <div v-if="q.images?.length" class="queued-images">
-            <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
+      <div class="queued-list">
+        <div
+          v-for="(q, i) in visibleQueued"
+          :key="q.id || i"
+          class="queued-chip"
+          tabindex="-1"
+          :data-queue-id="q.id"
+        >
+          <div class="queued-body">
+            <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped>
+              <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
+              <span v-else-if="view.isStreaming" class="queued-state">{{ q.held ? t('Waiting for you') : t('Sends after this reply') }}</span>
+              <span v-else class="queued-state">{{ t('Waiting') }}</span>
+            </QueuedMessageContent>
           </div>
-          <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
-          <span class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
-        </div>
-        <div class="queued-actions">
-          <button
-            v-if="q.waiting || !view.isStreaming"
-            type="button"
-            class="queued-send-now"
-            :title="view.isStreaming ? 'Run after this reply' : 'Request to send this message now'"
-            @click="sendNow($event, [q.id])"
-          >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
-          <QueuedMessageMenu
-            :streaming="view.isStreaming"
-            :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
-            :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
-            @edit="startEditQueue(q)"
-            @up="store.reorderQueued(chat.chat_id, i, i - 1)"
-            @down="store.reorderQueued(chat.chat_id, i, i + 1)"
-            @remove="store.removeQueued(chat.chat_id, i)"
-            @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
-          />
+          <div class="queued-actions">
+            <button
+              v-if="!q.settling && !view.isStreaming"
+              type="button"
+              class="queued-send-now"
+              :title="t('Request to send this message now')"
+              @click="sendNow($event, [q.id])"
+            >{{ t('Send now') }}</button>
+            <QueuedMessageMenu
+              :streaming="view.isStreaming && !q.settling"
+              :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
+              :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+              @edit="startEditQueue(q)"
+              @up="store.reorderQueued(chat.chat_id, i, i - 1)"
+              @down="store.reorderQueued(chat.chat_id, i, i + 1)"
+              @remove="store.removeQueued(chat.chat_id, i)"
+              @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -1034,13 +1099,13 @@
             class="dock-pill"
             :class="{ 'dock-pill--blocking': item.blocking }"
           >{{ item.label }}</span>
-          <span v-if="dockExpanded && !dockDeferred.length" class="dock-pill">collapse</span>
+          <span v-if="dockExpanded && !dockDeferred.length" class="dock-pill">{{ t('collapse') }}</span>
         </span>
       </button>
     </div>
 
     <!-- @-mention picker (textarea version: inserts plain backend-facing text) -->
-    <div v-if="showMentionPicker" class="commands-picker mention-picker" role="listbox" aria-label="Mentions">
+    <div v-if="showMentionPicker" class="commands-picker mention-picker" role="listbox" :aria-label="t('Mentions')">
       <div
         v-for="(item, i) in filteredMentions"
         :key="`${item.kind}:${item.insertText}`"
@@ -1075,7 +1140,9 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <p class="archived-notice-text">This chat is archived.</p>
+          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+            @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
             <!-- The memory pass this chat spawned, if one did. The pass lives in
                  a project the sidebar hides, so this is the durable way back to
@@ -1085,9 +1152,9 @@
               class="btn-small archive-memory-pass-btn"
               type="button"
               @click="openMemoryPass"
-            >Open memory pass</button>
+            >{{ t('Open memory pass') }}</button>
             <button class="btn-primary btn-small continue-chat-btn" type="button" @click="continueChat" :disabled="isContinuing">
-              {{ isContinuing ? 'Continuing…' : heldSettledTask ? 'Continue the task in a new chat' : 'Continue in new chat' }}
+              {{ isContinuing ? t('Continuing…') : heldSettledTask ? t('Continue the task in a new chat') : t('Continue in new chat') }}
             </button>
           </div>
         </div>
@@ -1096,29 +1163,49 @@
         <!-- The command surface: staged attachments, the prompt, then one bar
              with the model, attach and the forward action. Same
              shape as Home's composer so the two read as one control. -->
-        <ComposerSurface :class="{ 'composer-surface--question': questionCardVisible }">
+        <ComposerSurface
+          :class="{
+            'composer-surface--question': questionCardVisible,
+            'composer-surface--voice': voiceDockOpen,
+            'voice-dock': voiceDockOpen,
+          }"
+          :role="voiceDockOpen ? 'group' : undefined"
+          :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
+        >
+          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+            @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+          <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+          <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
                chat-comment chip opens an edit popover anchored to it. -->
-          <ComposerUploadProgress :uploads="uploads" />
           <div
-            v-if="view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
+            v-if="uploads.length || view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
             <ComposerImageChip
-              v-for="(ref, i) in view.pendingImages"
-              :key="`img-${ref}`"
-              :source="`/api/images/${ref}`"
-              :label="`Image ${i + 1}`"
-              :title="ref"
+              v-for="(image, i) in composer.imageChips.value"
+              :key="image.key"
+              :source="image.source"
+              :download-name="image.ref"
+              :uploaded="!!image.ref"
+              :upload="image.upload"
+              :label="image.label"
               :chat-id="chat.chat_id"
               @remove="removePendingImage(i)"
+            />
+            <ComposerAttachmentChip
+              v-for="upload in uploads.filter(u => u.image === undefined)"
+              :key="`file-upload-${upload.id}`"
+              :name="upload.label" :upload="upload"
             />
             <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
               :name="f.name"
+              :uploaded="!f.inPlace"
               :in-place="f.inPlace"
               :outside="f.outside"
               @remove="removePendingFile(i)"
@@ -1139,7 +1226,7 @@
                 <span class="comment-chip-quote">"{{ truncate(c.selection, 40) }}"</span>
                 <span class="comment-chip-note">{{ truncate(c.comment, 40) }}</span>
               </button>
-              <button class="comment-chip-remove" @click.stop.prevent="deleteChatComment(c.id)" title="Remove">&times;</button>
+              <button class="comment-chip-remove" @click.stop.prevent="deleteChatComment(c.id)" :title="t('Remove')">&times;</button>
             </span>
             <span v-for="c in view.pendingComments" :key="`fc-${c.id}`" class="comment-chip">
               <AppIcon class="comment-chip-icon" name="doc" :size="14" />
@@ -1155,15 +1242,20 @@
                 </span>
                 <span class="comment-chip-note">{{ truncate(c.comment, 40) }}</span>
               </button>
-              <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" title="Remove">&times;</button>
+              <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" :title="t('Remove')">&times;</button>
             </span>
           </div>
+          <div ref="voiceTextTarget" class="voice-text-target"></div>
           <textarea
+            v-if="!voiceDockOpen"
             ref="inputEl"
             v-model="inputText"
+            v-live-ink="liveInk"
             class="chat-input"
-            :placeholder="inputPlaceholder"
+            :placeholder="voice.inline && !voice.preparing ? t('Dictating…') : inputPlaceholder"
             rows="1"
+            @compositionstart="startComposition"
+            @compositionend.capture="finishComposition"
             @keydown="handleKeydown"
             @input="handleInput"
             @paste="handlePaste"
@@ -1172,112 +1264,135 @@
           ></textarea>
           <div
             class="input-actions composer-bar"
+            :class="{ 'composer-bar--voice': voiceDockOpen, 'composer-bar--compact': compactComposerBar }"
             ref="composerBarEl"
             tabindex="-1"
             role="group"
-            aria-label="Message composer"
+            :aria-label="t('Message composer')"
           >
+            <DropdownMenuRoot v-if="compactComposerBar" :modal="false">
+              <ComposerOptionsMenu
+                :model-detail="modelMenuDetail"
+                :attach-in-place="dropHostKind === 'native'"
+                :voice-available="showVoiceButtons"
+                :dictating="voice.inline"
+                :preparing="voice.preparing"
+                :can-start-voice="showStartVoiceMenu"
+                :voice-busy="voiceState.loading || voice.micBusy"
+                :running-agents="runningWork.agents.length"
+                :running-shells="runningWork.shells.length"
+                :loop-label="loopMenuLabel"
+                :loop-count="chatLoops.length"
+                @model="openComposerModelPicker"
+                @attach-copy="openAttachPicker"
+                @attach-in-place="pickInPlace"
+                @open-loop="openComposerLoop"
+                @stop-loop="stopComposerLoop"
+                @dictate="handleComposerDictate"
+                @start-voice="voice.start()"
+              />
+              <DropdownMenuTrigger as-child>
+                <button
+                  ref="composerOptionsBtn"
+                  type="button"
+                  class="composer-more-btn"
+                  :aria-label="t('Composer options')"
+                  :title="t('Composer options')"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                  <span v-if="hiddenComposerState" class="composer-more-dot" aria-hidden="true"></span>
+                </button>
+              </DropdownMenuTrigger>
+            </DropdownMenuRoot>
             <!-- The model picker's trigger lives in the composer, where the next
                  message is written, as on Home. The selector itself (thinking
                  levels, Option+M) is unchanged; it opens upward from here. -->
-            <div class="model-picker-wrap composer-model" ref="modelPickerRef">
-              <button
-                type="button"
-                ref="composerModelTrigger"
-                class="model-picker-summary composer-chip"
-                :class="{ 'composer-chip--named': !!chipModelLabel }"
-                :aria-label="chipTitle"
-                :title="chipTitle"
-                aria-haspopup="listbox"
-                :aria-expanded="showModelPicker"
-                @click.stop="toggleModelPicker"
-              >
-                <span class="composer-model-dot" aria-hidden="true"></span>
-                <span class="composer-chip-provider">{{ chipProviderLabel }}</span>
-                <template v-if="chipModelLabel || chipThinkingLabel">
-                  <span class="composer-chip-sep"> · </span>
-                  <span class="composer-chip-label">{{ chipModelLabel }}<template v-if="chipThinkingLabel">{{ chipModelLabel ? ' · ' : '' }}{{ chipThinkingLabel }}</template></span>
-                </template>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
-              </button>
-              <ModelSelector
-                v-if="showModelPicker"
-                triggerless
-                mobile-sheet
-                :model-value="canonicalTier(activeModelId)"
-                :active-models="activeModelHighlights"
-                :sections="pickerModelSections"
-                :filter-section="capabilityPickerSection"
-                placeholder="Model"
-                placement="top-start"
-                :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
-                :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
-                refreshable
-                :refreshing="modelsRefreshing"
-                @select="selectModel"
-                @close="handleModelPickerClose"
-                @refresh="refreshModels"
-              >
-                <template v-if="isRecoveryPicker" #header>
-                  <div class="model-picker-recovery">
-                    <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
-                    <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
-                      Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
-                    </p>
-                  </div>
-                </template>
-                <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
-                  <div class="picker-footer-groups">
-                    <div v-if="showThinkingLevels" class="thinking-levels">
-                      <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
-                      <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
-                        <button
-                          v-for="level in ['', ...filteredThinkingLevels]"
-                          :key="level"
-                          type="button"
-                          class="thinking-chip"
-                          :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
-                          :aria-pressed="thinkingChipLevel === level"
-                          :disabled="isRecoveryPicker || modeWritePending"
-                          @click="selectThinking(level)"
-                        >
-                          {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
-                        </button>
-                      </div>
-                      <!-- A narrow footer swaps the segments for a menu button, so
-                           six levels never scroll sideways on a phone. -->
-                      <MenuSelect
-                        trigger-class="thinking-levels__menu"
-                        :model-value="thinkingChipLevel"
-                        :options="thinkingMenuOptions"
+            <ComposerModelPicker
+              v-model:open="showModelPicker"
+              :class="{ 'composer-model--picking': compactComposerBar && showModelPicker }"
+              :inert="compactComposerBar && !showModelPicker"
+              :aria-hidden="compactComposerBar && !showModelPicker ? 'true' : undefined"
+              :provider="activeBucket"
+              :provider-label="chipProviderLabel"
+              :model-label="chipModelLabel"
+              :thinking-label="chipThinkingLabel"
+              :model-value="canonicalTier(activeModelId)"
+              :active-models="activeModelHighlights"
+              :sections="pickerModelSections"
+              :filter-section="capabilityPickerSection"
+              :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
+              :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
+              :refreshing="modelsRefreshing"
+              :return-focus="!isRecoveryPicker && !compactComposerBar"
+              eager
+              @select="selectModel"
+              @refresh="refreshModels"
+            >
+              <template #compact><AppIcon class="compact-model" name="model" :size="18" /></template>
+              <template v-if="isRecoveryPicker" #header>
+                <div class="model-picker-recovery">
+                  <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">{{ t('Continue with the current model') }}</p>
+                  <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
+                    {{ recoveryContext?.mode === 'continue'
+                      ? t('Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.')
+                      : t('Choose the current model to retry the original request; this may incur usage charges. Model and Thinking changes are unavailable during recovery.') }}
+                  </p>
+                </div>
+              </template>
+              <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
+                <div class="picker-footer-groups">
+                  <div v-if="showThinkingLevels" class="thinking-levels">
+                    <span :id="domId('thinking-levels-label')" class="thinking-levels__label">{{ t('Thinking') }}</span>
+                    <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
+                      <button
+                        v-for="level in ['', ...filteredThinkingLevels]"
+                        :key="level"
+                        type="button"
+                        class="thinking-chip"
+                        :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
+                        :aria-pressed="thinkingChipLevel === level"
                         :disabled="isRecoveryPicker || modeWritePending"
-                        :labelled-by="domId('thinking-levels-label')"
-                        @select="selectThinking"
-                      />
+                        @click="selectThinking(level)"
+                      >
+                        {{ level ? t(level.charAt(0).toUpperCase() + level.slice(1)) : t('Auto') }}
+                      </button>
                     </div>
-                    <div v-if="!isRecoveryPicker" class="permission-modes">
-                      <span :id="domId('permission-mode-label')" class="thinking-levels__label">Permission mode</span>
-                      <PermissionModeMenu
-                        :model-value="chat.mode"
-                        :modes="permissionModes"
-                        :disabled="modeWritePending"
-                        :labelled-by="domId('permission-mode-label')"
-                        :described-by="domId('permission-mode-note')"
-                        @select="selectPermissionMode"
-                      />
-                      <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">Current mode is unknown.</p>
-                      <!-- One calm line; the full rule is the control's description
-                           and the line's tooltip. -->
-                      <p class="permission-modes__note" :title="MODE_CHANGE_NOTE">
-                        <span aria-hidden="true">Applies to your next message, not a reply already running.</span>
-                        <span :id="domId('permission-mode-note')" class="sr-only">{{ MODE_CHANGE_NOTE }}</span>
-                      </p>
-                      <p v-if="modeWritePending" class="permission-modes__status" role="status">Saving permission mode… Sending from this composer is paused.</p>
-                    </div>
+                    <!-- A narrow footer swaps the segments for a menu button, so
+                         six levels never scroll sideways on a phone. -->
+                    <MenuSelect
+                      trigger-class="thinking-levels__menu"
+                      :model-value="thinkingChipLevel"
+                      :options="thinkingMenuOptions"
+                      :disabled="isRecoveryPicker || modeWritePending"
+                      :labelled-by="domId('thinking-levels-label')"
+                      @select="selectThinking"
+                    />
                   </div>
-                </template>
-              </ModelSelector>
-            </div>
+                  <div v-if="!isRecoveryPicker" class="permission-modes">
+                    <span :id="domId('permission-mode-label')" class="thinking-levels__label">{{ t('Permission mode') }}</span>
+                    <PermissionModeMenu
+                      :model-value="chat.mode"
+                      :modes="permissionModes"
+                      :disabled="modeWritePending"
+                      :labelled-by="domId('permission-mode-label')"
+                      :described-by="domId('permission-mode-note')"
+                      @select="selectPermissionMode"
+                    />
+                    <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">{{ t('Current mode is unknown.') }}</p>
+                    <!-- One calm line; the full rule is the control's description
+                         and the line's tooltip. -->
+                    <p class="permission-modes__note" :title="t(MODE_CHANGE_NOTE)">
+                      <span aria-hidden="true">{{ t('Applies to your next message, not a reply already running.') }}</span>
+                      <span :id="domId('permission-mode-note')" class="sr-only">{{ t(MODE_CHANGE_NOTE) }}</span>
+                    </p>
+                    <p v-if="modeWritePending" class="permission-modes__status" role="status">{{ t('Saving permission mode… Sending from this composer is paused.') }}</p>
+                  </div>
+                </div>
+              </template>
+            </ComposerModelPicker>
             <!-- A chat's own loops, beside its model: the loop's end and runs left,
                  and a menu to open it in Automations or stop it. Renders nothing
                  when the chat has no loop. -->
@@ -1291,28 +1406,74 @@
               @copy="openAttachPicker"
               @in-place="pickInPlace"
             />
-            <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
               :chat-id="chatId"
               :agents="runningWork.agents"
               :shells="runningWork.shells"
               :now="nowTs"
             />
-            <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
-            <!-- While streaming: empty composer → stop; any draft → queue. -->
-            <button
-              class="send-btn"
-              :class="{ 'is-stop': showStopAction }"
-              :disabled="!showStopAction && !canSend"
-              :title="primaryActionTitle"
-              :aria-label="primaryActionLabel"
-              @click="primaryAction"
-            >
-              <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
-            </button>
+            <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> {{ t('send') }}</span>
+            <template v-if="!voiceDockOpen">
+              <!-- While streaming: empty composer → stop; any draft → queue. -->
+              <ChatVoiceButtons
+                v-if="showVoiceButtons"
+                :has-draft="hasMessageText || view.isStreaming"
+                :secondary="hasComposerContent"
+                :dictating="voice.inline"
+                :cancel-only="voice.preparing"
+                :available="!voiceState.loading && !voice.micBusy"
+                @dictate="voice.inline ? voice.submit() : startDictation()"
+                @cancel="voice.requestEnd"
+                @start="voice.start()"
+              />
+              <button
+                v-if="!showVoiceButtons || voice.inline || hasComposerContent || view.isStreaming"
+                class="send-btn"
+                :class="{ 'is-stop': showStopAction }"
+                :disabled="!showStopAction && !canSend"
+                :title="primaryActionTitle"
+                :aria-label="primaryActionLabel"
+                @click="primaryAction"
+              >
+                <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
+                <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
+              </button>
+            </template>
+            <span ref="voiceActionsTarget" class="voice-actions-target"></span>
           </div>
         </ComposerSurface>
+        <ChatVoiceDock
+          v-if="voiceDockOpen"
+          :mac="voice.supportsManual ? voice : undefined"
+          @hands-free="voice.handsFree = !voice.handsFree"
+          v-model:follow="voice.follow"
+          v-model:language="voice.language"
+          v-model:output="voice.output"
+          :editing="voice.editing"
+          :reviewing="voice.reviewing"
+          :follow-up="voice.followUp"
+          @follow-up="voice.dictateFollowUp"
+          v-model:rate="voice.rate"
+          :phase="voice.phase"
+          :levels="voice.levels"
+          :caption="voice.caption"
+          :countdown="voice.countdown"
+          :muted="voice.muted"
+          :sound="voice.sound"
+          embedded
+          :text-target="voiceTextTarget"
+          :actions-target="voiceActionsTarget"
+          @edit="voice.edit"
+          @update:caption="voice.updateTranscript"
+          @resume="voice.resumeDictation"
+          @mute="voice.mute"
+          @sound="voice.toggleSound"
+          @end="voice.requestEnd"
+          @send="voice.sendDictation"
+          @submit="voice.submit"
+          @extend="voice.extend"
+          @interrupt="voice.interrupt"
+        />
       </template>
     </div>
     </div>
@@ -1332,15 +1493,15 @@
       :aria-labelledby="domId('chat-work-rail-title')"
     >
       <div class="chat-rail-head">
-        <h2 :id="domId('chat-work-rail-title')" class="rail-title">Chat details</h2>
+        <h2 :id="domId('chat-work-rail-title')" class="rail-title">{{ t('Chat details') }}</h2>
         <button
           ref="railHideButton"
           type="button"
           class="btn-icon chat-rail-hide"
           aria-expanded="true"
           :aria-controls="domId('chat-work-rail')"
-          aria-label="Hide chat details"
-          title="Close chat details"
+          :aria-label="t('Hide chat details')"
+          :title="t('Close chat details')"
           @click="closeDetails"
         ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
@@ -1350,7 +1511,7 @@
            memory pass is distilling. Cadence and controls live on the
            automation's own page. -->
       <section v-if="originShown" class="cd-section cd-block chat-rail-origin" :aria-labelledby="domId('chat-rail-origin')">
-        <div class="cd-head"><h3 :id="domId('chat-rail-origin')" class="cd-heading">Origin</h3></div>
+        <div class="cd-head"><h3 :id="domId('chat-rail-origin')" class="cd-heading">{{ t('Origin') }}</h3></div>
         <div class="cd-rows">
           <router-link
             v-for="s in chatSchedules"
@@ -1360,17 +1521,19 @@
           >
             <AppIcon class="cd-icon" name="clock" />
             <span class="cd-main">
-              <span class="cd-primary">{{ s.title || 'Automation' }}</span>
-              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : 'Automation' }}</span>
+              <span class="cd-primary">{{ s.title || t('Automation') }}</span>
+              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : t('Automation') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
-          <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <TaskOriginNote v-if="taskOriginShown" :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <ChatUnsureOrigin v-if="chat.unsure_discussion" :chat-id="chat.chat_id"
+            :workspace="project?.workspace ?? ''" :archived="chat.archived" />
           <button v-if="memoryPassOrigin" type="button" class="cd-row cd-row--link chat-rail-memory" @click="openMemoryPassSource">
             <AppIcon class="cd-icon" name="spark" />
             <span class="cd-main">
               <span class="cd-primary">{{ memoryPassOrigin.title }}</span>
-              <span class="cd-detail">Memory insight</span>
+              <span class="cd-detail">{{ t('Memory insight') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </button>
@@ -1380,16 +1543,16 @@
            them, repository or not: Terminal, and Browse files (the folder
            browser at the chat's workspace folder). -->
       <section class="cd-section cd-block chat-rail-open" :aria-labelledby="domId('chat-rail-open')">
-        <div class="cd-head"><h3 :id="domId('chat-rail-open')" class="cd-heading">Open</h3></div>
+        <div class="cd-head"><h3 :id="domId('chat-rail-open')" class="cd-heading">{{ t('Open') }}</h3></div>
         <div class="cd-rows">
           <div class="chat-rail-terminal">
             <BrowserTerminalButton :chat-id="chat.chat_id" variant="row" />
           </div>
-          <button type="button" class="cd-row cd-row--link chat-rail-browse" aria-label="Browse files" @click="openWorkspaceFolder">
+          <button type="button" class="cd-row cd-row--link chat-rail-browse" :aria-label="t('Browse files')" @click="openWorkspaceFolder">
             <AppIcon class="cd-icon" name="folder" />
             <span class="cd-main">
-              <span class="cd-primary">Browse files</span>
-              <span class="cd-detail">Folders in this workspace</span>
+              <span class="cd-primary">{{ t('Browse files') }}</span>
+              <span class="cd-detail">{{ t('Folders in this workspace') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </button>
@@ -1410,6 +1573,8 @@
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
+          :has-session="Boolean(chat.session_id)"
+          :previous="contextUsage.previous"
           :compacted="contextUsage.compacted"
           :context-used="contextUsage.used"
           :context-size="contextUsage.size"
@@ -1422,7 +1587,7 @@
       </div>
       <section v-if="railTools.length" class="cd-section cd-block chat-rail-tools" :aria-labelledby="domId('chat-rail-tools')">
         <div class="cd-head">
-          <h3 :id="domId('chat-rail-tools')" class="cd-heading">Skills and MCP</h3>
+          <h3 :id="domId('chat-rail-tools')" class="cd-heading">{{ t('Skills and MCP') }}</h3>
           <span class="cd-count">{{ railTools.length }}</span>
         </div>
         <div class="cd-rows">
@@ -1430,7 +1595,7 @@
             <AppIcon class="cd-icon" :name="tool.kind === 'skill' ? 'skill' : 'plug'" />
             <span class="cd-main">
               <span class="cd-primary">{{ tool.name }}</span>
-              <span class="cd-detail">{{ tool.kind === 'skill' ? 'Skill' : 'MCP server' }}</span>
+              <span class="cd-detail">{{ tool.kind === 'skill' ? t('Skill') : t('MCP server') }}</span>
             </span>
             <span v-if="tool.count > 1" class="cd-trail cd-value" :title="`${tool.count} calls`">×{{ tool.count }}</span>
           </div>
@@ -1441,28 +1606,21 @@
           class="cd-action cd-more"
           :aria-expanded="railShowAll.tools"
           @click="railShowAll.tools = !railShowAll.tools"
-        >{{ railShowAll.tools ? 'Show fewer' : `Show all ${railTools.length}` }}</button>
+        >{{ railShowAll.tools ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railTools.length)) }}</button>
       </section>
       <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
         <div class="cd-head">
-          <h3 :id="domId('chat-rail-files')" class="cd-heading">Files</h3>
+          <h3 :id="domId('chat-rail-files')" class="cd-heading">{{ t('Files') }}</h3>
           <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
         </div>
         <div v-if="railFiles.length" class="cd-rows">
-          <button
+          <ChatOutputRow
             v-for="file in shownFiles"
-            :key="file.key"
-            type="button"
-            class="cd-row cd-row--link chat-rail-file"
-            :title="file.path"
-            @click="openFileCard(file.path)"
-          >
-            <AppIcon class="cd-icon" name="file" />
-            <span class="cd-main">
-              <span class="cd-primary">{{ fileCardBasename(file.path) }}</span>
-              <span class="cd-detail">{{ file.detail }}</span>
-            </span>
-          </button>
+            :key="file.file_path"
+            class="chat-rail-file"
+            :output="file"
+            @open-file="openInspectorFile"
+          />
         </div>
         <button
           v-if="railFiles.length > RAIL_LIST_MAX"
@@ -1470,8 +1628,8 @@
           class="cd-action cd-more"
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
-        >{{ railShowAll.files ? 'Show fewer' : `Show all ${railFiles.length}` }}</button>
-        <p v-else-if="!railFiles.length" class="cd-empty">None yet.</p>
+        >{{ railShowAll.files ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railFiles.length)) }}</button>
+        <p v-else-if="!railFiles.length" class="cd-empty">{{ t('None yet.') }}</p>
       </section>
     </aside>
     </div>
@@ -1480,7 +1638,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
+import { t } from '../i18n'
+import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
+import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
@@ -1495,29 +1657,32 @@ import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
 import { latestContextUsage } from '../lib/contextUsage'
 import ChatTurnActivity from './ChatTurnActivity.vue'
+import ChatTranscriptTurns from './ChatTranscriptTurns.vue'
+import ChatLiveTurn from './ChatLiveTurn.vue'
 import ChatLoopChip from './ChatLoopChip.vue'
-import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
-import SubagentCard from './SubagentCard.vue'
+import { isOwnedLoop, loopEndsLabel, loopSummary, loopsForChat } from '../lib/loops'
+import { ScheduleCard, SubagentCard } from './asyncActivityCards'
 import ShellCard from './ShellCard.vue'
-import ScheduleCard from './ScheduleCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
 import { composerRunningWork } from '../lib/composerRunningWork'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
-import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { splitAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
 import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import PaneHeader from './PaneHeader.vue'
-import ChatRepoSection from './ChatRepoSection.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
+import QueuedMessageContent from './QueuedMessageContent.vue'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import RecentChatList from './RecentChatList.vue'
@@ -1525,7 +1690,17 @@ import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
+import ImageReferenceReview from './ImageReferenceReview.vue'
 import ComposerSurface from './ComposerSurface.vue'
+// Native quick actions can start capture synchronously after this render.
+import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import './chatDetails.css'
+import ChatOutputRow from './ChatOutputRow.vue'
+import { inCodeMode } from '../lib/repo'
+import DictationField from './DictationField.vue'
+import DictationWave from './DictationWave.vue'
+import { useComposerDictation } from '../composables/useComposerDictation'
+import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -1534,17 +1709,16 @@ import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import NeedsYouStack from './NeedsYouStack.vue'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
+import ComposerModelPicker from './ComposerModelPicker.vue'
 import PermissionModeMenu from './PermissionModeMenu.vue'
 import MenuSelect from './MenuSelect.vue'
 import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
 import AppIcon from './AppIcon.vue'
 import ProviderSignInHint from './ProviderSignInHint.vue'
 import ChatRetryState from './ChatRetryState.vue'
-import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
 import type { TaskAttemptActionResponse } from '../lib/types'
-import TaskHandoverCard from './TaskHandoverCard.vue'
 import { parseTaskHandover, type TaskHandover } from '../lib/taskHandover'
 import InjectedPromptCard from './InjectedPromptCard.vue'
 import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, sameErrorMessage, type InjectedPrompt } from '../lib/injectedPrompt'
@@ -1552,36 +1726,32 @@ import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
 import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
-import { renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
+import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown, replyFileLinks } from '../lib/safeMarkdown'
+import { managedArtifactId } from '../lib/artifacts'
+import { useArtifactIndexes } from '../composables/useArtifactIndex'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
 import { formatTime, formatDuration } from '../lib/time'
-import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
   describeToolStep,
   buildTurnParts,
   collectToolUsage,
+  artifactOutput,
   collectTraceOutputs,
   fileCardBasename,
   fileCardDirname,
   fileCardIcon,
   findFinalAnswerIndex,
   isInterruptedTail,
-  isPermissionActivityLine,
   formatTokenUsage,
   isImageFilePath,
-  isScratchPath,
   isSubagentLine,
   liveToolStep,
   permissionActivityLine,
-  mentionedFilePaths,
   mergeTraceOutputs,
-  collapseOutputsByName,
-  shortDirname,
-  outputActionTag,
   type TraceOutput,
 } from '../lib/chatActivity'
 import { buildForkSnapshot } from '../lib/chatFork'
@@ -1594,21 +1764,47 @@ import {
   highlightCommentText,
 } from '../lib/commentHighlight'
 import { questionAnswerError, questionAnswerIsValid, questionIsActive, type ActiveQuestion } from '../lib/chatQuestions'
-import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
+import { clampAnchorLeft, clampAnchorTop, commentTriggerDock, commentTriggerStyle } from '../lib/popoverAnchor'
+import { useCommentDraftAnchor } from '../composables/useCommentDraftAnchor'
 import { useMentionPicker,
   type MentionAgent,
   type MentionChat,
   type MentionFile,
   type MentionProject,
 } from '../composables/useMentionPicker'
-import { useSlashCommands } from '../composables/useSlashCommands'
+import { revealHighlightedPickerRow, useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
-import CommentComposePopover from './CommentComposePopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Only chats opened from a task need the handover disclosure. The original
+// message stays readable if the optional chunk is unavailable.
+const ChatStalledTurn = defineAsyncComponent(() => import('./ChatStalledTurn.vue'))
+// The stop clears the silent mark before the restart is over: the card stays until then.
+const restartingStalled = ref(false)
+const TaskHandoverCard = defineAsyncComponent({
+  loader: () => import('./TaskHandoverCard.vue'),
+  errorComponent: {
+    inheritAttrs: false,
+    props: ['prompt'],
+    setup: props => () => h('div', { class: 'message user' }, props.prompt),
+  },
+})
+
+const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
+// Keep the gear interactive while the compact-only menu downloads.
+const ComposerOptionsMenu = defineAsyncComponent(() => import('./ComposerOptionsMenu.vue'))
+const ListenControls = defineAsyncComponent(() => import('./ListenControls.vue'))
+const ChatVoiceDock = defineAsyncComponent(() => import('./ChatVoiceDock.vue'))
+const TaskOriginNote = defineAsyncComponent(() => import('./TaskOriginNote.vue'))
+const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
+// Only discussion chats need the memory finding lookup in their details rail.
+const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
+// Comment composers mount only when a comment is being written or edited.
+const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))
 
 /** The footer facts for one turn: when it landed, how long it took, which
  *  model answered and what it cost. Collected across the turn's assistant
@@ -1722,16 +1918,23 @@ const draftChatId = props.chatId
 // scroll behaviour, and hands the composable the ids it needs as getters.
 const composer = useChatComposer({
   draftChatId,
+  liveEditor: () => voice.inline ? inputText : undefined,
+  onAttachmentFailure: () => { if (voiceDockOpen.value) voiceAttachmentFailed = true },
   chatId: () => chat.value?.chat_id || '',
   projectId: () => chat.value?.project_id,
   workspace: () => store.activeWorkspace,
   vaultFolder: () => project.value?.vault_folder,
   store,
 })
-const inputText = composer.draft
+// Native dictation writes into this composer; only its final result lands in
+// composer.draft, whose changes are saved synchronously. Its voice session
+// connects below, once the state it watches exists.
+const composerDictation = useComposerDictation(composer.input, composer.draft)
+const { inputText, liveInk, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
+const reviewImages = composer.reviewImages
 const dropHostKind = composer.dropHost
 const hoverZone = composer.hoverZone
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
@@ -1774,8 +1977,8 @@ const {
   handlePaste,
   handlePromptHistoryKey,
   pickInPlace,
-  removePendingImage,
   removePendingFile,
+  removePendingImage,
 } = composer
 const isContinuing = ref(false)
 
@@ -1784,22 +1987,24 @@ const isContinuing = ref(false)
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
+// Comments are a written reply even when the textarea itself is empty.
+const hasMessageText = computed(() =>
+  !!(inputText.value.trim() || view.pendingComments.length || view.pendingChatComments.length))
 const hasComposerContent = computed(() =>
-  !!(inputText.value.trim()
-    || view.pendingImages.length
-    || view.pendingFiles.length
-    || view.pendingComments.length
-    || view.pendingChatComments.length),
-)
+  !!(hasMessageText.value || view.pendingImages.length || view.pendingFiles.length))
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
-const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
+// A Mac take can supply the entire message only after Send asks for its final.
+const hasMessageOrRecording = computed(() => hasComposerContent.value || voice.inline)
+const canSend = computed(() => !reviewImages.value && !modeWritePending.value && hasMessageOrRecording.value && !uploadsInFlight.value && !voice.preparing)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
-const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
+const showStopAction = computed(() => view.isStreaming && !hasMessageOrRecording.value)
 const composerBarEl = ref<HTMLElement | null>(null)
+const voiceTextTarget = ref<HTMLElement | null>(null)
+const voiceActionsTarget = ref<HTMLElement | null>(null)
 // The one hidden picker both the Attach menu's copy choice and the browser's
 // direct Attach button open.
 const attachInput = ref<HTMLInputElement | null>(null)
@@ -1807,18 +2012,18 @@ function openAttachPicker(): void {
   attachInput.value?.click()
 }
 const primaryActionTitle = computed(() => {
-  if (showStopAction.value) return 'Stop'
-  if (modeWritePending.value) return 'Wait for the permission mode to save'
-  if (uploadsInFlight.value) return 'Wait for the upload to finish'
-  if (view.isStreaming) return 'Queue message (sends when current turn finishes)'
-  return 'Send'
+  if (showStopAction.value) return t('Stop')
+  if (modeWritePending.value) return t('Wait for the permission mode to save')
+  if (uploadsInFlight.value) return t('Wait for the upload to finish')
+  if (view.isStreaming) return t('Queue message (sends when current turn finishes)')
+  return t('Send')
 })
 const primaryActionLabel = computed(() => {
-  if (showStopAction.value) return 'Stop generation'
-  if (modeWritePending.value) return 'Wait for the permission mode to save'
-  if (uploadsInFlight.value) return 'Wait for the upload to finish'
-  if (view.isStreaming) return 'Queue message'
-  return 'Send message'
+  if (showStopAction.value) return t('Stop generation')
+  if (modeWritePending.value) return t('Wait for the permission mode to save')
+  if (uploadsInFlight.value) return t('Wait for the upload to finish')
+  if (view.isStreaming) return t('Queue message')
+  return t('Send message')
 })
 function primaryAction() {
   if (showStopAction.value) {
@@ -1829,8 +2034,7 @@ function primaryAction() {
 }
 
 // Slash-command picker: the composable owns the trigger, matches and text
-// surgery; commands load from /api/commands on mount and when the provider
-// changes.
+// surgery; the watcher below reloads for the pane's provider and project.
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
 const messagesContentEl = ref<HTMLElement>()
@@ -1857,6 +2061,13 @@ async function onTitleRailSelect(id: string): Promise<void> {
 function selectAdjacentChat(direction: -1 | 1): boolean {
   if (!titleRailOn.value) return false
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
+}
+
+// Recently opened on this pane's title, for the shortcut. Declines while the
+// title is being renamed: the rail is not mounted then.
+function openRecentChats(): boolean {
+  if (editingTitle.value || !titleRailRef.value) return false
+  return titleRailRef.value.openRecents()
 }
 
 // The needs-you actions this chat holds that have a card. A kind with no copy
@@ -1949,19 +2160,25 @@ function openMemoryPassSource(): void {
 function openWorkspaceFolder(): void {
   void fileViewer.openFolder('', chat.value?.chat_id || '')
 }
-watch(() => chat.value.provider, () => {
-  void slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
-})
 
 const queueEditNotice = ref('')
+
+// A short queue shows every row. From this length on, only the next message
+// stays out and the dock strip counts the rest, so the transcript stays visible.
+const QUEUE_FOLD_AT = 3
+const dockExpanded = ref(false)
+const queueFolds = computed(() => view.currentQueued.length >= QUEUE_FOLD_AT)
+const visibleQueued = computed(() =>
+  queueFolds.value && !dockExpanded.value ? view.currentQueued.slice(0, 1) : view.currentQueued,
+)
 
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
 
-// When the chip that holds focus leaves the queue (it was sent or
-// removed), focus would fall to <body>. Hand it to the composer instead.
+// When the chip that holds focus leaves the visible rows (it was sent, removed
+// or moved behind the dock strip), focus would fall to <body>. Hand it to the composer instead.
 watch(
-  () => view.currentQueued.map(q => q.id),
+  () => visibleQueued.value.map(q => q.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.queued-chip')
     const id = held?.dataset.queueId
@@ -1973,13 +2190,6 @@ watch(
   },
   { flush: 'pre' },
 )
-
-function queuedDisplayText(text: string): string {
-  const { text: body, attachments } = splitAttachmentBlock(text)
-  if (!attachments.length) return text
-  const files = attachments.length === 1 ? attachments[0].name : `${attachments.length} files`
-  return body ? `${body} · ${files}` : files
-}
 
 function queuedExcerpt(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim()
@@ -2068,7 +2278,7 @@ const chatSchedules = computed(() => {
 const injectedSchedule = computed<{ id: string; title: string } | null>(() => {
   const linked = chatSchedules.value[0]
   const id = linked?.schedule_id || chat.value.schedule_id || ''
-  return id ? { id, title: linked?.title || chat.value.schedule_title || 'Automation' } : null
+  return id ? { id, title: linked?.title || chat.value.schedule_title || t('Automation') } : null
 })
 
 // ── Action dock ─────────────────────────────────────────────────────
@@ -2083,8 +2293,6 @@ const injectedSchedule = computed<{ id: string; title: string } | null>(() => {
 // Staged attachments and the slash-command picker deliberately stay outside the
 // dock: both are immediate feedback for something the user just did, and hiding
 // them behind a disclosure would make the composer feel unresponsive.
-const dockExpanded = ref(false)
-
 const dockPrimary = computed<'permission' | 'question' | null>(() => {
   if (pendingApprovals.value.length) return 'permission'
   if (activeQuestions.value.length) return 'question'
@@ -2106,7 +2314,7 @@ const dockStripVisible = computed(() =>
   dockDeferred.value.length > 0
   || (dockExpanded.value && (pendingApprovals.value.length > 1
     || activeQuestions.value.length > 0
-    || view.currentQueued.length > 0)),
+    || view.currentQueued.length >= (dockPrimary.value ? 1 : QUEUE_FOLD_AT))),
 )
 
 const dockDeferred = computed<DockItem[]>(() => {
@@ -2121,6 +2329,12 @@ const dockDeferred = computed<DockItem[]>(() => {
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
     const n = view.currentQueued.length
     items.push({ key: 'queued', label: `${n} queued` })
+  } else if (!dockExpanded.value && queueFolds.value) {
+    const more = view.currentQueued.length - 1
+    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
+    // Held messages wait for the person's next message: say so while folded.
+    const held = view.currentQueued.filter((q, i) => i && q.held).length
+    if (view.isStreaming && held) items.push({ key: 'held', label: t('{n} waiting for you').replace('{n}', `${held}`) })
   }
   return items
 })
@@ -2131,6 +2345,16 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+watch([
+  () => chat.value?.chat_id,
+  () => chat.value?.provider,
+  () => chat.value?.project_id,
+  () => project.value?.workspace || store.activeWorkspace || '',
+  () => project.value?.repo?.path,
+  () => project.value?.repo?.missing,
+], ([id, provider, , workspace]) => {
+  if (id) void slash.load(provider || '', workspace, { chat_id: id })
+}, { immediate: true })
 // Archived and solitary chats have no swipe neighbours, but use the same title and project row.
 const headerItems = computed<RailItem[]>(() => {
   if (titleRailOn.value) return titleRail.items.value
@@ -2189,26 +2413,28 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 /** Chat details opened as a drawer, on a pane too narrow to show it in place. */
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
-// On a phone the header's Chat details trigger is hidden and its ⋯ menu opens
-// the drawer instead, so closing the drawer returns focus to ⋯.
 const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
-let detailsFromMenu = false
-function showDetailsFromMenu() {
-  detailsFromMenu = true
-  toggleWorkDetails()
-}
-// One row per file name: the same note shows up under several spellings
-// (relative, workspace-prefixed, before and after a move), and the reader
-// thinks of it as one file.
-// Temp-dir files are the agent's scratch work; the inline cards still show
-// them, but the chat's file list is what it made for the user.
-// Newest first: the merge keeps each file where it is first met, so walking
-// the turns backwards puts a file at its latest touch.
-const inspectorOutputs = computed<TraceOutput[]>(() => collapseOutputsByName(mergeTraceOutputs(
-  renderItems.value.map(item => (item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined))
-    .reverse()
-    .map(outputs => outputs && [...outputs].reverse()),
-).filter(output => !isScratchPath(output.file_path))))
+const outputRepoRoots = computed(() => {
+  const repo = view.project?.repo
+  return [inCodeMode(repo) ? repo.path : '', view.chat?.repo_location?.path ?? ''].filter(Boolean)
+})
+const artifactIndexes = useArtifactIndexes()
+const outputWorkspace = computed(() => project.value?.workspace)
+const outputIndex = computed(() => outputWorkspace.value
+  ? artifactIndexes.forWorkspace(outputWorkspace.value) : undefined)
+const chatArtifacts = computed(() => {
+  const id = chat.value?.chat_id
+  const owned = outputIndex.value?.items.value?.filter(item => id && item.origin_chat_id === id) ?? []
+  return new Map(owned.map(item => [item.id, item]))
+})
+const railFiles = computed(() => {
+  const lists = renderItems.value.map(item =>
+    item.kind === 'trace' || item.kind === 'assistant' ? item.outputs : undefined).reverse()
+  // Before save results were recorded, the library may be the only evidence.
+  // Don't invent a turn for those outputs or replace a newer publication.
+  lists.push(Array.from(chatArtifacts.value.values(), item => artifactOutput(item)))
+  return mergeTraceOutputs(lists)
+})
 // Every activity line this chat has produced: its turns and the turn in
 // flight. The rail reads skills and MCP tools from it.
 const chatActivityLines = computed<string[]>(() => {
@@ -2229,48 +2455,11 @@ const chatActivityLines = computed<string[]>(() => {
 })
 const toolUsage = computed(() => collectToolUsage(chatActivityLines.value))
 
-// Paths the replies name that no turn recorded as a file card - typically a
-// file a delegate or a shell command wrote. Listed as "mentioned", never as
-// produced, because the chat has no record of the write itself.
-const mentionedFiles = computed<string[]>(() => {
-  const produced = new Set(inspectorOutputs.value.map(output => fileCardBasename(output.file_path)))
-  const found: string[] = []
-  for (const item of renderItems.value) {
-    if (item.kind !== 'assistant' || !item.msg.content) continue
-    for (const path of mentionedFilePaths(item.msg.content)) {
-      if (isScratchPath(path)) continue
-      const name = fileCardBasename(path)
-      if (produced.has(name) || found.some(p => fileCardBasename(p) === name)) continue
-      found.push(path)
-    }
-  }
-  return found
-})
-
 // The rail's lists show the five most recent entries; the rest are one click
 // away. Turns are kept in order, so newest-first is the order reversed.
 const RAIL_LIST_MAX = 5
 const railShowAll = ref({ files: false, tools: false })
 watch(() => chat.value?.chat_id, () => { railShowAll.value = { files: false, tools: false } })
-const railMentioned = computed(() => [...mentionedFiles.value].reverse())
-/** Chat details' one Files list: what the chat touched, newest first, then
- *  what its replies only mention (no turn recorded the write). */
-const railFiles = computed<{ key: string; path: string; detail: string }[]>(() => [
-  ...inspectorOutputs.value.map(output => {
-    const tag = outputActionTag(output.action)
-    const dir = shortDirname(output.file_path)
-    return {
-      key: `${output.action}:${output.file_path}`,
-      path: output.file_path,
-      detail: `${tag.charAt(0).toUpperCase()}${tag.slice(1)}${dir ? ` · ${dir}` : ''}`,
-    }
-  }),
-  ...railMentioned.value.map(path => ({
-    key: `mentioned-${path}`,
-    path,
-    detail: `Mentioned · ${shortDirname(path) || 'workspace'}`,
-  })),
-])
 const shownFiles = computed(() => railShowAll.value.files ? railFiles.value : railFiles.value.slice(0, RAIL_LIST_MAX))
 const railTools = computed(() => [
   ...toolUsage.value.skills.map(skill => ({ ...skill, kind: 'skill' as const, tools: undefined as string[] | undefined })),
@@ -2287,7 +2476,7 @@ const shownTools = computed(() => railShowAll.value.tools ? railTools.value : ra
 // hides the figure until the provider reports a new one. A compaction turn
 // leaves no reply, so its report comes from the store's live context reports.
 const contextUsage = computed(() => latestContextUsage(
-  renderItems.value,
+  view.activeMessages,
   chat.value ? store.contextReports[chat.value.chat_id] ?? null : null,
 ))
 const contextPct = computed<number | null>(() => contextUsage.value.pct)
@@ -2303,7 +2492,8 @@ function compactContext() {
 // What the chat is running now (its agents and background shells). Shown beside Send
 // whenever something runs, streaming or not, so a background shell keeps its place.
 const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
-const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0)
+const backgroundShells = computed(() => props.chatId ? store.chatRunningShells(props.chatId) : 0)
+const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || backgroundShells.value > 0)
 
 watch(
   () => view.isStreaming || hasRunningWork.value,
@@ -2340,6 +2530,11 @@ const isWidePane = ref(false)
 const railOpen = ref(!props.filePinned && !chatDetailsClosed())
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
+const needsArtifactIndex = computed(() => railShown.value || drawerShown.value || view.activeMessages.some(m =>
+  m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content)))
+watch([outputIndex, needsArtifactIndex], ([index, needed]) => {
+  if (needed) void index?.load(true)
+}, { immediate: true })
 let panelObserver: ResizeObserver | null = null
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !panelEl.value) return
@@ -2402,8 +2597,8 @@ function showDetails(target: DetailsTarget = 'close') {
 function closeDetails() {
   if (isWidePane.value) { railOpen.value = false; rememberChatDetails(false) }
   else inspectorOpen.value = false
-  // Opened from ⋯: the drawerShown watch below returns focus there instead.
-  if (!detailsFromMenu) void nextTick(() => inspectorTrigger.value?.focus())
+  // The drawer watcher handles both header openers, including Escape.
+  if (isWidePane.value || detailsTarget.value !== 'close') void nextTick(() => inspectorTrigger.value?.focus())
 }
 function toggleWorkDetails() {
   showDetails('close')
@@ -2413,15 +2608,20 @@ function openProjectKnowledge() {
 }
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
+  canEscape: () => !railEl.value?.querySelector('dialog[open]'),
   onEscape: () => { inspectorOpen.value = false },
 })
-// Chat details opened from the ⋯ menu return focus to ⋯ however they close (the
-// close button or Escape). Registered after useModalFocus, so this runs after
-// its restore of the opener, which is the menu item that has already gone.
+// Resizing can swap the info button and ⋯ in either direction. After the
+// modal releases the background, focus the current header control. Leave
+// section-specific openers to their own focus restoration.
 watch(drawerShown, (open) => {
-  if (open || !detailsFromMenu) return
-  detailsFromMenu = false
-  void nextTick(() => moreMenu.value?.focusTrigger())
+  if (open || detailsTarget.value !== 'close') return
+  void nextTick(() => {
+    const trigger = inspectorTrigger.value
+    if (railShown.value) railHideButton.value?.focus()
+    else if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus()
+    else moreMenu.value?.focusTrigger()
+  })
 })
 
 // The browser terminal takes the screen on a narrow pane, and the chat
@@ -2452,21 +2652,18 @@ const modelsResponse = ref<ModelsResponse | null>(null)
 
 const thinkingLevels = ref<Record<string, string[]>>({})
 
-const openTraces = ref<Record<number, boolean>>({})
+const openTraces = ref<Record<string, boolean>>({})
 // Outputs disclosure per render item. Collapsed by default: the file list is
 // a reference, not part of the reply, and a turn that touched many files used
 // to push the answer off screen behind a wall of pills.
 const openOutputs = ref<Record<number, boolean>>({})
-// The live trace starts compact.
-// `Reading` means they scrolled away from the tail (transcript or trace body),
-// so the finished trace must not move under them.
+// Only the live disclosure itself can opt into keeping Activity open.
 const liveTraceOpen = ref(false)
-const liveTraceReading = ref(false)
 const liveBodyAtBottom = ref(true)
 const liveTraceBodyEl = ref<HTMLElement>()
-// Render index of a finished trace held open for a reader; it collapses when
+// Key of a finished trace held open for a reader; it collapses when
 // they return to the bottom.
-const pendingCollapseIdx = ref<number | null>(null)
+const pendingCollapseKey = ref<string | null>(null)
 // Armed once the reader has actually moved away from the bottom while the
 // finished trace is held open; only then does returning to the bottom collapse it.
 const pendingCollapseArmed = ref(false)
@@ -2480,8 +2677,6 @@ const isNearBottom = ref(true)
 let messagesResizeObserver: ResizeObserver | null = null
 const showScrollBtn = computed(() => Boolean(messagesEl.value && view.activeMessages.length > 0 && !isNearBottom.value))
 const showModelPicker = ref(false)
-const modelPickerRef = ref<HTMLElement>()
-const composerModelTrigger = ref<HTMLButtonElement | null>(null)
 const permissionModes: BridgeMode[] = ['normal', 'auto', 'bypass', 'plan']
 // The whole rule behind the picker's one-line note: a change is a chat update,
 // so a running reply keeps its settings, and a turn queued (or sent from
@@ -2500,8 +2695,6 @@ interface RecoveryContext {
   chatId: string
   failureId: string
   errorIdx: number | null
-  // 'resend' when the failed turn never reached the agent: the original
-  // request is sent again. 'continue' resumes the session with "continue".
   mode: RecoveryMode
 }
 
@@ -2664,8 +2857,9 @@ const BUCKET_DEFS = computed<{ key: BucketKey; label: string }[]>(() =>
 )
 
 
-function toggleTrace(i: number) {
-  openTraces.value = { ...openTraces.value, [i]: !openTraces.value[i] }
+function toggleTrace(key: string) {
+  openTraces.value = { ...openTraces.value, [key]: !openTraces.value[key] }
+  if (pendingCollapseKey.value === key) pendingCollapseKey.value = null
 }
 
 function toggleOutputs(i: number) {
@@ -2683,9 +2877,8 @@ function toggleLiveTrace() {
 
 function resetLiveTraceState() {
   liveTraceOpen.value = false
-  liveTraceReading.value = false
   liveBodyAtBottom.value = true
-  pendingCollapseIdx.value = null
+  pendingCollapseKey.value = null
   pendingCollapseArmed.value = false
   lastBodyScrollTop = 0
 }
@@ -2699,7 +2892,6 @@ function onLiveBodyScroll() {
     liveBodyAtBottom.value = true
   } else if (el.scrollTop < lastBodyScrollTop - 1) {
     liveBodyAtBottom.value = false
-    liveTraceReading.value = true
   }
   lastBodyScrollTop = el.scrollTop
 }
@@ -2718,12 +2910,11 @@ function isInteractiveTraceChild(target: EventTarget | null): boolean {
   return false
 }
 
-function onTraceBodyClick(i: number, e: MouseEvent): void {
+function onTraceBodyClick(key: string, e: MouseEvent): void {
   if (e.defaultPrevented) return
   if (isInteractiveTraceChild(e.target)) return
   if (window.getSelection()?.toString()) return
-  if (!openTraces.value[i]) return
-  openTraces.value = { ...openTraces.value, [i]: false }
+  if (openTraces.value[key]) toggleTrace(key)
 }
 
 function onLiveTraceBodyClick(e: MouseEvent): void {
@@ -2743,6 +2934,14 @@ let readerScrollUntil = 0
 let readerPointerHeld = false
 function noteReaderScroll() {
   readerScrollUntil = performance.now() + READER_SCROLL_MS
+}
+function onReaderWheel(event: WheelEvent) {
+  // A downward gesture at the end cannot explain a later drop in scrollTop.
+  if (event.deltaY < 0) {
+    noteReaderScroll()
+    // WebKit can deliver the passive wheel after the resulting scroll.
+    if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
+  } else if (event.deltaY > 0) readerScrollUntil = 0
 }
 // A scrollbar drag scrolls with the pointer held and no wheel or touch event.
 function holdReaderPointer() {
@@ -2765,23 +2964,28 @@ function checkScroll() {
   const movedUp = el.scrollTop < lastScrollTop - 1 && readerIsScrolling()
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
   isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
-  lastScrollTop = el.scrollTop
-  if (view.isStreaming && movedUp && !isNearBottom.value) liveTraceReading.value = true
-  const collapseIdx = pendingCollapseIdx.value
-  if (collapseIdx !== null && !view.isStreaming) {
+  // Keep the last confirmed tail until input explains the displacement or
+  // layout settles. Otherwise a late wheel sees no upward movement.
+  if (atBottom || !isNearBottom.value) lastScrollTop = el.scrollTop
+  const collapseKey = pendingCollapseKey.value
+  if (collapseKey !== null && !view.isStreaming) {
     if (!isNearBottom.value) {
       pendingCollapseArmed.value = true
     } else if (pendingCollapseArmed.value) {
-      openTraces.value = { ...openTraces.value, [collapseIdx]: false }
-      pendingCollapseIdx.value = null
+      openTraces.value = { ...openTraces.value, [collapseKey]: false }
+      pendingCollapseKey.value = null
       pendingCollapseArmed.value = false
-      nextTick(landOnReply)
+      nextTick(stickToBottomIfNeeded)
     }
   }
   onChatScrollReanchor()
   // Paginated history: near the top of a windowed timeline, pull the older
   // page in. The store's loadingOlder flag debounces repeat fires.
-  if (el.scrollTop <= 80) {
+  // A layout reset can expose zero even after loading ends. While following
+  // the tail, only auto-fill a short, already rendered page.
+  const shortPage = el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + threshold
+  if (!blockingHistoryLoad.value && el.scrollTop <= 80 &&
+      (!isNearBottom.value || (shortPage && el.querySelector('.message')))) {
     const chatId = props.chatId
     if (chatId && store.canLoadOlderByChat[chatId] && !store.isLoadingOlderByChat[chatId]) {
       void loadOlderAnchored()
@@ -2791,68 +2995,29 @@ function checkScroll() {
 
 // Prepend an older history page while keeping the viewport anchored to the
 // rows the user is looking at: compensate for the height the prepend adds.
+const anchoringOlder = new Set<string>()
 async function loadOlderAnchored() {
   const el = messagesEl.value
   const chatId = props.chatId
-  if (!el || !chatId) return
+  // The store finishes before Vue's scroll watchers. Until the new height
+  // has been compensated they still see scrollTop 0 and request another
+  // page, counting the second prepend twice.
+  if (!el || !chatId || anchoringOlder.has(chatId)) return
+  anchoringOlder.add(chatId)
   const prevHeight = el.scrollHeight
-  await store.loadOlderMessages(chatId)
-  await nextTick()
-  if (messagesEl.value === el) el.scrollTop += el.scrollHeight - prevHeight
+  try {
+    await store.loadOlderMessages(chatId)
+    await nextTick()
+    if (messagesEl.value === el && props.chatId === chatId) el.scrollTop += el.scrollHeight - prevHeight
+  } finally {
+    anchoringOlder.delete(chatId)
+  }
 }
 
 function expandLazyStep(step: { i?: number }): void {
   const chatId = props.chatId
   if (!chatId || typeof step.i !== 'number') return
   void store.expandMessagePart(chatId, step.i)
-}
-
-// Land the viewport on the start of the reply when it is taller than the
-// viewport, otherwise at the bottom. Direct scrollTop assignments only.
-// The reply of the turn that just ended: only a reply that follows the last
-// user message belongs to it.
-function turnReplyEl(el: HTMLElement): HTMLElement | null {
-  const users = el.querySelectorAll<HTMLElement>('[data-msg-role="user"]')
-  const lastUserEl = users.length ? users[users.length - 1] : null
-  const replies = Array.from(el.querySelectorAll<HTMLElement>('[data-msg-role="assistant"]'))
-    .filter(r => !lastUserEl || Boolean(lastUserEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
-  return replies.length ? replies[replies.length - 1] : null
-}
-
-// The reply was already on screen as the streaming update. A reply that fits
-// the viewport lands at the bottom, so its actions show and nothing covers its
-// last line. A taller one starts where that text started, so the handover
-// neither jumps nor re-lands; following the tail resumes only if that leaves
-// the reader at the bottom.
-function landOnReplyAt(top: number) {
-  const el = messagesEl.value
-  if (!el) return
-  const reply = turnReplyEl(el)
-  if (!reply || reply.offsetHeight <= el.clientHeight - 32) {
-    landOnReply()
-    return
-  }
-  const text = reply.querySelector<HTMLElement>('.message-content') || reply
-  el.scrollTop = el.scrollTop + (text.getBoundingClientRect().top - el.getBoundingClientRect().top) - top
-  lastScrollTop = el.scrollTop
-  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
-}
-
-function landOnReply() {
-  const el = messagesEl.value
-  if (!el) return
-  const reply = turnReplyEl(el)
-  if (!reply) {
-    scrollToBottom()
-  } else if (reply.offsetHeight > el.clientHeight - 32) {
-    const delta = reply.getBoundingClientRect().top - el.getBoundingClientRect().top
-    el.scrollTop = el.scrollTop + delta - 16
-    lastScrollTop = el.scrollTop
-    isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
-  } else {
-    scrollToBottom()
-  }
-  checkScroll()
 }
 
 function scrollToBottom() {
@@ -2863,13 +3028,31 @@ function scrollToBottom() {
   isNearBottom.value = true
 }
 
+let tailCheckPending = false
 // Scroll after layout when we're already following the tail. Call checkScroll
 // only after scrolling — running it first clears isNearBottom when new content
 // just grew the list (user bubble, streaming indicator, etc.).
 function stickToBottomIfNeeded() {
   // ResizeObserver can run before the scroll event. Give a reader who has
   // already moved upward the same chance to leave the tail in that frame.
-  if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
+  const el = messagesEl.value
+  if (el && el.scrollTop < lastScrollTop - 1) {
+    checkScroll()
+    // A stream update can land between the scroll and the passive wheel.
+    // Give input one frame to arrive before correcting an unexplained drop.
+    if (isNearBottom.value && el.scrollTop < lastScrollTop - 1) {
+      if (!tailCheckPending) {
+        tailCheckPending = true
+        requestAnimationFrame(() => {
+          tailCheckPending = false
+          if (messagesEl.value !== el || !isNearBottom.value) return
+          checkScroll()
+          if (isNearBottom.value) scrollToBottom()
+        })
+      }
+      return
+    }
+  }
   if (!isNearBottom.value) return
   scrollToBottom()
 }
@@ -2960,6 +3143,7 @@ const questionSubmission = computed(() => {
   return submission && requestId === submission.requestId ? submission : undefined
 })
 const questionSubmitting = computed(() => questionSubmission.value?.pending === true)
+const dictatingAnswer = ref(false)
 const questionError = computed(() => questionSubmission.value?.error || '')
 
 function questionAnswerMap(limit = activeQuestions.value.length): Record<string, string[]> {
@@ -2988,6 +3172,8 @@ function isQuestionActive(index: number, question: ActiveQuestion): boolean {
 const questionCardVisible = computed(() =>
   activeQuestions.value.length > 0 && (dockPrimary.value === 'question' || dockExpanded.value),
 )
+// Once nothing is left to fold, the next pile-up starts folded again.
+watch(dockStripVisible, (visible) => { if (!visible) dockExpanded.value = false })
 
 type QuestionAnswer = { selected: Set<string>; other: string }
 const questionAnswers = ref<Record<number, QuestionAnswer>>({})
@@ -3168,7 +3354,7 @@ function questionPromptLabel(
 }
 
 function submitQuestionAnswers() {
-  if (questionSubmitting.value || !allQuestionsAnswered.value) return
+  if (dictatingAnswer.value || questionSubmitting.value || !allQuestionsAnswered.value) return
   if (!chat.value || chat.value.archived) return
   const qs = activeQuestions.value
   if (!qs.length) return
@@ -3280,7 +3466,7 @@ function capabilitySectionsFor(q: { current_model: string; candidates: Array<{ i
   for (const c of visionCandidates) labelMap[c.id] = c.label
   const sections: import('../lib/modelSections').ModelSection[] = []
   if (current) {
-    sections.push({ key: 'current', label: 'Current model — can’t see images', models: [current], disabled: true })
+    sections.push({ key: 'current', label: t('Current model — can’t see images'), models: [current], disabled: true })
   }
   if (visionCandidates.length) {
     const bucketSection = chatModelSections.value.find(s => s.key === capabilitySectionForBucket(bucket))
@@ -3393,7 +3579,7 @@ const filteredThinkingLevels = computed(() => {
 // The same levels for the narrow footer's menu button: '' is Auto.
 const thinkingMenuOptions = computed(() => ['', ...filteredThinkingLevels.value].map(level => ({
   value: level,
-  label: level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto',
+  label: level ? t(level.charAt(0).toUpperCase() + level.slice(1)) : t('Auto'),
 })))
 
 const showThinkingLevels = computed(() => {
@@ -3422,19 +3608,20 @@ const chipThinkingLabel = computed(() => {
 // which model its default is) the chip shows the provider alone.
 const chipProviderLabel = computed(() => providerShortLabel(modelsResponse.value, activeBucket.value))
 const chipModelLabel = computed(() => modelName(modelsResponse.value, activeBucket.value, activeModelId.value || ''))
-const chipTitle = computed(() => [chipProviderLabel.value, chipModelLabel.value, chipThinkingLabel.value].filter(Boolean).join(' · '))
 
 const inputPlaceholder = computed(() => {
   const comments = view.pendingChatComments.length + view.pendingComments.length
-  if (comments) return `Reply — ${comments} comment${comments === 1 ? '' : 's'} will be sent with it`
-  if (view.isStreaming) return 'Reply — it is queued until Ciao finishes'
-  return 'Reply to Ciao'
+  if (comments) return comments === 1
+    ? t('Reply — 1 comment will be sent with it')
+    : t('Reply — {n} comments will be sent with it').replace('{n}', String(comments))
+  if (view.isStreaming) return t('Reply — it is queued until Ciaobot finishes')
+  return t('Reply to Ciaobot')
 })
 const keyboard = useKeyboardSettings()
 const touchKeyboard = () => typeof window !== 'undefined'
   && typeof window.matchMedia === 'function'
   && window.matchMedia('(pointer: coarse)').matches
-const enterSends = () => keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
+const enterSends = () => !voice.inline && keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
 const sendChordLabel = computed(() => enterSends() ? '↩' : (isApplePlatform() ? '⌘↩' : 'Ctrl+↩'))
 
 
@@ -3443,8 +3630,8 @@ type ChatCommentDraft = ChatCommentAnchor & {
   selection: string
   text: string
 }
-const selectionAnchor = ref<{ top: number; left: number } | null>(null)
-const draftAnchor = ref<{ top: number; left: number } | null>(null)
+const selectionAnchor = ref<{ top: number; left: number; dock?: { top: number; left: number } } | null>(null)
+const { draftAnchor, followSelection } = useCommentDraftAnchor()
 
 const COMMENT_PILL_H = 44
 const commentDraft = ref<ChatCommentDraft | null>(null)
@@ -3534,6 +3721,7 @@ function updateChatSelectionAnchorFromRange(range: Range): void {
   selectionAnchor.value = {
     top: clampAnchorTop(endRect.bottom + 2, COMMENT_PILL_H),
     left: clampAnchorLeft(endRect.right + 6, popoverW),
+    dock: commentTriggerDock(endRect, msgsRect),
   }
 }
 
@@ -3613,7 +3801,7 @@ function onChatSelectionChange(): void {
 function openCommentForSelection(initialText = ''): void {
   if (!selectionAnchor.value || !lastChatSelectionText) return
   closeChatCommentPopover()
-  draftAnchor.value = { ...selectionAnchor.value }
+  followSelection({ top: selectionAnchor.value.top, left: selectionAnchor.value.left }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
   commentDraft.value = {
@@ -4091,7 +4279,6 @@ onMounted(async () => {
     messagesResizeObserver.observe(messagesContentEl.value)
   }
   await loadModels()
-  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
   await loadMentionAgents()
   notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
@@ -4105,7 +4292,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelStartupFocus()
-  composer.persistDraft()
   window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.removeEventListener('ciao:native-file-drop', onNativeDrop)
@@ -4171,26 +4357,31 @@ const userMdCache = new Map<string, string>()
 const assistantMdCache = new Map<string, string>()
 let assistantCacheTargets: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
-// Rendered output depends on the known-file-path set (for linkification), so
-// drop the cache whenever that set actually changes — keying on text alone is
-// then safe, and avoids a stale render when paths change without the text.
-watch(() => knownFilePaths.value.join('|'), () => {
+// Bumped on every cache clear and read by each renderer before its lookup: a
+// cache hit reads nothing else reactive, so without it a component that drew
+// from the cache (ChatTranscriptTurns, which ChatPanel re-renders no longer
+// reach) would keep the stale rendering.
+const mdCacheEpoch = ref(0)
+// Invalidate once per batch of changes to file links, chat links or the
+// chat that owns local links, even when the message text stays the same.
+watch([() => knownFilePaths.value.join('|'), knownChatLinksKey, () => props.chatId], () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
+  mdCacheEpoch.value += 1
 })
-watch(knownChatLinksKey, () => {
-  mdCache.clear()
-  userMdCache.clear()
-  assistantMdCache.clear()
-})
+
+function renderTraceMarkdown(text: string): string {
+  return renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+}
 
 function renderMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = mdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+  const rendered = renderTraceMarkdown(text)
   if (mdCache.size >= MAX_MD_CACHE_SIZE) {
     // Plain FIFO eviction — fine for chat scroll-back.
     const firstKey = mdCache.keys().next().value
@@ -4202,6 +4393,7 @@ function renderMarkdown(text: string): string {
 
 function renderAssistantMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   // Read before the cache lookup so a confirmed target re-renders the text.
   const targets = fileMentions.targets.value
   if (targets !== assistantCacheTargets) {
@@ -4225,6 +4417,7 @@ function userText(content: string) { return splitAttachmentBlock(content || '').
 
 function renderUserMessage(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = userMdCache.get(text)
   if (cached !== undefined) return cached
 
@@ -4258,8 +4451,9 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
   const snapshot = buildForkSnapshot(view.activeMessages, message)
   if (!snapshot) {
     store.pushErrorToast(
-      'Could not fork conversation',
+      t('Could not fork conversation'),
       'This answer is no longer available as a fork point.',
+      { source: { chatId: sourceChatId } },
     )
     return
   }
@@ -4270,8 +4464,9 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
     inputEl.value?.focus()
   } catch (error) {
     store.pushErrorToast(
-      'Could not fork conversation',
+      t('Could not fork conversation'),
       error instanceof Error ? error.message : String(error),
+      { source: { chatId: sourceChatId } },
     )
   } finally {
     forkLoadingKey.value = null
@@ -4285,6 +4480,13 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
 function handleFileLinkClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
+  const src = target.closest<HTMLAnchorElement>('a.chat-image-link')?.dataset.imageSrc
+  if (src && isChatImageSource(src)) {
+    e.preventDefault()
+    e.stopPropagation()
+    openMessageImage(src.replace(/^\/api\/images\//, ''))
+    return
+  }
   const a = target.closest('a.file-link') as HTMLAnchorElement | null
   if (!a) return
   e.preventDefault()
@@ -4320,31 +4522,40 @@ const liveTraceMetaParts = computed(() => {
   return parts
 })
 
-// Live trace detail: the step name, or an ellipsis when real tool work or visible text is in
-// progress, otherwise "Thinking..." while the model reasons.
-// What the agent is doing right now, for the live Activity line. Read from
-// the last timeline entry; empty when the timeline gives nothing concrete.
 // Permission lines still waiting for an answer. An answered one stays in the
 // trace as history but is no longer the current step (#1618).
 const openPermissionLines = computed(() => new Set(
   pendingApprovals.value.flatMap(p => activityLines(permissionActivityLine(p.tool_name, p.message))),
 ))
+// The Working line and toggle need only presence. Keep hidden deltas out
+// of the prefix comparison and timer; opening either disclosure reads now.
+const hasLiveThinking = computed(() => Boolean(view.currentStreamingThinking))
+const thinkingSource = computed(() => liveTraceOpen.value && thinkingExpanded.value ? view.currentStreamingThinking : '')
+const liveTool = computed(() => {
+  const last = view.currentTimeline.at(-1)
+  return last?.kind === 'tool'
+    ? liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds), last.completedIds)
+    : null
+})
 const liveStepLabel = computed(() => {
-  if (view.currentStreamingThinking) return ''
+  if (hasLiveThinking.value) return ''
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
-  if (last.kind === 'filecard' && last.file_path) return `Editing ${fileCardBasename(last.file_path)}`
-  if (last.kind === 'schedule') return last.card.action === 'create' ? 'Created a schedule' : 'Updated a schedule'
-  if (last.kind !== 'tool') return ''
-  return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
+  if ((last.kind === 'shell' || last.kind === 'subagent') && last.card.state === 'running') return LIVE_STEP_PLACEHOLDER
+  if (last.kind === 'filecard' && last.file_path && !last.latestCallDone) {
+    const name = fileCardBasename(last.file_path)
+    return t('Editing {name}').replace('{name}', () => name)
+  }
+  if (last.kind === 'schedule') return last.card.action === 'create' ? t('Created a schedule') : t('Updated a schedule')
+  return liveTool.value?.label || ''
 })
-// The label already says Working, so a step with no detail shows only an ellipsis.
+// A running card can have no detail yet. Once it settles, return to Thinking.
 const LIVE_STEP_PLACEHOLDER = '…'
 // The main agent is waiting rather than producing: its own text has ended
 // (a later event committed it to the timeline, or a subagent spoke since),
 // or a subagent's events are the latest while its card is the last step.
 const liveIsWaiting = computed(() => {
-  if (view.currentStreamingThinking) return false
+  if (hasLiveThinking.value) return false
   const subagentActive = Boolean(view.currentSubagentActivity)
   if (view.currentStreamingText) return subagentActive
   const last = view.currentTimeline[view.currentTimeline.length - 1]
@@ -4367,7 +4578,7 @@ const activeSubagentCard = computed(() => {
 const activeSubagentStep = computed(() => {
   const step = activeSubagentCard.value?.steps.at(-1)
   if (!step) return ''
-  if (step.kind === 'file') return `Editing ${fileCardBasename(step.file_path)}`
+  if (step.kind === 'file') return t('Editing {name}').replace('{name}', () => fileCardBasename(step.file_path))
   return describeToolStep(step.line)
 })
 // "Subagent · <step>"; with several subagents in the turn, its description names it.
@@ -4376,47 +4587,37 @@ const activeSubagentPreview = computed(() => {
   const step = activeSubagentStep.value
   if (!card || !step) return ''
   const cards = view.currentTimeline.filter(entry => entry.kind === 'subagent').length
-  const who = cards > 1 && card.description ? card.description : 'Subagent'
+  const who = cards > 1 && card.description ? card.description : t('Subagent')
   return `${who} · ${step}`
 })
 const liveWaitingPreview = computed(() => {
   if (activeSubagentPreview.value) return activeSubagentPreview.value
   const agents = runningWork.value.agents.length
-  if (agents) return agents === 1 ? 'Waiting for background agent…' : `Waiting for ${agents} background agents…`
-  if (view.currentSubagentActivity) return 'Waiting for subagent…'
+  if (agents) return agents === 1 ? t('Waiting for background agent…') : t('Waiting for {n} background agents…').replace('{n}', String(agents))
+  if (view.currentSubagentActivity) return t('Waiting for subagent…')
   const shells = runningWork.value.shells.length
-  if (shells) return shells === 1 ? 'Waiting for background shell…' : `Waiting for ${shells} background shells…`
-  return 'Waiting…'
+  if (shells) return shells === 1 ? t('Waiting for background shell…') : t('Waiting for {n} background shells…').replace('{n}', String(shells))
+  return t('Waiting…')
 })
 const liveStepPreview = computed(() => {
-  if (view.currentStreamingThinking) return 'Thinking…'
+  if (hasLiveThinking.value) return t('Thinking…')
   if (liveIsWaiting.value) return liveWaitingPreview.value
-  if (view.currentStreamingText) return 'Writing response…'
+  if (view.currentStreamingText) return t('Writing response…')
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  return 'Thinking…'
+  return liveStepLabel.value || t('Thinking…')
 })
 // Key the selected activity, not its rendered description: IDs distinguish
 // repeated same-label tools, and the line index covers providers with no IDs.
 // Live phases get a stable key, so token additions and clock ticks never slide.
 const liveStepIdentity = computed(() => {
-  if (view.currentStreamingThinking) return 'phase:thinking'
+  if (hasLiveThinking.value) return 'phase:thinking'
   if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (!last) return 'phase:thinking'
+  if (!last || (last.kind !== 'status' && !liveStepLabel.value)) return 'phase:thinking'
   const entryIndex = view.currentTimeline.length - 1
-  if (last.kind === 'tool') {
-    const lines = activityLines(last.content)
-    let lineIndex = lines.length - 1
-    while (lineIndex >= 0 && isPermissionActivityLine(lines[lineIndex]) && !openPermissionLines.value.has(lines[lineIndex].trim())) lineIndex--
-    if (lineIndex < 0) return `activity:${entryIndex}:tool:idle`
-    const toolId = last.tool_use_ids?.[lineIndex]
-    const denied = lineIndex < lines.length - 1 && !!toolId && new Set(view.currentDeniedToolUseIds).has(toolId)
-    const permissionState = isPermissionActivityLine(lines[lineIndex]) ? 'pending' : denied ? 'denied' : 'active'
-    return `activity:${entryIndex}:tool:${lineIndex}:${toolId || 'line'}:${permissionState}`
-  }
+  if (last.kind === 'tool') return `activity:${entryIndex}:tool:${liveTool.value?.key}`
   if (last.kind === 'filecard') return `activity:${entryIndex}:file:${last.tool_use_id || last.file_path}`
   return `activity:${entryIndex}:${last.kind}`
 })
@@ -4441,47 +4642,46 @@ const liveCommittedText = computed(() => {
 })
 const liveCommittedIndex = computed(() => liveCommittedText.value.last)
 const liveCommittedCount = computed(() => liveCommittedText.value.count)
-const liveUpdateStreaming = computed(() => Boolean(view.currentStreamingText.trim()))
+// Both disclosures consume the same snapshot. Only growing prefixes wait;
+// replacements, commits and chat/turn boundaries must be visible immediately.
+const LIVE_UPDATE_RENDER_MS = 100
+const liveText = ref('')
+const visibleThinking = ref('')
+let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
+function flushLiveUpdate(): void {
+  if (liveUpdateTimer !== null) clearTimeout(liveUpdateTimer)
+  liveUpdateTimer = null
+  liveText.value = view.isStreaming ? view.currentStreamingText : ''
+  visibleThinking.value = view.isStreaming ? thinkingSource.value : ''
+}
+watch(
+  [() => props.chatId, () => view.isStreaming, liveCommittedCount, () => view.currentStreamingText, thinkingSource],
+  ([id, streaming, count, text, thinking], [oldId, wasStreaming, oldCount, oldText, oldThinking]) => {
+    if (!streaming || !wasStreaming || id !== oldId || count !== oldCount
+      || (text !== oldText && (!oldText?.trim() || !text.startsWith(oldText)))
+      || (thinking !== oldThinking && (!oldThinking || !thinking.startsWith(oldThinking)))) {
+      flushLiveUpdate()
+    } else if (liveUpdateTimer === null) {
+      liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
+    }
+  }, { immediate: true },
+)
+onBeforeUnmount(() => { if (liveUpdateTimer !== null) clearTimeout(liveUpdateTimer) })
+const liveUpdateStreaming = computed(() => Boolean(liveText.value.trim()))
 // Which text step this is: its place among the turn's text steps. A streaming
 // step keeps the same key once committed, so it does not remount or re-fade.
 const liveUpdateKey = computed(() => liveUpdateStreaming.value ? liveCommittedCount.value : liveCommittedCount.value - 1)
-const liveUpdateRaw = computed(() => {
-  if (liveUpdateStreaming.value) return view.currentStreamingText
+const liveUpdateSource = computed(() => {
+  if (liveUpdateStreaming.value) return liveText.value
   const entry = view.currentTimeline[liveCommittedIndex.value]
   return entry?.kind === 'text' ? entry.content : ''
 })
-// Streaming text re-renders at most every LIVE_UPDATE_RENDER_MS rather than
-// per token, and outside the markdown cache, which would fill with prefixes.
-const LIVE_UPDATE_RENDER_MS = 100
-const liveUpdateSource = ref('')
-const liveUpdateSourceStreaming = ref(false)
-let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
-// Whether the update on screen was text still being written: at the turn's
-// end that text is the reply, and the reply takes its place on screen.
-let liveUpdateShownStreaming = false
-function flushLiveUpdate(): void {
-  if (liveUpdateTimer) clearTimeout(liveUpdateTimer)
-  liveUpdateTimer = null
-  liveUpdateSource.value = liveUpdateRaw.value
-  liveUpdateSourceStreaming.value = liveUpdateStreaming.value
-  if (liveUpdateSource.value) liveUpdateShownStreaming = liveUpdateSourceStreaming.value
-  nextTick(measureLiveUpdate)
-}
-watch([liveUpdateRaw, liveUpdateKey], ([text, key], [, previousKey]) => {
-  const growing = liveUpdateStreaming.value && key === previousKey && Boolean(liveUpdateSource.value) && text.startsWith(liveUpdateSource.value)
-  if (!growing) {
-    flushLiveUpdate()
-    return
-  }
-  if (!liveUpdateTimer) liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
-}, { immediate: true })
-onBeforeUnmount(() => { if (liveUpdateTimer) clearTimeout(liveUpdateTimer) })
+// Never fill the settled trace cache with partial prefixes.
+const liveThinkingHtml = computed(() => renderTraceMarkdown(visibleThinking.value))
 const liveUpdateHtml = computed(() => {
   const text = liveUpdateSource.value
   if (!text) return ''
-  return liveUpdateSourceStreaming.value
-    ? renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
-    : renderMarkdown(text)
+  return liveUpdateStreaming.value ? renderTraceMarkdown(text) : renderMarkdown(text)
 })
 // An open trace already shows the update as its newest text step.
 const showLiveUpdate = computed(() => view.isStreaming && !liveTraceOpen.value && Boolean(liveUpdateSource.value))
@@ -4505,11 +4705,11 @@ function measureLiveUpdate(): void {
 }
 useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
 
-// A new text step replaces the old one collapsed.
-watch(() => [props.chatId, liveUpdateKey.value] as const, () => {
+// Keep Show more until the replacement is measured. Removing it even for
+// the layout read in measureLiveUpdate clamps scrollTop, then restoring it
+// leaves both observed boxes the same size, with no resize to follow.
+watch([() => props.chatId, liveUpdateKey], () => {
   liveUpdateExpanded.value = false
-  liveUpdateOverflows.value = false
-  nextTick(measureLiveUpdate)
 })
 // Announced once per text step, when it is finished rather than per token.
 // Opening another chat is not a new step: its latest one is on screen,
@@ -4524,16 +4724,7 @@ watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index],
   const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
   liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
 })
-watch(showLiveUpdate, shown => { if (shown) nextTick(measureLiveUpdate) })
-
-// Where the streaming update's text starts in the transcript viewport, read
-// before the turn's end re-renders, so the reply can start at the same place.
-function liveUpdateHandoverTop(): number | null {
-  const el = messagesEl.value
-  const body = liveUpdateBodyEl.value
-  if (!el || !body || !el.contains(body) || !liveUpdateShownStreaming) return null
-  return body.getBoundingClientRect().top - el.getBoundingClientRect().top
-}
+watch([liveUpdateBodyEl, liveUpdateKey, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
 
 function toggleLiveUpdate(): void {
   const expanding = !liveUpdateExpanded.value
@@ -4549,9 +4740,6 @@ function toggleLiveUpdate(): void {
     lastScrollTop = top
     if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
       isNearBottom.value = false
-      // Hold the finished trace open at the turn's end, so the text being
-      // read does not fold away under the reader.
-      liveTraceReading.value = true
     }
   })
 }
@@ -4563,6 +4751,9 @@ function toggleLiveUpdate(): void {
 // through to `open`, which will 415 and show a clear error.
 function openFileCard(filePath: string): void {
   if (!filePath) return
+  // Archiving moves an artifact's folder, so an older link follows it.
+  const artifactId = managedArtifactId(filePath)
+  filePath = (artifactId && railFiles.value.find(row => row.artifactId === artifactId)?.file_path) || filePath
   const cid = chat.value?.chat_id || ''
   if (isImageFilePath(filePath)) {
     fileViewer.openImage(filePath, cid)
@@ -4628,6 +4819,17 @@ function attachTurnMeta(items: RenderItem[], meta: TurnMeta | null): void {
   if (last && last.kind === 'assistant') last.meta = meta
 }
 
+// History prepends and index refreshes rebuild the list. Lex each unchanged
+// reply only once, and release the cached paths when its row leaves memory.
+const replyLinks = new WeakMap<ChatMessage, { text: string; paths: string[] }>()
+function deliveredLinks(message: ChatMessage) {
+  const cached = replyLinks.get(message)
+  if (cached?.text === message.content) return cached.paths
+  const paths = replyFileLinks(message.content)
+  replyLinks.set(message, { text: message.content, paths })
+  return paths
+}
+
 const renderItems = computed<RenderItem[]>(() => {
   const items: RenderItem[] = []
   let buffer: ChatMessage[] = []
@@ -4641,13 +4843,15 @@ const renderItems = computed<RenderItem[]>(() => {
     // Accumulated before any early return below, so a turn split across two
     // flushes still ends with one complete footer on its last bubble.
     turnMeta = turnMetaFrom(buffer, turnMeta)
-    const turnOutputs = collectTraceOutputs(buffer)
     // Prefer the last non-progress assistant text as the final reply so Claude
     // "Now let me…" narration folds into Activity; fall back to the last text
     // so a short clarifying question still surfaces. Matches buildTurnParts.
     const finalIdx = findFinalAnswerIndex(buffer)
     const finalMsg = finalIdx >= 0 ? buffer[finalIdx] : null
     const trailing = finalIdx >= 0 ? buffer.slice(finalIdx + 1) : []
+    const interrupted = finalMsg && isInterruptedTail(finalMsg, trailing)
+    const links = finalMsg && !finalMsg.is_error && !interrupted ? deliveredLinks(finalMsg) : []
+    const turnOutputs = collectTraceOutputs(buffer, outputRepoRoots.value, links, chatArtifacts.value)
 
     // If narration is followed by `_thinking` blocks, the turn was interrupted
     // mid-thought. Fold everything into a trace so the user doesn't see a
@@ -4660,7 +4864,7 @@ const renderItems = computed<RenderItem[]>(() => {
     // text. In that case the answer text is the real reply and must render as
     // a normal assistant bubble; the trailing tools just join the trace.
 
-    if (finalMsg && isInterruptedTail(finalMsg, trailing)) {
+    if (interrupted) {
       items.push(withKey({
         kind: 'trace',
         steps: buffer.slice(),
@@ -4746,6 +4950,21 @@ const renderItems = computed<RenderItem[]>(() => {
   return dedupeRenderItemKeys(items)
 })
 
+// Prepending history shifts render indices, and a reload can replace the
+// optimistic step text/timestamps. Track each disclosure by its turn and
+// position within that turn (a turn can contain several replies).
+const traceKeys = computed(() => {
+  let turn: string | number | undefined
+  let ordinal = 0
+  return renderItems.value.map(item => {
+    if (item.kind === 'user') {
+      turn = item.msg.turn_index ?? item.key
+      ordinal = 0
+    }
+    return item.kind === 'trace' && turn !== undefined ? `${turn}:${ordinal++}` : item.key
+  })
+})
+
 // Completed final reply bubbles are the only discovery input; the trace,
 // system rows and an errored reply are never scanned for mentions.
 const assistantBubbleMessages = computed(() => renderItems.value
@@ -4753,6 +4972,229 @@ const assistantBubbleMessages = computed(() => renderItems.value
   .map(i => i.msg))
 const fileMentions = useFileMentions(() => fileMentionContext.value, () => assistantBubbleMessages.value, () => view.isStreaming)
 const transcriptEmpty = computed(() => renderItems.value.length === 0)
+
+// Server history can replace the optimistic timestamp. Keep the turn and
+// reply fingerprint stable across navigation without retaining conversation text.
+const voiceKeys = new WeakMap<ChatMessage, { text: string; hash: number }>()
+function readAnswer(event: MouseEvent, item: RenderItem & { kind: 'assistant' }) {
+  const row = (event.currentTarget as HTMLElement).closest('.message-row')
+  voice.read(voiceKey(item), item.msg.content, row?.querySelector('.message-content'))
+}
+function voiceKey(item: RenderItem & { kind: 'assistant' }) {
+  const text = item.msg.content
+  const cached = voiceKeys.get(item.msg)
+  if (cached?.text === text) return `${item.turnIndex}:${cached.hash}`
+  let hash = 0
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash, 31) + text.charCodeAt(i) | 0
+  voiceKeys.set(item.msg, { text, hash })
+  return `${item.turnIndex}:${hash}`
+}
+const lastVoiceReply = computed(() => {
+  const items = renderItems.value
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.kind === 'assistant' && !item.msg.is_error && !item.msg.background_progress && item.msg.content?.trim()) {
+      return { key: voiceKey(item), text: item.msg.content }
+    }
+  }
+  return undefined
+})
+const voiceModeBlocked = computed(() =>
+  !!chat.value?.archived || modeWritePending.value
+  || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length,
+)
+const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
+let voiceAttachmentFailed = false
+const voiceState = {
+  get active() { return !props.inactive && !!chat.value },
+  // Staged attachments ride on the spoken message; only typed text is an
+  // unsent draft that keeps voice mode from opening or sending over it.
+  get hasDraft() { return !!inputText.value.trim() },
+  get blocked() { return voiceModeBlocked.value },
+  get loading() { return view.messageHistoryLoading },
+  get streaming() { return view.isStreaming },
+  get queued() { return store.queuedFor(props.chatId).some(entry => !entry.waiting) },
+  get liveText() { return view.isStreaming ? store.narrationFor(props.chatId) : '' },
+  get reply() { return lastVoiceReply.value },
+  get update() {
+    if (!view.isStreaming) return ''
+    const step = view.currentTimeline[liveCommittedIndex.value]
+    return step?.kind === 'text' ? plainText(step.content) : ''
+  },
+}
+const voice = composerDictation.connect({
+  key: props.chatId,
+  state: voiceState,
+  resize: () => autoResize(),
+  focus: () => focusComposer(),
+  send: text => {
+    if (composerActionBlocked.value || voiceAttachmentFailed || inputText.value.trim()) return false
+    inputText.value = text
+    return !!send()
+  },
+  submit: () => send(),
+  persist: () => composer.persistDraft(),
+  chatId: props.chatId,
+})
+watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
+const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
+const voiceDockOpen = computed(() => voice.open && !voice.inline)
+watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flush: 'sync' })
+
+// Below the width where the full composer bar still fits on one row, the bar
+// becomes the primary action plus one options button. Measured from the real
+// controls, so it only collapses when there is no space.
+const router = useRouter()
+const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
+const compactComposerBar = ref(false)
+const chatLoops = computed(() => (chat.value?.archived
+  ? []
+  : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
+const loopMenuLabel = computed(() => {
+  const loops = chatLoops.value
+  if (!loops.length) return ''
+  if (loops.length > 1) return t('{n} loops').replace('{n}', String(loops.length))
+  return loopSummary(loops[0], nowTs.value)
+})
+const modelMenuDetail = computed(() => [chipModelLabel.value, chipThinkingLabel.value]
+  .filter(Boolean).join(' · ') || chipProviderLabel.value || t('Loading model…'))
+const showStartVoiceMenu = computed(() => showVoiceButtons.value && !hasMessageText.value
+  && !view.isStreaming && !voice.inline && !voice.preparing)
+const hiddenComposerState = computed(() => chatLoops.value.length > 0
+  || runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0
+  || voice.inline || voice.preparing)
+
+function openComposerModelPicker() {
+  pickerMode.value = 'normal'
+  recoveryContext.value = null
+  stagedThinkingLevel.value = null
+  showModelPicker.value = true
+}
+
+function handleComposerDictate() {
+  if (voice.preparing) {
+    voice.requestEnd()
+    return
+  }
+  if (voice.inline) voice.submit()
+  else startDictation()
+}
+
+function openComposerLoop() {
+  if (chatLoops.value.length > 1) {
+    void router.push('/automations/loops')
+    return
+  }
+  const [loop] = chatLoops.value
+  if (loop) void router.push(`/schedules/${loop.schedule_id}`)
+}
+
+async function stopComposerLoop() {
+  const [loop] = chatLoops.value
+  if (!loop || chatLoops.value.length !== 1) return
+  const source = { chatId: props.chatId, scheduleId: loop.schedule_id, workspace: loop.workspace || store.activeWorkspace }
+  try {
+    await taskStore.deleteSchedule(loop.schedule_id)
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 404) await taskStore.fetchSchedules().catch(() => undefined)
+    else store.pushErrorToast('Could not stop the loop', 'Try again.', { source })
+  }
+}
+
+function fullComposerBarFits(bar: HTMLElement): boolean {
+  if (!bar.clientWidth) return true
+  const hadCompact = bar.classList.contains('composer-bar--compact')
+  if (hadCompact) bar.classList.remove('composer-bar--compact')
+  try {
+    const style = getComputedStyle(bar)
+    const rect = bar.getBoundingClientRect()
+    const left = rect.left + parseFloat(style.paddingLeft || '0')
+    const right = rect.right - parseFloat(style.paddingRight || '0')
+    const controls = Array.from(bar.children).filter((el): el is HTMLElement => {
+      if (!(el instanceof HTMLElement)) return false
+      const s = getComputedStyle(el)
+      if (s.display === 'none' || s.visibility === 'hidden') return false
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    })
+    if (!controls.length) return true
+    const centers = controls.map(el => {
+      const r = el.getBoundingClientRect()
+      return r.top + r.height / 2
+    })
+    const oneRow = Math.max(...centers) - Math.min(...centers) <= 4
+    const inside = controls.every(el => {
+      const r = el.getBoundingClientRect()
+      return r.left >= left - 1 && r.right <= right + 1
+    })
+    return oneRow && inside && bar.scrollWidth <= bar.clientWidth + 1
+  } finally {
+    if (hadCompact) bar.classList.add('composer-bar--compact')
+  }
+}
+
+function syncComposerBarFit() {
+  const bar = composerBarEl.value
+  if (!bar || showModelPicker.value) return
+  // Active dictation and conversational voice keep the full bar: their
+  // controls are already laid out to wrap on narrow phones, and hiding them
+  // behind the options menu would take away the recording controls.
+  if (voiceDockOpen.value || voice.inline || voice.preparing) {
+    if (compactComposerBar.value) compactComposerBar.value = false
+    return
+  }
+  const next = !fullComposerBarFits(bar)
+  if (compactComposerBar.value !== next) compactComposerBar.value = next
+}
+
+let composerBarObserver: ResizeObserver | null = null
+let composerBarWidth = -1
+onMounted(() => {
+  void nextTick(() => {
+    const bar = composerBarEl.value
+    if (!bar) return
+    composerBarWidth = bar.clientWidth
+    if (typeof ResizeObserver !== 'undefined') {
+      composerBarObserver = new ResizeObserver(entries => {
+        const width = entries[0]?.contentRect.width ?? bar.clientWidth
+        if (Math.abs(width - composerBarWidth) < 0.5) return
+        composerBarWidth = width
+        syncComposerBarFit()
+      })
+      composerBarObserver.observe(bar)
+    }
+    syncComposerBarFit()
+  })
+})
+onBeforeUnmount(() => { composerBarObserver?.disconnect() })
+watch([
+  inputText, hasComposerContent, showStopAction, showVoiceButtons,
+  () => voice.inline, () => voice.preparing, voiceDockOpen,
+  () => activeModelId.value, chipModelLabel, chipProviderLabel, chipThinkingLabel, loopMenuLabel,
+  () => runningWork.value.agents.length, () => runningWork.value.shells.length,
+  () => chatLoops.value.length, questionCardVisible,
+], () => { void nextTick(syncComposerBarFit) }, { flush: 'post' })
+watch(showModelPicker, (open, wasOpen) => {
+  if (open) return
+  void nextTick(syncComposerBarFit)
+  if (!wasOpen || !compactComposerBar.value) return
+  void nextTick(() => {
+    const active = document.activeElement
+    if (!active || active === document.body) composerOptionsBtn.value?.focus({ preventScroll: true })
+  })
+}, { flush: 'post' })
+
+useQuickActions({
+  chatId: props.chatId,
+  ready: () => voiceState.active && store.activeChatId === props.chatId && showVoiceButtons.value
+    && !voiceState.loading && store.hasConfirmedEmptyHistory(props.chatId)
+    && !voiceState.streaming && !voiceState.queued && !voice.open
+    && !chat.value.user_turn_count && transcriptEmpty.value && !hasComposerContent.value && !uploadsInFlight.value
+    && !inputText.value && !!inputEl.value,
+  chat: focusComposer,
+  dictate: startDictation,
+  voice: () => voice.start(),
+})
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
@@ -4815,59 +5257,69 @@ function holdTraceOpen() {
   })
   if (traceIdx < 0) return
   checkScroll()
-  openTraces.value = { ...openTraces.value, [traceIdx]: true }
-  pendingCollapseIdx.value = traceIdx
+  const key = traceKeys.value[traceIdx]
+  openTraces.value = { ...openTraces.value, [key]: true }
+  pendingCollapseKey.value = key
   if (!isNearBottom.value) pendingCollapseArmed.value = true
 }
 
 // Keep the live trace body on its newest step unless the user scrolled up in it.
 watch(
-  () => [view.currentTimeline.length, view.currentStreamingText, view.currentStreamingThinking],
+  [
+    liveTraceBodyEl,
+    () => liveTraceOpen.value ? view.currentTimeline.length : 0,
+    () => liveTraceOpen.value ? liveStepIdentity.value : '',
+    () => liveTraceOpen.value ? liveText.value : '',
+    visibleThinking,
+  ],
   () => {
-    nextTick(() => {
-      const body = liveTraceBodyEl.value
-      if (body && liveBodyAtBottom.value) body.scrollTop = body.scrollHeight
-    })
+    const body = liveTraceBodyEl.value
+    if (body && liveBodyAtBottom.value) body.scrollTop = body.scrollHeight
   },
+  { flush: 'post' },
 )
+
+// WebKit clamps scrollTop when the old tail unmounts, even if its replacement
+// fits the old offset in the same patch. Both the live-to-final swap and the
+// subsequent history refresh can do this. Preserve the pre-patch offset even
+// when following: a same-height replacement won't trigger ResizeObserver.
+watch(renderItems, () => {
+  const el = messagesEl.value
+  if (!el) return
+  const top = el.scrollTop
+  // A layout shrink can clamp the old tail just before history adds a row.
+  // Record that confirmed bottom now, while we can still distinguish it
+  // from an upward scroll awaiting its wheel event.
+  if (isNearBottom.value && top < lastScrollTop && el.scrollHeight - el.clientHeight - top <= 4) {
+    lastScrollTop = top
+  }
+  nextTick(() => {
+    if (messagesEl.value === el && el.scrollTop < top) el.scrollTop = top
+  })
+})
 
 // Auto-scroll only when the user is already near the bottom.
 // Use direct scrollTop assignment instead of scrollIntoView — the latter
 // can stop short of the absolute bottom with smooth scrolling, especially
 // inside flex containers where the anchor is a zero-height child.
-let prevStreaming = view.isStreaming
-let prevStreamingChatId = props.chatId
 watch(
-  () => [view.activeMessages.length, view.currentStreamingText, view.currentActivity.length, view.isStreaming],
-  () => {
-    const streaming = view.isStreaming
-    // A chat switch also flips isStreaming; that is not a turn end.
-    const justFinished = prevStreaming && !streaming && prevStreamingChatId === props.chatId
-    prevStreaming = streaming
-    prevStreamingChatId = props.chatId
-    if (justFinished) {
-      // Read before this render removes the live block.
-      const handoverTop = liveUpdateHandoverTop()
-      if (liveTraceReading.value && (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
-        // The reader scrolled away from the bottom (of the transcript, or of
-        // the live body while it is still open): hold the finished trace
-        // open until they come back. A reader at the bottom, or one who only
-        // expanded the live trace, gets the collapsed turn and the landing on
-        // the reply.
-        nextTick(holdTraceOpen)
-        return
-      }
-      if (isNearBottom.value) {
-        nextTick(() => handoverTop === null ? landOnReply() : landOnReplyAt(handoverTop))
-        return
-      }
+  [
+    () => props.chatId, () => view.isStreaming, () => view.activeMessages.length,
+    liveUpdateSource, visibleThinking, liveStepIdentity,
+  ],
+  ([id, streaming], [previousId, wasStreaming]) => {
+    // The switch watcher owns that landing, even when streaming also flips.
+    if (id !== previousId) return
+    if (wasStreaming && !streaming && liveTraceOpen.value &&
+        (!isNearBottom.value || !liveBodyAtBottom.value)) {
+      nextTick(holdTraceOpen)
+      return
     }
     nextTick(() => {
       stickToBottomIfNeeded()
       checkScroll()
     })
   },
-  { deep: true }
 )
 
 function handleInput(): void {
@@ -4879,6 +5331,8 @@ function handleKeydown(e: KeyboardEvent) {
   // IME uses Enter to accept a candidate. Let the browser and composition
   // system finish that interaction before any picker or send logic runs.
   if (e.isComposing || e.keyCode === 229) return
+  // During Dictate even an open picker must leave Enter to the textarea.
+  if (voice.inline && e.key === 'Enter' && !e.metaKey && !e.ctrlKey) return
   // Mention navigation uses the same keyboard-first picker contract as slash
   // commands, but only consumes keys while an @ token is active.
   if (mentionPicker.handleKeydown(e)) return
@@ -4934,7 +5388,18 @@ function handleKeydown(e: KeyboardEvent) {
   // so ArrowUp/ArrowDown keep their normal cursor-navigation meaning while a
   // prompt is being edited. Once recall starts, the arrows walk that session's
   // bounded history and Down restores the draft that was present beforehand.
-  if (handlePromptHistoryKey(e)) return
+  if (!voice.inline && handlePromptHistoryKey(e)) return
+
+  // Empty Enter acts on the first queue row independently of Enter-to-send.
+  // Holding the key must not interrupt the turn that the first press started.
+  const first = view.currentQueued[0]
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.ctrlKey && e.metaKey)
+    && first && !inputText.value && !hasComposerContent.value
+    && !voice.open && !voice.inline && !composerActionBlocked.value) {
+    e.preventDefault()
+    if (!e.repeat) store.sendQueuedNow(chat.value.chat_id, [first.id], view.isStreaming)
+    return
+  }
 
   if (e.key === 'Enter' && enterSends() && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault()
@@ -4963,7 +5428,7 @@ function handleKeydown(e: KeyboardEvent) {
 // focused there, this must still decline so the button's own Enter
 // activation runs instead of sending the unrelated composer draft.
 function handleSendShortcut(): boolean {
-  if (chat.value.archived || !canSend.value) return false
+  if (voice.open || chat.value.archived || !canSend.value) return false
   if (commentDraft.value || editingChatCommentId.value) return false
   send()
   return true
@@ -4976,9 +5441,13 @@ function handleInputFocus() {
     // so the latest content sits above the input. Use direct scrollTop
     // assignment instead of scrollIntoView, which can trigger unwanted
     // page-level scroll on iOS and conflict with visualViewport sizing.
+    const focusedAt = performance.now()
     setTimeout(() => {
-      const el = messagesEl.value
-      if (el) el.scrollTop = el.scrollHeight
+      // A reader who scrolled since the focus keeps their place.
+      if (readerPointerHeld || readerScrollUntil > focusedAt + READER_SCROLL_MS) return
+      // Following the tail: let a wheel WebKit has yet to deliver explain a drop.
+      if (isNearBottom.value) stickToBottomIfNeeded()
+      else if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight
     }, 300)
   }
 }
@@ -4986,8 +5455,12 @@ function handleInputFocus() {
 function send() {
   if (chat.value.archived) return
   if (modeWritePending.value) return
-  if (uploadsInFlight.value) return
-  const text = inputText.value.trim()
+  if (uploadsInFlight.value || reviewImages.value) return
+  if (voice.inline) {
+    voice.sendDictation()
+    return
+  }
+  const text = trimPrompt(inputText.value)
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
   if (!text && !hasAttachments) return
@@ -5003,13 +5476,17 @@ function send() {
   // When any comments exist and there is no typed text, sendMessage builds
   // the composed content from the comment blocks, so we pass an empty string
   // here. The user sees the actual content in their bubble, not a placeholder.
-  const sent = store.sendMessage(chat.value.chat_id, sendText, undefined, () => {
-    composer.clearDraft(chat.value.chat_id)
-  })
+  const chatId = chat.value.chat_id
+  const clear = () => composer.clearDraft(chatId)
+  const corrections = composerDictation.corrections()
+  const sent = corrections.length
+    ? store.sendMessage(chatId, sendText, undefined, clear, corrections)
+    : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
   nativeHaptic('send')
+  composerDictation.clearCorrections()
   // Sending implies following the reply: jump to the bottom even if the
   // user had scrolled up, so their bubble and the response are in view.
   // Double nextTick + rAF: the user bubble and streaming row render after
@@ -5022,6 +5499,7 @@ function send() {
       requestAnimationFrame(() => scrollToBottom())
     })
   })
+  return true
 }
 
 
@@ -5032,6 +5510,17 @@ function send() {
 // any images it carried — without draining the live composer.
 function isErrorMsg(content: string): boolean {
   return typeof content === 'string' && content.startsWith('Error:')
+}
+
+// Match the engine's _after_answer_warning on live and stored system rows.
+// A generic warning doesn't guarantee that the answer was retained.
+const keptReply = /^Warning: ([\w.-]+|the agent) reported an error after the answer had finished streaming\. The answer is kept\.(?: |$)/
+function replyWarningText(content: string): string {
+  const id = keptReply.exec(content)![1]
+  if (id === 'the agent') return t('The agent reported an error')
+  const name = BUCKET_DEFS.value.find(item => item.key === id)?.label
+    ?? (id === 'opencode' ? 'OpenCode' : id[0].toUpperCase() + id.slice(1))
+  return t('Error from {provider}').replace('{provider}', () => name)
 }
 function lastUserBefore(errorIdx: number): { text: string; images: string[] } | null {
   const items = renderItems.value
@@ -5059,7 +5548,8 @@ const retryCoveredFixable = computed(() => {
 // How a verified failure is retried: 'resend' re-sends the original request
 // (the failed turn never reached the agent, so there is nothing to continue),
 // 'continue' resumes the provider session with "continue".
-type RecoveryMode = 'resend' | 'continue'
+// 'replay' requires confirmation because the original may have run.
+type RecoveryMode = 'resend' | 'continue' | 'replay'
 const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
 // True while the failure shown is being verified, so a disabled Retry says why.
 const recoveryChecking = ref(false)
@@ -5089,36 +5579,38 @@ watch(
     try {
       const path = `/api/chats/${encodeURIComponent(chatId)}`
       const before = await api.get<ChatInfo>(path)
-      type Page = { items: ChatMessage[]; total?: number; hasMore?: boolean; nextOffset?: number | null }
-      const history = await api.get<Page | ChatMessage[]>(`${path}/messages?limit=50`)
-      const rows = Array.isArray(history) ? history : [...history.items]
+      const history = readHistory(await api.get<HistoryPage | ChatEvent[]>(`${path}/messages?limit=50`))
+      const rows = Array.isArray(history) ? history : [...history.rows]
       if (!Array.isArray(history)) {
         let page = history
         let offset = 0
         while (!rows.some(row => row.role === 'user') && page.hasMore) {
           if (typeof page.nextOffset !== 'number' || page.nextOffset <= offset) return
           offset = page.nextOffset
-          page = await api.get<Page>(`${path}/messages?offset=${offset}&limit=50`)
+          const older = readHistory(await api.get<HistoryPage>(`${path}/messages?offset=${offset}&limit=50`))
+          if (Array.isArray(older)) return
+          page = older
           if (page.total !== history.total) return
-          rows.unshift(...page.items)
+          rows.unshift(...page.rows)
         }
       }
       const after = await api.get<ChatInfo>(path)
       if (generation === recoveryReadGeneration && after.failure_id && before.failure_id === after.failure_id
           && chat.value?.failure_id === after.failure_id && !after.session_id
-          && !after.resend_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
+          && !after.resend_eligible && !after.replay_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
         recoverySentWithoutSession.value = true
       }
       const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
       const lastUser = [...rows].reverse().find(row => row.role === 'user')
       if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
           || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id
-          || !(after.resend_eligible || after.recovery_eligible)
+          || !(after.resend_eligible || after.replay_eligible || after.recovery_eligible)
           || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
           || lastUser?.turn_index !== after.user_turn_count - 1
           || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
           || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
-      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode: after.resend_eligible ? 'resend' : 'continue' }
+      const mode = after.replay_eligible ? 'replay' : after.resend_eligible ? 'resend' : 'continue'
+      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode }
     } catch {
       // A failed or lagging read cannot establish which failure is displayed.
     } finally {
@@ -5191,7 +5683,7 @@ async function checkUnknownRecovery() {
     const status = await store.checkRecoveryStatus(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery status', body: `Status: ${status.status}; mode: ${status.mode}; state: ${status.recovery_state || 'not reported'}. Refresh and reconcile the chat before taking further action.` })
   } catch (e) {
-    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`)
+    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`, { source: { chatId } })
   }
 }
 async function acknowledgeUnknownRecovery() {
@@ -5204,7 +5696,7 @@ async function acknowledgeUnknownRecovery() {
     await store.acknowledgeRecoveryReconciled(chatId)
     store.pushToast({ chat_id: chatId, title: 'Recovery warning cleared', body: 'Refresh the chat to verify the current failure before continuing.' })
   } catch (e) {
-    store.pushErrorToast('Recovery is not reconciled', errorMessage(e))
+    store.pushErrorToast('Recovery is not reconciled', errorMessage(e), { source: { chatId } })
   }
 }
 // The next row that is not a trace, or -1.
@@ -5244,26 +5736,35 @@ function errorHasActions(errorIdx: number, content: string): boolean {
 // Why the error card's Retry cannot run now, or '' when it can. Shown under the
 // card and as the button's title, so a disabled Retry is never a silent no-op.
 function retryBlockedReason(errorIdx: number): string {
-  if (view.isStreaming) return 'Retry is available when the current turn ends.'
+  if (view.isStreaming) return t('Retry is available when the current turn ends.')
+  if (store.recoveryInFlight.has(chat.value.chat_id)) return t('Retry in progress…')
   if (recoveryForError(errorIdx)) return ''
-  if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
+  if (recoveryChecking.value) return t('Checking this failure before Retry is offered…')
   if (recoverySentWithoutSession.value) {
-    return 'The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.'
+    return t('The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.')
   }
-  return 'Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.'
+  return t('Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.')
 }
 // What the error card's Retry will send, for the line under the card.
 function retryNote(errorIdx: number): string {
   const ready = recoveryForError(errorIdx)
   if (!ready) return retryBlockedReason(errorIdx)
+  if (ready.mode === 'replay') return t('The session ended. Retrying the original request may repeat work.')
   return ready.mode === 'resend'
-    ? 'The request never reached the agent. Retry sends the original request again.'
-    : 'Retry sends “continue”, not the original request. The provider may no longer have the session.'
+    ? t('The request never reached the agent. Retry sends the original request again.')
+    : t('Retry sends “continue”, not the original request. The provider may no longer have the session.')
 }
-// Run a verified retry: re-send the request that never reached the agent, or continue the session.
 async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
-  if (ready.mode === 'resend') await store.resendFailedTurn(ready.chatId, ready.failureId)
-  else await store.continueRecovery(ready.chatId, ready.failureId, true)
+  if (ready.mode === 'continue') return store.continueRecovery(ready.chatId, ready.failureId, true)
+  if (ready.mode === 'replay') {
+    if (!await askConfirm(t('The original request will run in a new session. Any actions already taken could happen twice.'), {
+      title: t('Retry the original request?'), confirmLabel: t('Retry request'),
+    })) return
+    if (chat.value?.chat_id !== ready.chatId || chat.value.failure_id !== ready.failureId
+        || chat.value.archived || view.isStreaming || hasPendingRetry.value
+        || readyRecovery.value?.failureId !== ready.failureId || readyRecovery.value.mode !== 'replay') return
+  }
+  await store.resendFailedTurn(ready.chatId, ready.failureId, ready.mode === 'replay')
 }
 async function retryFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
@@ -5271,9 +5772,9 @@ async function retryFromError(errorIdx: number) {
   try {
     await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast(ready.mode === 'resend' ? 'Could not retry' : 'Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+    store.pushErrorToast(ready.mode === 'continue' ? 'Could not continue' : 'Could not retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5295,20 +5796,21 @@ function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 
   if (action === 'sign-in') return null
   // Hourly recovery sends "continue"; a request that never reached the agent
   // has nothing to continue, so its Retry is the only resend.
-  if (recoveryForError(errorIdx)?.mode === 'resend') return null
+  const recovery = recoveryForError(errorIdx)
+  if (recovery && recovery.mode !== 'continue') return null
   return 'retry-hourly'
 }
 
 // Arm the chat's hourly deferred retry with the turn that hit the limit.
 async function retryHourlyFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
-  if (!ready || chat.value.archived || hasPendingRetry.value) return
+  if (ready?.mode !== 'continue' || chat.value.archived || hasPendingRetry.value) return
   try {
     await store.continueRecovery(ready.chatId, ready.failureId, false)
   } catch (e) {
     store.pushErrorToast('Could not schedule the retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5321,7 +5823,7 @@ async function openFixChat(errorIdx: number) {
   const prior = lastUserBefore(errorIdx)
   const context = prior ? prior.text : undefined
   try {
-    await store.fixError({ errorText, context })
+    await store.fixError({ errorText, context, chatId: props.chatId })
   } catch (e) {
     store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
   }
@@ -5331,30 +5833,30 @@ async function tryRetryNow() {
   if (!chat.value || view.isStreaming) return
   const chatId = chat.value.chat_id
   if (store.recoveryOutcomeStorageUnavailable || store.unknownRecoveryOutcomes[chatId]) {
-    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.')
+    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.', { source: { chatId } })
     return
   }
   const ready = readyRecovery.value
   if (chat.value.retry?.mode === 'continue_recovery') {
     if (!ready || ready.chatId !== chatId) {
-      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.')
+      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.', { source: { chatId } })
       return
     }
     try { await store.continueRecovery(chatId, ready.failureId, true) }
-    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e)) }
+    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e), { source: { chatId } }) }
     return
   }
   const scheduleId = chat.value.retry?.schedule_id
   if (!scheduleId) {
-    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.')
+    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
     return
   }
   if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
-    title: 'Run scheduled prompt?', confirmLabel: 'Run scheduled prompt',
+    title: 'Run scheduled prompt?', confirmLabel: t('Run scheduled prompt'),
   })) return
   if (chat.value?.chat_id !== chatId) return
   try { await store.tryChatRetryNow(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
 }
 
 async function stopRetry() {
@@ -5363,16 +5865,16 @@ async function stopRetry() {
     const chatId = chat.value.chat_id
     const scheduleId = chat.value.retry?.schedule_id
     if (!scheduleId) {
-      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.')
+      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
       return
     }
-    if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
-      title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
+    if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
+      title: 'Stop scheduled prompt?', confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id !== chatId) return
     stopFocusPending = true
     try { await store.stopChatRetry(chatId, scheduleId) }
-    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
     return
   }
   await stopObservedRecovery()
@@ -5387,14 +5889,14 @@ async function stopObservedRecovery() {
     }
     const recoveryId = status.recovery_id
     if (!await askConfirm('Stop the currently observed continuation schedule? An in-flight or replaced recovery cannot be stopped here.', {
-      title: 'Stop continuation?', confirmLabel: 'Stop trying',
+      title: 'Stop continuation?', confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id === chatId) {
       stopFocusPending = true
       try { await store.stopRecovery(chatId, recoveryId) } catch (e) { stopFocusPending = false; throw e }
     }
   } catch (e) {
-    store.pushErrorToast('Could not stop continuation', errorMessage(e))
+    store.pushErrorToast('Could not stop continuation', errorMessage(e), { source: { chatId } })
   }
 }
 
@@ -5422,7 +5924,17 @@ async function startEditTitle() {
   titleInputEl.value?.select()
 }
 function cancelEditTitle() { titleValue.value = chat.value.title; editingTitle.value = false }
+const titleDictation = ref<InstanceType<typeof DictationField>>()
+let finishingTitle = false
 async function saveTitle() {
+  if (finishingTitle || !editingTitle.value) return
+  const field = titleDictation.value
+  if (field) {
+    finishingTitle = true
+    const ready = await field.finish()
+    finishingTitle = false
+    if (!ready || !editingTitle.value || field !== titleDictation.value) return
+  }
   if (titleValue.value.trim() && titleValue.value !== chat.value.title) {
     await store.renameChat(chat.value.chat_id, titleValue.value.trim())
   }
@@ -5452,32 +5964,6 @@ function toggleModelPicker() {
   showModelPicker.value = true
 }
 
-function handleModelPickerClose(reason: 'escape' | 'other' | 'close') {
-  const chatId = chat.value?.chat_id
-  const mode = pickerMode.value
-  const generation = pickerGeneration
-  const focusedAtClose = document.activeElement
-  const closingPicker = modelPickerRef.value
-  const closingPopover = closingPicker?.querySelector('.model-selector__popover')
-  const focusWasInClosingPicker = !!focusedAtClose
-    && (!!closingPicker?.contains(focusedAtClose) || !!closingPopover?.contains(focusedAtClose))
-  showModelPicker.value = false
-  if ((reason !== 'escape' && reason !== 'close') || mode !== 'normal') return
-  void nextTick(() => {
-    const active = document.activeElement
-    const focusStillBelongsToPicker = (focusWasInClosingPicker && active === focusedAtClose)
-      || (!!active && !!closingPicker?.contains(active))
-      || (!!active && !!closingPopover?.contains(active))
-    const focusWasLost = !active || active === document.body
-    if (chat.value?.chat_id === chatId
-      && pickerMode.value === 'normal'
-      && pickerGeneration === generation + 1
-      && (focusStillBelongsToPicker || focusWasLost)
-      && composerModelTrigger.value?.isConnected
-      && !composerModelTrigger.value.disabled) composerModelTrigger.value.focus()
-  })
-}
-
 async function selectPermissionMode(mode: BridgeMode) {
   const chatId = chat.value?.chat_id
   if (!chatId || !isBridgeMode(mode) || chat.value.mode === mode || modeWritePending.value) return
@@ -5485,8 +5971,9 @@ async function selectPermissionMode(mode: BridgeMode) {
     await store.updateChat(chatId, { mode })
   } catch (e) {
     store.pushErrorToast(
-      'Could not change permission mode',
+      t('Could not change permission mode'),
       `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
+      { source: { chatId } },
     )
   }
 }
@@ -5542,7 +6029,7 @@ async function applyModelChoice(
         try {
           await store.updateChat(chatId, { thinking_level: updates.thinking_level ?? '' })
         } catch (e) {
-          store.pushErrorToast('Could not apply the thinking level', errorMessage(e))
+          store.pushErrorToast('Could not apply the thinking level', errorMessage(e), { source: { chatId } })
         }
       }
     } else {
@@ -5550,7 +6037,7 @@ async function applyModelChoice(
     }
     return true
   } catch (e) {
-    store.pushErrorToast('Could not switch model', errorMessage(e))
+    store.pushErrorToast('Could not switch model', errorMessage(e), { source: { chatId } })
     return false
   }
 }
@@ -5610,7 +6097,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const currentRoute = activeBucket.value
   if (recovery && targetRoute !== currentRoute) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.')
+    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.', { source: { chatId } })
     return
   }
   const updates: {
@@ -5628,12 +6115,12 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const staged = recovery ? stagedThinkingLevel.value : null
   if (recovery && (recovery.chatId !== chatId || chat.value.failure_id !== recovery.failureId)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.')
+    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.', { source: { chatId } })
     return
   }
   if (recovery && (!sameModelAndRoute || staged !== null)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.')
+    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.', { source: { chatId } })
     return
   }
   if (staged !== null) {
@@ -5678,7 +6165,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
       try {
         await runRecovery(recovery)
       } catch (e) {
-        store.pushErrorToast('Could not retry the failed turn', errorMessage(e))
+        store.pushErrorToast('Could not retry the failed turn', errorMessage(e), { source: { chatId } })
       }
     }
   } finally {
@@ -5707,7 +6194,7 @@ async function selectThinking(level: string) {
       showModelPicker.value = false
     }
   } catch (e) {
-    store.pushErrorToast('Could not change the thinking level', errorMessage(e))
+    store.pushErrorToast('Could not change the thinking level', errorMessage(e), { source: { chatId: intentChatId } })
   }
 }
 
@@ -5758,14 +6245,15 @@ async function doArchive() {
 
 const taskSignals = useTaskSignalsStore()
 
-/** Chat details shows its Origin section only when one of its rows would
- *  render: an automation, a task (as TaskOriginNote decides), or a memory pass. */
-const originShown = computed(() => {
+// Other origins can open this section without needing the task completion form.
+const taskOriginShown = computed(() => {
   const current = chat.value
-  if (chatSchedules.value.length || memoryPassOrigin.value) return true
   const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
   return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
 })
+const originShown = computed(() =>
+  chatSchedules.value.length > 0 || !!memoryPassOrigin.value || !!chat.value.unsure_discussion || taskOriginShown.value,
+)
 
 /**
  * The task this archived chat's attempt still holds, settled because the chat
@@ -5785,9 +6273,10 @@ const heldSettledTask = computed(() => {
 
 async function continueChat() {
   if (!chat.value) return
+  const chatId = chat.value.chat_id
+  const task = heldSettledTask.value
   isContinuing.value = true
   try {
-    const task = heldSettledTask.value
     if (task) {
       const answer = await api.post<TaskAttemptActionResponse>(
         `/api/tasks/${encodeURIComponent(task.id)}/attempt/${encodeURIComponent(task.attempt_id)}/retry`,
@@ -5798,10 +6287,12 @@ async function continueChat() {
       if (next) await store.switchChat(next)
       return
     }
-    await store.continueArchivedChat(chat.value.chat_id)
+    await store.continueArchivedChat(chatId)
   } catch (e) {
     console.error('Failed to continue archived chat:', e)
-    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`)
+    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`, {
+      source: task ? { chatId, taskId: task.id, attemptId: task.attempt_id || undefined } : { chatId },
+    })
   } finally {
     isContinuing.value = false
   }
@@ -5816,7 +6307,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
+defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0
@@ -5840,7 +6331,13 @@ function scheduleFocusedVisibility(includeQuestionField: boolean) {
       const delta = rect.bottom > bodyBottom ? rect.bottom - bodyBottom : rect.top < bodyTop ? rect.top - bodyTop : 0
       if (Math.abs(delta) > 1) body.scrollTop += delta
     }
-    const rect = active.getBoundingClientRect()
+    // Reveal the composer footer too, so a short keyboard viewport can
+    // scroll the column instead of compressing the draft and hiding Send.
+    const keyboardOpen = document.documentElement.classList.contains('keyboard-open')
+    const composerBox = isComposer && keyboardOpen ? active.closest('.input-bar')?.getBoundingClientRect() : undefined
+    const rect = composerBox && composerBox.height <= bottom - top
+      ? composerBox
+      : active.getBoundingClientRect()
     const delta = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0
     if (Math.abs(delta) > 1) column.scrollTop += delta
   })
@@ -5868,21 +6365,8 @@ onMounted(() => {
   })
 })
 
-// Keyboard selection must remain visible without scrolling the surrounding pane.
-function revealHighlightedPickerRow(selector: string) {
-  const picker = chatColumnEl.value?.querySelector<HTMLElement>(selector)
-  const row = picker?.querySelector<HTMLElement>('[aria-selected="true"]')
-  if (!picker || !row) return
-  const bounds = picker.getBoundingClientRect(), item = row.getBoundingClientRect()
-  const top = bounds.top + picker.clientTop, bottom = top + picker.clientHeight
-  const delta = item.bottom > bottom ? item.bottom - bottom : item.top < top ? item.top - top : 0
-  if (Math.abs(delta) > 1) picker.scrollTop += delta
-}
-watch(() => [slash.visible.value, slash.highlight.value, slash.matches.value.length], () => {
-  if (slash.visible.value) revealHighlightedPickerRow('.commands-picker:not(.mention-picker)')
-}, { flush: 'post' })
 watch(() => [showMentionPicker.value, mentionHighlightIdx.value, filteredMentions.value.length], () => {
-  if (showMentionPicker.value) revealHighlightedPickerRow('.mention-picker')
+  if (showMentionPicker.value) revealHighlightedPickerRow(chatColumnEl.value?.querySelector<HTMLElement>('.mention-picker'))
 }, { flush: 'post' })
 
 onMounted(() => {
@@ -5911,10 +6395,24 @@ onMounted(() => {
 </script>
 
 <style scoped>
+:global(::highlight(ciao-listen)) {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--fg);
+}
+
 .background-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
   color: var(--fg2);
   font-size: var(--text-sm);
-  padding: var(--space-2) var(--space-3);
+  line-height: 1.4;
+}
+.background-activity > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 .chat-panel {
   flex: 1;
@@ -6181,18 +6679,6 @@ onMounted(() => {
 }
 
 /* Header */
-/* Doubled class = specificity (0,2,0), so these beat a plain single-class
-   `display` on the same element regardless of source order. Written as one
-   class they lost to .model-picker-btn / .model-picker-summary further down the
-   stylesheet (equal specificity, later wins), which showed the brain button on
-   desktop and the summary pill on mobile — both at once. */
-.desktop-only.desktop-only { display: inline-flex; }
-.mobile-only.mobile-only { display: none; }
-@media (max-width: 768px) {
-  .desktop-only.desktop-only { display: none; }
-  .mobile-only.mobile-only { display: inline-flex; }
-}
-
 .header-left {
   display: flex;
   /* One child now: the breadcrumb, which is a one- or two-line block of text.
@@ -6685,6 +7171,10 @@ onMounted(() => {
 .message-action-btn:disabled {
   cursor: default;
 }
+.message-wrap .message-actions > .message-action-btn.voice-playing {
+  color: var(--accent);
+  opacity: 1;
+}
 
 /* Touch: the row keeps its 28px visual but each button grows a 44px hit
    area around it, so taps land without spreading the transcript out. */
@@ -6738,6 +7228,44 @@ onMounted(() => {
   font-size: var(--text-sm);
   width: 98%;
   max-width: 98%;
+}
+
+.reply-warning {
+  align-self: flex-start;
+  max-width: min(100%, 65ch);
+  min-width: 0;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warning) 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--warning) 22%, var(--bg));
+}
+.reply-warning summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+.reply-warning summary::-webkit-details-marker { display: none; }
+.reply-warning summary:hover { background: color-mix(in srgb, var(--warning) 5%, transparent); }
+.reply-warning:has(summary:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-warning:has(summary:focus-visible) summary { outline: none; }
+.reply-warning summary > span { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); user-select: none; }
+.reply-warning strong { font-weight: 600; color: var(--fg); }
+.reply-warning summary > svg:first-child { color: var(--warning); }
+.reply-warning[open] summary > svg:last-child { transform: rotate(90deg); }
+.reply-warning p {
+  margin: 0 var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+  border-top: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  white-space: pre-wrap;
 }
 
 .retry-btn {
@@ -6807,7 +7335,7 @@ onMounted(() => {
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, var(--fg) 7%, transparent);
-  color: var(--fg);
+  color: var(--ink-code, var(--fg));
   font-family: var(--font-mono);
   font-size: 0.88em;
 }
@@ -6816,6 +7344,7 @@ onMounted(() => {
   padding: 0;
   border: 0;
   background: transparent;
+  color: inherit;
   font-size: inherit;
 }
 
@@ -6910,7 +7439,11 @@ onMounted(() => {
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+/* A colour theme may give bold its own ink; a link's or heading's bold keeps theirs. */
+.message-content :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.message-content :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .message-content :deep(h1) { font-size: 1.35em; }
 .message-content :deep(h2) { font-size: 1.18em; }
 .message-content :deep(h3) { font-size: 1.08em; }
@@ -6928,11 +7461,11 @@ onMounted(() => {
 .message-content :deep(:last-child) { margin-bottom: 0; }
 .message-content :deep(li) { padding-left: 0; }
 .message-content :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .message-content :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 .message-content :deep(hr) {
   border: 0;
@@ -6946,6 +7479,10 @@ onMounted(() => {
 .message-content :deep(user-comment-reference) {
   display: block;
   margin: 6px 0 10px;
+}
+.message.user .message-content :deep(user-comment-reference:last-of-type:not(:last-child)) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
 }
 .message-content :deep(reference-source) {
   display: block;
@@ -7165,25 +7702,6 @@ onMounted(() => {
   border-color: var(--accent2);
   background: color-mix(in srgb, var(--accent2) 20%, transparent);
 }
-.comment-chip-file {
-  /* Yields width before the note: the note is what the user wrote. */
-  flex: 0 4 auto;
-  max-width: 60%;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.comment-chip-line { color: var(--fg2); font-weight: 400; }
-.comment-chip-quote {
-  /* Yields width before the note: the note is what the user wrote. */
-  flex: 0 4 auto;
-  max-width: 60%;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* Dock strip: the single counted line for everything the dock defers. */
 .dock-strip-wrap {
@@ -7196,8 +7714,9 @@ onMounted(() => {
   gap: var(--space-2);
   width: 100%;
   min-height: var(--touch);
-  padding: var(--space-2) 0;
+  padding: var(--space-2) 12px;
   border: 0;
+  border-radius: var(--radius);
   background: none;
   color: var(--fg2);
   font-family: var(--font);
@@ -7266,6 +7785,7 @@ onMounted(() => {
 }
 
 /* Input bar */
+.archived-notice .listen-controls { flex: 1 1 100%; }
 .input-bar {
   display: flex;
   flex-shrink: 0;
@@ -7275,6 +7795,190 @@ onMounted(() => {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
+/* Conversational voice shares the text composer shell, model chip and attach
+   control. Its waveform is positioned against the same surface, and the voice
+   controls join the composer bar as a wrapping flex item on narrow screens. */
+.composer-surface--voice {
+  margin-block-start: 20px;
+  position: relative;
+  container: voice / inline-size;
+}
+.voice-text-target,
+.voice-actions-target { display: contents; }
+.composer-surface--voice .voice-text-target {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+/* Extra actions (recording, background work, attachments with secondary
+   voice) can require another row. Let the normal toolbar shrink its labels. */
+.composer-surface .input-actions {
+  --bar-button: 36px;
+  row-gap: 2px;
+}
+.input-actions:is(.composer-bar--voice, :has(.composer-activity-segs, .recording, .voice-start.image-btn)) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+  flex-wrap: nowrap;
+}
+/* Keep the six controls on one row while shrinking the two labelled chips.
+   Reserve one target for Model first, then let Loop take its clamped width. */
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) .composer-model {
+  flex: 1 1 var(--bar-button);
+  min-width: var(--bar-button);
+  max-width: max-content;
+}
+.input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) :deep(.composer-activity) {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+.compact-model { display: none; }
+.input-actions :deep(.chat-loop-chip) {
+  max-width: 34%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .input-actions.composer-bar { --bar-button: var(--touch); }
+}
+@container chat-composer (width < 560px) {
+  .input-actions:has(.chat-loop-chip) .composer-kbd { display: none; }
+}
+@container chat-composer (width < 356px) {
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary) {
+    justify-content: center;
+    width: var(--bar-button);
+    height: var(--bar-button);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  .input-actions:has(.chat-loop-chip) :deep(.model-picker-summary > :not(.compact-model)) { display: none; }
+  .input-actions:has(.chat-loop-chip) .compact-model { display: block; }
+}
+@container chat-composer (width < 298px) {
+  .input-actions :deep(.chat-loop-chip) {
+    width: var(--bar-button);
+    height: var(--bar-button);
+    justify-content: center;
+    padding: 0;
+  }
+  .input-actions :deep(.chat-loop-chip__label) { display: none; }
+  .input-actions :deep(.chat-loop-chip svg) { width: 18px; height: 18px; }
+  .input-actions:has(.chat-loop-chip) :deep(.composer-activity:not(:has(button))) { display: none; }
+}
+@container chat-pane (width < 390px) {
+  .composer-surface .input-actions:has(.chat-loop-chip) {
+    column-gap: 2px;
+    justify-content: space-between;
+  }
+}
+@container chat-pane (width < 460px) {
+  .composer-surface .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    --six-gap: 2px;
+    column-gap: var(--six-gap);
+  }
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) :deep(.chat-loop-chip) {
+    flex: 0 1 auto;
+    min-width: var(--bar-button);
+    max-width: clamp(var(--bar-button), 100% - 5 * (var(--bar-button) + var(--six-gap)), 34%);
+  }
+}
+@container chat-pane (width < 350px) {
+  .composer-surface .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    --six-gap: 0px;
+  }
+}
+@container chat-pane (width < 300px) {
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    flex-wrap: wrap;
+  }
+}
+@container chat-split (width < 350px) {
+  .input-actions:has(.chat-loop-chip):has(.composer-activity-count):has(.dictate) {
+    flex-wrap: wrap;
+  }
+}
+@container chat-pane (width < 256px) {
+  .input-actions { flex-wrap: wrap; }
+}
+.composer-bar--voice .composer-kbd { display: none; }
+
+/* Compact composer: only when the full control row does not fit on one line,
+   keep the primary action and move the other controls into one options menu. */
+.composer-surface .composer-bar { position: relative; }
+.composer-surface .composer-more-btn {
+  display: none;
+  position: relative;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--bar-button);
+  height: var(--bar-button);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.composer-surface .composer-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-more-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg2);
+}
+.composer-surface .input-actions.composer-bar--compact {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 0;
+}
+.composer-surface .composer-bar--compact .composer-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg2);
+}
+.composer-surface .composer-bar--compact .composer-more-btn:hover { color: var(--fg); background: var(--bg3); }
+.composer-bar--compact :deep(.composer-model) {
+  position: absolute;
+  left: 2px;
+  top: calc(50% - var(--bar-button) / 2);
+  width: var(--bar-button);
+  height: var(--bar-button);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.composer-bar--compact :deep(.composer-model--picking) {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  overflow: visible;
+}
+.composer-bar--compact :deep(.composer-model--picking .model-picker-summary) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.composer-surface .composer-more-btn[data-state="open"] { background: var(--bg3); color: var(--fg); }
+.composer-bar--compact :deep(.chat-loop-chip),
+.composer-bar--compact :deep(.composer-attach),
+.composer-bar--compact :deep(.composer-activity),
+.composer-bar--compact :deep(.dictate),
+.composer-bar--compact :deep(.voice-start.image-btn) { display: none; }
+.composer-bar--compact .composer-kbd { display: none; }
 
 .archived-notice {
   flex: 1;
@@ -7302,6 +8006,9 @@ onMounted(() => {
   gap: var(--space-2);
   margin-left: auto;
 }
+/* It stands in for the composer, so its buttons are pills like the composer's
+   own controls and sit concentric inside its rounded corners. */
+.archived-notice-actions .btn-small { border-radius: var(--radius-pill); }
 
 /* On a phone the actions take their own full-width row, as even buttons. */
 @media (max-width: 767px) {
@@ -7317,13 +8024,26 @@ onMounted(() => {
   display: inline-block;
 }
 
-.queued-messages {
+.queued-messages,
+.queued-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.queued-messages {
   padding: 6px 0;
   flex-shrink: 0;
 }
+/* Capped so an expanded queue scrolls by itself instead of pushing the
+   transcript off screen. The inset keeps row focus rings inside the clip. */
+.queued-list {
+  max-height: min(var(--app-h, 100dvh) * 0.4, 26rem);
+  margin: -3px;
+  padding: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.queued-list > .queued-chip { flex-shrink: 0; }
 .queued-head {
   display: flex;
   align-items: center;
@@ -7362,25 +8082,6 @@ onMounted(() => {
   gap: 4px;
   padding: 4px 0;
 }
-.queued-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.queued-image-thumb {
-  height: 40px;
-  width: 40px;
-  object-fit: cover;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
-.queued-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg);
-}
 .queued-controls {
   display: flex;
   align-items: center;
@@ -7405,14 +8106,6 @@ onMounted(() => {
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
-.queued-messages .queued-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
@@ -7494,8 +8187,7 @@ onMounted(() => {
     align-items: flex-end;
     gap: 4px;
   }
-  .composer-surface--question > .pending-attachments,
-  .composer-surface--question > .composer-uploads { flex: 1 0 100%; }
+  .composer-surface--question > .pending-attachments { flex: 1 0 100%; }
   .composer-surface--question > .chat-input { flex: 1 1 0; width: auto; min-width: 0; }
   .composer-surface--question > .composer-bar {
     /* The folded bar takes its width from the action button. */
@@ -7857,7 +8549,8 @@ onMounted(() => {
 .btn-deny:active { transform: scale(0.96); }
 
 .model-picker-wrap {
-  position: relative;
+  flex: 1 1 7em;
+  max-width: max-content;
   display: inline-flex;
   align-items: center;
 }
@@ -8038,10 +8731,45 @@ onMounted(() => {
   .chat-archive-btn { min-height: var(--touch); }
   .chat-archive-btn.btn-icon.chat-archive-btn--icon { min-width: var(--touch); }
 }
-/* Phones give the title the space between the sidebar and the two actions.
-   The rail normally balances around the reading column; here that would
-   consume the extra title space on the left. */
+/* Keep the project and unclamped name available in the title popover.
+   Phones retain their sidebar trigger, project line and direct Archive. */
 .chat-more { display: none; }
+.current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
+.current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (min-width: 768px) {
+  @container chat-pane (width < 386px) {
+    .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }
+    .chat-title-row :deep(.title-rail-item) { padding-inline: var(--space-1); }
+    .chat-more { display: inline-flex; }
+    .chat-panel .work-inspector-trigger--header,
+    .chat-panel .chat-archive-btn,
+    .chat-title-row :deep(.title-rail-project) { display: none; }
+    .chat-title-row :deep(.title-rail-title) {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      text-align: left;
+      overflow-wrap: anywhere;
+      font-size: calc(13px * var(--font-scale));
+      line-height: min(1.25em, 22px);
+    }
+  }
+}
+@container chat-pane (width < 386px) {
+  .chat-title-row .title-rail {
+    --title-rail-pad-left: 0px;
+    --title-rail-pad-right: 0px;
+    --title-rail-item-align: flex-start;
+  }
+}
+/* Reclaim only the gutter needed for five buttons and the surface insets. */
+@container chat-pane (width < 316px) {
+  .chat-panel { --page-gutter: clamp(6px, 50cqw - 108px, 32px); }
+  @media (pointer: coarse), (max-width: 700px) {
+    .chat-panel { --page-gutter: clamp(4px, 50cqw - 126px, 16px); }
+  }
+}
 @media (max-width: 767px) {
   .chat-more { display: inline-flex; }
   .chat-panel .work-inspector-trigger--header { display: none; }
@@ -8097,7 +8825,6 @@ onMounted(() => {
     flex-shrink: 0;
     gap: var(--space-2);
   }
-  .model-picker-wrap { min-width: 0; }
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }
@@ -8110,10 +8837,14 @@ onMounted(() => {
     padding-top: 8px;
     padding-bottom: calc(16px + var(--safe-bottom));
   }
-  /* After the transcript has given up its space, let a long textarea scroll
-     inside the remaining height instead of pushing Send below the keyboard. */
+  /* Size the composer against the whole chat column, not the space left
+     after its cards. If a long draft alone would exceed the column, let
+     the textarea scroll inside the composer and keep its footer in view. */
   :global(:root.keyboard-open .chat-panel .input-bar) {
-    flex-shrink: 1;
+    max-height: 100%;
+  }
+  :global(:root.keyboard-open .chat-panel .composer-bar) {
+    flex-shrink: 0;
   }
   /* The last transcript row sits 16px above the composer surface: this 8px
      plus the bar's 8px top padding. */
@@ -8148,13 +8879,6 @@ onMounted(() => {
 .chat-comment-trigger-icon { font-size: var(--text-sm); line-height: 1; }
 @media (pointer: coarse) {
   .chat-comment-trigger { min-height: var(--touch); }
-}
-
-.chat-comment-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.32);
 }
 
 /* Messages container takes the full pane; comment surfaces are popovers. */
@@ -8272,4 +8996,3 @@ onMounted(() => {
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
 <style scoped src="./railMotion.css"></style>
-<style scoped src="./chatDetails.css"></style>

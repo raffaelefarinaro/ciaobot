@@ -36,6 +36,46 @@ describe('HomeIntake slash commands', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['home', 'quick'] as const)('preserves indented slash examples on %s', async variant => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal' }] as typeof store.projects
+    vi.spyOn(api, 'get').mockResolvedValue([] as never)
+    const chat = { chat_id: 'new' } as ChatInfo
+    vi.spyOn(store, 'newChatInProject').mockResolvedValue(chat)
+    vi.spyOn(store, 'createChat').mockResolvedValue(chat)
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const submit = vi.spyOn(store, 'submitPrompt').mockResolvedValue(undefined)
+    const wrapper = mount(HomeIntake, { props: variant === 'quick' ? { variant } : {} })
+    await wrapper.get('textarea').setValue('    /release')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    expect((variant === 'quick' ? submit : send).mock.calls[0]?.[1]).toBe('    /release')
+    wrapper.unmount()
+  })
+
+  it.each(['home', 'quick'] as const)('keeps the wrapped selection visible on %s', async variant => {
+    vi.spyOn(api, 'get').mockImplementation(async path => (
+      path.startsWith('/api/commands') ? { skills: [command('ciao-release'), command('ciao-upkeep')] } : []
+    ) as never)
+    const wrapper = mount(HomeIntake, { props: variant === 'quick' ? { variant } : {} })
+    await flushPromises()
+    const input = wrapper.get('textarea')
+    await input.setValue('/ciao-')
+    await vi.dynamicImportSettled()
+    const picker = wrapper.get<HTMLElement>('.commands-picker').element
+    Object.defineProperty(picker, 'clientHeight', { value: 100 })
+    vi.spyOn(picker.children[1], 'getBoundingClientRect').mockReturnValue({ top: 130, bottom: 180 } as DOMRect)
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(picker.scrollTop).toBe(80)
+    expect(wrapper.get('[aria-selected="true"]').text()).toContain('ciao-upkeep')
+    vi.spyOn(picker.children[0], 'getBoundingClientRect').mockReturnValue({ top: -80, bottom: -30 } as DOMRect)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(picker.scrollTop).toBe(0)
+    wrapper.unmount()
+  })
+
   it('typing a slash opens the command picker and Enter inserts instead of sending', async () => {
     const store = useProjectStore()
     store.activeWorkspace = 'personal'
@@ -62,7 +102,7 @@ describe('HomeIntake slash commands', () => {
     const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
 
     await input.setValue('/lin')
-    await nextTick()
+    await vi.dynamicImportSettled()
     const rows = wrapper.findAll('.commands-picker-row')
     expect(rows).toHaveLength(1)
     expect(rows[0].text()).toContain('/linkedin-writing')
@@ -89,6 +129,10 @@ describe('HomeIntake slash commands', () => {
     // The list is the workspace default provider's: losing that wiring would
     // still pass every assertion above.
     expect(api.get).toHaveBeenCalledWith('/api/commands?provider=claude&workspace=personal')
+
+    store.projects[0].repo = { path: '/repo', branch: 'main', dirty: false, missing: false }
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith('/api/commands?provider=claude&workspace=personal&project_id=general')
 
     await input.setValue('/rev')
     await nextTick()

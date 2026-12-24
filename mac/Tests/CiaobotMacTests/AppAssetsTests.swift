@@ -99,6 +99,43 @@ final class AppAssetsTests: XCTestCase {
         }
     }
 
+    func testBuiltAppIncludesDependencyNoticesAndFluidMetadataWithoutModel() throws {
+        let contents = packageRoot.appendingPathComponent(".build/Ciaobot.app/Contents")
+        guard FileManager.default.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/CiaobotMac").path)
+        else { throw XCTSkip("Run scripts/build-app.sh first to verify the release .app layout.") }
+
+        let resources = contents.appendingPathComponent("Resources")
+        let notices = resources.appendingPathComponent("ThirdPartyLicenses")
+        #if arch(arm64)
+        XCTAssertEqual(try sha256(of: notices.appendingPathComponent("RustNotices.txt")),
+                       try sha256(of: packageRoot.appendingPathComponent("Phonon/RustNotices.txt")))
+        #endif
+        let checkouts = packageRoot.appendingPathComponent(".build/checkouts")
+        for name in [
+            "FluidAudio/LICENSE", "FluidAudio/Sources/CohereV2Metal/LICENSE",
+            "FluidAudio/Sources/CohereV2Metal/PROVENANCE.md",
+            "FluidAudio/ThirdPartyLicenses/fastcluster-LICENSE.md",
+            "FluidAudio/ThirdPartyLicenses/vbx-LICENSE.md",
+            "EventSource/LICENSE.md", "swift-asn1/LICENSE.txt", "swift-asn1/NOTICE.txt",
+            "swift-crypto/LICENSE.txt", "swift-crypto/NOTICE.txt", "swift-collections/LICENSE.txt",
+            "swift-huggingface/LICENSE", "swift-jinja/LICENSE", "swift-transformers/LICENSE",
+            "yyjson/LICENSE", "Sparkle/LICENSE", "Sparkle/Vendor/ed25519-sparkle/license.txt",
+        ] {
+            XCTAssertEqual(try sha256(of: notices.appendingPathComponent(name)),
+                           try sha256(of: checkouts.appendingPathComponent(name)), name)
+        }
+        let module = resources.appendingPathComponent(AppAssets.resourceBundleName)
+        let bundle = try XCTUnwrap(Bundle(url: module))
+        for (name, ext) in [("FluidSpeechPro-Attribution", "txt"), ("fluid-speech", "sha256")] {
+            let packaged = try XCTUnwrap(bundle.url(forResource: name, withExtension: ext))
+            let source = packageRoot.appendingPathComponent("Sources/CiaobotMac/Resources/\(name).\(ext)")
+            XCTAssertEqual(try sha256(of: packaged), try sha256(of: source))
+        }
+        for directory in [resources, try XCTUnwrap(bundle.resourceURL)] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("FluidSpeechPro").path))
+        }
+    }
+
     func testAppIconSourceIsTheExactBrandArtwork() throws {
         let source = try XCTUnwrap(
             sourceArtworkURL,

@@ -157,6 +157,10 @@ describe('ChatPanel needs-you card', () => {
     await flushPromises()
     const queue = panel.get('.queued-messages').element
     expect(comesBefore(card, queue)).toBe(true)
+
+    const sendQueued = vi.spyOn(store, 'sendQueuedNow')
+    await panel.get('.chat-input').trigger('keydown', { key: 'Enter', metaKey: true })
+    expect(sendQueued).not.toHaveBeenCalled()
   })
 
   it('shows no card for an archived chat', async () => {

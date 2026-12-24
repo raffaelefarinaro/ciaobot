@@ -1,6 +1,15 @@
 import { expect, test } from '@playwright/test'
 import { COMPOSER, boot, isolate, TOUCH_FLOOR } from '../support/app'
 
+test('keeps the task prompt readable if the optional card fails to load', async ({ page }) => {
+  await isolate(page, 'task-handover-fallback')
+  await page.route('**/assets/TaskHandoverCard-*.js', route => route.abort())
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.request.post('/__fixture__/transcript', { data: { shape: 'task-handover' } })
+  await page.reload()
+  await expect(page.locator('.task-handover-wrap .message.user')).toContainText('Write it in Spanish, warm but short.')
+})
+
 /**
  * The first message of a delegated chat is a "Task handed over" card. The
  * instructions the user typed into the delegation sheet are drawn in it, above the

@@ -52,14 +52,14 @@ async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeyp
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    assert "request_provider_settings" in {tool.name for tool in (await session.list_tools()).tools}
+                    assert "request_action" in {tool.name for tool in (await session.list_tools()).tools}
                     if phase != "before":
                         assert service.registry.begin_execution(
                             token, unattended=phase == "unattended"
                         )
                     if phase == "after":
                         service.registry.end_execution(token)
-                    result = (await session.call_tool("request_provider_settings", {"destination": destination})).structuredContent
+                    result = (await session.call_tool("request_action", {"action": "provider_settings", "destination": destination})).structuredContent
     if phase in {"attended", "unattended"}:
         assert result["ok"] is True
         assert result["data"]["status"] == "pending"
@@ -355,7 +355,7 @@ async def test_check_claim_survives_turn_invalidation_until_admitted(tmp_path, m
     assert manager.get_action(chat.chat_id, receipt["action_id"]) is None
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "opencode", "agy"])
 def test_repo_link_does_not_replace_registered_workspace(tmp_path, provider):
     manager, chat, receipt = pending(tmp_path, provider=provider)
     project = manager.get_project(chat.project_id)
@@ -363,6 +363,18 @@ def test_repo_link_does_not_replace_registered_workspace(tmp_path, provider):
     payload = manager.chat_action_payloads(chat.chat_id)[0]
     assert payload["id"] == receipt["action_id"]
     assert payload["params"] == {"destination": "cli_mcp", "provider": provider, "workspace": "work"}
+
+
+def test_agy_handoff_authorizes_cli_only(tmp_path):
+    manager, chat, receipt = pending(tmp_path, provider="agy")
+    url = f"/api/chats/{chat.chat_id}/actions/{receipt['action_id']}/start"
+    response = route_client(manager).post(
+        url, headers={"Origin": "http://localhost:8443"}, json={"step": "authorize_launch"},
+    )
+    assert response.status_code == 200
+    assert response.json()["action"]["params"]["provider"] == "agy"
+    with pytest.raises(ChatActionError):
+        pending(tmp_path / "hosted", destination="claude_hosted_connectors", provider="agy")
 
 
 @pytest.mark.asyncio

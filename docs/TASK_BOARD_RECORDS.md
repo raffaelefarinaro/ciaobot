@@ -3,7 +3,7 @@
 Storage contract for the shared workspace task board (issue #978, part of
 #973). This document describes the file format, the `ciao.task_board` API,
 and the rules its callers must honor. The production callers are the
-session-authenticated `/api/tasks*` routes and the managed `task_*` tools
+session-authenticated `/api/tasks*` routes and the managed `task` tool
 (#1021), both over the workspace-scoped service in `ciao/control_plane.py`, and
 the PWA board itself (`web/src/components/TaskBoardView.vue`, #1028 for the
 columns and #1040 for the delegation review surface). The contract is stated in
@@ -94,7 +94,7 @@ Queue like any other archived chat; nothing is filed until you approve it.
 
 ## The agent's report and the delegation log (#1064)
 
-A delegated agent reports how far it got with the managed `task_report` tool
+A delegated agent reports how far it got with the managed `task {action:'report'}` tool
 (outcome `done`, `blocked` or `needs_input`, with a summary), accepted
 only from the chat that holds the task's live attempt. The report is stored on
 the attempt (`outcome`, `summary`) and decides how a cleanly ended turn settles:
@@ -420,8 +420,8 @@ a hand edit may hold any schema-valid state:
 - An `agent` caller can set status `done` only on a write that carries a
   non-empty `resolution`, the user's reason for closing it (otherwise
   `completion_requires_user`). A managed agent reaches this only through
-  `task_action` `complete` with a `reason`; `task_update` with status `done` and
-  `task_action` `move` to `done` carry no resolution and stay refused. A `user` can complete a manual
+  `task {action:'complete'}` with a `reason`; `task {action:'update'}` with status `done` and
+  `task {action:'move'}` to `done` carry no resolution and stay refused. A `user` can complete a manual
   (unlinked) task with or without one.
 - A task linked to a live chat or attempt (`chat_id`/`attempt_id`
   non-null) cannot be completed or reassigned here at all — by **any** actor,

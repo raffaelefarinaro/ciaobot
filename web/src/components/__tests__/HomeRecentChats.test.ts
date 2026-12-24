@@ -6,8 +6,9 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
-import { useFileViewerStore } from '../../stores/fileViewer'
+import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import type { Task } from '../../lib/types'
 
@@ -74,6 +75,194 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(wrapper.find('.home-lane-name').exists()).toBe(false)
     expect(wrapper.find('[data-lane-key="personal"]').exists()).toBe(true)
     expect(wrapper.find('[data-lane-key="work"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps Working at the right edge above the time when a schedule is attached', async () => {
+    const wrapper = await mountHome()
+    useProjectStore().projectStreaming.quiet = true
+    const tasks = useTaskStore()
+    tasks.schedules = [{
+      schedule_id: 'daily', web_chat_id: 'quiet', enabled: true,
+    }] as typeof tasks.schedules
+    await nextTick()
+
+    const end = wrapper.get('.home-chat-item--working .list-row-end')
+    expect(end.get('.chat-signals + .home-chat-time').text()).toBeTruthy()
+    expect(end.find('.chat-signals > .chat-signal--schedule').exists()).toBe(true)
+    expect(end.find('.chat-signals > .chat-signal--working').exists()).toBe(true)
+    // jsdom does not lay out flex items; check the Home-only ordering rule.
+    const source = readFileSync(join(__dirname, '..', 'HomeRecentChats.vue'), 'utf8')
+    expect(source).toMatch(/\.home-chat-item :deep\(\.chat-signal--working\)\s*\{\s*order: 1;/)
+    wrapper.unmount()
+  })
+
+  it('offers read, unread and archive beside a row, but no archive on a running chat', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const names = (tier: string) => wrapper.findAll(`.home-tier--${tier} .home-chat-action`).map(b => b.attributes('aria-label'))
+    expect(names('quiet')).toEqual(['Mark unread · A quiet chat', 'Archive · A quiet chat'])
+    const mark = vi.spyOn(api, 'post').mockResolvedValue({})
+    await wrapper.get('.home-tier--quiet .home-chat-action').trigger('click')
+    expect(mark).toHaveBeenCalledWith('/api/chats/quiet/unread', {})
+    expect(names('unread')[0]).toBe('Mark read · A quiet chat')
+    store.projectStreaming.quiet = true
+    await nextTick()
+    expect(names('working').some(name => name!.startsWith('Archive'))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('filters ordinary pins while retaining questions and later unread replies', async () => {
+    const wrapper = await mountHome()
+    await wrapper.setProps({ pinned: [] })
+    expect(wrapper.get('.home-tier--quiet .chat-line').findAll('button:not(.home-chat-action)')).toHaveLength(1)
+    expect(wrapper.find('[aria-label^="Save to Home:"]').exists()).toBe(false)
+    await wrapper.setProps({ pinned: ['needs', 'quiet'] })
+    expect(wrapper.findAll('.home-chat-title').map(el => el.text())).toEqual(['Needs an answer'])
+    const store = useProjectStore()
+    store.unread.quiet = 1
+    store.chats.find(c => c.chat_id === 'quiet')!.last_snippet = 'Here are the totals'
+    await nextTick()
+    expect(wrapper.get('.home-tier--unread').text()).toContain('Here are the totals')
+    wrapper.unmount()
+  })
+
+  it('limits only ordinary recents and includes expanded rows in arrow navigation', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const quiet = store.chats.find(c => c.chat_id === 'quiet')!
+    for (let i = 0; i < 4; i++) store.chats.push({ ...quiet, title: `Earlier ${i}`, chat_id: `old-${i}` })
+    await nextTick()
+    expect(wrapper.findAll('.home-tier--quiet .chat-line')).toHaveLength(3)
+    await wrapper.get('.recent-toggle').trigger('click')
+    const rows = wrapper.findAll('.home-tier--quiet .home-chat-item')
+    expect(rows).toHaveLength(5)
+    ;(rows[2].element as HTMLElement).focus()
+    wrapper.vm.onArrow('ArrowDown')
+    expect(document.activeElement).toBe(rows[3].element)
+    wrapper.unmount()
+  })
+
+  it('only submits an explicitly confirmed, current native answer', async () => {
+    const store = seedChats()
+    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
+    const respond = vi.spyOn(store, 'respondQuestion').mockReturnValue(true)
+    vi.spyOn(store, 'canAnswerHere').mockReturnValue(true)
+    store.activeQuestions.needs = [{
+      id: 'day', question: 'Which day?', header: '', allowOther: true, multiSelect: false,
+      isSecret: false, requestId: 'one', sessionId: 'live', options: [{ label: 'Monday', value: 'mon' }],
+    }]
+    const wrapper = mount(HomeAnswer, { props: { chatId: 'needs' } })
+    await wrapper.get('button').trigger('click')
+    expect(respond).not.toHaveBeenCalled()
+    await wrapper.get('input').setValue('Tuesday')
+    await wrapper.get('.btn-primary').trigger('click')
+    expect(respond).toHaveBeenCalledWith('needs', 'one', { day: ['Tuesday'] }, 'reply', 'live', 'home')
+    store.activeQuestions.needs = [{ ...store.activeQuestions.needs[0], requestId: 'two' }]
+    await nextTick()
+    expect(wrapper.get('input').element.value).toBe('')
+    expect(wrapper.get('.btn-primary').attributes('disabled')).toBeDefined()
+    store.activeQuestions.needs[0].stale = true
+    await nextTick()
+    expect(wrapper.find('input').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('replaces Home answers with Open chat while ordinary replay owns the question', async () => {
+    const store = seedChats()
+    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
+    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+    const respond = vi.spyOn(store, 'respondQuestion')
+    vi.spyOn(store, 'canAnswerHere').mockReturnValue(true)
+    store.activeQuestions.needs = [{
+      id: 'choice', question: 'Choose?', header: '', allowOther: true, multiSelect: false,
+      isSecret: false, requestId: 'form', sessionId: 'session', options: [{ label: 'Monday' }],
+    }]
+    const wrapper = mount(HomeAnswer, { props: { chatId: 'needs' } })
+    await wrapper.get('input').setValue('Tuesday')
+    store.questionSubmissions.needs = {
+      requestId: 'form', sessionId: 'session', action: 'reply', answers: { choice: ['Monday'] },
+      queued: true, pending: false, error: 'No acknowledgement arrived; try again.', retryable: true,
+    }
+    await nextTick()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.get('button').text()).toBe('Open chat')
+    await wrapper.get('button').trigger('click')
+    expect(open).toHaveBeenCalledWith('needs')
+    expect(respond).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('uses revision-checked input and leaves trusted actions to the chat', async () => {
+    const store = seedChats()
+    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
+    const answer = vi.spyOn(store, 'answerChatAction').mockResolvedValue(undefined)
+    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+    const start = vi.spyOn(store, 'startChatAction')
+    store.chatActions.quiet = [{
+      id: 'choice', kind: 'request_input', origin: 'agent', state: 'open', params: {}, error: '',
+      revision: 'v1', created_at: 1, input: {
+        question: 'Which launch date?', fields: [{ id: 'date', kind: 'text', label: 'Date', required: true }],
+      },
+    }]
+    const wrapper = mount(HomeAnswer, { props: { chatId: 'quiet' } })
+    await vi.dynamicImportSettled()
+    await wrapper.get('input[type=text]').setValue('Monday')
+    expect(answer).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit')
+    expect(answer).toHaveBeenCalledWith('quiet', 'choice', 'v1', { date: 'Monday' })
+    store.chatActions.quiet = [{
+      id: 'command', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' },
+      error: '', created_at: 2,
+    }]
+    await nextTick()
+    expect(wrapper.find('form').exists()).toBe(false)
+    await wrapper.get('button').trigger('click')
+    expect(open).toHaveBeenCalledWith('quiet')
+    expect(start).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps a sole command inside the row and restores mixed requests on update', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo private' },
+      error: '', created_at: 2,
+    }]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    expect(line.findAll('button:not(.home-chat-action)')).toHaveLength(1)
+    expect(line.get('button').text()).toContain('Review command')
+    expect(line.text()).not.toMatch(/waiting for you|Suggested command|echo private/)
+    expect(line.get('.home-chat-project').text()).toBe('Personal project')
+    expect(line.find('.home-chat-time').exists()).toBe(true)
+    store.chatActions.quiet.push({ ...store.chatActions.quiet[0], id: 'second', kind: 'restart' })
+    await vi.dynamicImportSettled()
+    expect(line.find('.home-command-review').exists()).toBe(false)
+    expect(line.get('.review').text()).toContain('Open chat')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('returns focus only when the removed answer still owns it (inside: %s)', async inside => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.chatActions.quiet = [
+      { id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' }, error: '', created_at: 2 },
+      { id: 'other', kind: 'restart', origin: 'engine', state: 'open', params: {}, error: '', created_at: 3 },
+    ]
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
+    const row = line.get('.home-chat-item').element
+    const elsewhere = wrapper.get<HTMLButtonElement>('.home-chat-item[title="Needs an answer"]').element
+    const answer = line.get<HTMLButtonElement>('.review').element
+    answer.focus()
+    expect(document.activeElement).toBe(answer)
+    store.chatActions.quiet.pop()
+    if (!inside) elsewhere.focus()
+    await nextTick()
+    expect(line.find('.review').exists()).toBe(false)
+    expect(document.activeElement).toBe(inside ? row : elsewhere)
     wrapper.unmount()
   })
 
@@ -203,8 +392,12 @@ describe('HomeRecentChats lanes and tiers', () => {
   it('keeps native subagents in their owning workspace Working tier until completion', async () => {
     const wrapper = await mountHome()
     const store = useProjectStore()
+    store.chats.find(c => c.chat_id === 'quiet')!.last_activity_at = timestamp(5)
+    store.runningShells = { quiet: 1 }
     store.runningAgents = { quiet: 2 }
     await nextTick()
+    expect(wrapper.find('.home-tier--unread').exists()).toBe(false)
+    expect(wrapper.find('.chat-signal--unread').exists()).toBe(false)
     expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('2 subagents running')
     store.activeWorkspace = 'work'
     await nextTick()
@@ -214,8 +407,14 @@ describe('HomeRecentChats lanes and tiers', () => {
     await nextTick()
     expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('1 subagent running')
     store.runningAgents = {}
+    store.projectStreaming = { quiet: true }
+    await nextTick()
+    expect(wrapper.get('.home-tier--working .home-chat-title').text()).toBe('A quiet chat')
+    store.projectStreaming = {}
     await nextTick()
     expect(wrapper.find('.home-tier--working').exists()).toBe(false)
+    expect(wrapper.get('.home-tier--unread .home-chat-title').text()).toBe('A quiet chat')
+    expect(wrapper.get('.home-tier--unread .chat-signal--shells').attributes('aria-label')).toBe('1 shell running')
     wrapper.unmount()
   })
 
@@ -281,18 +480,15 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(wrapper.find('h2.sr-only').text()).toBe('Your chats')
   })
 
-  it('keeps tier labels lowercase', async () => {
+  it('labels ordinary recents separately from attention', async () => {
     const wrapper = await mountHome()
     const labels = wrapper.findAll('.home-tier-label').map(n => n.text())
     expect(labels).toContain('needs you')
-    expect(labels).toContain('earlier')
+    expect(labels).toContain('Recent chats')
     expect(labels.some(l => l === l.toUpperCase() && /[A-Z]/.test(l))).toBe(false)
   })
 
-  // The whole point of the memory-insight section: one archived conversation
-  // gets ONE entry, the pass is not a chat row in the tiers, and clicking the
-  // entry opens the pass — the chat with the live turn in it.
-  it('shows one memory-insight row per archived conversation and opens the pass', async () => {
+  it('leaves running extractions to the archive status', async () => {
     const store = seedChats()
     store.activeWorkspace = 'work'
     store.chats = [
@@ -314,34 +510,18 @@ describe('HomeRecentChats lanes and tiers', () => {
       },
     ] as unknown as typeof store.chats
 
-    const switchSpy = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const viewer = useFileViewerStore()
-    const openSpy = vi.spyOn(viewer, 'open').mockResolvedValue(true)
     const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
     const workLane = wrapper.find('[data-lane-key="work"]')
-    const rows = workLane.findAll('.home-insight-row')
-    expect(rows).toHaveLength(1)
-    expect(workLane.find('.home-insights .home-tier-label').text()).toBe('memory insights')
-    // The row is named for the conversation, not for the pass's internal title.
-    expect(rows[0].find('.home-chat-title').text()).toBe('Archived work chat')
-    expect(rows[0].find('.home-chat-tidy-note').text()).toBe('extracting…')
-
-    // The pass is a chat, so it used to be a Working row of its own. It is not
-    // in the tiers any more, and the same conversation is not listed twice.
-    const tierTitles = workLane.findAll('.home-tier .home-chat-title').map(n => n.text())
-    expect(tierTitles).not.toContain('Memory pass · Archived work chat')
-    expect(workLane.findAll('.home-insight-row')).toHaveLength(1)
-
-    await rows[0].find('.home-chat-item').trigger('click')
-    expect(switchSpy).toHaveBeenCalledWith('pass-1')
-    expect(openSpy).not.toHaveBeenCalled()
+    expect(workLane.find('.home-insights').exists()).toBe(false)
+    expect(workLane.text()).not.toContain('Archived work chat')
+    expect(workLane.text()).not.toContain('updating memory')
     wrapper.unmount()
   })
 
-  it('falls back to the archived transcript while no pass exists yet', async () => {
+  it('hides in-flight archives with or without a transcript', async () => {
     const store = seedChats()
     store.activeWorkspace = 'work'
     store.chats = [
@@ -358,39 +538,14 @@ describe('HomeRecentChats lanes and tiers', () => {
       },
     ] as unknown as typeof store.chats
     store.archivingChats = { tidy: true, 'tidy-no-file': true }
-    const switchSpy = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const viewer = useFileViewerStore()
-    const openSpy = vi.spyOn(viewer, 'open').mockResolvedValue(true)
     const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
     const workLane = wrapper.find('[data-lane-key="work"]')
-    const rows = workLane.findAll('.home-insight-row')
-    expect(rows).toHaveLength(2)
-    expect(workLane.find('.home-lane-status-text').text()).toContain('2 updating memory')
-    expect(rows.map(row => row.find('.home-chat-tidy-note').text())).toEqual(['extracting…', 'extracting…'])
-
-    // The other workspace's chats stay hidden until it is switched to.
-    expect(wrapper.text()).not.toContain('Needs an answer')
-
-    // Archived chats stay out of the priority tiers; this row lives only in the
-    // insight section.
-    const priorityTitles = wrapper.findAll(
-      '.home-tier--needsYou .home-chat-title, .home-tier--working .home-chat-title, .home-tier--unread .home-chat-title, .home-tier--quiet .home-chat-title',
-    ).map(n => n.text())
-    expect(priorityTitles).not.toContain('Archived work chat')
-    expect(priorityTitles).not.toContain('Archived without file')
-
-    const tidyRow = rows.find(row => row.find('.home-chat-title').text() === 'Archived work chat')!
-    await tidyRow.find('.home-chat-item').trigger('click')
-    expect(openSpy).toHaveBeenCalledWith('archive/tidy.md')
-    expect(switchSpy).not.toHaveBeenCalled()
-
-    // An archive with no file and no pass is a dead entry, so the row is
-    // disabled rather than a button that opens nothing.
-    const noFileRow = rows.find(row => row.find('.home-chat-title').text() === 'Archived without file')!
-    expect((noFileRow.find('.home-chat-item').element as HTMLButtonElement).disabled).toBe(true)
+    expect(workLane.find('.home-insights').exists()).toBe(false)
+    expect(workLane.text()).not.toContain('Archived work chat')
+    expect(workLane.text()).not.toContain('Archived without file')
     wrapper.unmount()
   })
 
@@ -499,7 +654,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('keeps the insight section visible when no active chats remain', async () => {
+  it('does not create a chat list just for an archive', async () => {
     const store = seedChats(false)
     store.activeWorkspace = 'work'
     store.chats = [{
@@ -512,12 +667,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
-    expect(wrapper.find('.home-recent').exists()).toBe(true)
-    const workLane = wrapper.find('[data-lane-key="work"]')
-    expect(workLane.find('.home-insights').exists()).toBe(true)
-    expect(workLane.find('.home-insights .home-chat-title').text()).toBe('Archiving chat')
-    expect(workLane.find('.home-lane-status-text').text())
-      .toBe('nothing needs your attention. no agents working. 1 updating memory.')
+    expect(wrapper.find('.home-recent').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -740,7 +890,7 @@ describe('the lane header line', () => {
     wrapper.unmount()
   })
 
-  it('counts memory work in flight in the status phrase', async () => {
+  it('omits memory work in flight from the status phrase', async () => {
     const store = seedChats()
     store.chats = [
       ...store.chats,
@@ -757,7 +907,7 @@ describe('the lane header line', () => {
 
     const lane = wrapper.find('[data-lane-key="personal"]')
     expect(lane.find('.home-lane-status-text').text())
-      .toBe('1 chat needs your attention. no agents working. 1 updating memory.')
+      .toBe('1 chat needs your attention. no agents working.')
     wrapper.unmount()
   })
 })
@@ -829,6 +979,19 @@ describe('delegated task chats on Home', () => {
   function rowFor(wrapper: Awaited<ReturnType<typeof mountWithTask>>, title: string) {
     return wrapper.findAll('.home-chat-item').find(row => row.text().includes(title))!
   }
+
+  it.each(['blocked', 'needs_input'] as const)('keeps %s beside a sole command', async outcome => {
+    const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: outcome })
+    useProjectStore().chatActions.quiet = [{
+      id: 'cmd', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' },
+      error: '', created_at: 2,
+    }]
+    await nextTick()
+    const row = rowFor(wrapper, 'A quiet chat')
+    expect(row.get('.home-chat-status').text()).toBe(outcome.replace('_', ' '))
+    expect(row.get('.home-command-review').text()).toContain('Review command')
+    wrapper.unmount()
+  })
 
   it('files a task waiting on the user under needs you and names its outcome', async () => {
     const wrapper = await mountWithTask({ attempt_state: 'needs_you', attempt_outcome: 'needs_input' })
@@ -1079,6 +1242,7 @@ it('distinguishes a failed automatic retry from active work and a manual retry',
   const wrapper = mount(HomeRecentChats)
   await nextTick()
 
+  await wrapper.setProps({ pinned: ['auto', 'active', 'manual'] })
   expect(wrapper.get('.home-tier--retry').text()).toContain('Automatic failure')
   expect(wrapper.get('.home-tier--retry').text()).toContain('automatic retry scheduled · usage limit reached')
   expect(wrapper.get('.home-tier--working').text()).toContain('agent is working · retry scheduled')

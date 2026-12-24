@@ -2,7 +2,7 @@
   <div ref="panelEl" class="schedule-panel" :class="{ 'schedule-panel--peek': peekTarget }" data-rail-host>
     <PaneHeader
       v-if="!schedule && !showNew && !peekTarget && !draftId"
-      page-tag="Automations"
+      :page-tag="t('Automations')"
       @open-sidebar="emit('open-sidebar')"
     />
     <!-- Like an open chat: no page tag, so on a phone the close,
@@ -18,8 +18,8 @@
           <ItemTitleRow
             :rail="titleRailOn"
             :always-close="!!peekTarget"
-            :close-label="showNew ? 'Close new automation' : 'Close automation'"
-            :close-title="showNew ? 'Close' : 'Close automation'"
+            :close-label="showNew ? t('Close new automation') : t('Close automation')"
+            :close-title="showNew ? t('Close') : t('Close automation')"
             @close="closeSchedule"
           >
             <!-- Keyed by automation, so a slide or settle still pending from the
@@ -31,7 +31,7 @@
               ref="titleRailRef"
               :items="titleRail.items.value"
               :current-id="schedule.schedule_id"
-              group-label="Automations in this workspace"
+              :group-label="t('Automations in this workspace')"
               :busy="titleRail.switching.value"
               @select="onRailSelect"
               @lean="railLean = $event"
@@ -39,19 +39,16 @@
               @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
             />
             <span v-else-if="schedule" class="pane-title">{{ scheduleTitle(schedule) }}</span>
-            <span v-else-if="draftId" class="pane-title">Automation draft</span>
-            <span v-else-if="showNew" class="pane-title">New automation</span>
-            <span v-else class="pane-title">Automation</span>
+            <span v-else-if="draftId" class="pane-title">{{ t('Automation draft') }}</span>
+            <span v-else-if="showNew" class="pane-title">{{ t('New automation') }}</span>
+            <span v-else class="pane-title">{{ t('Automation') }}</span>
           </ItemTitleRow>
         </div>
       </template>
       <template #actions>
         <template v-if="schedule">
-          <!-- One primary (Run now), the pause toggle beside it, and the rare
-               destructive action behind the menu instead of a red button in
-               the header. On narrow panes the toggle joins the menu too; on a
-               phone Run now does as well, so the header is one line like a
-               chat's. -->
+          <!-- The primary action folds into the menu on phones. During
+               recovery only the explicit secondary action starts a new run. -->
           <!-- A chat loop is never paused and never run by hand: its one
                action is Stop, which ends it (the loop's row is deleted). -->
           <button
@@ -60,29 +57,29 @@
             class="btn-small btn-danger"
             :disabled="stoppingLoop"
             @click="onStopLoop"
-          >Stop loop</button>
+          >{{ t('Stop loop') }}</button>
           <template v-else>
           <button
             class="btn-small btn-run header-run fold-wide"
             :class="{ 'btn-running': showRunning }"
-            :disabled="isStarting && !runningChatId"
+            :disabled="runButtonDisabled"
             @click="onRunButtonClick"
-          >{{ showRunning ? 'Running...' : 'Run now' }}</button>
+          >{{ runButtonLabel }}</button>
           <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="scheduleUpdating" @click="onToggleEnabled">
             {{ enabledToggleLabel(schedule) }}
           </button>
-          <!-- The shared ⋯ menu. A system routine has nothing in it on a wide
-               pane (Run now and the toggle are inline, it cannot be deleted),
-               so its trigger shows only once the toggle folds into it. -->
-          <span v-if="narrowPane || schedule.scope !== 'system'" class="item-menu-slot">
-          <ItemHeaderMenu label="More automation actions">
+          <span v-if="narrowPane || schedule.scope !== 'system' || recoveryChat" class="item-menu-slot">
+          <ItemHeaderMenu :label="t('More automation actions')">
             <DropdownMenuItem as-child>
               <button
                 type="button"
                 class="menu-run-item fold-phone"
-                :disabled="isStarting && !runningChatId"
+                :disabled="runButtonDisabled"
                 @click="onRunButtonClick"
-              >{{ showRunning ? 'Running...' : 'Run now' }}</button>
+              >{{ runButtonLabel }}</button>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="recoveryChat && schedule.last_status !== 'retrying'" as-child>
+              <button type="button" :disabled="runBlocked(schedule)" @click="runNow(schedule)">{{ t('Start new run') }}</button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="narrowPane" as-child>
               <button type="button" class="menu-toggle-item" :disabled="scheduleUpdating" @click="onToggleEnabled">
@@ -90,7 +87,7 @@
               </button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="schedule.scope !== 'system'" as-child>
-              <button type="button" class="danger" @click="onDelete">Delete automation…</button>
+              <button type="button" class="danger" @click="onDelete">{{ t('Delete automation…') }}</button>
             </DropdownMenuItem>
           </ItemHeaderMenu>
           </span>
@@ -106,48 +103,50 @@
       class="schedule-stale"
       role="status"
     >
-      <span>Could not refresh automations. Showing the last successful load.</span>
+      <span>{{ t('Could not refresh automations. Showing the last successful load.') }}</span>
       <button
         type="button"
         class="btn-small"
         :disabled="store.scheduleLoading"
         @click="refreshSchedules"
-      >{{ store.scheduleLoading ? 'Retrying…' : 'Retry' }}</button>
+      >{{ store.scheduleLoading ? t('Retrying…') : t('Retry') }}</button>
     </div>
 
     <!-- New automation form: the same page grid as the detail view. The
          "what's possible" notes sit at the foot of the preview rail. -->
     <div v-if="draftId" class="scroll-body">
-      <div v-if="draftLoading" class="schedule-load-state" role="status">Loading draft…</div>
+      <AutomationEditorSkeleton v-if="draftLoading" draft />
       <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
       <div v-else-if="draftHref" class="page-grid page-grid--single">
         <div class="page-main">
-          <p>{{ promptProposalSaved ? 'Prompt saved.' : 'Automation created. This draft can no longer create another automation.' }}</p>
-          <a :href="draftHref" @click.prevent="openDraftReceipt">Open saved automation</a>
+          <p>{{ promptProposalSaved ? t('Prompt saved.') : t('Automation created. This draft can no longer create another automation.') }}</p>
+          <a :href="draftHref" @click.prevent="openDraftReceipt">{{ t('Open saved automation') }}</a>
         </div>
       </div>
       <div v-else-if="promptProposal" class="page-grid page-grid--single">
         <form class="page-main prompt-display" @submit.prevent="savePromptProposal">
-          <h2 class="prompt-label">{{ promptProposal.title || 'Automation' }}</h2>
-          <p class="hint">Review the proposed prompt. Saving changes the prompt only and does not run the automation.</p>
+          <h2 class="prompt-label">{{ promptProposal.title || t('Automation') }}</h2>
+          <p class="hint">{{ t('Review the proposed prompt. Saving changes the prompt only and does not run the automation.') }}</p>
           <details>
-            <summary>Show current prompt</summary>
+            <summary>{{ t('Show current prompt') }}</summary>
             <p class="full-prompt">{{ promptProposal.current_prompt }}</p>
           </details>
           <div class="form-group">
-            <label :for="`${uid}-proposed-prompt`">Proposed prompt</label>
-            <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
-              maxlength="16384" :disabled="promptProposalSaving" />
+            <label :for="`${uid}-proposed-prompt`">{{ t('Proposed prompt') }}</label>
+            <DictationField @recording="recording.proposal = $event">
+              <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
+                maxlength="16384" :disabled="promptProposalSaving" />
+            </DictationField>
           </div>
           <p v-if="promptProposalError" role="alert">{{ promptProposalError }}</p>
           <div class="form-actions">
-            <button type="button" class="btn-small" :disabled="promptProposalSaving" @click="closeSchedule">Cancel</button>
-            <button type="submit" class="btn-primary" :disabled="!canSavePromptProposal">Save prompt</button>
+            <button type="button" class="btn-small" :disabled="promptProposalSaving" @click="closeSchedule">{{ t('Cancel') }}</button>
+            <button type="submit" class="btn-primary" :disabled="!canSavePromptProposal">{{ t('Save prompt') }}</button>
           </div>
         </form>
       </div>
-      <div v-else-if="draftSeed" class="page-grid schedule-grid">
         <NewScheduleForm
+          v-else-if="draftSeed"
           :key="draftId"
           ref="draftForm"
           :draft="draftSeed"
@@ -155,42 +154,30 @@
           @created="onDraftCreated"
           @cancel="closeAfterDraftCancel"
         />
-      </div>
     </div>
     <div v-else-if="showNew" class="scroll-body">
-      <div class="page-grid schedule-grid">
-        <NewScheduleForm @created="onCreated" @cancel="closeSchedule">
+        <NewScheduleForm :key="artifactFilter" :artifact-id="artifactFilter" @created="onCreated" @cancel="closeSchedule">
           <template #rail>
             <details class="rail-section new-about">
-              <summary>How automations run</summary>
+              <summary>{{ t('How automations run') }}</summary>
               <div class="new-about-body">
                 <p>
-                  An automation dispatches its prompt on a cadence you choose: at a time
-                  of day (daily, weekly, monthly, or once), every N minutes, or only
-                  when you click Run.
+                  {{ t('An automation dispatches its prompt on a cadence you choose: at a time of day (daily, weekly, monthly, or once), every N minutes, or only when you click Run.') }}
                 </p>
                 <p>
-                  Point it at a <strong>project</strong> and each run opens a fresh chat
-                  there with its own model and provider. Point it at a <strong>chat</strong>
-                  and every run continues that conversation, inheriting its model and
-                  mode — the way to keep context between runs.
+                  {{ t('Point it at a') }} <strong>{{ t('project') }}</strong> {{ t('and each run opens a fresh chat there with its own model and provider. Point it at a') }} <strong>{{ t('chat') }}</strong>
+                  {{ t('and every run continues that conversation, inheriting its model and mode — the way to keep context between runs.') }}
                 </p>
                 <p>
-                  Missed time-of-day runs (the app was off when one was due, or a run
-                  stopped before it finished) are caught up on the next launch.
-                  Interval runs are not replayed; their cadence just resumes. Any
-                  automation can be run on demand, and paused without deleting it.
+                  {{ t('Missed time-of-day runs (the app was off when one was due, or a run stopped before it finished) are caught up on the next launch. Interval runs are not replayed; their cadence just resumes. Any automation can be run on demand, and paused without deleting it.') }}
                 </p>
                 <p>
-                  Set <strong>Afterwards</strong> to archive and a classifier reviews
-                  each clean run: routine results with nothing to judge (no
-                  proposals, decisions, or warnings) get archived out of the way.
+                  {{ t('Set') }} <strong>{{ t('Afterwards') }}</strong> {{ t('to archive and a classifier reviews each clean run: routine results with nothing to judge (no proposals, decisions, or warnings) get archived out of the way.') }}
                 </p>
               </div>
             </details>
           </template>
         </NewScheduleForm>
-      </div>
     </div>
 
     <!-- Webhooks: the triggers page. A trigger needs no automation, so the
@@ -211,8 +198,8 @@
       class="schedule-load-state schedule-load-state--error"
       role="alert"
     >
-      <p>Could not load automations. {{ store.scheduleLoadError }}</p>
-      <button type="button" class="btn-small" @click="refreshSchedules">Retry</button>
+      <p>{{ t('Could not load automations.') }} {{ store.scheduleLoadError }}</p>
+      <button type="button" class="btn-small" @click="refreshSchedules">{{ t('Retry') }}</button>
     </div>
 
     <div v-else-if="!store.schedulesLoaded" class="scroll-body">
@@ -220,16 +207,14 @@
         <AutomationsSwitcher :current="overviewPage" />
       </div>
       <AutomationsListSkeleton v-if="!scheduleId" :with-rail="overviewPage === 'schedules'" />
-      <div v-else class="page-grid page-grid--single">
-        <SkeletonLoader label="Loading automations" variant="cards" :count="3" />
-      </div>
+      <AutomationEditorSkeleton v-else />
     </div>
 
     <!-- Detail -->
     <div v-else-if="schedule" class="scroll-body">
       <div v-if="cardSaveError" class="schedule-load-state" role="alert">
         <p>{{ cardSaveError }}</p>
-        <p v-if="editConflict">Current: {{ scheduleTitle(schedule) }} · {{ frequencyLabel(schedule) }} · {{ schedule.daily_time_utc }} {{ schedule.timezone_name }}</p>
+        <p v-if="editConflict">{{ t('Current:') }} {{ scheduleTitle(schedule) }} · {{ frequencyLabel(schedule) }} · {{ schedule.daily_time_utc }} {{ schedule.timezone_name }}</p>
       </div>
       <!-- Keyed by automation: a step from the rail mounts the page fresh,
            so its arrival animation plays on every step, even two the same way. -->
@@ -244,45 +229,92 @@
       <div class="page-main" data-rail-column>
       <p v-if="stopError" class="context-help" role="alert">{{ stopError }}</p>
       <p v-if="!schedule.enabled" class="disabled-banner">
-        {{ isIntervalSchedule(schedule) ? 'Stopped' : 'Paused' }} — it won't run
-        on its own. "Run now" still works.
+        {{ isIntervalSchedule(schedule) ? t('Stopped') : t('Paused') }} {{ t('— it won\'t run on its own. You can still start a run manually.') }}
       </p>
+      <div v-if="editingCard === 'content'" class="card-form content-form">
+        <div class="form-group">
+          <div class="prop-card-head">
+            <h2 :id="`${uid}-prompt-heading`" class="prop-card-name">{{ t('Prompt') }}</h2>
+            <span class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
+          </div>
+          <DictationField @recording="recording.prompt = $event">
+            <textarea :id="`${uid}-prompt`" v-model="editData.prompt" :aria-labelledby="`${uid}-prompt-heading`" rows="8"></textarea>
+          </DictationField>
+        </div>
+        <div class="form-group">
+          <label :for="`${uid}-title`">{{ t('Name') }}</label>
+          <DictationField @recording="recording.title = $event">
+            <input :id="`${uid}-title`" v-model="editData.title" type="text" :placeholder="t('e.g. Weekly customer intel sweep')" />
+          </DictationField>
+        </div>
+        <div class="form-group">
+          <label :for="`${uid}-description`">{{ t('Description (optional)') }}</label>
+          <DictationField @recording="recording.description = $event">
+            <textarea :id="`${uid}-description`" v-model="editData.description" rows="2" :placeholder="t('Optional plain-language summary')"></textarea>
+          </DictationField>
+        </div>
+        <ScheduleCommandField v-if="!isLoop || schedule.command" class="form-group" :id="`${uid}-command`" v-model="editData.command" />
+        <div class="card-actions">
+          <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+          <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+          <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">{{ t('Save') }}</button>
+        </div>
+      </div>
+
+      <section v-else class="prompt-display">
+        <div class="prompt-heading">
+          <h2 class="prompt-label">{{ t('Prompt') }}</h2>
+          <div class="prompt-actions">
+            <button type="button" class="text-link" @click="copyPrompt(schedule.prompt, schedule.schedule_id)">
+              {{ promptCopyLabel(schedule.schedule_id) }}
+            </button>
+            <button v-if="canEditPrompt && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">{{ t('Edit') }}</button>
+          </div>
+        </div>
+        <p v-if="schedule.description" class="schedule-description">{{ schedule.description }}</p>
+        <p class="full-prompt">{{ schedule.prompt }}</p>
+        <template v-if="schedule.command">
+          <h3 class="command-label">{{ t('Command') }} <span class="label-hint">{{ t('runs first, before the prompt') }}</span></h3>
+          <pre class="full-command"><code>{{ schedule.command }}</code></pre>
+        </template>
+      </section>
+
       <div class="prop-cards">
         <!-- Schedule -->
         <section class="prop-card prop-card-wide" :class="{ 'card-editing': editingCard === 'schedule' }">
           <div class="prop-card-head">
-            <h2 class="prop-card-name">When</h2>
-            <span v-if="editingCard === 'schedule'" class="esc-hint"><kbd>Esc</kbd> cancels</span>
+            <h2 class="prop-card-name">{{ t('When') }}</h2>
+            <span v-if="editingCard === 'schedule'" class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
             <button
               v-else-if="canEditSchedule && !editingCard"
               type="button"
               class="card-edit"
-              :aria-label="'Edit schedule'"
+              :aria-label="t('Edit schedule')"
               @click="startCardEdit('schedule')"
-            >Edit</button>
+            >{{ t('Edit') }}</button>
           </div>
 
           <dl v-if="editingCard !== 'schedule'" class="prop-rows">
             <template v-if="isLoop">
               <div class="prop-row">
-                <dt>Chat</dt>
+                <dt>{{ t('Chat') }}</dt>
                 <dd><router-link class="text-link" :to="`/chat/${schedule.owner_chat_id}`">{{ ownerChatTitle(schedule) }}</router-link></dd>
               </div>
               <div class="prop-row">
-                <dt>Runs left</dt><dd>{{ loopRunsLeft(schedule) }}</dd>
+                <dt>{{ t('Runs left') }}</dt><dd>{{ loopRunsLeft(schedule) }}</dd>
               </div>
               <div class="prop-row">
-                <dt>Ends</dt><dd>{{ loopEndsWhen(schedule, Date.now()) }}</dd>
+                <dt>{{ t('Ends') }}</dt><dd>{{ loopEndsWhen(schedule, Date.now()) }}</dd>
               </div>
             </template>
             <div class="prop-row">
-              <dt>Repeats</dt><dd>{{ frequencyLabel(schedule) }}</dd>
+              <dt>{{ t('Repeats') }}</dt><dd>{{ frequencyLabel(schedule) }}</dd>
             </div>
             <div v-if="showsTimeOfDay(schedule)" class="prop-row">
-              <dt>At</dt><dd>{{ schedule.daily_time_utc }} · {{ schedule.timezone_name }}</dd>
+              <dt>{{ t('At') }}</dt><dd>{{ schedule.daily_time_utc }} · {{ schedule.timezone_name }}</dd>
             </div>
             <div v-if="schedule.frequency !== 'manual'" class="prop-row">
-              <dt>Next run</dt><dd>{{ nextRunLabel(schedule) }}</dd>
+              <dt>{{ t('Next run') }}</dt><dd>{{ nextRunLabel(schedule) }}</dd>
             </div>
             <!-- Interval cadence has no expected slot, so the missed-run check
                  cannot report its health. last_status does instead. A
@@ -295,22 +327,22 @@
               v-if="isIntervalSchedule(schedule) || schedule.last_status === 'error' || schedule.last_status === 'skipped' || schedule.last_status === 'retrying'"
               class="prop-row"
             >
-              <dt>Status</dt><dd>{{ intervalStatusLabel(schedule) }}</dd>
+              <dt>{{ t('Status') }}</dt><dd>{{ intervalStatusLabel(schedule) }}</dd>
             </div>
             <div class="prop-row">
-              <dt>Last run</dt>
+              <dt>{{ t('Last run') }}</dt>
               <dd>
                 {{ schedule.last_dispatched_at ? formatWhen(schedule.last_dispatched_at) : (schedule.last_triggered_on || 'never') }}
                 <span
                   v-if="showRunning && (schedule.last_dispatched_at || schedule.last_run_chat_id)"
                   class="spinner-dot"
-                  title="Running now"
+                  :title="t('Running now')"
                 />
                 <router-link
-                  v-if="schedule.last_run_chat_id"
+                  v-if="lastRunChat"
                   class="text-link"
-                  :to="`/chat/${schedule.last_run_chat_id}`"
-                > · open result</router-link>
+                  :to="`/chat/${lastRunChat.chat_id}`"
+                > {{ t('· open result') }}</router-link>
               </dd>
             </div>
           </dl>
@@ -318,63 +350,63 @@
           <div v-else class="card-form">
             <div class="form-grid">
               <div class="form-group">
-                <label :for="`${uid}-frequency`">Repeats</label>
+                <label :for="`${uid}-frequency`">{{ t('Repeats') }}</label>
                 <select :id="`${uid}-frequency`" v-model="editData.frequency">
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="monthly">Monthly</option>
-                  <option value="once">Once</option>
-                  <option value="interval">Every N minutes</option>
-                  <option value="manual">Manual (run on click only)</option>
+                  <option value="daily">{{ t('Daily') }}</option>
+                  <option value="weekly">{{ t('Weekly') }}</option>
+                  <option value="monthly">{{ t('Monthly') }}</option>
+                  <option value="once">{{ t('Once') }}</option>
+                  <option value="interval">{{ t('Every N minutes') }}</option>
+                  <option value="manual">{{ t('Manual (run on click only)') }}</option>
                 </select>
               </div>
               <div v-if="editData.frequency === 'once'" class="form-group">
-                <label :for="`${uid}-date`">Date</label>
+                <label :for="`${uid}-date`">{{ t('Date') }}</label>
                 <input :id="`${uid}-date`" v-model="editData.run_at_date" type="date" />
               </div>
               <div v-if="editData.frequency === 'interval'" class="form-group">
-                <label :for="`${uid}-interval`">Every (minutes)</label>
+                <label :for="`${uid}-interval`">{{ t('Every (minutes)') }}</label>
                 <input :id="`${uid}-interval`" v-model.number="editData.interval_minutes" type="number" min="1" />
               </div>
               <div v-if="editShowsTimeOfDay" class="form-group">
-                <label :for="`${uid}-time`">Time</label>
+                <label :for="`${uid}-time`">{{ t('Time') }}</label>
                 <input :id="`${uid}-time`" v-model="editData.time" type="time" :aria-invalid="cardEditBlocked || undefined" />
                 <!-- Switching an interval entry to a wall-clock cadence leaves
                      this empty; without a time the automation would save as
                      enabled and never fire. -->
                 <p v-if="cardEditBlocked" class="field-hint field-hint--warn">
-                  Pick a time — this cadence needs one to run.
+                  {{ t('Pick a time — this cadence needs one to run.') }}
                 </p>
               </div>
               <div v-if="editShowsTimeOfDay" class="form-group">
-                <label :for="`${uid}-timezone`">Timezone</label>
+                <label :for="`${uid}-timezone`">{{ t('Timezone') }}</label>
                 <select :id="`${uid}-timezone`" v-model="editData.timezone">
                   <option value="Europe/Zurich">Europe/Zurich</option>
                   <option value="Europe/Rome">Europe/Rome</option>
                   <option value="UTC">UTC</option>
-                  <option value="America/New_York">US East</option>
-                  <option value="America/Los_Angeles">US West</option>
-                  <option value="Asia/Tokyo">Tokyo</option>
+                  <option value="America/New_York">{{ t('US East') }}</option>
+                  <option value="America/Los_Angeles">{{ t('US West') }}</option>
+                  <option value="Asia/Tokyo">{{ t('Tokyo') }}</option>
                 </select>
               </div>
             </div>
             <div v-if="editData.frequency === 'weekly'" class="form-group">
-              <label :id="`${uid}-days-label`">Days</label>
+              <label :id="`${uid}-days-label`">{{ t('Days') }}</label>
               <div class="days-row" role="group" :aria-labelledby="`${uid}-days-label`">
                 <label v-for="d in allDays" :key="d" class="checkbox-pill" :class="{ active: editData.days_of_week.includes(d) }">
                   <input type="checkbox" :value="d" v-model="editData.days_of_week" hidden />
-                  {{ d }}
+                  {{ weekdayLabel(d) }}
                 </label>
               </div>
             </div>
             <div v-if="editData.frequency === 'monthly'" class="form-group">
-              <label :for="`${uid}-day-of-month`">Day of month</label>
+              <label :for="`${uid}-day-of-month`">{{ t('Day of month') }}</label>
               <input :id="`${uid}-day-of-month`" v-model.number="editData.day_of_month" type="number" min="1" max="31" placeholder="1-31" />
             </div>
             <div class="card-actions">
-              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-              <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">Save</button>
+              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+              <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">{{ t('Save') }}</button>
             </div>
           </div>
         </section>
@@ -382,31 +414,32 @@
         <!-- Delivery -->
         <section class="prop-card" :class="{ 'card-editing': editingCard === 'delivery' }">
           <div class="prop-card-head">
-            <h2 class="prop-card-name">Where it runs</h2>
-            <span v-if="editingCard === 'delivery'" class="esc-hint"><kbd>Esc</kbd> cancels</span>
+            <h2 class="prop-card-name">{{ t('Where it runs') }}</h2>
+            <span v-if="editingCard === 'delivery'" class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
             <button
               v-else-if="canEditSchedule && !editingCard"
               type="button"
               class="card-edit"
-              :aria-label="'Edit delivery'"
+              :aria-label="t('Edit delivery')"
               @click="startCardEdit('delivery')"
-            >Edit</button>
+            >{{ t('Edit') }}</button>
           </div>
 
           <template v-if="editingCard !== 'delivery'">
             <dl class="prop-rows">
               <div class="prop-row">
-                <dt>Workspace</dt><dd>{{ workspaceDisplayName(schedule.workspace) }}</dd>
+                <dt>{{ t('Workspace') }}</dt><dd>{{ workspaceDisplayName(schedule.workspace) }}</dd>
               </div>
               <div class="prop-row">
-                <dt>Deliver to</dt>
+                <dt>{{ t('Deliver to') }}</dt>
                 <dd :class="{ 'context-unavailable': contextUnavailable(schedule) }">
-                  {{ contextLabel(schedule) }}
+                  <router-link v-if="schedule.artifact_id" class="text-link" :to="{ path: '/schedules', query: { artifact_id: schedule.artifact_id } }">{{ contextLabel(schedule) }}</router-link>
+                  <template v-else>{{ contextLabel(schedule) }}</template>
                 </dd>
               </div>
             </dl>
             <p v-if="contextUnavailable(schedule)" class="context-help">
-              This target no longer exists — edit to choose an available one.
+              {{ t('This target no longer exists — edit to choose an available one.') }}
             </p>
             <div v-if="schedule.scope === 'system'" class="system-workspace-control">
               <!-- A per-workspace routine already has one row per workspace, so
@@ -415,30 +448,28 @@
                    one whose subject is a shared artifact — gets the choice. -->
               <template v-if="isPerWorkspaceRoutine(schedule)">
                 <p class="hint">
-                  This routine runs once per workspace. You are looking at the
-                  {{ workspaceDisplayName(schedule.workspace) }} run; each one can be
-                  paused on its own and uses that workspace's provider and default model unless you set an override in Engine.
+                  {{ t('This routine runs once per workspace. You are looking at the {workspace} run; each one can be paused on its own and uses that workspace\'s provider and default model unless you set an override in Engine.').replace('{workspace}', workspaceDisplayName(schedule.workspace)) }}
                 </p>
               </template>
               <template v-else>
                 <div class="form-group">
-                  <label>Run this routine in</label>
+                  <label>{{ t('Run this routine in') }}</label>
                   <select :value="schedule.workspace" :disabled="systemWorkspacePending || scheduleUpdating || !!editingCard" @change="onSystemWorkspaceChange">
                     <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">
                       {{ workspaceDisplayName(workspace.name) }}
                     </option>
                   </select>
                 </div>
-                <p v-if="systemWorkspacePending" role="status" aria-live="polite">Moving routine…</p>
+                <p v-if="systemWorkspacePending" role="status" aria-live="polite">{{ t('Moving routine…') }}</p>
                 <p v-if="systemWorkspaceError" role="alert">{{ systemWorkspaceError }}</p>
-                <p class="hint">Uses that workspace's provider and default model unless you set an override in Engine.</p>
+                <p class="hint">{{ t('Uses that workspace\'s provider and default model unless you set an override in Engine.') }}</p>
               </template>
             </div>
           </template>
 
           <div v-else class="card-form">
             <div class="form-group">
-              <label>Workspace</label>
+              <label>{{ t('Workspace') }}</label>
               <select v-model="editData.workspace" :disabled="scheduleUpdating" @change="onEditWorkspaceChange">
                 <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">
                   {{ workspaceDisplayName(workspace.name) }}
@@ -446,24 +477,29 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Deliver to</label>
-              <select v-model="editData.contextKey" :disabled="scheduleUpdating">
+              <label>{{ t('Deliver to') }}</label>
+              <select v-model="editData.contextKey" :aria-label="t('Deliver to')" :disabled="scheduleUpdating">
                 <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                   <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
                     {{ ctx.label || ctx.key }}
                   </option>
                 </optgroup>
               </select>
+              <p v-if="loadingArtifacts" class="context-help" role="status">{{ t('Loading artifacts…') }}</p>
+              <p v-else-if="artifactError" class="context-help" role="alert">
+                {{ t('Could not load artifacts.') }} <button type="button" class="btn-small" @click="retryArtifacts">{{ t('Retry') }}</button>
+              </p>
+              <p v-else-if="missingArtifact" class="context-help" role="alert">{{ t('Artifacts') }}: {{ t('Unavailable') }}</p>
             </div>
             <label v-if="workspaceMoveNeedsDefault">
-              <input v-model="acceptDestinationDefault" type="checkbox" :disabled="scheduleUpdating" aria-label="Use destination workspace default model">
-              Clear the current model override and use the destination workspace default.
+              <input v-model="acceptDestinationDefault" type="checkbox" :disabled="scheduleUpdating" :aria-label="t('Use destination workspace default model')">
+              {{ t('Clear the current model override and use the destination workspace default.') }}
             </label>
             <p v-if="cardSaveError" role="alert">{{ cardSaveError }}</p>
             <div class="card-actions">
-              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-              <button class="btn-chip" :disabled="scheduleUpdating" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="scheduleUpdating || !cardDirty || !cardEditValid || (workspaceMoveNeedsDefault && !acceptDestinationDefault)" @click="saveCardEdit">Save</button>
+              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+              <button class="btn-chip" :disabled="scheduleUpdating" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+              <button class="btn-primary" :disabled="scheduleUpdating || !cardDirty || !cardEditValid || (workspaceMoveNeedsDefault && !acceptDestinationDefault)" @click="saveCardEdit">{{ t('Save') }}</button>
             </div>
           </div>
         </section>
@@ -471,24 +507,24 @@
         <!-- Engine -->
         <section class="prop-card" :class="{ 'card-editing': editingCard === 'engine' }">
           <div class="prop-card-head">
-            <h2 class="prop-card-name">Model</h2>
-            <span v-if="editingCard === 'engine'" class="esc-hint"><kbd>Esc</kbd> cancels</span>
+            <h2 class="prop-card-name">{{ t('Model') }}</h2>
+            <span v-if="editingCard === 'engine'" class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
             <button
               v-else-if="canEditEngine && !editingCard"
               type="button"
               class="card-edit"
-              :aria-label="'Edit engine'"
+              :aria-label="t('Edit engine')"
               :disabled="scheduleUpdating"
               @click="startCardEdit('engine')"
-            >Edit</button>
+            >{{ t('Edit') }}</button>
           </div>
 
           <dl v-if="editingCard !== 'engine'" class="prop-rows">
             <div class="prop-row">
-              <dt>Model</dt><dd>{{ modelLabel(schedule) }}</dd>
+              <dt>{{ t('Model') }}</dt><dd>{{ modelLabel(schedule) }}</dd>
             </div>
             <div class="prop-row">
-              <dt>Provider</dt><dd>{{ providerLabel(schedule) }}</dd>
+              <dt>{{ t('Provider') }}</dt><dd>{{ providerLabel(schedule) }}</dd>
             </div>
           </dl>
 
@@ -498,13 +534,12 @@
                  offering a picker here reported a setting that never took
                  effect. Same rule NewScheduleForm applies on create. -->
             <p v-if="inheritsChatModel" class="hint">
-              This automation runs inside its chat, so every run uses that
-              chat's own model. Change it from the chat's model picker.
+              {{ t('This automation runs inside its chat, so every run uses that chat\'s own model. Change it from the chat\'s model picker.') }}
             </p>
             <template v-else>
-              <p v-if="!editModelWorkspaceMatches" class="hint" role="status">Switch to {{ editData.workspace }} to choose automation models.</p>
+              <p v-if="!editModelWorkspaceMatches" class="hint" role="status">{{ t('Switch to {workspace} to choose automation models.').replace('{workspace}', () => editData.workspace) }}</p>
               <div v-else ref="editModelRegion" class="form-group">
-                <label>Model</label>
+                <label>{{ t('Model') }}</label>
                 <ModelSelector
                   :key="store.modelTransition"
                   :model-value="editData.model"
@@ -515,22 +550,22 @@
                 />
               </div>
               <template v-if="editModelWorkspaceMatches">
-                <p v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
-                  <button type="button" class="btn-small" aria-label="Retry workspace list for automation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+                <p v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">{{ t('Workspace list unavailable.') }}
+                  <button type="button" class="btn-small" :aria-label="t('Retry workspace list for automation models')" @click="projectStore.fetchWorkspaces()">{{ t('Retry') }}</button>
                 </p>
-                <p v-else-if="!store.modelWorkspaceEligible" role="status" aria-label="Automation models" aria-live="polite">Automation models unavailable until this workspace is registered.</p>
-                <p v-else-if="store.modelError" role="alert" aria-label="Automation models">Automation models unavailable: {{ store.modelError }}
-                  <template v-if="store.modelStale"> Previously loaded models may be out of date.</template>
-                  <button type="button" class="btn-small" aria-label="Retry automation models" @click="store.fetchModels()">Retry</button>
+                <p v-else-if="!store.modelWorkspaceEligible" role="status" :aria-label="t('Automation models')" aria-live="polite">{{ t('Automation models unavailable until this workspace is registered.') }}</p>
+                <p v-else-if="store.modelError" role="alert" :aria-label="t('Automation models')">{{ t('Automation models unavailable:') }} {{ store.modelError }}
+                  <template v-if="store.modelStale"> {{ t('Previously loaded models may be out of date.') }}</template>
+                  <button type="button" class="btn-small" :aria-label="t('Retry automation models')" @click="store.fetchModels()">{{ t('Retry') }}</button>
                 </p>
-                <p v-else role="status" aria-label="Automation models" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? 'Loading automation models; previous models may be out of date.' : 'Loading automation models…') : store.modelEmpty ? 'No models listed; availability is unknown.' : store.models ? 'Automation models loaded. Availability may be incomplete.' : 'Automation models not loaded.' }}</p>
+                <p v-else role="status" :aria-label="t('Automation models')" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? t('Loading automation models; previous models may be out of date.') : t('Loading automation models…')) : store.modelEmpty ? t('No models listed; availability is unknown.') : store.models ? t('Automation models loaded. Availability may be incomplete.') : t('Automation models not loaded.') }}</p>
               </template>
-              <p class="hint">Leave empty to inherit the workspace default.</p>
+              <p class="hint">{{ t('Leave empty to inherit the workspace default.') }}</p>
             </template>
             <div class="card-actions">
-              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-              <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid || (!inheritsChatModel && !editModelWorkspaceMatches)" @click="saveCardEdit">Save</button>
+              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+              <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid || (!inheritsChatModel && !editModelWorkspaceMatches)" @click="saveCardEdit">{{ t('Save') }}</button>
             </div>
           </div>
         </section>
@@ -538,137 +573,84 @@
         <!-- Advanced -->
         <section class="prop-card" :class="{ 'card-editing': editingCard === 'advanced' }">
           <div class="prop-card-head">
-            <h2 class="prop-card-name">Results</h2>
-            <span v-if="editingCard === 'advanced'" class="esc-hint"><kbd>Esc</kbd> cancels</span>
+            <h2 class="prop-card-name">{{ t('Results') }}</h2>
+            <span v-if="editingCard === 'advanced'" class="esc-hint"><kbd>Esc</kbd> {{ t('cancels') }}</span>
             <button
               v-else-if="canEditAdvanced && !editingCard"
               type="button"
               class="card-edit"
-              :aria-label="'Edit advanced settings'"
+              :aria-label="t('Edit advanced settings')"
               :disabled="scheduleUpdating"
               @click="startCardEdit('advanced')"
-            >Edit</button>
+            >{{ t('Edit') }}</button>
           </div>
 
           <dl v-if="editingCard !== 'advanced'" class="prop-rows">
             <div class="prop-row">
-              <dt>Afterwards</dt><dd>{{ scheduleSupportsAutoArchive(schedule) ? archiveLabel(schedule.archive_policy) : 'Kept — it runs inside one chat' }}</dd>
+              <dt>{{ t('Afterwards') }}</dt><dd>{{ scheduleSupportsAutoArchive(schedule) ? archiveLabel(schedule.archive_policy) : t('Kept — it runs inside one chat') }}</dd>
             </div>
           </dl>
 
           <div v-else class="card-form">
             <div v-if="editSupportsAutoArchive" class="form-group">
-              <label>Archive behavior</label>
+              <label>{{ t('Archive behavior') }}</label>
               <select v-model="editData.archive_policy">
-                <option value="manual">Manual, keep as normal chat</option>
-                <option value="auto">Automatically archive routine results</option>
+                <option value="manual">{{ t('Manual, keep as normal chat') }}</option>
+                <option value="auto">{{ t('Automatically archive routine results') }}</option>
               </select>
             </div>
             <p v-if="editSupportsAutoArchive" class="hint">
-              Auto runs a post-run classifier. If it finds proposals, decisions, warnings, or
-              anything useful for the user to judge, the chat stays visible.
+              {{ t('Auto runs a post-run classifier. If it finds proposals, decisions, warnings, or anything useful for the user to judge, the chat stays visible.') }}
             </p>
             <p v-else class="hint">
-              Runs into one existing chat, so the conversation is kept —
-              auto-archive does not apply to this binding.
+              {{ t('Runs into one existing chat, so the conversation is kept — auto-archive does not apply to this binding.') }}
             </p>
             <div class="card-actions">
-              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-              <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">Save</button>
+              <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
+              <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
+              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">{{ t('Save') }}</button>
             </div>
           </div>
         </section>
       </div>
 
-      <!-- Name, description and prompt -->
-      <div v-if="editingCard === 'content'" class="card-form content-form">
-        <div class="prop-card-head">
-          <h2 class="prop-card-name">Prompt</h2>
-          <span class="esc-hint"><kbd>Esc</kbd> cancels</span>
-        </div>
-        <div class="form-group">
-          <label>Name</label>
-          <input v-model="editData.title" type="text" placeholder="e.g. Weekly customer intel sweep" />
-        </div>
-        <div class="form-group">
-          <label>Description <span class="label-hint">(shown above the prompt)</span></label>
-          <textarea v-model="editData.description" rows="2" placeholder="Optional plain-language summary"></textarea>
-        </div>
-        <div class="form-group">
-          <label>Prompt</label>
-          <textarea v-model="editData.prompt" rows="10"></textarea>
-        </div>
-        <div class="form-group">
-          <label for="sp-command">Command (optional)</label>
-          <input
-            id="sp-command"
-            v-model="editData.command"
-            class="schedule-command"
-            type="text"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            aria-describedby="sp-command-hint"
-          />
-          <p id="sp-command-hint" class="label-hint">Runs first. If it prints nothing and exits 0, no chat is opened.</p>
-        </div>
-        <div class="card-actions">
-          <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-          <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-          <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">Save</button>
-        </div>
-      </div>
-
-      <section v-else class="prompt-display">
-        <div class="prompt-heading">
-          <h2 class="prompt-label">Prompt</h2>
-          <div class="prompt-actions">
-            <button type="button" class="text-link" @click="copyPrompt(schedule.prompt, schedule.schedule_id)">
-              {{ promptCopyLabel(schedule.schedule_id) }}
-            </button>
-            <button v-if="canEditPrompt && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">Edit</button>
-          </div>
-        </div>
-        <p v-if="schedule.description" class="schedule-description">{{ schedule.description }}</p>
-        <p class="full-prompt">{{ schedule.prompt }}</p>
-        <template v-if="schedule.command">
-          <h3 class="command-label">Command <span class="label-hint">runs first, before the prompt</span></h3>
-          <pre class="full-command"><code>{{ schedule.command }}</code></pre>
-        </template>
-      </section>
       </div>
 
       <!-- Rail: this automation's own run state. The job-run log covers
            background jobs, not routine runs, so there are no per-routine
            totals to show - only what the schedule itself records. -->
-      <aside class="page-rail schedule-status-rail" aria-label="Automation status">
-        <DockedWindow id="schedule-status-title" title="Status">
-          <dl class="docked-facts" :class="{ 'docked-facts--end': !schedule.last_run_chat_id && !schedule.missed && scheduleHasRun(schedule) }">
+      <aside class="page-rail schedule-status-rail" :aria-label="t('Automation status')">
+        <DockedWindow id="schedule-status-title" :title="t('Status')">
+          <dl class="docked-facts" :class="{ 'docked-facts--end': !lastRunChat && !schedule.missed && scheduleHasRun(schedule) }">
             <div class="docked-fact">
-              <dt>State</dt>
+              <dt>{{ t('State') }}</dt>
               <dd :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
             </div>
             <div v-if="schedule.enabled && schedule.frequency !== 'manual'" class="docked-fact">
-              <dt>Next run</dt><dd>{{ schedule.next_run ? relativeWhen(schedule.next_run) : 'Not scheduled' }}</dd>
+              <dt>{{ t('Next run') }}</dt><dd>{{ schedule.next_run ? relativeWhen(schedule.next_run) : t('Not scheduled') }}</dd>
             </div>
             <div class="docked-fact">
-              <dt>Last run</dt><dd>{{ scheduleRailLastRunLabel(schedule) }}</dd>
+              <dt>{{ t('Last run') }}</dt><dd>{{ scheduleRailLastRunLabel(schedule) }}</dd>
             </div>
           </dl>
-          <div v-if="schedule.last_run_chat_id" class="docked-list docked-list--end">
-            <router-link class="docked-row" :to="`/chat/${schedule.last_run_chat_id}`">
-              <span class="docked-row-title">Open last result</span>
-              <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
+          <div v-if="lastRunChat" class="docked-list docked-list--end">
+            <router-link class="docked-row" :to="`/chat/${lastRunChat.chat_id}`">
+              <span class="docked-row-title">{{ t('Open last result') }}</span>
+              <span class="docked-row-detail">{{ lastRunChat.title || t('Open the chat it ran in') }}</span>
             </router-link>
           </div>
-          <p v-if="schedule.missed && !slotNeverRan(schedule)" class="docked-window-note docked-attention">
-            The run due {{ formatWhen(schedule.last_expected_run) }} started but failed. Open its chat to see why, or use Run now.
+          <p v-if="schedule.last_status === 'retrying'" class="docked-window-note">
+            {{ t('A retry is already scheduled.') }}<template v-if="recoveryChat"> {{ t('Open the run chat to manage it.') }}</template>
+          </p>
+          <p v-else-if="recoveryChat || (schedule.missed && !slotNeverRan(schedule))" class="docked-window-note docked-attention">
+            <template v-if="schedule.missed">{{ t('The run due {time} started but failed.').replace('{time}', formatWhen(schedule.last_expected_run)) }} </template>
+            <template v-if="recoveryChat">{{ t('Review the failure and retry in the same chat.') }}</template>
+            <template v-else>{{ t('Use Run now to start a new run.') }}</template>
           </p>
           <p v-else-if="schedule.missed" class="docked-window-note docked-attention">
-            A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
+            {{ t('A run was due {time} and didn\'t happen. It is caught up on the next launch, or use Run now.').replace('{time}', formatWhen(schedule.last_expected_run)) }}
           </p>
-          <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">No runs yet.</p>
+          <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">{{ t('No runs yet.') }}</p>
         </DockedWindow>
       </aside>
       </div>
@@ -678,8 +660,8 @@
          open. Webhooks is its own branch above: it does not wait on the
          automation list. -->
     <div v-else-if="peekTarget" class="schedule-load-state" role="status">
-      This automation is unavailable in this workspace.
-      <button type="button" class="btn-small" @click="refreshSchedules">Retry</button>
+      {{ t('This automation is unavailable in this workspace.') }}
+      <button type="button" class="btn-small" @click="refreshSchedules">{{ t('Retry') }}</button>
     </div>
     <div v-else ref="overviewEl" class="scroll-body overview-body">
       <div class="page-grid page-grid--single automations-switcher-row">
@@ -688,7 +670,10 @@
       <AutomationLoopsPage v-if="overviewPage === 'loops'" />
       <AutomationSchedulesPage
         v-else
+        :artifact-id="artifactFilter"
         :running-all-missed="runningAllMissed"
+        :run-blocked="runBlocked"
+        @run-again="runNow"
         @run-all-missed="runAllMissed"
         @new="emit('new')"
       />
@@ -697,7 +682,10 @@
 </template>
 
 <script setup lang="ts">
-import SkeletonLoader from './SkeletonLoader.vue'
+import { formatLocale, locale, t } from '../i18n'
+import DictationField from './DictationField.vue'
+import ScheduleCommandField from './ScheduleCommandField.vue'
+import AutomationEditorSkeleton from './AutomationEditorSkeleton.vue'
 import DockedWindow from './DockedWindow.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
@@ -715,7 +703,8 @@ import ItemHeaderMenu from './ItemHeaderMenu.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
-import { relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { availableRunChat, bulkStartEligible, recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
@@ -725,8 +714,9 @@ import AutomationSchedulesPage from './AutomationSchedulesPage.vue'
 import AutomationLoopsPage from './AutomationLoopsPage.vue'
 import { automationsPageFor, automationsPagePath } from '../lib/automationsNav'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
-import { isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
+import { actionableRunError, isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
+import { useScheduleArtifacts } from '../composables/useScheduleArtifacts'
 import { isMemoryProject } from '../lib/memoryPass'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
@@ -768,7 +758,9 @@ const promptProposalSaving = ref(false)
 const promptProposalSaved = ref(false)
 const promptProposalError = ref('')
 const promptProposalConflict = ref(false)
-const canSavePromptProposal = computed(() => !!promptProposal.value && !promptProposalSaving.value
+const recording = ref({ proposal: false, title: false, description: false, prompt: false })
+const dictating = computed(() => Object.values(recording.value).some(Boolean))
+const canSavePromptProposal = computed(() => !dictating.value && !!promptProposal.value && !promptProposalSaving.value
   && !promptProposalConflict.value && !!promptProposalText.value.trim()
   && promptProposalText.value !== promptProposal.value.current_prompt)
 const draftLoading = ref(false)
@@ -802,12 +794,12 @@ watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => 
     } else if (result.state === 'draft' && result.fields && result.workspace === workspace) {
       draftSeed.value = { draftId: id, workspace: result.workspace, fields: result.fields }
     } else if ((result.state === 'draft' || result.state === 'prompt_edit') && result.workspace !== workspace) {
-      draftError.value = 'This draft belongs to another workspace. Switch to its workspace and reopen the link.'
+      draftError.value = t('This draft belongs to another workspace. Switch to its workspace and reopen the link.')
     } else throw new Error('Invalid draft response')
   } catch (error) {
     if (generation === draftGeneration) draftError.value = looksLikeConflict(error)
-      ? 'The saved automation changed. Ask for a new proposal.'
-      : 'This draft is unavailable or has expired.'
+      ? t('The saved automation changed. Ask for a new proposal.')
+      : t('This draft is unavailable or has expired.')
   } finally {
     if (generation === draftGeneration) draftLoading.value = false
   }
@@ -819,7 +811,7 @@ async function canCloseDraft() {
   if (promptProposalSaving.value) return false
   if (draftForm.value && !(await draftForm.value.requestClose())) return false
   return !promptProposal.value || promptProposalText.value === promptProposal.value.prompt
-    || await askConfirm('Discard your unsaved changes?')
+    || await askConfirm(t('Discard your unsaved changes?'))
 }
 async function savePromptProposal() {
   const proposal = promptProposal.value
@@ -839,8 +831,8 @@ async function savePromptProposal() {
     if (generation === draftGeneration) {
       promptProposalConflict.value = looksLikeConflict(error)
       promptProposalError.value = promptProposalConflict.value
-        ? 'The saved automation changed. Ask for a new proposal.'
-        : 'Could not save the prompt. Your edits are still here.'
+        ? t('The saved automation changed. Ask for a new proposal.')
+        : t('Could not save the prompt. Your edits are still here.')
     }
   } finally {
     if (generation === draftGeneration) promptProposalSaving.value = false
@@ -857,7 +849,7 @@ const unregisterDraftWorkspace = projectStore.registerWorkspaceSwitchGuard(async
 onUnmounted(() => { draftGeneration++; unregisterDraftRoute(); unregisterDraftWorkspace() })
 function onDraftCreated(receipt?: { schedule: Schedule; href: string }) {
   if (!receipt || parseScheduleHref(receipt.href) !== receipt.schedule?.schedule_id) {
-    draftError.value = 'The automation was created, but its saved address was unavailable. Open Automations to find it.'
+    draftError.value = t('The automation was created, but its saved address was unavailable. Open Automations to find it.')
     draftSeed.value = null
     return
   }
@@ -886,6 +878,9 @@ let workspaceSequence = 0
 watch(() => projectStore.activeWorkspace, () => { workspaceSequence++ }, { flush: 'sync' })
 
 const allDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+function weekdayLabel(day: string) {
+  return locale.value === 'en' ? day : t(day.charAt(0).toUpperCase() + day.slice(1))
+}
 // Properties are edited one card at a time ('' = nothing being edited), so the
 // rest of the panel stays readable and the way out is always on screen.
 type EditCard = '' | 'schedule' | 'delivery' | 'engine' | 'advanced' | 'content'
@@ -1002,7 +997,11 @@ watch(schedule, (s, previous) => {
 // The title rail: the workspace's automations in the sidebar's order. The panel
 // stays mounted across automations, so an arrival from the rail is read on each
 // change of automation rather than at setup.
-const titleRail = useScheduleRail(() => scheduleId.value)
+const artifactFilter = computed(() => {
+  const id = route.query.artifact_id
+  return !props.peekTarget && route.path.startsWith('/schedules') && typeof id === 'string' ? id : ''
+})
+const titleRail = useScheduleRail(() => scheduleId.value, () => artifactFilter.value)
 const titleRailOn = computed(() => !props.peekTarget && !props.showNew && titleRail.items.value.length > 1)
 const titleRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
 const railLean = ref(0)
@@ -1037,15 +1036,23 @@ const isStarting = computed(() =>
   scheduleId.value ? startingBySchedule.value.has(scheduleId.value) : false,
 )
 
-const runningChatId = computed(() =>
-  scheduleId.value ? runningBySchedule.value[scheduleId.value] : undefined,
-)
+const runningChatId = computed(() => {
+  const id = scheduleId.value && runningBySchedule.value[scheduleId.value]
+  const chat = id && projectStore.chatById(id)
+  return chat && !chat.archived && chat.local !== false ? chat.chat_id : undefined
+})
 
 const showRunning = computed(() => {
   if (isStarting.value) return true
   const chatId = runningChatId.value
   return chatId ? projectStore.isChatStreaming(chatId) : false
 })
+
+const lastRunChat = computed(() => schedule.value && availableRunChat(schedule.value, projectStore.chats))
+const recoveryChat = computed(() => schedule.value && lastRunChat.value && !showRunning.value ? recoveryChatId(schedule.value) : null)
+const runButtonDisabled = computed(() => showRunning.value ? !runningChatId.value
+  : !recoveryChat.value && !!schedule.value && runBlocked(schedule.value))
+const runButtonLabel = computed(() => showRunning.value ? t('Running...') : recoveryChat.value ? t('Open run chat') : t('Run now'))
 
 function purgeFinishedRuns() {
   const next: Record<string, string> = {}
@@ -1080,9 +1087,12 @@ watch(
 
 // The Automations pages: which one the route shows, and the missed routines
 // Run all starts (the Schedules page's notice).
-const workspaceSchedules = useWorkspaceSchedules()
-const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed && !isOwnedLoop(s)))
+const workspaceSchedules = useWorkspaceSchedules(() => artifactFilter.value)
+const missedSchedules = computed(() => workspaceSchedules.value.filter(bulkStartEligible))
 const overviewPage = computed(() => automationsPageFor(route.path, schedule.value))
+const overviewLocation = computed(() => artifactFilter.value
+  ? { path: '/schedules', query: { artifact_id: artifactFilter.value } }
+  : automationsPagePath(overviewPage.value))
 
 // Moving between the three pages moves focus to the new page's heading, the
 // way a page load would, so a screen reader hears where it landed. Not from
@@ -1100,8 +1110,8 @@ watch(overviewPage, async () => {
 
 function archiveLabel(policy: ScheduleArchivePolicy | undefined): string {
   return policy === 'auto'
-    ? 'Archived when there is nothing to judge'
-    : 'Kept as a normal chat'
+    ? t('Archived when there is nothing to judge')
+    : t('Kept as a normal chat')
 }
 
 function formatWhen(iso: string | null): string {
@@ -1115,7 +1125,7 @@ function formatWhen(iso: string | null): string {
   else if (absMin < 60) rel = `${absMin}m`
   else if (absMin < 60 * 24) rel = `${Math.round(absMin / 60)}h`
   else rel = `${Math.round(absMin / 1440)}d`
-  const clock = d.toLocaleString(undefined, {
+  const clock = d.toLocaleString(formatLocale.value, {
     weekday: 'short',
     hour: '2-digit',
     minute: '2-digit',
@@ -1126,26 +1136,21 @@ function formatWhen(iso: string | null): string {
 
 function scheduleNeedsAttention(s: Schedule): boolean {
   return Boolean(s.missed)
-    || s.last_status === 'error'
+    || actionableRunError(s)
     || s.last_status === 'skipped'
     || s.last_status === 'missing-chat'
 }
 
 function scheduleStateLabel(s: Schedule): string {
-  if (s.missed) return slotNeverRan(s) ? 'Missed a run' : 'Last run failed'
-  if (!s.enabled) return isIntervalSchedule(s) ? 'Stopped' : 'Paused'
-  if (s.last_status === 'running' || showRunning.value) return 'Running'
-  if (s.last_status === 'retrying') return 'Retrying'
+  if (s.missed) return slotNeverRan(s) ? t('Missed a run') : t('Last run failed')
+  if (!s.enabled) return isIntervalSchedule(s) ? t('Stopped') : t('Paused')
+  if (s.last_status === 'running' || showRunning.value) return t('Running')
+  if (s.last_status === 'retrying') return t('Retrying')
   if (scheduleNeedsAttention(s)) return intervalStatusLabel(s).replace(/^./, c => c.toUpperCase())
-  if (s.frequency === 'manual') return 'Runs on demand'
-  return 'Scheduled'
+  if (s.frequency === 'manual') return t('Runs on demand')
+  return t('Scheduled')
 }
 
-
-function lastRunChatTitle(s: Schedule): string {
-  const chat = projectStore.chats.find(c => c.chat_id === s.last_run_chat_id)
-  return chat?.title || 'Open the chat it ran in'
-}
 
 const scheduleModelSections = computed(() => sectionsFromModelsResponse(store.models))
 const editModelProvider = ref<RuntimeProvider | ''>('')
@@ -1189,6 +1194,10 @@ function selectScheduleModel(value: string | string[], sectionKey: string) {
   editModelProvider.value = providerForModelSection(sectionKey)
 }
 
+const { group: artifactGroup, loading: loadingArtifacts, failed: artifactError, retry: retryArtifacts } =
+  useScheduleArtifacts(() => editingCard.value === 'delivery' ? editData.value.workspace : '')
+const missingArtifact = computed(() => editingCard.value === 'delivery' && editData.value.contextKey.startsWith('artifact:')
+  && !artifactGroup.value.items.some(item => item.key === editData.value.contextKey))
 const contextGroups = computed(() => {
   const groups: { label: string; items: { key: string; label: string }[] }[] = []
   const workspace = editData.value.workspace || schedule.value?.workspace || projectStore.activeWorkspace
@@ -1197,7 +1206,8 @@ const contextGroups = computed(() => {
     key: `proj:${p.project_id}`,
     label: p.name,
   }))
-  if (projItems.length) groups.push({ label: 'Projects (new chat per run)', items: projItems })
+  if (projItems.length) groups.push({ label: t('Projects (new chat per run)'), items: projItems })
+  if (artifactGroup.value.items.length) groups.push(artifactGroup.value)
   const webItems: { key: string; label: string }[] = []
   for (const p of projects) {
     const pChats = projectStore.projectChats(p.project_id)
@@ -1205,7 +1215,7 @@ const contextGroups = computed(() => {
       webItems.push({ key: `web:${c.chat_id}`, label: `${p.name} / ${c.title}` })
     }
   }
-  if (webItems.length) groups.push({ label: 'Fixed Web Chat', items: webItems })
+  if (webItems.length) groups.push({ label: t('Fixed Web Chat'), items: webItems })
   return groups
 })
 
@@ -1221,11 +1231,11 @@ function scheduleHasRun(s: Schedule): boolean {
 function scheduleRailLastRunLabel(s: Schedule): string {
   if (s.last_dispatched_at) return relativeWhen(s.last_dispatched_at)
   if (s.last_triggered_on) return s.last_triggered_on
-  return s.last_run_chat_id ? 'Time not reported' : 'Never'
+  return s.last_run_chat_id ? t('Time not reported') : t('Never')
 }
 
 function nextRunLabel(s: Schedule): string {
-  if (!s.enabled) return isIntervalSchedule(s) ? 'Stopped' : 'Disabled'
+  if (!s.enabled) return isIntervalSchedule(s) ? t('Stopped') : t('Disabled')
   if (!s.next_run) return '—'
   // Interval cadence is measured from the last run, and a run skipped because
   // the chat was busy leaves next_run in the past. Say "as soon as the chat is
@@ -1235,7 +1245,7 @@ function nextRunLabel(s: Schedule): string {
   }
   try {
     const d = new Date(s.next_run)
-    const when = new Intl.DateTimeFormat(undefined, {
+    const when = new Intl.DateTimeFormat(formatLocale.value, {
       weekday: 'short', day: 'numeric', month: 'short',
       hour: '2-digit', minute: '2-digit', hour12: false,
     }).format(d)
@@ -1252,7 +1262,7 @@ function modelLabel(s: Schedule): string {
     // backend ignores a model stored here, so never present one as active.
     return s.effective_model
       ? `${s.effective_model} (from the target chat)`
-      : 'From the target chat'
+      : t('From the target chat')
   }
   if (s.model) return s.model
   const source = s.web_chat_id ? 'the target chat' : 'the workspace default'
@@ -1264,7 +1274,7 @@ function modelLabel(s: Schedule): string {
 function workspaceDisplayName(workspace?: string): string {
   return workspace
     ? workspace.charAt(0).toUpperCase() + workspace.slice(1)
-    : 'Workspace'
+    : t('Workspace')
 }
 
 function providerLabel(s: Schedule): string {
@@ -1320,15 +1330,15 @@ watch(editSupportsAutoArchive, (supported) => {
 // automation that reads as enabled in the UI and silently never fires. Every
 // Save in this panel sends the whole payload, so all of them are gated.
 const cardEditValid = computed(
-  () => !editConflict.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
+  () => !dictating.value && !editConflict.value && !missingArtifact.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
     && (editData.value.frequency !== 'once' || !!editData.value.run_at_date),
 )
 const cardEditBlocked = computed(() => cardDirty.value && editShowsTimeOfDay.value
   && !/^\d{2}:\d{2}$/.test(editData.value.time || ''))
 
 function enabledToggleLabel(s: Schedule): string {
-  if (isIntervalSchedule(s)) return s.enabled ? 'Stop' : 'Start'
-  return s.enabled ? 'Pause' : 'Resume'
+  if (isIntervalSchedule(s)) return s.enabled ? t('Stop') : t('Start')
+  return s.enabled ? t('Pause') : t('Resume')
 }
 
 // Interval entries have no expected slot, so the missed-run check cannot speak
@@ -1336,46 +1346,47 @@ function enabledToggleLabel(s: Schedule): string {
 // entry lands here too when its last dispatch failed (the run's outcome is
 // stamped back onto the row), which the missed badge alone does not explain.
 function intervalStatusLabel(s: Schedule): string {
-  if (s.last_status === 'missing-chat') return 'stopped — chat missing'
-  if (s.last_status === 'busy') return 'waiting — chat busy'
-  if (s.last_status === 'running') return 'run in progress…'
-  if (s.last_status === 'error') return 'last run failed'
+  if (s.last_status === 'missing-chat') return t('stopped — chat missing')
+  if (s.last_status === 'busy') return t('waiting — chat busy')
+  if (s.last_status === 'running') return t('run in progress…')
+  if (s.last_status === 'error') return t('last run failed')
   // `_schedule_dispatch_status` reports "skipped" when the run reached the
   // provider but stopped short of a result: an approval card, an
   // AskUserQuestion, or a deferred retry after a quota rejection. Without an
   // arm here it fell through to "waiting for first run", so an automation that
   // had run many times and was blocked on a prompt read as one that had never
   // run at all.
-  if (s.last_status === 'skipped') return 'last run needs you — check the chat'
+  if (s.last_status === 'skipped') return t('last run needs you — check the chat')
   // schedules.RUN_STATUS_RETRYING: a network retry is armed in the run chat.
-  if (s.last_status === 'retrying') return 'retrying — a service was unreachable, trying again'
+  if (s.last_status === 'retrying') return t('retrying automatically')
   if (s.last_status === 'ok') return 'ok'
-  return s.enabled ? 'waiting for first run' : 'never ran'
+  return s.enabled ? t('waiting for first run') : t('never ran')
 }
 
 function frequencyLabel(s: Schedule): string {
-  if (s.frequency === 'manual') return 'Only when you run it'
-  if (s.frequency === 'interval') return `Every ${s.interval_minutes} min`
-  if (s.frequency === 'once') return s.run_at_date ? `Once, on ${s.run_at_date}` : 'Once'
-  if (s.frequency === 'monthly') return `Monthly, day ${s.day_of_month}`
+  if (s.frequency === 'manual') return t('Only when you run it')
+  if (s.frequency === 'interval') return t('Every {n} min').replace('{n}', String(s.interval_minutes))
+  if (s.frequency === 'once') return s.run_at_date ? t('Once, on {date}').replace('{date}', s.run_at_date) : t('Once')
+  if (s.frequency === 'monthly') return t('Monthly, day {n}').replace('{n}', String(s.day_of_month))
   if (s.frequency === 'weekly') {
-    if (s.days_of_week?.length) return `Weekly (${s.days_of_week.join(', ')})`
-    return 'Weekly'
+    if (s.days_of_week?.length) return `${t('Weekly')} (${s.days_of_week.map(weekdayLabel).join(', ')})`
+    return t('Weekly')
   }
-  return 'Daily'
+  return t('Daily')
 }
 
 function contextLabel(s: Schedule): string {
+  if (s.artifact_id) return `${t('Artifacts')}: ${s.context_label || s.artifact_id}`
   if (s.web_project_id) {
     const proj = projectStore.projects.find(p => p.project_id === s.web_project_id)
     if (proj) return `A new chat in ${proj.name} each run`
   }
   if (s.web_chat_id) {
     const chat = projectStore.chats.find(c => c.chat_id === s.web_chat_id)
-    if (chat) return `Continues “${chat.title || 'Untitled chat'}”`
+    if (chat) return `Continues “${chat.title || t('Untitled chat')}”`
   }
   if (s.context_label) return s.context_label
-  return 'General'
+  return t('General')
 }
 
 function contextUnavailable(s: Schedule): boolean {
@@ -1411,12 +1422,13 @@ async function copyPrompt(prompt: string, key: string) {
 }
 
 function promptCopyLabel(key: string): string {
-  if (copiedPromptKey.value === key) return 'Copied'
-  if (copiedPromptKey.value === `error:${key}`) return 'Copy failed'
-  return 'Copy'
+  if (copiedPromptKey.value === key) return t('Copied')
+  if (copiedPromptKey.value === `error:${key}`) return t('Copy failed')
+  return t('Copy')
 }
 
 function contextKeyFor(s: Schedule): string {
+  if (s.artifact_id) return `artifact:${s.artifact_id}`
   if (s.web_project_id) return `proj:${s.web_project_id}`
   if (s.web_chat_id) return `web:${s.web_chat_id}`
   if (s.thread_id) return `${s.chat_id}:${s.thread_id}`
@@ -1463,7 +1475,7 @@ async function onSystemWorkspaceChange(event: Event) {
   systemWorkspacePending.value = true
   systemWorkspaceError.value = ''
   try {
-    if (changingModel && !(await askConfirm('Clear the current model override and use the destination workspace default?'))) return
+    if (changingModel && !(await askConfirm(t('Clear the current model override and use the destination workspace default?')))) return
     if (!current() || workspaceSequence !== sourceSequence || projectStore.activeWorkspace !== source
       || schedule.value?.workspace !== originalWorkspace) return
     if (props.peekTarget) {
@@ -1484,7 +1496,7 @@ async function onSystemWorkspaceChange(event: Event) {
       await router.push(`/schedules/${scheduleId}`)
     }
   } catch (error: unknown) {
-    if (current()) systemWorkspaceError.value = `Could not confirm the routine move: ${error instanceof Error ? error.message : 'Please try again.'} Check the routine before retrying; the active workspace may have changed.`
+    if (current()) systemWorkspaceError.value = `Could not confirm the routine move: ${error instanceof Error ? error.message : t('Please try again.')} Check the routine before retrying; the active workspace may have changed.`
   } finally {
     store.releaseScheduleUpdate(scheduleId, owner)
     systemWorkspacePending.value = false
@@ -1503,7 +1515,7 @@ const canEditAdvanced = computed(() => !!schedule.value)
 
 function ownerChatTitle(s: Schedule): string {
   const chat = projectStore.chats.find(c => c.chat_id === s.owner_chat_id)
-  if (chat) return chat.title || 'Untitled chat'
+  if (chat) return chat.title || t('Untitled chat')
   // Not in the loaded chats yet: the engine's label is the owner's title.
   return s.context_label || 'chat no longer exists'
 }
@@ -1515,9 +1527,9 @@ async function onStopLoop() {
   if (!schedule.value || !isLoop.value || stoppingLoop.value) return
   // Captured before the confirm, as onDelete does.
   const id = schedule.value.schedule_id
-  if (!await askConfirm('Stop this loop? It won\'t run again.', {
-    title: 'Stop loop',
-    confirmLabel: 'Stop loop',
+  if (!await askConfirm(t('Stop this loop? It won\'t run again.'), {
+    title: t('Stop loop'),
+    confirmLabel: t('Stop loop'),
   })) return
   stoppingLoop.value = true
   stopError.value = ''
@@ -1527,7 +1539,7 @@ async function onStopLoop() {
     // Already gone (ended, or its chat was archived meanwhile): the loop is
     // stopped as far as the user is concerned.
     if ((error as { status?: number } | null)?.status !== 404) {
-      stopError.value = 'Could not stop the loop. Try again.'
+      stopError.value = t('Could not stop the loop. Try again.')
       return
     }
   } finally {
@@ -1581,7 +1593,7 @@ function startCardEdit(card: Exclude<EditCard, ''>) {
 
 async function cancelCardEdit() {
   if (scheduleUpdating.value) return
-  if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return
+  if (cardDirty.value && !(await askConfirm(t('Discard your unsaved changes?')))) return
   cardSaveSequence++
   cardSaveError.value = ''
   editingCard.value = ''
@@ -1589,7 +1601,7 @@ async function cancelCardEdit() {
 }
 
 async function saveCardEdit() {
-  if (!schedule.value || scheduleUpdating.value) return
+  if (!schedule.value || scheduleUpdating.value || dictating.value) return
   if (editingCard.value === 'engine' && !inheritsChatModel.value && !editModelWorkspaceMatches.value) return
   if (workspaceMoveNeedsDefault.value && !acceptDestinationDefault.value) return
   const d = editData.value
@@ -1621,7 +1633,8 @@ async function saveCardEdit() {
     description: d.description,
     time: d.frequency === 'manual' || d.frequency === 'interval' ? '' : d.time,
     prompt: d.prompt,
-    command: d.command,
+    ...(editingCard.value === 'content' && d.command.trim() !== (schedule.value.command || '')
+      ? { command: d.command.trim() } : {}),
     timezone: d.timezone,
     frequency: d.frequency,
     interval_minutes: d.frequency === 'interval' ? d.interval_minutes : undefined,
@@ -1632,7 +1645,10 @@ async function saveCardEdit() {
     provider: workspaceMoveNeedsDefault.value ? '' : d.model ? (editModelProvider.value || schedule.value.provider || 'claude') : '',
     archive_policy: d.archive_policy,
   }
-  if (d.contextKey.startsWith('proj:')) {
+  if (schedule.value.artifact_id && !d.contextKey.startsWith('artifact:')) updates.artifact_id = ''
+  if (d.contextKey.startsWith('artifact:')) {
+    updates.artifact_id = d.contextKey.slice(9)
+  } else if (d.contextKey.startsWith('proj:')) {
     updates.web_project_id = d.contextKey.replace('proj:', '')
     updates.web_chat_id = null
     updates.chat_id = 0
@@ -1653,11 +1669,22 @@ async function saveCardEdit() {
   const originalWorkspace = schedule.value.workspace
   const movingWorkspace = editingCard.value === 'delivery'
     && d.workspace !== (originalWorkspace || projectStore.activeWorkspace)
+  const filteredRoute = editingCard.value === 'delivery' && artifactFilter.value ? router.currentRoute.value : null
+  function followSavedTarget(saved: Schedule | undefined) {
+    if (!filteredRoute || router.currentRoute.value !== filteredRoute || !saved
+      || saved.artifact_id === artifactFilter.value) return
+    void router.replace({
+      path: filteredRoute.path, hash: filteredRoute.hash,
+      query: { ...filteredRoute.query, artifact_id: saved.artifact_id || undefined },
+    })
+  }
   if (!movingWorkspace) {
     try {
-      await store.updateSchedule(id, updates)
+      const saved = await store.updateSchedule(id, updates)
+      if (scheduleId.value !== id) return
       editingCard.value = ''
       editBaseline.value = ''
+      followSavedTarget(saved)
     } catch (error) { showCardError(error) }
     return
   }
@@ -1690,7 +1717,7 @@ async function saveCardEdit() {
     if (!switched || !current() || projectStore.activeWorkspace !== d.workspace
       || workspaceSequence !== sourceSequence + (source === d.workspace ? 0 : 1)) return
     const switchedSequence = workspaceSequence
-    await store.updateSchedule(id, updates, owner)
+    const saved = await store.updateSchedule(id, updates, owner)
     const unchangedEditor = sameEditor()
     if (sequence === cardSaveSequence && schedule.value?.schedule_id === id
       && editingCard.value === 'delivery' && updates.model === '' && updates.provider === '') {
@@ -1700,6 +1727,7 @@ async function saveCardEdit() {
     if (unchangedEditor && workspaceSequence === switchedSequence && projectStore.activeWorkspace === d.workspace) {
       editingCard.value = ''
       editBaseline.value = ''
+      followSavedTarget(saved)
     }
   } catch (error: unknown) {
     showCardError(error)
@@ -1711,22 +1739,18 @@ async function saveCardEdit() {
 function showCardError(error: unknown) {
   editConflict.value = (error as { status?: number } | null)?.status === 409
   cardSaveError.value = editConflict.value
-    ? 'This automation changed. Review the updated row, then cancel and restart the edit before saving.'
-    : `Could not save automation: ${error instanceof Error ? error.message : 'Please try again.'}`
+    ? t('This automation changed. Review the updated row, then cancel and restart the edit before saving.')
+    : `Could not save automation: ${error instanceof Error ? error.message : t('Please try again.')}`
 }
 
-function openRunningChat() {
-  const chatId = runningChatId.value
-  if (!chatId) return
-  router.push(`/chat/${chatId}`)
-}
-
-function onRunButtonClick() {
-  if (showRunning.value && runningChatId.value) {
-    openRunningChat()
+async function onRunButtonClick() {
+  const chatId = showRunning.value ? runningChatId.value : recoveryChat.value
+  if (chatId) {
+    if (props.peekTarget && route.params.chatId === chatId) await requestClose()
+    else if (props.peekTarget || await canClose()) await router.push(`/chat/${chatId}`)
     return
   }
-  void runNow()
+  if (!showRunning.value && schedule.value) void runNow(schedule.value)
 }
 
 function stopStarting(scheduleKey: string) {
@@ -1736,12 +1760,55 @@ function stopStarting(scheduleKey: string) {
   startingBySchedule.value = next
 }
 
-async function runNow() {
-  if (!schedule.value) return
-  const scheduleKey = schedule.value.schedule_id
-  if (startingBySchedule.value.has(scheduleKey)) return
+function runBusy(s: Schedule) {
+  if (isOwnedLoop(s) || s.last_status === 'running' || s.last_status === 'retrying' || s.context_available === false) return true
+  return [s.web_chat_id, s.last_run_chat_id].some(id => {
+    if (!id) return false
+    const chat = projectStore.chatById(id)
+    if (projectStore.chatIsRunning(id)) return true
+    // The engine can re-home an archived or deleted fixed chat in its project.
+    if (!chat || chat.archived) return id === s.web_chat_id && s.context_available !== true
+    return hasAutomaticRetry(chat) || (id === s.web_chat_id && chat.local === false)
+  })
+}
+
+function runBlocked(s: Schedule) {
+  return startingBySchedule.value.has(s.schedule_id) || runBusy(s) || !!store.scheduleLoadError
+}
+
+async function runNow(s: Schedule) {
+  if (runBlocked(s)) return
+  const scheduleKey = s.schedule_id
+  const source = { scheduleId: scheduleKey, workspace: s.workspace || projectStore.activeWorkspace }
+  let restoreFocus: HTMLElement | null = null
   startingBySchedule.value = new Set([...startingBySchedule.value, scheduleKey])
   try {
+    if (s.last_status === 'error' || s.missed_reason === 'failed') {
+      const snapshot = { ...s }
+      const trigger = document.activeElement
+      if (!await askConfirm(t('This starts a new run with the saved prompt. It may duplicate work the previous run already completed.'), {
+        title: `Run “${scheduleTitle(s)}” again?`, confirmLabel: t('Run again'),
+      })) {
+        // The initiating button is disabled until cleanup; menu items unmount.
+        restoreFocus = trigger instanceof HTMLElement && trigger.isConnected
+          ? trigger : panelEl.value?.querySelector<HTMLElement>('.item-menu-trigger') ?? null
+        return
+      }
+      // Another client may have recovered the failure while the dialog was open.
+      try {
+        await store.fetchSchedules()
+      } catch {
+        return // The schedule load error is shown with Retry.
+      }
+      const current = workspaceSchedules.value.find(row => row.schedule_id === scheduleKey)
+      if (!current || runBusy(current) || current.revision !== snapshot.revision
+        || current.last_dispatch_id !== snapshot.last_dispatch_id || current.last_dispatched_at !== snapshot.last_dispatched_at
+        || current.last_run_chat_id !== snapshot.last_run_chat_id || current.last_status !== snapshot.last_status
+        || current.missed_reason !== snapshot.missed_reason) {
+        projectStore.pushErrorToast(t('Run not started'), t('The routine changed or is busy. Review its latest status.'), { source })
+        return
+      }
+    }
     let result
     try {
       result = await store.runScheduleNow(scheduleKey)
@@ -1749,24 +1816,25 @@ async function runNow() {
       // An interval run into a chat that is already streaming is refused
       // rather than queued behind the live turn. Say so instead of failing
       // silently, which read as "the button does nothing".
-      await store.fetchSchedules()
+      refreshSchedules()
       projectStore.pushErrorToast(
-        'Run not started',
+        t('Run not started'),
         e instanceof Error && e.message
           ? e.message
-          : 'The target chat has a turn in flight — try again when it finishes.',
+          : t('The target chat has a turn in flight — try again when it finishes.'),
+        { source },
       )
       return
     }
-    await store.fetchSchedules()
+    await store.fetchSchedules().catch(() => {}) // A refresh failure does not undo a start.
     if (result.chat_id) {
       runningBySchedule.value = { ...runningBySchedule.value, [scheduleKey]: result.chat_id }
       // Refresh chats so the new chat is available for navigation
       await projectStore.fetchAll()
       projectStore.pushToast({
         chat_id: result.chat_id,
-        title: 'Schedule started',
-        body: schedule.value.title || promptTitle(schedule.value.prompt),
+        title: t('Schedule started'),
+        body: s.title || promptTitle(s.prompt),
       })
       // Keep "Running..." through the API→stream handoff.
       for (let i = 0; i < 50 && !projectStore.isChatStreaming(result.chat_id); i++) {
@@ -1775,6 +1843,10 @@ async function runNow() {
     }
   } finally {
     stopStarting(scheduleKey)
+    if (restoreFocus) {
+      await nextTick()
+      if (!pendingConfirm.value && document.activeElement === document.body) restoreFocus.focus()
+    }
   }
 }
 
@@ -1789,6 +1861,11 @@ async function runAllMissed() {
     // Sequential, same as server catch-up — avoid flooding providers.
     for (const s of targets) {
       const scheduleKey = s.schedule_id
+      const current = missedSchedules.value.find(row => row.schedule_id === scheduleKey)
+      if (!current || runBlocked(current)) {
+        failed += 1
+        continue
+      }
       startingBySchedule.value = new Set([...startingBySchedule.value, scheduleKey])
       try {
         const result = await store.runScheduleNow(scheduleKey)
@@ -1812,12 +1889,12 @@ async function runAllMissed() {
       projectStore.pushToast({
         chat_id: firstChatId,
         title: failed ? `Started ${started} of ${total}` : `Started ${started} schedules`,
-        body: failed ? `${failed} failed to start` : 'Missed schedules are running',
+        body: failed ? `${failed} failed to start` : t('Missed schedules are running'),
       })
     } else {
       projectStore.pushErrorToast(
-        'Could not start missed schedules',
-        'All run-now requests failed.',
+        t('Could not start missed schedules'),
+        t('All run-now requests failed.'),
       )
     }
   } finally {
@@ -1836,14 +1913,14 @@ async function onDelete() {
   // automation deleted is the one the user asked about.
   const id = schedule.value.schedule_id
   const revision = schedule.value.revision ?? null
-  if (!await askConfirm('Delete this automation? It will stop running.', {
-    title: 'Delete automation',
-    confirmLabel: 'Delete automation',
+  if (!await askConfirm(t('Delete this automation? It will stop running.'), {
+    title: t('Delete automation'),
+    confirmLabel: t('Delete automation'),
     destructive: true,
   })) return
   if (props.peekTarget && !(await canClose())) return
   if (!schedule.value || schedule.value.schedule_id !== id || deletingSchedule.value || scheduleUpdating.value) return
-  const listPage = automationsPagePath(overviewPage.value)
+  const listPage = overviewLocation.value
   deletingSchedule.value = true
   deleteError.value = ''
   try {
@@ -1852,8 +1929,8 @@ async function onDelete() {
     else router.push(listPage)
   } catch (error: unknown) {
     deleteError.value = (error as { status?: number } | null)?.status === 409
-      ? 'This automation changed. Review the updated automation, then choose Delete again to confirm.'
-      : `Could not delete the automation: ${error instanceof Error ? error.message : 'Please try again.'}`
+      ? t('This automation changed. Review the updated automation, then choose Delete again to confirm.')
+      : `Could not delete the automation: ${error instanceof Error ? error.message : t('Please try again.')}`
   } finally {
     deletingSchedule.value = false
   }
@@ -1886,7 +1963,7 @@ function selectAdjacent(direction: -1 | 1): boolean {
 async function canClose(): Promise<boolean> {
   if (scheduleUpdating.value || systemWorkspacePending.value || deletingSchedule.value) return false
   if (draftId.value && !(await canCloseDraft())) return false
-  if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return false
+  if (cardDirty.value && !(await askConfirm(t('Discard your unsaved changes?')))) return false
   return true
 }
 
@@ -1911,7 +1988,7 @@ function closeSchedule() {
   } else if (props.showNew) {
     emit('close')
   } else {
-    router.push(automationsPagePath(overviewPage.value))
+    router.push(overviewLocation.value)
   }
 }
 </script>
@@ -2010,7 +2087,7 @@ function closeSchedule() {
   line-height: 1.4;
 }
 
-.prompt-display { margin-top: var(--space-6); }
+.prompt-display, .content-form { margin-bottom: var(--space-6); }
 .prompt-label {
   margin: 0;
   color: var(--fg);
@@ -2023,12 +2100,13 @@ function closeSchedule() {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 .prompt-actions { display: flex; gap: var(--space-3); }
 
 .schedule-description {
-  margin: 0 0 10px;
+  margin: 0 0 var(--space-4);
+  overflow-wrap: anywhere;
   color: var(--fg2);
   font-size: var(--text-sm);
   line-height: 1.5;
@@ -2037,7 +2115,7 @@ function closeSchedule() {
 /* The prompt reads as prose, so it is set in the sans face, not as code. */
 .full-prompt {
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg2);
@@ -2092,22 +2170,24 @@ function closeSchedule() {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: var(--space-3);
 }
-.form-group { display: flex; flex-direction: column; gap: 4px; }
-.form-group label { font-size: var(--text-xs); color: var(--fg2); }
+.form-group { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.form-group label { font-size: var(--text-sm); color: var(--fg2); }
 .field-hint { margin: 4px 0 0; font-size: var(--text-xs); }
 .field-hint--warn { color: var(--warning); }
 .form-group input, .form-group select, .form-group textarea {
-  padding: 6px 10px;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--bg);
   color: var(--fg);
   font-size: var(--text-base);
 }
-.form-group textarea { resize: vertical; min-height: 160px; font-family: ui-monospace, monospace; }
-.form-group input.schedule-command { min-height: 44px; font-family: var(--font-mono); }
+.form-group textarea { resize: vertical; font-family: var(--font); line-height: 1.55; }
 
-.days-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.days-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 .form-actions { display: flex; gap: 8px; margin-top: 4px; }
 
@@ -2127,7 +2207,7 @@ function closeSchedule() {
   min-width: 0;
 }
 .prop-card.card-editing .card-form {
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid color-mix(in srgb, var(--accent2) 55%, var(--border));
   border-radius: var(--radius);
   background: var(--bg-elev);
@@ -2176,7 +2256,8 @@ function closeSchedule() {
   align-items: baseline;
   gap: var(--space-4);
   min-height: 44px;
-  padding: 11px 2px;
+  padding: var(--space-3) 0;
+  line-height: 1.5;
   box-sizing: border-box;
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
@@ -2202,21 +2283,21 @@ function closeSchedule() {
   border-bottom: 0;
 }
 
-.card-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.card-form { display: flex; flex-direction: column; gap: var(--space-4); }
 .card-form .form-group textarea { min-height: 64px; }
 .content-form {
-  padding: var(--space-3);
-  border: 1px solid var(--accent2);
-  border-radius: var(--radius);
-  background: var(--bg-elev);
+  gap: var(--space-5);
 }
-.content-form .form-group textarea:last-child { min-height: 200px; }
+.content-form .prop-card-head { margin: 0; }
+.content-form :is(input, textarea) { width: 100%; padding: var(--space-3); }
+.content-form .label-hint { font-size: var(--text-sm); margin: 0; }
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  padding-top: var(--space-2);
+  padding-top: var(--space-4);
   border-top: 1px solid var(--border);
 }
 .dirty-flag {
@@ -2236,8 +2317,10 @@ function closeSchedule() {
 }
 .card-actions .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
-@media (max-width: 640px) {
+@media (pointer: coarse) {
   .card-edit { min-height: var(--touch); min-width: var(--touch); }
+  .form-group :is(input:not([type="checkbox"]), select, textarea) { min-height: var(--touch); font-size: max(16px, var(--text-base)); }
+  .days-row label, .new-about summary { min-height: var(--touch); }
 }
 
 .hint { font-size: var(--text-xs); color: var(--fg2); margin: 0; }
@@ -2308,7 +2391,7 @@ function closeSchedule() {
   margin-top: var(--space-2);
 }
 
-/* Header actions: Run now is the one primary; the toggle and Delete live in
+/* Header actions: the run or chat action is primary; the toggle and Delete live in
    the menu on narrow panes. */
 .btn-run {
   border-color: transparent;
@@ -2320,9 +2403,9 @@ function closeSchedule() {
 .desktop-only { display: inline-flex; }
 .item-menu-slot { display: inline-flex; }
 
-@media (max-width: 768px) {
+@container chat-pane (max-width: 560px) {
   .prompt-heading { align-items: flex-start; }
-  .prop-row { flex-direction: column; gap: 2px; }
+  .prop-row { flex-direction: column; gap: var(--space-1); align-items: stretch; }
   .prop-row dt { flex: none; }
 }
 

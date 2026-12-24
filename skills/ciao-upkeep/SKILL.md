@@ -7,10 +7,11 @@ description: Keep Ciaobot current between releases — check every dependency an
 
 > Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
 
-The standing checks that keep the repo honest **between** releases. The release
-skill (`/ciao-release`) deliberately does none of this — it cuts, it verifies,
-it ships, and it does not fix. Anything upkeep finds becomes a commit on
-`develop`, reviewed on its own PR.
+Run these checks between releases and whenever `/ciao-release` prepares a
+candidate. For a refresh, use the release PR's reviewed SHA to identify
+affected checks and retry outstanding ones. Run the full pass if the baseline
+is missing. Report findings in the release PR and keep maintenance changes
+on their own reviewed PRs against `develop`.
 
 Two things to keep straight:
 
@@ -103,22 +104,39 @@ age with it. Decide early.
 
 ### ACP adapters and provider CLIs
 
-The engine never bundles a provider CLI: each adapter drives the `claude`,
-`codex` or `opencode` installed on the machine. So a pin can be current on
+The engine uses the installed `claude` and `codex` through adapters, and
+`opencode acp` and `agy acp` directly. So a pin can be current on
 npm and still broken against the CLI people actually run. Check both sides
 on every upkeep pass:
 
 ```bash
 # Our pins against npm latest
 grep -nE 'AdapterPin\(|CODEX_CLI_INSTALL' ciao/adapter_install.py
-for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code opencode-ai; do
+for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code @opencode/cli; do
   printf '%-40s %s\n' "$p" "$(npm view "$p" version 2>/dev/null)"; done
 # The CLI range each pinned adapter is built against
 grep -n '"@openai/codex":' ciao/stock/adapters/codex-acp/package-lock.json | head -1
 # What a release recorded as tested, and what this machine runs
 cat ciao/stock/provider-versions.json
-claude --version; codex --version; opencode --version
+claude --version; codex --version; opencode --version; agy --version
 ```
+
+On each pass, check [OpenCode #73011](https://github.com/anomalyco/opencode/issues/73011)
+and [#69553](https://github.com/anomalyco/opencode/pull/69553) against the latest
+released CLI. Record the version, evidence and decision in the OpenCode ACP
+session database locks row of `docs/UPKEEP.md`. If a fix ships:
+
+1. Compare the affected and candidate versions in disposable homes with a
+   loopback model. Start a second ACP server while the first streams. Exercise
+   writes at dispatch and mid-turn. Verify both sessions resume with complete
+   replies and each test tool runs exactly once.
+2. Before adopting a shared service, open two managed chats in one workspace.
+   Call `context` in each and again in the first after the second connects.
+   Verify each retains its own chat identity and permissions. Keep private
+   processes if isolation fails or cannot be verified.
+3. Check whether ACP now reports a typed lock error. Prefer that signal when
+   available, retain coverage for supported older CLIs, and verify unrelated
+   `-32603` errors stay unclassified. Never replay a failed prompt automatically.
 
 Then prove each installed adapter still opens a session against the
 installed CLI. `references/acp-smoke.cjs` sends `initialize` and
@@ -240,6 +258,13 @@ shipped without one.
 `.github/workflows/pages.yml` on any push to `main` that touches `site/**`. So a
 wrong claim goes live the moment it merges, and `workflow_dispatch` means a fix
 does not need a release.
+
+`site/index.html` and `site/features.html` are also published in the languages
+listed in `scripts/site_i18n.py`. Never edit the pages in `site/<code>/`. After
+changing the English text, update `scripts/site_i18n/<code>.json` and run
+`python scripts/site_i18n.py`; `tests/test_site_i18n.py` fails until every
+language matches. Use the app's own labels from `web/src/i18n/catalogs/`, and
+have a native speaker read a new language before it is published.
 
 Only its links and a few fixed strings are tested
 (`tests/test_documentation_navigation.py`). Nothing compares its claims to the code it

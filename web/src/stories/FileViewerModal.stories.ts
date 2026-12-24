@@ -1,12 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, screen, userEvent, waitFor } from 'storybook/test'
+import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 import FileViewerModal from '../components/FileViewerModal.vue'
+import { languagePreference } from '../i18n'
 import {
   SB_CHAT_ID,
   SB_CSV_HEADERED,
   SB_CSV_PATH,
   SB_HTML_PATH,
   SB_HTML_SOURCE,
+  htmlPreviewHeadRoute,
   SB_IMG_PATH,
   SB_IMAGE_DATA_URL,
   SB_LOGS_PATH,
@@ -232,6 +234,11 @@ export const ImageError: Story = {
 }
 
 export const Folder: Story = {
+  // Load the lazy VueFinder chunk as story setup, before timing DOM interactions.
+  loaders: [async () => {
+    await import('../components/FolderBrowser.vue')
+    return {}
+  }],
   parameters: {
     fixture: {
       routes: [workspaceDirRoute('/notes', syntheticListing('/notes', [
@@ -246,12 +253,17 @@ export const Folder: Story = {
     path: '/notes',
   }),
   play: async () => {
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    // The real FolderBrowser chunk (VueFinder) mounts over the one declared listing.
-    await waitFor(() => {
-      expect(screen.getAllByText('storybook-data.csv').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('storybook-drafts').length).toBeGreaterThan(0)
-    })
+    const dialog = within(await screen.findByRole('dialog'))
+    const file = await dialog.findByText('storybook-data.csv')
+    expect(dialog.getAllByText('storybook-drafts').length).toBeGreaterThan(0)
+    const previous = languagePreference.value
+    try {
+      languagePreference.value = 'fr'
+      expect(await dialog.findByText('Nom')).toBeVisible()
+      expect(file).toBeVisible()
+    } finally {
+      languagePreference.value = previous
+    }
     expect(screen.getByText(/Violations: 0\./)).toBeTruthy()
   },
 }
@@ -292,6 +304,7 @@ export const LibreofficeNotice: Story = {
 }
 
 export const Html: Story = {
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1)] } },
   render: () => renderFileViewerState('HTML artifact preview', {
     isOpen: true,
     kind: 'html',
@@ -311,8 +324,8 @@ export const Html: Story = {
     // itself reaches /api/workspace-html by plain navigation, not the fence).
     expect(frame?.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH}`)
-    const toolbar = body?.querySelector('.hav-toolbar')
+    expect(frame?.getAttribute('title')).toBe(`Artifact preview: ${SB_HTML_PATH.split('/').pop()}`)
+    const toolbar = body?.querySelector('.hav-switch')
     expect(toolbar?.getAttribute('aria-label')).toBe('Artifact view')
     expect(toolbar?.querySelector('.hav-tab')?.getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('false')
@@ -320,7 +333,7 @@ export const Html: Story = {
 }
 
 export const HtmlCode: Story = {
-  parameters: { fixture: { routes: [workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
+  parameters: { fixture: { routes: [htmlPreviewHeadRoute(1), workspaceFileRoute(SB_HTML_PATH, SB_HTML_SOURCE)] } },
   render: () => renderFileViewerState('HTML artifact switched to code view', {
     isOpen: true,
     kind: 'html',
@@ -352,7 +365,7 @@ export const HtmlCodeLoading: Story = {
   }),
   play: async () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    await waitFor(() => expect(screen.getByText('Loading source…')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading source' })).toBeTruthy())
     // Without the source, Edit is refused.
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   },

@@ -1,4 +1,5 @@
 import XCTest
+import CiaobotWidgetData
 import AppKit
 import SwiftUI
 @testable import CiaobotMac
@@ -230,6 +231,22 @@ final class LocalEngineWiringTests: XCTestCase {
         XCTAssertTrue(hostStore.hosts.isEmpty, "...and not a saved host.")
     }
 
+    func testWidgetColdLaunchSurvivesFirstLocalIdentityOnly() throws {
+        let session = AppSessionStatus()
+        let hooks = ConnectionViewTestHooks()
+        let origin = try XCTUnwrap(Origin("https://127.0.0.1:8778"))
+        let targets = AppShareTargets(session: session, hosts: hostStore, localAvailable: true, ownPorts: { [8778] })
+        let (_, window) = mount(try makeLocalView(probe: StubProbe(responds: true), session: session, testHooks: hooks))
+        defer { window.orderOut(nil); window.close() }
+        session.openQuickAction(.voice, server: WidgetServerChoice.thisMac.id, targets: targets, deadline: .now + .seconds(15))
+        let pending = try XCTUnwrap(session.quickActionID)
+        let connect = try XCTUnwrap(hooks.connectRunningEngine)
+        connect(origin, testTLSIdentity(origin, startupID: "one"))
+        XCTAssertEqual(session.quickActionID, pending)
+        connect(origin, testTLSIdentity(origin, startupID: "two"))
+        XCTAssertNil(session.quickActionID)
+    }
+
     func testARepeatedRunningOriginKeepsTheSession() throws {
         let probe = StubProbe(responds: true)
         let session = AppSessionStatus()
@@ -408,7 +425,7 @@ final class LocalEngineWiringTests: XCTestCase {
 
         init(plan: String) { self.plan = plan }
 
-        func run(_ arguments: [String]) async throws -> (status: Int32, json: Data) {
+        func run(_ arguments: [String], allowBackup: Bool) async throws -> (status: Int32, json: Data) {
             commands.append(arguments)
             if arguments.first == "plan" {
                 if let onPlan { await onPlan() }
@@ -428,7 +445,9 @@ final class LocalEngineWiringTests: XCTestCase {
     }
 
     private func takeoverFixture(
-        _ label: String, plan: String
+        _ label: String, plan: String,
+        windowVisible: @escaping @MainActor () -> Bool = { true },
+        confirm: @escaping @MainActor (EngineTakeover.Confirmation) -> Bool = { _ in true }
     ) throws -> (takeover: EngineTakeover, runner: PlanRunner, supervisor: EngineSupervisor, processes: CountingEngineProcesses) {
         let home = try makeTempDirectory(label)
         let processes = CountingEngineProcesses()
@@ -442,7 +461,7 @@ final class LocalEngineWiringTests: XCTestCase {
         let runner = PlanRunner(plan: plan)
         let takeover = EngineTakeover(
             runner: runner, supervisor: supervisor, trash: NoTrashing(), home: EngineHome(home: home),
-            labelOverride: nil, confirmMove: { _ in true }, windowVisible: { true },
+            labelOverride: nil, confirmMove: confirm, windowVisible: windowVisible,
             readyTimeout: 1, pollInterval: 0.01, probe: { _ in false }
         )
         return (takeover, runner, supervisor, processes)
@@ -787,6 +806,36 @@ final class LocalEngineWiringTests: XCTestCase {
         XCTAssertEqual(reads, 1, "the window is read at the question, not captured earlier")
         XCTAssertFalse(visible())
         XCTAssertEqual(reads, 2)
+    }
+
+    func testLocalConnectionScreenAsksForDeferredLoginUpgradeOnFirstWindowFocus() async throws {
+        var visible = false
+        var questions: [String] = []
+        let token = String(repeating: "d", count: 64)
+        let plan = Self.planJSON(action: "takeover")
+            .replacingOccurrences(of: "\"resume_id\":\"\"", with: "\"resume_id\":\"\",\"upgrade_token\":\"\(token)\"")
+        let fixture = try takeoverFixture("login-upgrade", plan: plan, windowVisible: { visible }) {
+            questions.append($0.confirm)
+            return false
+        }
+        _ = await fixture.takeover.runIfNeeded()
+        let store = savedLocal()
+        let view = try localView(store: store, takeover: fixture.takeover)
+        let hosting = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertTrue(questions.isEmpty)
+        XCTAssertTrue(fixture.takeover.awaitingUpgradeWindow)
+        visible = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertTrue(fixture.takeover.isRunning)
+        _ = await fixture.takeover.runIfNeeded()
+        XCTAssertEqual(questions, ["Upgrade now"])
+        XCTAssertEqual(fixture.runner.commands, [["plan", "--json"], ["plan", "--json"]])
+        XCTAssertEqual(store.mode, .local)
     }
 
     func testAMainWindowThatIsNotOnScreenDoesNotCountAsVisible() {

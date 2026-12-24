@@ -1,6 +1,5 @@
 <template>
   <div class="pinned-file-panel" ref="rootEl">
-    <!-- No page tag: the filename is the title. -->
     <PaneHeader no-server-chip @open-sidebar="$emit('close')">
       <template #title>
         <div class="header-left">
@@ -8,15 +7,15 @@
             v-if="returnFolder && kind !== 'folder'"
             type="button"
             class="btn-icon pfp-back-btn"
-            :aria-label="`Back to ${returnFolderName}`"
-            :title="`Back to ${returnFolderName}`"
+            :aria-label="t('Back to {folder}').split('{folder}').join(returnFolderName)"
+            :title="t('Back to {folder}').split('{folder}').join(returnFolderName)"
             @click="backToFolder"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
           </button>
           <div class="header-breadcrumb">
-            <span class="chat-title" :title="currentPath">{{ headerTitle }}</span>
-            <span v-if="docDir" class="pfp-dir" :title="docDir">{{ shortDirname(currentPath) }}</span>
+            <span class="chat-title" :title="managed ? headerTitle : currentPath">{{ headerTitle }}</span>
+            <span v-if="!managed && docDir" class="pfp-dir" :title="docDir">{{ shortDirname(currentPath) }}</span>
           </div>
         </div>
       </template>
@@ -26,15 +25,15 @@
           v-if="!plainTextDisplay && (kind === 'text' || (kind === 'html' && htmlView === 'code' && sourceLoaded)) && !isEditingText"
           class="pfp-edit-btn"
           @click="startEditingText"
-          title="Edit"
-          aria-label="Edit"
-          :disabled="loading || !!error"
-        >Edit</button>
+          :title="t('Edit')"
+          :aria-label="t('Edit')"
+          :disabled="loading || !!error || writePending"
+        >{{ t('Edit') }}</button>
         <!-- File utilities share one menu, like the file viewer modal, instead
              of a row of look-alike icons. -->
         <DropdownMenuRoot :modal="false">
           <DropdownMenuTrigger as-child>
-            <button type="button" class="btn-icon" aria-label="More file actions" title="More">
+            <button type="button" class="btn-icon" :aria-label="t('More file actions')" :title="t('More')">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
             </button>
           </DropdownMenuTrigger>
@@ -42,39 +41,39 @@
             <DropdownMenuContent as-child align="end" :side-offset="6" :collision-padding="8">
               <div class="pfp-actions-menu">
                 <DropdownMenuItem as-child @select="refresh">
-                  <button type="button">Refresh</button>
+                  <button type="button">{{ t('Refresh') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem as-child @select.prevent="copyPath">
-                  <button type="button">{{ copyState === 'ok' ? 'Copied' : 'Copy path' }}</button>
+                  <button type="button">{{ copyState === 'ok' ? t('Copied') : t('Copy path') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="kind !== 'folder'" as-child @select="showInFolder">
-                  <button type="button">Show in folder</button>
+                  <button type="button">{{ t('Show in folder') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="downloadHref" as-child>
-                  <a :href="downloadHref" download>Download</a>
+                  <a :href="downloadHref" download>{{ t('Download') }}</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canOpenExternally" as-child :disabled="loading || !!error || openExternalState === 'loading'" @select="openExternally">
-                  <button type="button">{{ openExternalState === 'ok' ? 'Opened' : 'Open in default app' }}</button>
+                  <button type="button">{{ openExternalState === 'ok' ? t('Opened') : t('Open in default app') }}</button>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="memoryPath && !inMemoryMap" as-child @select="void openInMemoryMap()">
-                  <button type="button">Open in memory map</button>
+                  <button type="button">{{ t('Open in memory map') }}</button>
                 </DropdownMenuItem>
               </div>
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
         <!-- Close sits last, where a window's close lives; the tile is a window. -->
-        <button class="btn-icon close-btn" :class="{ 'desktop-only': !inMemoryMap }" @click="$emit('close')" :title="closeLabel || (kind === 'folder' ? 'Unpin folder' : 'Unpin file')" :aria-label="closeLabel || (kind === 'folder' ? 'Unpin folder' : 'Unpin file')" :disabled="closeDisabled" :aria-disabled="closeDisabled">
+        <button class="btn-icon close-btn" :class="{ 'desktop-only': !inMemoryMap }" @click="$emit('close')" :title="closeLabel || (kind === 'folder' ? t('Unpin folder') : t('Unpin file'))" :aria-label="closeLabel || (kind === 'folder' ? t('Unpin folder') : t('Unpin file'))" :disabled="closeDisabled" :aria-disabled="closeDisabled">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </template>
     </PaneHeader>
     <div class="pfp-main" ref="mainEl">
-      <div class="pfp-body" :class="{ 'pfp-body-csv': isCsv, 'pfp-body-folder': kind === 'folder' }" ref="bodyEl">
+      <div class="pfp-body" :class="{ 'pfp-body-csv': isCsv, 'pfp-body-folder': kind === 'folder', 'pfp-body-html': kind === 'html' && !isEditingText }" ref="bodyEl">
         <!-- A host's own context for the file (the memory map's stale-note
              callout), above the document. -->
         <slot name="lead" />
-        <div v-if="loading" class="pfp-skeleton" role="status" aria-live="polite" aria-label="Loading file" aria-busy="true">
+        <div v-if="loading" class="pfp-skeleton" role="status" aria-live="polite" :aria-label="t('Loading file')" aria-busy="true">
           <div class="pfp-skeleton-meta" aria-hidden="true">
             <span class="pfp-skeleton-pill pfp-skeleton-pill--type"></span>
             <span class="pfp-skeleton-pill pfp-skeleton-pill--status"></span>
@@ -112,9 +111,9 @@
         />
         <div v-else-if="error" class="pfp-error">
           <template v-if="downloadHref">
-            {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
-            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">Display anyway</button>
-            <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
+            {{ error === 'Unsupported file type.' ? t('No preview available for this file.') : error }}
+            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">{{ t('Display anyway') }}</button>
+            <a class="file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </template>
           <template v-else>{{ error }}</template>
         </div>
@@ -127,13 +126,13 @@
           @error="onImageError"
         />
         <div v-else-if="kind === 'pdf' && pptxNeedsLibreoffice" class="pfp-libreoffice-notice hint hint--warn">
-          <strong>LibreOffice is required to preview PowerPoint files.</strong>
+          <strong>{{ t('LibreOffice is required to preview PowerPoint files.') }}</strong>
           <span v-if="libreofficeInstallError"> {{ libreofficeInstallError }}</span>
-          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           <button
             class="btn-primary btn-small"
             @click="installLibreofficeInChat"
-          >Install in Chat</button>
+          >{{ t('Install in Chat') }}</button>
         </div>
         <iframe
           v-else-if="kind === 'pdf'"
@@ -152,7 +151,9 @@
         <HtmlArtifactViewer
           v-else-if="kind === 'html' && !isEditingText"
           ref="artifactViewerRef"
+          :chat-id="projectsStore.activeChatId || ''"
           :file-path="cleanPath"
+          :display-title="headerTitle"
           :reload-token="imageTimestamp"
           :view="htmlView"
           :source="content"
@@ -163,9 +164,14 @@
           @open-comment="onArtifactOpenComment"
           @bridge-ready="onArtifactBridgeReady"
           @selection="artifactSelection.onSelection"
+          @draft-moved="artifactSelection.onDraftMoved"
           @selection-cleared="artifactSelection.clear"
           @type-comment="onArtifactTypeComment"
-        />
+        >
+          <template #actions>
+            <CreateArtifact :path="cleanPath" :chat-id="projectsStore.activeChatId || ''" @artifact-title="artifactTitle = $event" @published="checkPreview(true)" />
+          </template>
+        </HtmlArtifactViewer>
         <pre v-else-if="plainTextDisplay" class="pfp-pre">{{ content }}</pre>
         <template v-else>
           <!-- Text Editing Mode -->
@@ -177,18 +183,19 @@
               @change="editBuffer = $event"
               style="flex: 1; min-height: 0;"
             />
-            <textarea
-              v-else
-              class="pfp-edit-textarea"
-              v-model="editBuffer"
-              spellcheck="false"
-              ref="editTextAreaEl"
-            ></textarea>
+            <DictationField v-else :key="cleanPath" :disabled="!isMarkdown && !/\.txt$/i.test(cleanPath)" @recording="dictatingEdit = $event">
+              <textarea
+                class="pfp-edit-textarea"
+                v-model="editBuffer"
+                spellcheck="false"
+                ref="editTextAreaEl"
+              ></textarea>
+            </DictationField>
             <div v-if="editError" class="pfp-error">{{ editError }}</div>
             <div class="pfp-edit-actions">
-              <button class="btn-small" type="button" @click="cancelEditingText" :disabled="editSaving">Cancel</button>
-              <button class="btn-primary btn-small" type="button" @click="saveEdits" :disabled="editSaving">
-                {{ editSaving ? 'Saving…' : 'Save' }}
+              <button class="btn-small" type="button" @click="cancelEditingText" :disabled="editSaving">{{ t('Cancel') }}</button>
+              <button class="btn-primary btn-small" type="button" @click="saveEdits" :disabled="dictatingEdit || editSaving">
+                {{ editSaving ? t('Saving…') : t('Save') }}
               </button>
             </div>
           </div>
@@ -196,15 +203,15 @@
           <template v-else>
             <!-- Document properties from YAML frontmatter: a quiet header in
                  the document's own measure, not a card of uppercase pills. -->
-            <section v-if="metadata.frontmatter" class="pfp-meta" aria-label="Document properties">
+            <section v-if="metadata.frontmatter" class="pfp-meta" :aria-label="t('Document properties')">
               <div class="pfp-meta-line">
                 <span class="pfp-meta-kind">
                   <template v-if="metadata.type">{{ humanizeVaultMetadata(metadata.type) }}</template>
                   <template v-if="metadata.type && metadata.status"> · </template>
                   <span v-if="metadata.status" class="pfp-meta-status" :class="`pfp-meta-status--${metadata.status}`">{{ humanizeVaultMetadata(metadata.status) }}</span>
                 </span>
-                <span v-if="metadata.updated" class="pfp-meta-date">Updated {{ metadata.updated }}</span>
-                <span v-else-if="metadata.created" class="pfp-meta-date">Created {{ metadata.created }}</span>
+                <span v-if="metadata.updated" class="pfp-meta-date">{{ t('Updated') }} {{ metadata.updated }}</span>
+                <span v-else-if="metadata.created" class="pfp-meta-date">{{ t('Created') }} {{ metadata.created }}</span>
               </div>
               <p v-if="metadata.showName" class="pfp-meta-name" :title="metadata.name">{{ metadata.name }}</p>
               <p v-if="metadata.summary" class="pfp-meta-summary">{{ metadata.summary }}</p>
@@ -318,7 +325,7 @@
           ref="commentPopEl"
           class="pfp-comment-pop"
           role="dialog"
-          aria-label="Comment"
+          :aria-label="t('Comment')"
           tabindex="-1"
           :style="{ top: commentPopover.top + 'px', left: commentPopover.left + 'px' }"
           @mousedown.stop
@@ -326,14 +333,14 @@
           @mouseleave="onPopoverLeave"
           @keydown="onPfpKeydown"
         >
-          <div v-if="commentLineLabel(popoverComment)" class="pfp-pop-quote">{{ fileBasenameForPop }} · line {{ commentLineLabel(popoverComment) }}</div>
+          <div v-if="commentLineLabel(popoverComment)" class="pfp-pop-quote">{{ fileBasenameForPop }} {{ t('· line') }} {{ commentLineLabel(popoverComment) }}</div>
           <div v-if="popoverComment.images?.length" class="pfp-sidebar-card-images">
             <img v-for="img in popoverComment.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="card-image-thumb" @click.stop />
           </div>
           <div class="pfp-sidebar-card-note">{{ popoverComment.comment }}</div>
           <div class="pfp-pop-actions">
-            <button type="button" class="pfp-sidebar-card-edit" @click.stop="editFromPopover(popoverComment)">Edit</button>
-            <button type="button" class="pfp-sidebar-card-remove" @click.stop="deleteFromPopover(popoverComment.id)">Delete</button>
+            <button type="button" class="pfp-sidebar-card-edit" @click.stop="editFromPopover(popoverComment)">{{ t('Edit') }}</button>
+            <button type="button" class="pfp-sidebar-card-remove" @click.stop="deleteFromPopover(popoverComment.id)">{{ t('Delete') }}</button>
           </div>
         </div>
       </FocusScope>
@@ -342,20 +349,22 @@
       <button
         v-if="commentTrigger"
         class="pfp-comment-trigger"
-        :style="{ top: commentTrigger.top + 'px', left: commentTrigger.left + 'px' }"
+        :style="commentTriggerStyle(commentTrigger)"
         @mousedown.prevent
         @click="onCommentTriggerClick"
         type="button"
-        :title="isCsv ? 'Comment on this cell' : 'Comment on this selection'"
+        :title="isCsv ? t('Comment on this cell') : t('Comment on this selection')"
       >
         <svg class="pfp-comment-trigger-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>
-        Comment
+        {{ t('Comment') }}
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
+import DictationField from './DictationField.vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -376,6 +385,7 @@ import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl, w
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
+import { commentTriggerStyle } from '../lib/popoverAnchor'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useArtifactSelection } from '../composables/useArtifactSelection'
 import type { ArtifactHighlight } from '../lib/artifactBridge'
@@ -386,11 +396,14 @@ import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import PaneHeader from './PaneHeader.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
 import FileVideoPreview from './FileVideoPreview.vue'
+import { isPinnableImagePath } from '../lib/pinnableFile'
 import { fileViewerKindForPath, isFolderPin, isPinnableFilePath, useFileViewerStore } from '../stores/fileViewer'
 import type { FileViewerKind, HtmlArtifactView } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
 import { router } from '../router'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
+import CreateArtifact from './CreateArtifact.vue'
+import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 
@@ -399,6 +412,7 @@ const props = defineProps<{
   /** Mounted as the memory map's note tile: "Open in memory map" would open
    * the page it is already on, so the menu drops it. */
   inMemoryMap?: boolean
+  writePending?: boolean
   /** The close control's name; the chat's tile unpins, the map's closes. */
   closeLabel?: string
   /** Disable the close control while a pin write is in flight. */
@@ -418,8 +432,8 @@ async function openInMemoryMap(): Promise<void> {
   // away `editBuffer` and any comment draft with it. Ask first, the same way
   // FileViewerModal's version awaits its guarded `close()`.
   if (isBusyAuthoring.value && !await askConfirm(
-    'You have unsaved changes in this file. Are you sure you want to leave?',
-    { title: 'Discard unsaved changes?', confirmLabel: 'Discard and open map', destructive: true },
+    t('You have unsaved changes in this file. Are you sure you want to leave?'),
+    { title: t('Discard unsaved changes?'), confirmLabel: t('Discard and open map'), destructive: true },
   )) return
   // Recorded only once the user has accepted: the focus request outlives this
   // panel, so requesting it before the prompt would leave the map jumping to
@@ -470,7 +484,11 @@ const editBuffer = ref('')
 const editSaving = ref(false)
 const editError = ref('')
 const editTextAreaEl = ref<HTMLTextAreaElement>()
-const imageTimestamp = ref(Date.now())
+const dictatingEdit = ref(false)
+const imageTimestamp = ref(0)
+function bumpPreviewToken() {
+  imageTimestamp.value = Math.max(Date.now(), imageTimestamp.value + 1)
+}
 
 // .pptx preview needs LibreOffice (soffice) server-side to convert to PDF.
 // Checked proactively so a missing install shows guidance instead of the
@@ -531,7 +549,12 @@ const folderKey = ref(0)
 const returnFolder = ref('')
 let pendingReturn: { folder: string; file: string } | null = null
 const currentPath = computed(() => (isFolder.value ? browsedFolder.value || cleanPath.value : cleanPath.value))
-const headerTitle = computed(() => currentPath.value.slice(currentPath.value.lastIndexOf('/') + 1))
+const managed = computed(() => !isFolder.value && managedArtifactId(currentPath.value))
+const artifactTitle = ref('')
+watch([currentPath, () => projectsStore.activeWorkspace], () => { artifactTitle.value = '' })
+const headerTitle = computed(() => managed.value
+  ? artifactTitle.value.trim() || t('Artifact')
+  : currentPath.value.slice(currentPath.value.lastIndexOf('/') + 1))
 const returnFolderName = computed(() => returnFolder.value.slice(returnFolder.value.lastIndexOf('/') + 1))
 watch(() => props.filePath, () => {
   browsedFolder.value = ''
@@ -591,7 +614,7 @@ const renderedMarkdown = computed(() => renderVaultMarkdown(metadata.value.body,
 
 // ── Metadata card view model is shared with FileViewerModal. ──────────
 function openRelated(path: string): void {
-  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(path)) {
+  if (isPinnableImagePath(path)) {
     void fileViewer.openImage(path)
   } else {
     void fileViewer.open(path, null)
@@ -612,7 +635,40 @@ function displayAnyway(): void {
   void load()
 }
 
-async function load(): Promise<void> {
+// The original's FileResponse supplies an ETag even for formats whose preview
+// is streamed or converted. Managed HTML also depends on data.json and images.
+async function previewVersion(path: string): Promise<string | null> {
+  try {
+    const id = managedArtifactId(path)
+    if (id) return (await api.get<Artifact>(artifactUrl(projectsStore.activeWorkspace, id))).revision || null
+    const response = await fetch(workspaceDownloadHref(path), {
+      method: 'HEAD', credentials: 'same-origin', cache: 'no-store',
+    })
+    if (response.status === 404) return 'missing'
+    return response.ok ? response.headers.get('ETag') : null
+  } catch {
+    return null
+  }
+}
+
+let baseline: Promise<string | null> | undefined
+let checkSeq = 0
+async function checkPreview(writeReported: boolean): Promise<void> {
+  if (!baseline) return
+  const seq = ++checkSeq
+  const chat = projectsStore.activeChatId
+  const [before, after] = await Promise.all([baseline, previewVersion(approvedDisplayPath || cleanPath.value)])
+  if (seq !== checkSeq || chat !== projectsStore.activeChatId) return
+  // A transient probe failure alone shouldn't tear down a working preview.
+  if (after === null && !writeReported) return
+  if (after !== null && after === before && !error.value && !imageError.value) return
+  if (isBusyAuthoring.value) deferredReload.value = true
+  else void load(after)
+}
+
+async function load(version?: string | null): Promise<void> {
+  ++checkSeq
+  baseline = undefined
   const seq = ++textLoadSeq
   const target = approvedDisplayPath || cleanPath.value
   const large = Boolean(approvedDisplayPath)
@@ -637,21 +693,24 @@ async function load(): Promise<void> {
     content.value = ''
     return
   }
-  const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(props.filePath)
+  const isImg = isPinnableImagePath(cleanPath.value)
+  kind.value = isImg ? 'image' : fileViewerKindForPath(cleanPath.value)
+  // Memory owns its note refreshes through refreshAfterWrite, independent of chat turns.
+  if (!props.inMemoryMap && kind.value !== 'video') {
+    baseline = version ? Promise.resolve(version) : previewVersion(target)
+  }
   if (isImg) {
-    kind.value = 'image'
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
-  kind.value = fileViewerKindForPath(cleanPath.value)
   if (kind.value === 'pdf') {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     pptxNeedsLibreoffice.value = false
     libreofficeInstallError.value = ''
     if (/\.pptx$/i.test(cleanPath.value)) void checkLibreofficeStatus()
@@ -662,7 +721,7 @@ async function load(): Promise<void> {
     loading.value = false
     error.value = ''
     content.value = ''
-    imageTimestamp.value = Date.now()
+    bumpPreviewToken()
     return
   }
   loading.value = true
@@ -708,8 +767,8 @@ async function loadSource(force = false): Promise<void> {
     )
     if (!resp.ok) {
       sourceError.value = resp.status === 413
-        ? 'Source is too large to show (>2 MB).'
-        : `Failed to load source (HTTP ${resp.status}).`
+        ? t('Source is too large to show (>2 MB).')
+        : t('Failed to load source (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
     content.value = await resp.text()
@@ -758,15 +817,17 @@ async function saveEdits(): Promise<void> {
       body: JSON.stringify(body),
     })
     if (!resp.ok) {
-      editError.value = `Save failed (HTTP ${resp.status}).`
+      editError.value = t('Save failed (HTTP {status}).').replace('{status}', String(resp.status))
       return
     }
+    ++checkSeq
+    if (!props.inMemoryMap) baseline = previewVersion(cleanPath.value)
     content.value = editBuffer.value
     isEditingText.value = false
     editBuffer.value = ''
     // Artifacts render from a URL, so the frame needs a new token to pick up
     // the save; adopting the buffer only updates Code view.
-    if (kind.value === 'html') imageTimestamp.value = Date.now()
+    if (kind.value === 'html') bumpPreviewToken()
   } catch (e) {
     editError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -796,7 +857,7 @@ async function openExternally(): Promise<void> {
     return
   }
   openExternalState.value = ''
-  projectsStore.pushErrorToast('Could not open file', result.error)
+  projectsStore.pushErrorToast(t('Could not open file'), result.error)
 }
 
 // Set when an auto-reload was skipped because the user had unsaved work open;
@@ -807,23 +868,6 @@ watch(() => props.filePath, () => {
   approvedDisplayPath = ''
   void load()
 }, { immediate: true })
-
-watch(
-  () => [props.filePath, projectsStore.activeChatId, projectsStore.activeChatId ? projectsStore.streaming[projectsStore.activeChatId] : false] as const,
-  ([filePath, chatId, isStreaming], oldValues) => {
-    const wasStreaming = oldValues ? oldValues[2] : false
-    // Reload the file so the panel shows the model's latest version once its
-    // turn ends. Never while the user is mid-edit or mid-comment: `load()`
-    // resets the edit session, and wiping half-typed work the moment the model
-    // stops is the same class of loss the fileViewer store guards with
-    // canReplaceOpenFile. The reload is deferred until they save or cancel.
-    // Leave video playback alone; the panel's Refresh action reloads it.
-    if (filePath && chatId && kind.value !== 'video' && wasStreaming && !isStreaming) {
-      if (isBusyAuthoring.value) deferredReload.value = true
-      else load()
-    }
-  }
-)
 
 // ── Comments ─────────────────────────────────────────────────────────
 // Mirrors FileViewerModal's comment system on a smaller scale: shows
@@ -933,11 +977,11 @@ function applyHighlights(): void {
     if (!root) return
     comments.clearHighlights(root)
     for (const c of commentsForFile.value) {
-      comments.highlightInMarkdown(root, c.selection, c.id)
+      comments.highlightInMarkdown(root, c.selection, c.id, c.occurrenceIndex)
     }
     const draft = comments.commentDraft.value
     if (draft?.selection) {
-      comments.highlightInMarkdown(root, draft.selection, comments.DRAFT_COMMENT_ID)
+      comments.highlightInMarkdown(root, draft.selection, comments.DRAFT_COMMENT_ID, draft.occurrenceIndex)
     }
   }
 }
@@ -977,7 +1021,7 @@ function onMdClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
   if (handleAppLinkClick(e)) return
-  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast('Could not open file', m))) return
+  if (handleOpenLocalFileClick(e, (m) => projectsStore.pushErrorToast(t('Could not open file'), m))) return
 
   const fileLink = target.closest('a.file-link') as HTMLAnchorElement | null
   if (fileLink) {
@@ -1246,6 +1290,7 @@ useTypeToComment({
 // a pill of its own looked and behaved differently from the Markdown one), so
 // the button below is the Markdown trigger, placed from the reported box.
 const artifactSelection = useArtifactSelection({
+  draftAnchor, draftHighlight: artifactDraftHighlight,
   containerEl: mainEl,
   frameEl: () => artifactViewerRef.value?.frameEl,
 })
@@ -1321,7 +1366,8 @@ watch(
 // model turn finishing mid-sentence never throws the work away — and then run
 // once the panel is idle again, so the view never stays silently stale.
 const isBusyAuthoring = computed(
-  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null,
+  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null
+    || !!artifactViewerRef.value?.reviewing,
 )
 watch(isBusyAuthoring, (busy) => {
   if (busy || !deferredReload.value) return
@@ -1373,6 +1419,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  ++checkSeq
   clearHoverClose()
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', comments.onSelectionChange)
@@ -1430,18 +1477,11 @@ const isModifiedInLastTurn = computed(() => {
 })
 
 watch(
-  [() => projectsStore.isStreaming, () => isModifiedInLastTurn.value],
-  ([isStreaming, isModified], [wasStreaming, wasModified]) => {
-    if (isStreaming) return
-    const justStoppedStreaming = wasStreaming && !isStreaming
-    const justFlippedModified = !wasModified && isModified
-    // Same guard as the stream-end reload above: the modified-file refresh must
-    // not clobber an edit — or a comment the user is mid-way through writing
-    // while the model works — so it waits for them to finish.
-    if (isModified && (justStoppedStreaming || justFlippedModified)) {
-      if (isBusyAuthoring.value) deferredReload.value = true
-      else refresh()
-    }
+  [() => projectsStore.activeChatId, cleanPath, () => projectsStore.isStreaming, isModifiedInLastTurn],
+  ([chat, path, streaming, modified], [oldChat, oldPath, wasStreaming, wasModified]) => {
+    if (!chat || chat !== oldChat || path !== oldPath || streaming) return
+    // Shell writes can lack a file card, and cards can arrive after stream end.
+    if (wasStreaming || (modified && !wasModified)) void checkPreview(modified)
   }
 )
 
@@ -1467,7 +1507,12 @@ watch(() => props.filePath, () => {
 // while a text edit or comment draft is open here, focus can sit on this
 // panel's own Save/Add-comment button rather than a textarea, so the global
 // handler would otherwise send the unrelated chat composer draft instead.
-defineExpose({ isBusyAuthoring })
+function refreshAfterWrite() {
+  if (isBusyAuthoring.value) deferredReload.value = true
+  else refresh()
+}
+
+defineExpose({ isBusyAuthoring, refreshAfterWrite })
 </script>
 
 <style scoped>
@@ -1488,8 +1533,13 @@ defineExpose({ isBusyAuthoring })
    Chat details' padding, so both windows start their titles alike. */
 .pinned-file-panel > :deep(.pane-header) {
   height: 44px;
-  padding: 0 4px 0 16px;
+  padding: 0 var(--space-2) 0 16px;
   background: transparent;
+}
+/* PaneHeader's negative margins would overlap adjacent 44px targets. */
+.pinned-file-panel > :deep(.pane-header .header-actions .btn-icon) {
+  margin: 0;
+  border: 0;
 }
 
 /* Unified Header styles matching ChatPanel */
@@ -1527,7 +1577,7 @@ defineExpose({ isBusyAuthoring })
 .pfp-edit-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
+  min-height: var(--touch);
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1540,9 +1590,6 @@ defineExpose({ isBusyAuthoring })
 }
 .pfp-edit-btn:hover:not(:disabled) { border-color: var(--border-strong); }
 .pfp-edit-btn:disabled { cursor: default; opacity: 0.55; }
-@media (pointer: coarse) {
-  .pfp-edit-btn { min-height: var(--touch); }
-}
 
 .header-breadcrumb {
   display: flex;
@@ -1600,6 +1647,7 @@ defineExpose({ isBusyAuthoring })
 }
 /* A docked folder is full-bleed: the browser owns its own scrolling. */
 .pfp-body.pfp-body-folder { padding: 0; overflow: hidden; }
+.pfp-body.pfp-body-html { padding: 0; overflow: hidden; }
 .pfp-error {
   padding: 24px;
   text-align: center;
@@ -1849,6 +1897,7 @@ defineExpose({ isBusyAuthoring })
   font-family: var(--font-mono);
 }
 .pfp-md :deep(:not(pre) > code) {
+  color: var(--ink-code, inherit);
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   padding: 1px 5px;
   border-radius: 4px;
@@ -1859,16 +1908,19 @@ defineExpose({ isBusyAuthoring })
   margin-bottom: 0.4em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--ink-heading, inherit);
 }
+.pfp-md :deep(:is(strong, b)) { color: var(--ink-emphasis, inherit); }
+.pfp-md :deep(:is(a, h1, h2, h3, h4) :is(strong, b)) { color: inherit; }
 .pfp-md :deep(h1) { font-size: 1.5em; }
 .pfp-md :deep(h2) { font-size: 1.25em; }
 .pfp-md :deep(h3) { font-size: 1.1em; }
 .pfp-md :deep(a) {
-  color: var(--accent);
+  color: var(--ink-link, var(--accent));
   text-decoration: underline;
 }
 .pfp-md :deep(a:hover) {
-  color: var(--accent-strong);
+  color: var(--ink-link, var(--accent-strong));
 }
 /* A vault link whose target does not exist: readable, but not styled or
    shaped like something you can tap. Mirrors the file viewer modal. */
@@ -2087,6 +2139,7 @@ defineExpose({ isBusyAuthoring })
   min-height: 0;
   gap: 8px;
 }
+.pfp-edit-shell > :deep(.dictation-field) { display: flex; flex: 1; min-height: 0; }
 .pfp-edit-textarea {
   flex: 1;
   width: 100%;

@@ -16,23 +16,26 @@ test.describe('unified rows, desktop', () => {
     await isolate(page, `unified-rows-${testInfo.workerIndex}-${testInfo.title.length}`)
   })
 
-  test('Settings and Memory sections are sidebar rows; the open one is filled, not bold', async ({ page }) => {
+  test('Settings and Memory share row height, radius and selection weight', async ({ page }) => {
     await boot(page, '/settings/providers', '.settings-nav-list')
-    const active = page.locator('.settings-nav-list .sidebar-row.active')
+    const active = page.locator('.settings-nav-list .settings-nav-item[aria-current="page"]')
     await expect(active).toHaveCount(1)
     await expect(active).toHaveText('Providers')
-    const idle = page.locator('.settings-nav-list .sidebar-row:not(.active)').first()
-    const weight = (el: Element) => getComputedStyle(el.querySelector('.sidebar-row-title')!).fontWeight
+    const idle = page.locator('.settings-nav-list .settings-nav-item:not([aria-current])').first()
+    const weight = (el: Element) => getComputedStyle(el.querySelector('.sidebar-row-title') ?? el).fontWeight
     expect(await active.evaluate(weight)).toBe(await idle.evaluate(weight))
     expect(await active.evaluate(el => getComputedStyle(el).backgroundColor))
       .not.toBe(await idle.evaluate(el => getComputedStyle(el).backgroundColor))
-    // The same box as an automation row: 7px radius, 36px on a fine pointer.
-    expect(await active.evaluate(el => getComputedStyle(el).borderRadius)).toBe('7px')
-    expect((await active.boundingBox())!.height).toBe(36)
+    const rhythm = (el: Element) => ({
+      radius: getComputedStyle(el).borderRadius,
+      height: el.getBoundingClientRect().height,
+    })
+    const settings = await active.evaluate(rhythm)
 
     await page.goto('/memory/map')
     const current = page.locator('.memory-nav-list .sidebar-row[aria-current="page"]')
     await expect(current).toContainText('Map')
+    expect(settings).toEqual(await current.evaluate(rhythm))
     expect(await current.evaluate(weight)).toBe('400')
   })
 
@@ -92,5 +95,16 @@ test.describe('unified rows, desktop', () => {
     release()
     await expect(page.locator('.usage-kpi-value')).toHaveCount(7)
     await expect(page.locator('.usage-view .skeleton')).toHaveCount(0)
+  })
+})
+
+test.describe('Settings touch rows', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test('keeps the index tappable', async ({ page }, testInfo) => {
+    await isolate(page, `settings-touch-rows-${testInfo.workerIndex}`)
+    await boot(page, '/settings', '.settings-nav-list.mobile')
+    const rows = page.locator('.settings-nav-list.mobile .settings-nav-item')
+    await expect(rows.first()).toBeVisible()
+    expect(await rows.evaluateAll(items => Math.min(...items.map(item => item.getBoundingClientRect().height)))).toBeGreaterThanOrEqual(44)
   })
 })

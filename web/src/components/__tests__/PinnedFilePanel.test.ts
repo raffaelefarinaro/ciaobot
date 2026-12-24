@@ -32,7 +32,9 @@ function fileFetchCount(): number {
 }
 
 describe('PinnedFilePanel', () => {
+  let version: string
   beforeEach(() => {
+    version = '"one"'
     // The store rehydrates pending comments from localStorage on init, so a
     // fresh pinia alone does not isolate tests that stage one.
     localStorage.clear()
@@ -45,8 +47,11 @@ describe('PinnedFilePanel', () => {
   })
 
   async function mountPanel(options: { attach?: boolean; filePath?: string; content?: string } = {}): Promise<VueWrapper> {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
+      if (url.startsWith('/api/workspace-binary') && init?.method === 'HEAD') {
+        return new Response(null, { headers: { ETag: version } })
+      }
       if (url.startsWith('/api/workspace-file')) {
         return new Response(options.content ?? FILE_CONTENT, {
           status: 200,
@@ -99,6 +104,7 @@ describe('PinnedFilePanel', () => {
     const requests: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/workspace-binary') return new Response(null, { headers: { ETag: version } })
       if (url.pathname !== '/api/workspace-file') return new Response('{}', { status: 404 })
       const path = url.searchParams.get('path')
       const mode = url.searchParams.get('display')
@@ -116,6 +122,7 @@ describe('PinnedFilePanel', () => {
     await flushPromises()
     expect(wrapper.get('pre').text()).toBe('large text')
 
+    version = '"two"'
     const store = useProjectStore()
     store.streaming = { 'chat-1': true }
     await nextTick()
@@ -172,6 +179,7 @@ describe('PinnedFilePanel', () => {
 
     // The model's turn starts and finishes. Before the fix the stream-end
     // auto-reload wiped the edit session; it must survive now.
+    version = '"two"'
     const store = useProjectStore()
     store.streaming = { 'chat-1': true }
     await nextTick()
@@ -248,9 +256,7 @@ describe('PinnedFilePanel', () => {
     wrapper.unmount()
   })
 
-  it('still reloads the file on stream end when not editing', async () => {
-    const wrapper = await mountPanel()
-
+  async function finishTurn() {
     const store = useProjectStore()
     store.streaming = { 'chat-1': true }
     await nextTick()
@@ -258,9 +264,61 @@ describe('PinnedFilePanel', () => {
     await nextTick()
     await flushPromises()
 
-    // Not editing: the panel returns to the read-only preview after reload.
-    expect(wrapper.find('textarea.pfp-edit-textarea').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="Edit"]').exists()).toBe(true)
+  }
+
+  it('keeps the rendered note until a metadata change, even without a file card', async () => {
+    const wrapper = await mountPanel()
+    const heading = wrapper.get('h1').element
+    await finishTurn()
+    expect(fileFetchCount()).toBe(1)
+    expect(wrapper.get('h1').element).toBe(heading)
+    expect(fetch).toHaveBeenCalledWith('/api/workspace-binary?path=%2Fvault%2Fnote.md&download=1',
+      expect.objectContaining({ method: 'HEAD', cache: 'no-store' }))
+    version = '"two"'
+    await finishTurn()
+    await finishTurn()
+    expect(fileFetchCount()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('preserves an unchanged iframe and refreshes a changed file on project stream end', async () => {
+    const wrapper = await mountPanel({ filePath: '/vault/report.pdf' })
+    const src = wrapper.get('iframe').attributes('src')
+    await finishTurn()
+    expect(wrapper.get('iframe').attributes('src')).toBe(src)
+    const store = useProjectStore()
+    store.projectStreaming = { 'chat-1': true }
+    await nextTick()
+    version = '"two"'
+    store.projectStreaming = {}
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('src')).not.toBe(src)
+    wrapper.unmount()
+  })
+
+  it('ignores a stale change check after switching pins', async () => {
+    const wrapper = await mountPanel()
+    let resolve!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(done => { resolve = done }))
+    await finishTurn()
+    await wrapper.setProps({ filePath: '/vault/next.txt' })
+    await flushPromises()
+    resolve(new Response(null, { headers: { ETag: '"old-pin-change"' } }))
+    await flushPromises()
+    expect(fileFetchCount()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('checks late file cards without reloading a revision already displayed', async () => {
+    const wrapper = await mountPanel()
+    const store = useProjectStore()
+    await finishTurn()
+    version = '"two"'
+    store.messages['chat-1'] = [{ role: 'assistant', content: '', timestamp: '', tool_name: '_filecard', file_path: '/vault/note.md' }]
+    await flushPromises()
+    expect(fileFetchCount()).toBe(2)
+    await finishTurn()
+    expect(fileFetchCount()).toBe(2)
     wrapper.unmount()
   })
 
@@ -269,8 +327,8 @@ describe('PinnedFilePanel', () => {
   // is the postMessage relay: it must push highlights when the bridge says it
   // is ready (nothing else can reach a freshly loaded frame) and must not
   // leave an abandoned draft mark behind.
-  async function mountArtifactPanel() {
-    const wrapper = await mountPanel({ filePath: '/vault/dashboard.html' })
+  async function mountArtifactPanel(filePath = '/vault/dashboard.html') {
+    const wrapper = await mountPanel({ filePath })
     const { default: HtmlArtifactViewer } = await import('../HtmlArtifactViewer.vue')
     // The viewer is an async component: give the resolved chunk a chance to
     // render before querying for the frame.
@@ -287,6 +345,24 @@ describe('PinnedFilePanel', () => {
     })
     return { wrapper, viewer, postMessage }
   }
+
+  it('uses the managed title without exposing its directory or replacing the preview', async () => {
+    const { wrapper, viewer } = await mountArtifactPanel('/vault/Artifacts/active/orders-id/index.html')
+    const frame = viewer.get('iframe').element
+    expect(wrapper.get('.chat-title').text()).toBe('Artifact')
+    expect(wrapper.find('.pfp-dir').exists()).toBe(false)
+    wrapper.getComponent({ name: 'CreateArtifact' }).vm.$emit('artifact-title', 'Monthly orders')
+    await nextTick()
+    expect(wrapper.get('.chat-title').attributes('title')).toBe('Monthly orders')
+    expect(viewer.get('iframe').element).toBe(frame)
+    expect(viewer.get('iframe').attributes('title')).toBe('Artifact preview: Monthly orders')
+    await wrapper.setProps({ filePath: '/vault/Artifacts/active/another/index.html' })
+    expect(wrapper.get('.chat-title').text()).toBe('Artifact')
+    await wrapper.setProps({ filePath: '/vault/reports/index.html' })
+    expect(wrapper.get('.chat-title').text()).toBe('index.html')
+    expect(wrapper.find('.pfp-dir').exists()).toBe(true)
+    wrapper.unmount()
+  })
 
   /** Comments from the most recent apply-comments push into the frame. */
   function lastPush(postMessage: ReturnType<typeof vi.fn>): unknown[] | null {
@@ -729,16 +805,27 @@ describe('PinnedFilePanel', () => {
     wrapper.unmount()
   })
 
-  it('opens files the server cannot pin in the viewer', async () => {
+  it.each(['png', 'AVIF'])('docks a %s from a folder and loads it through the image viewer', async ext => {
     const wrapper = await mountPanel({ attach: true, filePath: '/ws/exports/' })
     await flushPromises()
     const openFromFolder = vi.spyOn(useFileViewerStore(), 'openFromFolder').mockResolvedValue(true)
     const fb = wrapper.findComponent({ name: 'FolderBrowserStub' })
 
-    fb.vm.$emit('open-file', '/ws/exports/p.png')
+    const path = `/ws/exports/p.${ext}`
+    fb.vm.$emit('open-file', path)
     await flushPromises()
-    expect(openFromFolder).toHaveBeenLastCalledWith('/ws/exports/p.png', '', '/ws/exports')
+    expect(openFromFolder).toHaveBeenLastCalledWith(path, 'chat-1', '/ws/exports')
+    await wrapper.setProps({ filePath: path })
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toContain(`/api/workspace-image?path=${encodeURIComponent(path)}&`)
+    expect(wrapper.get('.pfp-back-btn').attributes('aria-label')).toBe('Back to exports')
+    wrapper.unmount()
+  })
 
+  it('opens files the server cannot pin in the viewer', async () => {
+    const wrapper = await mountPanel({ attach: true, filePath: '/ws/exports/' })
+    const openFromFolder = vi.spyOn(useFileViewerStore(), 'openFromFolder').mockResolvedValue(true)
+    const fb = wrapper.findComponent({ name: 'FolderBrowserStub' })
     fb.vm.$emit('open-file', '/ws/exports/r.docx')
     await flushPromises()
     expect(openFromFolder).toHaveBeenLastCalledWith('/ws/exports/r.docx', '', '/ws/exports')

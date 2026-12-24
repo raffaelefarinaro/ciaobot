@@ -129,6 +129,24 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(content.attention, 2, "Home's attention sentence counts needs-you and unread chats")
     }
 
+    func testWorkspaceWidgetKeepsSubagentWorkingAndCountsOnlyNeedsYou() throws {
+        let json = """
+        {"chats":[],"widget_workspaces":[{"name":"Work","color":"blue","chats":[
+          {"chat_id":"parent","title":"Parent","workspace":"Work","last_activity_at":"",
+           "unread":false,"needs_input":false,"working":true},
+          {"chat_id":"question","title":"Question","workspace":"Work","last_activity_at":"",
+           "unread":false,"needs_input":true,"working":true}
+        ]}]}
+        """
+        let payload = try ChatListPayload.decode(Data(json.utf8)).get()
+        let list = ChatListSnapshot(origin: "https://example.test", chats: [], attentionCount: nil, fetchedAt: .now)
+        let content = WidgetFeed.content(list, activity: .live(origin: list.origin, activeChatIDs: []),
+                                         workspace: try XCTUnwrap(payload.widgetWorkspaces.first))
+        XCTAssertEqual(content.rows.map(\.id), ["question", "parent"])
+        XCTAssertEqual(content.rows.map(\.section), [.needsYou, .working])
+        XCTAssertEqual(content.attention, 1)
+    }
+
     func testWidgetWordsAreHomeWords() {
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.heading), ["needs you", "unread", "working", "earlier"])
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.phrase), ["waiting for you", "new reply", "agent is working", "no new activity"])
@@ -226,7 +244,7 @@ final class ChatWidgetTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: preferencesDomain))
         defer { defaults.removePersistentDomain(forName: preferencesDomain) }
         var reloads = 0
-        let widget = try XCTUnwrap(WidgetFeed(file: file, defaults: defaults) { reloads += 1 })
+        let widget = try XCTUnwrap(WidgetFeed(file: file, defaults: defaults, reload: { reloads += 1 }))
         let list = WidgetTestChatList()
         let activity = WidgetTestActivity()
         let session = AppSessionStatus()
@@ -253,6 +271,7 @@ final class ChatWidgetTests: XCTestCase {
         widget.start(list: list, activity: activity, session: session)
         publish(at: .now)
         let active = try stored()
+        XCTAssertEqual(active.quickActionServer?.id, WidgetServerChoice(origin: origin.canonicalKey, label: "").id)
         let key = try XCTUnwrap(active.routeKey)
         XCTAssertTrue(widget.accepts(key, origin: origin, chatID: "chat"))
         XCTAssertFalse(widget.accepts(key, origin: origin, chatID: "unknown"))
@@ -262,7 +281,14 @@ final class ChatWidgetTests: XCTestCase {
         publish(at: Date.now.addingTimeInterval(1))
         XCTAssertEqual(reloads, previousReloads, "unchanged polls should renew the cache without reloading WidgetKit")
 
-        widget.selectWorkspace("Personal")
+        let settings = AppSettingsBridge()
+        settings.bindWidgetFeed(widget)
+        let prefs = try XCTUnwrap(settings.snapshot(for: origin)["widgetWorkspace"] as? [String: Any])
+        XCTAssertEqual(prefs["choices"] as? [String], ["Work", "Personal"])
+        XCTAssertTrue(settings.snapshot(for: other)["widgetWorkspace"] is NSNull)
+        XCTAssertFalse(settings.setWidgetWorkspace("Personal", for: other))
+        XCTAssertFalse(settings.setWidgetWorkspace("Unknown", for: origin))
+        XCTAssertTrue(settings.setWidgetWorkspace("Personal", for: origin))
         XCTAssertEqual(try stored().content.workspace, "Personal")
         XCTAssertTrue(try stored().content.rows.isEmpty)
         XCTAssertFalse(widget.accepts(key, origin: origin))
@@ -271,13 +297,18 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(try stored().content.status, .unavailable)
         XCTAssertTrue(try stored().content.rows.isEmpty)
         XCTAssertNil(try stored().routeKey)
-        widget.selectWorkspace(nil)
+        XCTAssertTrue(settings.setWidgetWorkspace(nil, for: origin))
         XCTAssertEqual(try stored().content.workspace, "Work")
 
         session.reportConnected(other)
+        XCTAssertTrue(settings.snapshot(for: origin)["widgetWorkspace"] is NSNull)
+        XCTAssertFalse(settings.setWidgetWorkspace("Work", for: origin))
+        let switched = try XCTUnwrap(stored().quickActionServer)
+        XCTAssertNotEqual(switched.id, active.quickActionServer?.id)
         XCTAssertFalse(widget.accepts(key, origin: other, chatID: "chat"))
         XCTAssertTrue(try stored().content.rows.isEmpty)
         widget.stop()
+        XCTAssertEqual(try stored().quickActionServer, switched)
         XCTAssertEqual(try stored().content, .init(status: .closed))
     }
 }

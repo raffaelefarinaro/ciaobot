@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, within } from 'storybook/test'
+import { expect } from 'storybook/test'
 import { defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import SettingsView from '../components/SettingsView.vue'
 import { appearanceFixturePayload, seedAppearance } from './appearanceFixture'
@@ -30,7 +30,7 @@ const providers = read('/api/settings/providers', { connections: {
   opencode: { name: 'opencode', label: 'OpenCode', state: 'not_installed', ok: false, command: 'opencode' },
 } })
 const hostTerminal = read('/api/host/terminal', { available: false, actions: [] })
-const appearance = appearanceFixturePayload({ text_contrast: 'soft', body_font: 'serif' })
+const appearance = appearanceFixturePayload({ color_theme: 'nord' })
 const asset = {
   name: 'review-notes', description: 'Review open questions in meeting notes.',
   source: `${WORKSPACE}/review-notes.md`, scope: 'custom', editable: true,
@@ -42,8 +42,8 @@ const assets = read(`/api/agent-assets?workspace=${WORKSPACE}`, {
   commands: [{ ...asset, argument_hint: '' }],
 })
 
-function page(tab: string, title: string, fact: string, routes: FixtureRoute[] = [], width?: number): Story {
-  const path = tab ? `/settings/${tab}` : '/settings'
+function page(tab: string, title: string, routes: FixtureRoute[] = [], width?: number): Story {
+  const path = tab.startsWith('#') ? `/settings${tab}` : `/settings/${tab}`
   return {
     parameters: { fixture: { routes } },
     render: () => defineComponent({
@@ -52,7 +52,7 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
         let fixture: ConnectedFixture | undefined
         let restoreAppearance: (() => void) | undefined
         onMounted(() => {
-          if (!tab) restoreAppearance = seedAppearance(appearance)
+          if (tab === '#appearance') restoreAppearance = seedAppearance(appearance)
           fixture = mountConnected(host.value!, {
             component: SettingsView,
             entry: { path: '/settings/:tab?', location: path },
@@ -71,10 +71,8 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
       },
     }),
     play: async ({ canvas }) => {
-      const rail = within(await canvas.findByRole('complementary', { name: 'About this page' }))
-      const window = within(rail.getByRole('region', { name: title }))
-      expect(await window.findByText(fact)).toBeVisible()
-      if (width) expect(rail.queryByRole('region', { name: 'On this page' })).toBeNull()
+      expect(await canvas.findByRole('heading', { level: 1, name: new RegExp(`^${title}`) })).toBeVisible()
+      expect(canvas.queryByRole('complementary', { name: 'About this page' })).toBeNull()
       assertNoFixtureViolations()
     },
   }
@@ -90,33 +88,38 @@ const generalRoutes = [
   read('/api/settings/keyboard', { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: 'storybook-1' }),
   read('/api/settings/appearance', appearance),
 ]
-export const General: Story = page('', 'This install', 'Update available', generalRoutes)
-export const GeneralNarrow: Story = page('', 'This install', 'Update available', generalRoutes, 390)
-export const Devices: Story = page('devices', 'Access', 'Another device', [
+export const Updates: Story = page('#updates', 'Updates', generalRoutes)
+export const Language: Story = page('#interface-language', 'Appearance & language', generalRoutes)
+export const General: Story = page('#appearance', 'Appearance', generalRoutes)
+export const GeneralNarrow: Story = page('#appearance', 'Appearance', generalRoutes, 390)
+export const Devices: Story = page('devices', 'Devices & access', [
   read('/api/auth/settings', { password_configured: true, on_host: false }),
   read('/api/addresses', { port: 8443, addresses: [{ kind: 'trusted', url: 'https://storybook-alpha.example.invalid', secure: true, loopback: false }] }),
 ])
-export const Providers: Story = page('providers', 'Provider status', 'Claude Code', [
+export const Providers: Story = page('providers', 'Providers', [
   providers, workspaces, routines, hostTerminal,
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
-export const Advanced: Story = page('advanced', 'System status', 'Deploy from source', [
-  routines, assets, ...healthRoutes,
+export const Advanced: Story = page('advanced', 'Server', [
+  routines, assets, ...healthRoutes, ...generalRoutes,
   read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
 ])
-export const Workspace: Story = page('workspace', 'Workspaces', '1', [
+const workspaceRoutes = [
   ...healthRoutes, read('/api/local/backup', { state: 'not_configured', enabled: false }),
   workspaces, routines, read('/api/workspaces/archived', { archived: [] }),
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
   read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
-])
+]
+export const Workspace: Story = page('workspace', 'General', workspaceRoutes)
+export const Models: Story = page('workspace#settings-chats-and-models', 'Chats & models', workspaceRoutes)
+export const Brains: Story = page('workspace#settings-shared-brains', 'Shared brains', workspaceRoutes)
 const skills = read(`/api/admin/skills?workspace=${WORKSPACE}`, { skills: [{ ...asset, label: 'custom', installed_targets: [] }] })
 const commands = read(`/api/commands?workspace=${WORKSPACE}`, { commands: [] })
-export const Extensions: Story = page('extensions', 'Where they live', 'In each CLI', [
+export const Extensions: Story = page('extensions#skills', 'Skills', [
   hostTerminal, skills, assets, commands, providers,
 ])
-export const ExtensionsSkillsReadFailed: Story = page('extensions', 'Where they live', 'In each CLI', [
+export const ExtensionsSkillsReadFailed: Story = page('extensions#skills', 'Skills', [
   hostTerminal, assets, commands, providers,
   route('GET', `/api/admin/skills?workspace=${WORKSPACE}`, () => json({ error: 'Synthetic read failure' }, 503)),
 ])

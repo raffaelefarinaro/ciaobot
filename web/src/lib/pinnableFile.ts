@@ -5,7 +5,12 @@ const PINNABLE_FILE_EXTS = new Set([
   'md', 'markdown', 'txt', 'py', 'ts', 'tsx', 'js', 'jsx', 'vue', 'css', 'html', 'htm', 'json',
   'yaml', 'yml', 'toml', 'sh', 'rs', 'go', 'java', 'xml', 'sql', 'cfg', 'ini', 'log', 'csv', 'mp4',
 ])
+export function isPinnableImagePath(path: string): boolean {
+  return /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(path)
+}
+
 export function isPinnableFilePath(path: string): boolean {
-  const m = /\.([^./\\]+)$/.exec(path.replace(/:\d+$/, ''))
-  return !!m && PINNABLE_FILE_EXTS.has(m[1].toLowerCase())
+  const clean = path.replace(/:\d+$/, '')
+  const m = /\.([^./\\]+)$/.exec(clean)
+  return isPinnableImagePath(clean) || (!!m && PINNABLE_FILE_EXTS.has(m[1].toLowerCase()))
 }

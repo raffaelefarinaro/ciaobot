@@ -24,6 +24,7 @@ from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
+from ciao.web.routes_artifacts import artifact_endpoint
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
     chat_action_answer,
@@ -55,6 +56,7 @@ from ciao.web.routes_auth import (
     auth_settings_update,
 )
 from ciao.web.routes_api import (
+    accepts_gzip,
     addresses_endpoint,
     admin_deploy,
     admin_drain,
@@ -151,6 +153,7 @@ from ciao.web.routes_api import (
     vault_backlinks,
     vault_delete_note,
     vault_graph,
+    confirm_memory_fact,
     vault_shared_brain_graph,
     care_report,
     memory_changes,
@@ -189,6 +192,7 @@ from ciao.web.routes_terminal_sessions import (
     terminal_sessions_list,
 )
 from ciao.web.routes_terminal_ws import terminal_stream
+from ciao.web.routes_voice_models import voice_model_file, voice_models
 from ciao.web.routes_welcome import (
     welcome_dismiss,
     welcome_open_folder,
@@ -270,27 +274,6 @@ class HashedAssetCompression:
 
         path = scope.get("path", "")
         headers = list(scope.get("headers", []))
-        accepts_gzip = False
-        for name, value in headers:
-            if name.lower() != b"accept-encoding":
-                continue
-            for item in value.decode("latin-1").split(","):
-                token, _, parameters = item.strip().partition(";")
-                if token.strip().lower() != "gzip":
-                    continue
-                quality = 1.0
-                for parameter in parameters.split(";"):
-                    key, equals, raw_value = parameter.strip().partition("=")
-                    if equals and key.strip().lower() == "q":
-                        try:
-                            parsed_quality = float(raw_value.strip())
-                            quality = parsed_quality if 0 <= parsed_quality <= 1 else 0.0
-                        except ValueError:
-                            quality = 0.0
-                accepts_gzip = quality > 0
-                break
-            break
-
         eligible = bool(_HASHED_TEXT_ASSET.search(path))
         if not eligible:
             await self.static_app(scope, receive, send)
@@ -300,7 +283,7 @@ class HashedAssetCompression:
             name.lower() in (b"if-none-match", b"if-modified-since")
             for name, _ in headers
         )
-        should_compress = eligible and accepts_gzip and not has_range and not has_condition
+        should_compress = accepts_gzip(Headers(scope=scope).get("accept-encoding", "")) and not has_range and not has_condition
         # Starlette's GZipMiddleware checks for a lowercase substring. Normalize only a
         # valid gzip negotiation so q=0, xgzip and uppercase tokens behave
         # according to HTTP token and quality-value rules.
@@ -446,10 +429,17 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # Preview side of the same file for artifacts: text/html under a
         # sandboxing CSP, so the panel can embed the rendered page.
         Route("/api/workspace-html", workspace_html, methods=["GET"]),
+        Route("/api/artifacts", artifact_endpoint, methods=["GET", "POST"]),
+        Route("/api/artifacts/{artifact_id}", artifact_endpoint, methods=["GET", "PATCH", "DELETE"]),
+        Route("/api/artifacts/{artifact_id}/preview", artifact_endpoint, methods=["GET"], name="artifact_preview"),
+        Route("/api/artifacts/{artifact_id}/history", artifact_endpoint, methods=["GET"], name="artifact_history"),
+        Route("/api/artifacts/{artifact_id}/restore", artifact_endpoint, methods=["POST"], name="artifact_restore"),
+        Route("/api/artifacts/{artifact_id}/chat", artifact_endpoint, methods=["POST"], name="artifact_chat"),
         Route("/api/workspace-file", workspace_file_write, methods=["POST"]),
         Route("/api/vault-markdown-paths", vault_markdown_paths, methods=["GET"]),
         Route("/api/vault/backlinks", vault_backlinks, methods=["GET"]),
         Route("/api/vault/graph", vault_graph, methods=["GET"]),
+        Route("/api/memory/confirm-fact", confirm_memory_fact, methods=["POST"]),
         Route("/api/vault/shared-brain-graph", vault_shared_brain_graph, methods=["GET"]),
         Route("/api/care-report", care_report, methods=["GET"]),
         Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
@@ -567,6 +557,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/onboarding", patch_onboarding, methods=["PATCH"]),
         Route("/api/onboarding/complete", complete_onboarding, methods=["POST"]),
         Route("/api/addresses", addresses_endpoint, methods=["GET"]),
+        Route("/api/voice-models", voice_models, methods=["GET"]),
+        Route("/api/voice-models/{model_id}/files/{index}", voice_model_file, methods=["GET"]),
         Route("/api/package/status", package_status_endpoint, methods=["GET"]),
         Route("/api/package/changelog", package_changelog_endpoint, methods=["GET"]),
         Route("/api/package/update", package_update_endpoint, methods=["POST"]),

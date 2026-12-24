@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
+import { toolCall, snapshot } from '../../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { historyWindow, type ChatEvent } from '../../lib/agUi'
+import { expandForkActivity } from '../../lib/runActivity'
+import * as markdown from '../../lib/safeMarkdown'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
@@ -122,6 +126,7 @@ async function mountPanel(): Promise<{
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
         ChatTurnActivity: false,
+        AsyncComponentWrapper: false,
         SubagentCard: false,
       },
     },
@@ -130,6 +135,8 @@ async function mountPanel(): Promise<{
   return { wrapper, store }
 }
 
+// Matches the constant of the same name in ChatPanel.vue.
+const LIVE_UPDATE_RENDER_MS = 100
 const MID = 'Mid-turn update that is long enough to once have been its own bubble. '.repeat(4)
 
 function livePreviewKey(wrapper: VueWrapper): string {
@@ -169,11 +176,105 @@ describe('ChatPanel live trace', () => {
   })
 
   afterEach(() => {
+    // Mocks first: a spy on a fake timer would otherwise put the fake back.
+    vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
     scrollProto.scrollTo = originalScrollTo
-    vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  function activityPage(revision: string, full = false) {
+    const events = [
+      { type: 'RUN_STARTED', runId: 'one', threadId: 'chat-1', ciao: full ? {} : { activity_revision: revision } },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check the records', turn_index: 0 } },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p', delta: 'Checking.' },
+      ...(full ? toolCall('Read', `${revision}.md`) : toolCall('Activity', '', 'tool', { activity_count: 3 })),
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'Done.' },
+      { type: 'RUN_FINISHED', runId: 'one', threadId: 'chat-1', timestamp: 10000,
+        result: { text: 'Checking.Done.', usage: { input_tokens: '300' } } },
+    ] as ChatEvent[]
+    return { events, revision, total: 11, offset: 0, limit: 1, hasMore: true, nextOffset: 1 }
+  }
+
+  it('loads only the opened run, retries failures and caches detail without replacing the answer', async () => {
+    const { wrapper, store } = await mountPanel()
+    const get = vi.mocked(api.get).mockClear()
+    get.mockResolvedValueOnce(activityPage('current'))
+    await store.loadMessages('chat-1')
+    await flushPromises()
+    const summary = wrapper.get('.trace-summary')
+    expect(summary.text()).toContain('3 tool calls')
+    expect(wrapper.text()).toContain('Done.')
+    expect(wrapper.text()).not.toContain('Checking.')
+    const path = '/api/chats/chat-1/messages?activity_slot=10&revision=current'
+    expect(get).not.toHaveBeenCalledWith(path)
+    get.mockRejectedValueOnce(new Error('offline'))
+    await summary.trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith(path)
+    get.mockResolvedValueOnce(activityPage('current', true))
+    await wrapper.get('.trace-body [role=alert] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.trace-body').text()).toContain('current.md')
+    await summary.trigger('click')
+    await summary.trigger('click')
+    await flushPromises()
+    expect(get.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
+    expect(wrapper.text().match(/Done\./g)).toHaveLength(1)
+    expect(store.messages['chat-1'].at(-1)?.usage?.input_tokens).toBe('300')
+    wrapper.unmount()
+  })
+
+  it('refreshes a stale Activity slot beyond the latest page on Retry', async () => {
+    const { wrapper, store } = await mountPanel()
+    const older = { ...activityPage('before'), total: 51, offset: 50, nextOffset: null, hasMore: false }
+    const recent = { ...activityPage('latest'), total: 51, limit: 50, nextOffset: 50 }
+    store.messages['chat-1'] = [...historyWindow(older).rows, ...historyWindow(recent).rows]
+    await flushPromises()
+    const get = vi.mocked(api.get).mockClear()
+    get.mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
+    await wrapper.get('.trace-summary').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    get.mockResolvedValueOnce(recent)
+      .mockResolvedValueOnce({ ...older, events: activityPage('updated').events })
+      .mockResolvedValueOnce(activityPage('updated', true))
+    await wrapper.get('.trace-body [role=alert] button').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/chats/chat-1/messages?limit=1&activity=summary&offset=50')
+    expect(get).toHaveBeenCalledWith('/api/chats/chat-1/messages?activity_slot=0&revision=updated')
+    expect(wrapper.get('.trace-body').text()).toContain('updated.md')
+    wrapper.unmount()
+  })
+
+  it('discards slow detail when a reconnect replaces the same slot', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = historyWindow(activityPage('before')).rows
+    await flushPromises()
+    let release!: (value: unknown) => void
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockResolvedValueOnce(activityPage('after', true))
+    await wrapper.get('.trace-summary').trigger('click')
+    expect(wrapper.find('.trace-loading').exists()).toBe(true)
+    store.messages['chat-1'] = historyWindow(activityPage('after')).rows
+    await flushPromises()
+    release(activityPage('before', true))
+    await flushPromises()
+    expect(wrapper.get('.trace-body').text()).toContain('after.md')
+    expect(wrapper.text()).not.toContain('before.md')
+    wrapper.unmount()
+  })
+
+  it('copies resolved steps into a fork without copying the source chat revision', async () => {
+    const { wrapper } = await mountPanel()
+    const rows = historyWindow(activityPage('source')).rows
+    vi.mocked(api.get).mockResolvedValueOnce(activityPage('source', true))
+    const fork = await expandForkActivity('chat-1', rows)
+    expect(fork.find(row => row.tool_name === '_activity')?.content).toContain('source.md')
+    expect(fork.some(row => row.activity)).toBe(false)
+    expect(rows.some(row => row.activity)).toBe(true)
+    wrapper.unmount()
   })
 
   it('shows background work without changing foreground send and wake behavior', async () => {
@@ -185,7 +286,7 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.find('.background-activity').exists()).toBe(false)
     store.streaming['chat-1'] = false
     await flushPromises()
-    expect(wrapper.get('.background-activity').text()).toBe('Background work running')
+    expect(wrapper.get('.background-activity').text()).toBe('1 subagent running')
     await wrapper.get('textarea').setValue('hello')
     expect(wrapper.get('.send-btn').attributes('aria-label')).toBe('Send message')
     expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined()
@@ -199,6 +300,19 @@ describe('ChatPanel live trace', () => {
     store.runningAgents = { other: 2 }
     await flushPromises()
     expect(wrapper.find('.background-activity').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows live counts even before shell cards load', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.runningAgents = { 'chat-1': 2 }
+    store.runningShells = { 'chat-1': 1, other: 3 }
+    await flushPromises()
+    expect(wrapper.findAll('.background-activity > span').map(row => row.text())).toEqual(['2 subagents running', '1 shell running'])
+    store.runningAgents = {}
+    store.runningShells['chat-1'] = 2
+    await flushPromises()
+    expect(wrapper.get('.background-activity').text()).toBe('2 shells running')
     wrapper.unmount()
   })
 
@@ -243,9 +357,107 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
   })
 
+  it('keeps Working mounted from the initial wait through tool results until the reply settles', async () => {
+    vi.useFakeTimers()
+    const { wrapper, send } = await mountWithSocket()
+    const row = wrapper.get('.trace-block.live .trace-summary').element
+    function expectStep(text: string) {
+      expect(wrapper.get('.trace-block.live .trace-summary').element).toBe(row)
+      expect(wrapper.get('.live-preview-text').text()).toBe(text)
+      expect(wrapper.find('.send-btn.is-stop').exists()).toBe(true)
+    }
+    await vi.advanceTimersByTimeAsync(1200)
+    send({ type: 'RUN_STARTED', threadId: 'chat', runId: 'run' })
+    await flushPromises()
+    expectStep('Thinking…')
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    toolCall('Read', 'b.py', 'b').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r1', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expectStep('Reading b.py')
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r2', toolCallId: 'b', content: '' })
+    await flushPromises()
+    expectStep('Thinking…')
+    const key = livePreviewKey(wrapper)
+    await vi.advanceTimersByTimeAsync(5000)
+    send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'private marker' })
+    await flushPromises()
+    expectStep('Thinking…')
+    expect(livePreviewKey(wrapper)).toBe(key)
+    expect(wrapper.text()).not.toContain('private marker')
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Done.' })
+    await flushPromises()
+    expectStep('Writing response…')
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Done.', session_id: 's1' } })
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+    expect(wrapper.get('.message-wrap.assistant').text()).toContain('Done.')
+    wrapper.unmount()
+  })
+
+  it('returns to the newest unfinished tool when parallel calls finish in reverse order', async () => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    await flushPromises()
+    const first = livePreviewKey(wrapper)
+    toolCall('Read', 'b.py', 'b').forEach(part => send(part))
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading b.py')
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r2', toolCallId: 'b', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading a.py')
+    expect(livePreviewKey(wrapper)).toBe(first)
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r1', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
+  it('keeps a completed call settled through a fuller summary until a new ID arrives', async () => {
+    const { wrapper, send, store } = await mountWithSocket()
+    toolCall('Read', '', 'a').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'a', content: '' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    await flushPromises()
+    expect(store.currentTimeline[0]).toMatchObject({ content: expect.stringContaining('a.py') })
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    toolCall('Read', 'a.py', 'b').forEach(part => send(part))
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Reading a.py')
+    wrapper.unmount()
+  })
+
+  it('keeps a pending permission visible after the preceding call finishes', async () => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall('Read', 'a.py', 'a').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'a', content: '' })
+    send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'b', tool_name: 'shell', message: 'Approve shell?' } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Permission: shell - Approve shell?')
+    send({ type: 'CUSTOM', name: 'ciao.permission_resolved', value: { request_id: 'b' } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['Edit', { file_touch: { file_path: 'a.py', action: 'edit' } }],
+    ['Bash', { shell: true }],
+    ['Read', {}],
+  ] as const)('stops naming %s when its call fails', async (tool, details) => {
+    const { wrapper, send } = await mountWithSocket()
+    toolCall(tool, 'a.py', 'call', details).forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'call', content: '', ciao: { is_error: true } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    wrapper.unmount()
+  })
+
   it('keys the preview to its selected phase and logical tool activity', async () => {
     const { wrapper, store, send } = await mountWithSocket()
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'tool-a' })
+    toolCall('shell', 'ls', 'tool-a').forEach(part => send(part))
     await flushPromises()
     const toolKey = livePreviewKey(wrapper)
     expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
@@ -274,7 +486,7 @@ describe('ChatPanel live trace', () => {
     expect(JSON.stringify(store.currentTimeline)).toBe(timelineHistory)
 
     store.streamingText['chat-1'] = ''
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'tool-b' })
+    toolCall('shell', 'ls', 'tool-b').forEach(part => send(part))
     await flushPromises()
     const repeatedToolKey = livePreviewKey(wrapper)
     expect(repeatedToolKey).not.toBe(toolKey)
@@ -290,30 +502,30 @@ describe('ChatPanel live trace', () => {
     // SendMessage resumes it, the main agent writes an update and goes quiet
     // while the subagent's own calls stream under the settled card.
     const { wrapper, store, send } = await mountWithSocket()
-    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the retry', tool_use_id: 'agent' })
-    send({ type: 'tool_result', tool_use_id: 'agent' })
-    send({ type: 'tool_use', tool_name: 'SendMessage', tool_input: 'aee6a279', tool_use_id: 'send' })
-    send({ type: 'text_delta', text: "I've sent the original agent back to fix these." })
+    toolCall('Agent', '[general-purpose] Fix the retry', 'agent').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '' })
+    toolCall('SendMessage', 'aee6a279', 'send').forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: "I've sent the original agent back to fix these." })
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
     const responseKey = livePreviewKey(wrapper)
 
-    send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest -n auto tests/', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    toolCall('Bash', 'pytest -n auto tests/', 'child', { parent_tool_use_id: 'agent' }).forEach(part => send(part))
     await flushPromises()
-    expect(store.currentTimeline.at(-1)?.kind).toBe('text')
+    expect(store.currentStreamingText).toBe("I've sent the original agent back to fix these.")
     expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest -n auto tests/')
     expect(livePreviewKey(wrapper)).not.toBe(responseKey)
     expect(wrapper.text()).not.toContain('Sharing an update')
     // The trace stays one line until the reader opens it.
     expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
 
-    send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'web/src/components/ChatPanel.vue', tool_use_id: 'child-2', parent_tool_use_id: 'agent',
-      file_touch: { file_path: 'web/src/components/ChatPanel.vue', action: 'edit' } })
+    toolCall('Edit', 'web/src/components/ChatPanel.vue', 'child-2', { parent_tool_use_id: 'agent', file_touch: { file_path: 'web/src/components/ChatPanel.vue', action: 'edit' } }).forEach(part => send(part))
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · Editing ChatPanel.vue')
 
     // Opening the trace shows the settled card working again, its steps inside, newest last.
     await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    await vi.dynamicImportSettled()
     const card = wrapper.get('.trace-step--subagent .subagent-card')
     expect(card.get('.subagent-card-state-label').text()).toBe('Running')
     expect(card.get('.subagent-card-toggle').attributes('aria-expanded')).toBe('true')
@@ -321,7 +533,7 @@ describe('ChatPanel live trace', () => {
     expect(body.indexOf('pytest -n auto tests/')).toBeLessThan(body.indexOf('ChatPanel.vue'))
 
     // The main agent speaks again: its own step is the current one.
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+    toolCall('shell', 'ls', 'main').forEach(part => send(part))
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
     expect(card.get('.subagent-card-state-label').text()).toBe('Done')
@@ -329,11 +541,11 @@ describe('ChatPanel live trace', () => {
 
   it('says waiting for a subagent when its latest event names no step', async () => {
     const { wrapper, send } = await mountWithSocket()
-    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general] Look around', tool_use_id: 'agent' })
-    send({ type: 'tool_result', tool_use_id: 'agent' })
-    send({ type: 'text_delta', text: 'Back soon.' })
-    send({ type: 'tool_use', tool_name: 'Read', tool_input: 'a.py', tool_use_id: 'nested', parent_tool_use_id: 'agent' })
-    send({ type: 'text_delta', text: 'thinking aloud', parent_tool_use_id: 'nested-agent' })
+    toolCall('Agent', '[general] Look around', 'agent').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Back soon.' })
+    toolCall('Read', 'a.py', 'nested', { parent_tool_use_id: 'agent' }).forEach(part => send(part))
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'thinking aloud', ciao: { parent_tool_use_id: 'nested-agent' } })
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for subagent…')
   })
@@ -341,30 +553,30 @@ describe('ChatPanel live trace', () => {
   it('names the background work a finished update is waiting on', async () => {
     const { wrapper, store, send } = await mountWithSocket()
     // OpenCode shape: the launch ack keeps the card running and the engine counts it.
-    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check', tool_use_id: 'agent' })
-    send({ type: 'tool_result', tool_use_id: 'agent', background: true })
-    send({ type: 'text_delta', text: 'Started the check; I will report back.' })
-    send({ type: 'tool_use', tool_name: 'read', tool_input: 'a.py', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    toolCall('subagent', '[general] Check', 'agent').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '', ciao: { background: true } })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Started the check; I will report back.' })
+    toolCall('read', 'a.py', 'child', { parent_tool_use_id: 'agent' }).forEach(part => send(part))
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · Reading a.py')
 
     // With two subagents in the turn, the description says which one.
-    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check more', tool_use_id: 'agent-2' })
-    send({ type: 'tool_result', tool_use_id: 'agent-2', background: true })
-    send({ type: 'tool_use', tool_name: 'read', tool_input: 'b.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent-2' })
+    toolCall('subagent', '[general] Check more', 'agent-2').forEach(part => send(part))
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent-2', content: '', ciao: { background: true } })
+    toolCall('read', 'b.py', 'child-2', { parent_tool_use_id: 'agent-2' }).forEach(part => send(part))
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Check more · Reading b.py')
 
     // The main agent's update ends while both still run.
-    send({ type: 'text_delta', text: 'Both are running.' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Both are running.' })
     store.streamingText['chat-1'] = ''
     store.timelineFor('chat-1').push({ kind: 'text', content: 'Both are running.' })
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for 2 background agents…')
 
     // Finished text with no live evidence of what follows: the plain word.
-    send({ type: 'tool_result', tool_use_id: 'agent', subagent_status: 'completed' })
-    send({ type: 'tool_result', tool_use_id: 'agent-2', subagent_status: 'completed' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '', ciao: { subagent_status: 'completed' } })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent-2', content: '', ciao: { subagent_status: 'completed' } })
     await flushPromises()
     expect(wrapper.get('.live-preview-text').text()).toBe('Waiting…')
   })
@@ -372,7 +584,7 @@ describe('ChatPanel live trace', () => {
   it('does not change the preview key when elapsed time advances', async () => {
     vi.useFakeTimers()
     const { wrapper, send } = await mountWithSocket()
-    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'tool-a' })
+    toolCall('shell', 'ls', 'tool-a').forEach(part => send(part))
     await flushPromises()
     const initialKey = livePreviewKey(wrapper)
     const initialMeta = wrapper.get('.trace-meta').text()
@@ -418,9 +630,9 @@ describe('ChatPanel live trace', () => {
       await flushPromises()
       const socket = sockets[sockets.length - 1]
       const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c1' })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'exit 1', tool_use_id: 'c2' })
-      send({ type: 'tool_result', tool_name: 'shell', tool_use_id: 'c2', is_error: true })
+      toolCall('shell', 'ls', 'c1').forEach(part => send(part))
+      toolCall('shell', 'exit 1', 'c2').forEach(part => send(part))
+      send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'c2', content: '', ciao: { tool_name: 'shell', is_error: true } })
       await flushPromises()
       await wrapper.get('.trace-block.live .trace-summary').trigger('click')
       const lines = wrapper.findAll('.trace-step--tool .activity-line')
@@ -480,9 +692,9 @@ describe('ChatPanel live trace', () => {
 
     it('shows streaming text under the collapsed Working line from its first words', async () => {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
-      send({ type: 'tool_result', tool_use_id: 'agent' })
-      send({ type: 'text_delta', text: 'The independent review' })
+      toolCall('Agent', '[general-purpose] Fix the review', 'agent').forEach(part => send(part))
+      send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'The independent review' })
       await flushPromises()
       // Visible while it streams; the Working line still names the phase.
       expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
@@ -491,42 +703,45 @@ describe('ChatPanel live trace', () => {
       // Not announced per token: only a finished step is announced.
       expect(announcement(wrapper)).toBe('')
 
-      send({ type: 'text_delta', text: FIRST.slice('The independent review'.length) })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST.slice('The independent review'.length) })
       await new Promise(resolve => setTimeout(resolve, 150))
       await flushPromises()
       expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
       expect(announcement(wrapper)).toBe('')
 
-      send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+      toolCall('Bash', 'pytest', 'child', { parent_tool_use_id: 'agent' }).forEach(part => send(part))
       await flushPromises()
       expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
       const update = liveUpdate(wrapper)
-      // The committed step is the same text in the same element: no remount.
+      // The parent text can still grow while the child runs: no remount
+      // or announcement of a potentially incomplete sentence.
       expect(update.attributes('data-update-key')).toBe(key)
       // Rendered as trace text (markdown), not as a one-line summary.
       expect(update.get('.live-update-body').classes()).toContain('trace-text')
       expect(update.findAll('.live-update-body li')).toHaveLength(2)
       expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest')
-      expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
+      expect(announcement(wrapper)).toBe('')
       // A short update fits: no Show more (jsdom reports no overflow).
       expect(update.find('.live-update-more').exists()).toBe(false)
 
-      // Later steps, including the subagent's, do not move it or announce it again.
-      send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'a.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent' })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+      // Only the parent's next tool commits and announces the update.
+      toolCall('Edit', 'a.py', 'child-2', { parent_tool_use_id: 'agent' }).forEach(part => send(part))
+      await flushPromises()
+      expect(announcement(wrapper)).toBe('')
+      toolCall('shell', 'ls', 'main').forEach(part => send(part))
       await flushPromises()
       expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
       expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
-      expect(announcement(wrapper)).toContain('The independent review')
+      expect(announcement(wrapper)).toBe('Update: The independent review found no serious bugs. I have sent the original agent back to fix these: one two')
     })
 
     it('shows an update followed by nothing', async () => {
       // A Claude background agent can run silently after the update: no event
       // ever commits the text, and it used to stay invisible.
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
-      send({ type: 'tool_result', tool_use_id: 'agent' })
-      send({ type: 'text_delta', text: FIRST })
+      toolCall('Agent', '[general-purpose] Fix the review', 'agent').forEach(part => send(part))
+      send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'agent', content: '' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
       await flushPromises()
       expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
       expect(liveUpdate(wrapper).findAll('li')).toHaveLength(2)
@@ -534,13 +749,13 @@ describe('ChatPanel live trace', () => {
 
     it('replaces the update with the next one as soon as it starts, and announces each once', async () => {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'text_delta', text: FIRST })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
       await flushPromises()
       const firstKey = liveUpdate(wrapper).attributes('data-update-key')
       expect(announcement(wrapper)).toContain('The independent review')
 
-      send({ type: 'text_delta', text: SECOND })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: SECOND })
       await flushPromises()
       expect(wrapper.findAll('.trace-block.live .live-update')).toHaveLength(1)
       expect(liveUpdate(wrapper).text()).toBe(SECOND)
@@ -548,7 +763,7 @@ describe('ChatPanel live trace', () => {
       // Still streaming: the previous announcement stands.
       expect(announcement(wrapper)).toContain('The independent review')
 
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      toolCall('shell', 'pytest', 'b').forEach(part => send(part))
       await flushPromises()
       expect(liveUpdate(wrapper).text()).toBe(SECOND)
       expect(liveUpdate(wrapper).text()).not.toContain('independent review')
@@ -563,8 +778,8 @@ describe('ChatPanel live trace', () => {
       const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
         return this.classList.contains('live-update-body') ? 217 : 0
       })
-      send({ type: 'text_delta', text: `${FIRST}\n\n${'More detail. '.repeat(80)}` })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: `${FIRST}\n\n${'More detail. '.repeat(80)}` })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
       await flushPromises()
       const more = wrapper.get('.live-update-more')
       expect(more.text()).toBe('Show more')
@@ -580,8 +795,8 @@ describe('ChatPanel live trace', () => {
       expect(liveUpdate(wrapper).classes()).not.toContain('live-update--clipped')
 
       // The next update starts clipped again.
-      send({ type: 'text_delta', text: `${SECOND} ${'Again. '.repeat(120)}` })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: `${SECOND} ${'Again. '.repeat(120)}` })
+      toolCall('shell', 'pytest', 'b').forEach(part => send(part))
       await flushPromises()
       expect(wrapper.get('.live-update-more').text()).toBe('Show more')
       expect(wrapper.get('.live-update-body').classes()).not.toContain('live-update-body--expanded')
@@ -591,7 +806,7 @@ describe('ChatPanel live trace', () => {
 
     it('draws the collapsed update as the trace\'s text step, not as a reply', async () => {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
       await flushPromises()
       // While it streams: the open trace's streaming text step, glyph lit.
       let update = liveUpdate(wrapper)
@@ -607,7 +822,7 @@ describe('ChatPanel live trace', () => {
       expect(update.element.closest('.message, [data-msg-role]')).toBeNull()
 
       // Committed by a later call: the same step, glyph no longer lit.
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
       await flushPromises()
       update = liveUpdate(wrapper)
       step = update.get('.trace-step.trace-step--note')
@@ -624,8 +839,8 @@ describe('ChatPanel live trace', () => {
 
     it('does not show the update twice while the trace is expanded', async () => {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'text_delta', text: FIRST })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
       await flushPromises()
       expect(liveUpdate(wrapper).exists()).toBe(true)
 
@@ -642,13 +857,13 @@ describe('ChatPanel live trace', () => {
 
     it('removes the pinned copy when the final message arrives and folds it into the trace', async () => {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'text_delta', text: FIRST })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
       await flushPromises()
       expect(liveUpdate(wrapper).exists()).toBe(true)
 
-      send({ type: 'text_delta', text: 'Everything is fixed and merged.' })
-      send({ type: 'result', text: 'Everything is fixed and merged.', session_id: 's1' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Everything is fixed and merged.' })
+      send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Everything is fixed and merged.', session_id: 's1' } })
       await flushPromises()
       expect(wrapper.find('.trace-block.live').exists()).toBe(false)
       expect(wrapper.find('.live-update').exists()).toBe(false)
@@ -669,9 +884,9 @@ describe('ChatPanel live trace', () => {
     async function handOver(opts: { replyHeight: number; scrolledUp?: boolean }) {
       const { wrapper, send } = await mountWithSocket()
       const REPLY = 'All six findings are fixed and the suite passes.\n\nThe PR is ready for your review.'
-      send({ type: 'text_delta', text: FIRST })
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
-      send({ type: 'text_delta', text: REPLY })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: FIRST })
+      toolCall('shell', 'ls', 'a').forEach(part => send(part))
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: REPLY })
       await flushPromises()
       expect(liveUpdate(wrapper).text()).toContain('The PR is ready for your review.')
 
@@ -681,7 +896,7 @@ describe('ChatPanel live trace', () => {
       Object.defineProperty(messages, 'scrollHeight', { configurable: true, get: () => messages.querySelector('.live-update') ? 9000 : 10000 })
       await wrapper.get('.messages').trigger('scroll')
       if (opts.scrolledUp) {
-        messages.dispatchEvent(new Event('wheel'))
+        messages.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
         messages.scrollTop = 3000
         await wrapper.get('.messages').trigger('scroll')
       }
@@ -693,7 +908,7 @@ describe('ChatPanel live trace', () => {
       const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
         return this.dataset.msgRole === 'assistant' ? opts.replyHeight : 0
       })
-      send({ type: 'result', text: REPLY, session_id: 's1' })
+      send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: REPLY, session_id: 's1' } })
       await flushPromises()
       rect.mockRestore()
       height.mockRestore()
@@ -713,10 +928,9 @@ describe('ChatPanel live trace', () => {
       expect(messages.scrollTop).toBe(10000)
     })
 
-    it('holds a streamed final reply taller than the viewport where its text started, once', async () => {
+    it('follows a clipped update to the end of a reply taller than the viewport', async () => {
       const messages = await handOver({ replyHeight: 900 })
-      // 400px of new content above it in the viewport moves the transcript by exactly that.
-      expect(messages.scrollTop).toBe(8400 + 700 - 300)
+      expect(messages.scrollTop).toBe(messages.scrollHeight)
     })
 
     it('leaves a reader who scrolled up where they are at the handover', async () => {
@@ -728,10 +942,11 @@ describe('ChatPanel live trace', () => {
   it('draws a subagent call as a card with its child lines inside it', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general] Explore the repo', tool_use_id: 'p1' })
-      send({ type: 'tool_use', tool_name: 'Read', tool_input: 'a.py', tool_use_id: 'c1', parent_tool_use_id: 'p1' })
+      toolCall('Agent', '[general] Explore the repo', 'p1').forEach(part => send(part))
+      toolCall('Read', 'a.py', 'c1', { parent_tool_use_id: 'p1' }).forEach(part => send(part))
       await flushPromises()
       await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      await vi.dynamicImportSettled()
       const card = wrapper.get('.trace-step--subagent .subagent-card')
       expect(card.get('.subagent-card-title').text()).toBe('Subagent: Explore the repo')
       expect(card.get('.subagent-card-toggle').attributes('aria-expanded')).toBe('true')
@@ -747,12 +962,12 @@ describe('ChatPanel live trace', () => {
   it('stops naming a permission request once it is answered (#1618)', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c1' })
-      send({ type: 'permission_request', request_id: 'c1', tool_name: 'shell', message: 'Approve use of shell?' })
+      toolCall('shell', 'ls', 'c1').forEach(part => send(part))
+      send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'c1', tool_name: 'shell', message: 'Approve use of shell?' } })
       await flushPromises()
       expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Permission: shell - Approve use of shell?')
       const pendingKey = livePreviewKey(wrapper)
-      send({ type: 'permission_resolved', request_id: 'c1' })
+      send({ type: 'CUSTOM', name: 'ciao.permission_resolved', value: { request_id: 'c1' } })
       await flushPromises()
       expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('shell ls')
       expect(livePreviewKey(wrapper)).not.toBe(pendingKey)
@@ -763,16 +978,16 @@ describe('ChatPanel live trace', () => {
     }
   })
 
-  it('falls back to a bare ellipsis after a denied permission (#1618)', async () => {
+  it('returns to Thinking after a denied permission (#1618)', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()
-      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c1' })
-      send({ type: 'permission_request', request_id: 'c1', tool_name: 'shell', message: 'Approve use of shell?' })
-      send({ type: 'permission_resolved', request_id: 'c1' })
-      send({ type: 'tool_denied', tool_use_id: 'c1' })
+      toolCall('shell', 'ls', 'c1').forEach(part => send(part))
+      send({ type: 'CUSTOM', name: 'ciao.permission_request', value: { request_id: 'c1', tool_name: 'shell', message: 'Approve use of shell?' } })
+      send({ type: 'CUSTOM', name: 'ciao.permission_resolved', value: { request_id: 'c1' } })
+      send({ type: 'CUSTOM', name: 'ciao.tool_denied', value: { tool_use_id: 'c1' } })
       await flushPromises()
-      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('…')
-      expect(wrapper.get('.trace-block.live .live-preview-text').attributes('aria-hidden')).toBe('true')
+      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Thinking…')
+      expect(wrapper.get('.trace-block.live .live-preview-text').attributes('aria-hidden')).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }
@@ -818,30 +1033,67 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
-  it('keeps the finished trace open when the user was reading, and collapses it on return to bottom', async () => {
-    const { wrapper, store } = await mountPanel()
-    store.messages['chat-1'] = turnMessages().slice(0, 1)
-    store.streaming['chat-1'] = true
-    await flushPromises()
-
-    const messagesEl = wrapper.get('.messages').element
-    // The reader's wheel: only their own input takes the view off the bottom.
-    messagesEl.dispatchEvent(new Event('wheel'))
+  it.each(['never opened', 'closed again'])('keeps activity collapsed when scrolling up in the transcript (%s)', async state => {
+    const { wrapper, store, messagesEl } = await streamingPanel(true, state === 'closed again')
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
     messagesEl.dispatchEvent(new Event('scroll'))
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 600 })
     messagesEl.dispatchEvent(new Event('scroll'))
     await flushPromises()
+    if (state === 'closed again') await wrapper.get('.trace-block.live .trace-summary').trigger('click')
 
-    store.messages['chat-1'] = turnMessages()
-    store.streaming['chat-1'] = false
-    await flushPromises()
-    expect(wrapper.get('.trace-block').classes()).toContain('open')
+    await finishTurn(store)
+    expect(messagesEl.scrollTop).toBe(600)
+    expect(wrapper.get('.trace-block').classes()).not.toContain('open')
+  })
 
+  it('ignores a layout reset to zero but pages when the reader reaches the top', async () => {
+    const { store, messagesEl } = await streamingPanel(false)
+    vi.spyOn(store, 'canLoadOlderByChat', 'get').mockReturnValue({ 'chat-1': true })
+    const older = vi.spyOn(store, 'loadOlderMessages').mockResolvedValue()
+    const scroll = (scrollTop: number) => {
+      stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop })
+      messagesEl.dispatchEvent(new Event('scroll'))
+    }
+    scroll(1500)
+    scroll(0)
+    expect(older).not.toHaveBeenCalled()
+    scroll(1500)
+    messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    scroll(40)
+    expect(older).toHaveBeenCalledWith('chat-1')
+  })
+
+  it('fills a short page within the bottom tolerance so older history stays reachable', async () => {
+    const { store, messagesEl } = await streamingPanel(false)
+    vi.spyOn(store, 'canLoadOlderByChat', 'get').mockReturnValue({ 'chat-1': true })
+    const older = vi.spyOn(store, 'loadOlderMessages').mockResolvedValue()
+    stubMetrics(messagesEl, { scrollHeight: 504, clientHeight: 500, scrollTop: 0 })
+    messagesEl.dispatchEvent(new Event('scroll'))
+    expect(older).toHaveBeenCalledWith('chat-1')
+  })
+
+  it.each([false, true])('recognizes a late upward wheel (intervening turn update: %s)', async update => {
+    const { wrapper, messagesEl, store } = await streamingPanel(false)
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
     messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-    expect(wrapper.get('.trace-block').classes()).not.toContain('open')
+    messagesEl.scrollTop = 1400
+    messagesEl.dispatchEvent(new Event('scroll'))
+    if (update) await finishTurn(store)
+    messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(messagesEl.scrollTop).toBe(1400)
+    expect(wrapper.find('[aria-label="Scroll to bottom"]').exists()).toBe(true)
+  })
+
+  it('resumes following after an unexplained drop without reader input', async () => {
+    const { messagesEl, store } = await streamingPanel(false)
+    stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
+    messagesEl.dispatchEvent(new Event('scroll'))
+    messagesEl.scrollTop = 1400
+    await finishTurn(store)
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(messagesEl.scrollTop).toBe(messagesEl.scrollHeight)
   })
 
   async function streamingPanel(readerScrolls = true, expandLive = false) {
@@ -852,7 +1104,7 @@ describe('ChatPanel live trace', () => {
     if (expandLive) await ctx.wrapper.get('.trace-block.live .trace-summary').trigger('click')
     const messagesEl = ctx.wrapper.get('.messages').element
     // The reader's wheel: only their own input takes the view off the bottom.
-    if (readerScrolls) messagesEl.dispatchEvent(new Event('wheel'))
+    if (readerScrolls) messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
     return { ...ctx, messagesEl }
   }
 
@@ -864,17 +1116,19 @@ describe('ChatPanel live trace', () => {
 
   // Resolve the turn-end history reload the way the real one lands: loading
   // flips on, then off, after the turn has already ended.
-  async function reloadHistory(store: ReturnType<typeof useProjectStore>, background = false) {
-    let release: (v: unknown) => void = () => {}
+  async function reloadHistory(store: ReturnType<typeof useProjectStore>, background = false, rows: object[] = []) {
+    // A concurrent refresh must not replace the resolver of the awaited load.
+    let release!: (v: object[]) => void
+    const history = new Promise<object[]>(resolve => { release = resolve })
     ;(api.get as unknown as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
-      if (path.includes('/messages')) return new Promise(r => { release = r })
+      if (path.includes('/messages')) return history
       if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE)
       if (path.startsWith('/api/commands')) return Promise.resolve({ commands: [], skills: [] })
       return Promise.resolve([])
     })
     const p = store.loadMessages('chat-1', background ? { background: true } : undefined)
     await flushPromises()
-    release([])
+    release(snapshot(rows))
     await p
     await flushPromises()
     await new Promise(r => setTimeout(r, 60))
@@ -893,43 +1147,31 @@ describe('ChatPanel live trace', () => {
     })
   }
 
-  it('lands on the start of a tall reply when the turn-end background reload settles after', async () => {
-    const { wrapper, store, messagesEl } = await streamingPanel()
+  it.each([
+    { background: true, readerScrolls: true },
+    { background: true, readerScrolls: false },
+    { background: false, readerScrolls: true },
+  ])('follows a tall reply and later history growth (%o)', async ({ background, readerScrolls }) => {
+    const { wrapper, store, messagesEl } = await streamingPanel(readerScrolls)
     stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-    messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
+    let top = 4500
+    Object.defineProperties(messagesEl, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, get: () => messagesEl.textContent?.includes('Later output') ? 7000
+        : messagesEl.querySelector('.trace-block.live') ? 5000 : 6300 },
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => {
+        top = Math.min(value, messagesEl.scrollHeight - messagesEl.clientHeight)
+      } },
+    })
+    if (readerScrolls) await wrapper.get('.messages').trigger('scroll')
 
     await finishTurn(store)
-    await reloadHistory(store, true)
-
-    expect((messagesEl as HTMLElement).scrollTop).toBe(4500 + 800 - 16)
+    expect(messagesEl.scrollTop).toBe(5800)
+    await reloadHistory(store, background, [...turnMessages(), { role: 'assistant', content: 'Later output' }])
+    expect(messagesEl.scrollHeight).toBe(7000)
+    expect(messagesEl.scrollHeight - messagesEl.clientHeight - messagesEl.scrollTop).toBe(0)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
-  })
-
-  it('lands on a tall reply when the reader never scrolled', async () => {
-    const { store, messagesEl } = await streamingPanel(false)
-    stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-
-    await finishTurn(store)
-    await reloadHistory(store, true)
-
-    expect((messagesEl as HTMLElement).scrollTop).not.toBe(5000)
-  })
-
-  it('pins to the bottom when a foreground history load settles after a finished turn', async () => {
-    const { store, messagesEl } = await streamingPanel()
-    stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-    messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-
-    await finishTurn(store)
-    expect((messagesEl as HTMLElement).scrollTop).toBe(4500 + 800 - 16)
-    await reloadHistory(store)
-
-    expect((messagesEl as HTMLElement).scrollTop).toBe(5000)
+    wrapper.unmount()
   })
 
   it('pins to the bottom of an idle chat when switching away from a streaming one', async () => {
@@ -950,7 +1192,114 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.findAll('.trace-block.open').length).toBe(0)
   })
 
+  it('shares the text render across disclosure changes and only scrolls for painted chunks', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store, messagesEl } = await streamingPanel(false)
+    store.streamingText['chat-1'] = 'First'
+    await flushPromises()
+    stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })
+    store.streamingText['chat-1'] += ' words'
+    await flushPromises()
+    expect(wrapper.get('.live-update-body').text()).toBe('First')
+    expect(messagesEl.scrollTop).toBe(600)
+    await vi.advanceTimersByTimeAsync(50)
+    await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    const body = wrapper.get('.trace-block.live .trace-body').element
+    stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
+    store.streamingText['chat-1'] += ' here'
+    await vi.advanceTimersByTimeAsync(49)
+    expect(body.textContent?.trim()).toBe('First')
+    expect(body.scrollTop).toBe(400)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(body.textContent?.trim()).toBe('First words here')
+    expect(body.scrollTop).toBe(700)
+    wrapper.unmount()
+  })
+
+  it('immediately replaces a pending prefix when switching between streaming chats', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store } = await streamingPanel(false)
+    store.streamingText['chat-1'] = 'Checking'
+    await flushPromises()
+    store.streamingText['chat-1'] += ' one'
+    await flushPromises()
+    store.chats.push(makeChat('chat-2'))
+    store.messages['chat-2'] = turnMessages().slice(0, 1)
+    store.streaming['chat-2'] = true
+    store.streamingText['chat-2'] = 'Checking two'
+    await wrapper.setProps({ chatId: 'chat-2' })
+    expect(wrapper.get('.live-update-body').text()).toBe('Checking two')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('.live-update-body').text()).toBe('Checking two')
+    wrapper.unmount()
+  })
+
+  it('skips hidden thinking updates and reveals the latest words immediately at either disclosure', async () => {
+    vi.useFakeTimers()
+    // Count only the panel's own render timer. The global timer count also moves
+    // with jsdom's tasks and timers left by earlier tests, which fire at any
+    // moment on a loaded runner.
+    const setTimer = vi.spyOn(globalThis, 'setTimeout')
+    const renderTimers = () => setTimer.mock.calls.filter(([, ms]) => ms === LIVE_UPDATE_RENDER_MS).length
+    const { wrapper, store, messagesEl } = await streamingPanel(false)
+    const summary = wrapper.get('.trace-block.live .trace-summary')
+    store.streamingThinking['chat-1'] = 'Consider'
+    await flushPromises()
+    const timers = renderTimers()
+    store.streamingThinking['chat-1'] += ' this'
+    await flushPromises()
+    expect(renderTimers()).toBe(timers)
+    await summary.trigger('click')
+    const toggle = wrapper.get('.thinking-toggle')
+    if (toggle.attributes('aria-expanded') === 'true') await toggle.trigger('click')
+    // Let disclosure work settle before measuring timers and scroll for the hidden delta.
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    const body = wrapper.get('.trace-block.live .trace-body').element
+    stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
+    stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })
+    const collapsedTimers = renderTimers()
+    store.streamingThinking['chat-1'] += ' option'
+    await flushPromises()
+    expect(renderTimers()).toBe(collapsedTimers)
+    expect(body.scrollTop).toBe(400)
+    expect(messagesEl.scrollTop).toBe(600)
+    await toggle.trigger('click')
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this option')
+    expect(body.scrollTop).toBe(700)
+    await summary.trigger('click')
+    store.streamingThinking['chat-1'] += ' first'
+    await flushPromises()
+    await summary.trigger('click')
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this option first')
+    wrapper.unmount()
+  })
+
+  it('throttles expanded thinking and keeps partial renders out of the settled cache', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store, send } = await mountWithSocket()
+    toolCall('shell', 'ls', 'tool-a').forEach(part => send(part))
+    await flushPromises()
+    await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    const render = vi.spyOn(markdown, 'renderMarkdown')
+    store.streamingThinking['chat-1'] = 'Consider'
+    await flushPromises()
+    if (!wrapper.find('.trace-thinking').exists()) await wrapper.get('.thinking-toggle').trigger('click')
+    store.streamingThinking['chat-1'] += ' this'
+    await vi.advanceTimersByTimeAsync(99)
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this')
+    render.mockClear()
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Answer' })
+    await flushPromises()
+    expect(wrapper.get('.trace-thinking').classes()).not.toContain('trace-streaming')
+    expect(render.mock.calls.filter(([text]) => text === 'Consider this')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('follows the live trace tail again after the user closed and reopened it', async () => {
+    vi.useFakeTimers()
     const { wrapper, store } = await streamingPanel(true, true)
     store.streamingText['chat-1'] = 'working on it'
     await flushPromises()
@@ -968,12 +1317,13 @@ describe('ChatPanel live trace', () => {
     stubMetrics(body, { scrollHeight: 900, clientHeight: 300, scrollTop: 0 })
     store.streamingText['chat-1'] = 'working on it, more'
     await flushPromises()
-
+    await vi.advanceTimersByTimeAsync(100)
     expect((body as HTMLElement).scrollTop).toBe(900)
+    wrapper.unmount()
   })
 
-  it('keeps a reading hold in place through the turn-end background reload', async () => {
-    const { wrapper, store, messagesEl } = await streamingPanel()
+  it('keeps an explicitly opened trace in place through the turn-end background reload', async () => {
+    const { wrapper, store, messagesEl } = await streamingPanel(true, true)
     stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
     messagesEl.dispatchEvent(new Event('scroll'))
     stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 1000 })
@@ -1033,6 +1383,24 @@ describe('ChatPanel live trace', () => {
 
     await finishTurn(store)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
+  })
+
+  it.each([true, false])('keeps an open disclosure with its turn when prepending history (indexed: %s)', async indexed => {
+    const { wrapper, store } = await mountPanel()
+    const current = turnMessages()
+    const older = turnMessages()
+    older[0].content = 'earlier request'
+    if (indexed) current[0].turn_index = 1
+    else {
+      delete current[0].turn_index
+      delete older[0].turn_index
+    }
+    store.messages['chat-1'] = current
+    await flushPromises()
+    await wrapper.get('.trace-summary').trigger('click')
+    store.messages['chat-1'] = [...older, ...current]
+    await flushPromises()
+    expect(wrapper.findAll('.trace-summary').map(row => row.attributes('aria-expanded'))).toEqual(['false', 'true'])
   })
 
   it('does not carry an expanded trace into another chat', async () => {

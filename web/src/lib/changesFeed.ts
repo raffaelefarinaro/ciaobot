@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 // Memory · Changes: the wording for what Ciaobot changed on its own.
 //
 // The engine reads the records that already exist (`GET /api/memory/changes`,
@@ -73,7 +75,21 @@ export interface ChangeCounts {
   chats_processed: number
 }
 
+export interface LearningSummary {
+  window_days: number
+  tasks_examined: number | null
+  repeated_patterns: number | null
+  skill_proposed: number | null
+  skill_applied: number | null
+  skill_rejected: number | null
+  automation_proposed: number | null
+  automation_applied?: number | null
+  automation_dismissed: number | null
+  reuse_confirmed: number | null
+}
+
 export interface ChangesFeed {
+  learning?: LearningSummary | null
   workspace: string
   managed_notes_available?: boolean
   undo_log: 'ok' | 'missing' | 'tail' | 'unreadable'
@@ -231,7 +247,7 @@ function localDay(d: Date): string {
 export function feedDayLabel(day: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
   if (!m) return day
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
 /** "Today", "Yesterday" or "Nov 26" for a `YYYY-MM-DD` day. */
@@ -298,17 +314,17 @@ export function changesDayWords(feed: ChangesFeed): string {
   const day = feedDayLabel(feed.today.date)
   const datePrefix = day ? `${day} · ` : ''
   const parts: string[] = []
-  if (feed.today.lines_changed) parts.push(plural(feed.today.lines_changed, 'line changed', 'lines changed'))
-  if (feed.today.skill_suggestions) parts.push(plural(feed.today.skill_suggestions, 'skill suggestion'))
-  if (feed.today.chats_processed) parts.push(plural(feed.today.chats_processed, 'chat read for memory', 'chats read for memory'))
+  if (feed.today.lines_changed) parts.push(plural(feed.today.lines_changed, t('line changed'), t('lines changed')))
+  if (feed.today.skill_suggestions) parts.push(plural(feed.today.skill_suggestions, t('skill suggestion'), t('skill suggestions')))
+  if (feed.today.chats_processed) parts.push(plural(feed.today.chats_processed, t('chat read for memory'), t('chats read for memory')))
   if (!parts.length) {
-    if (feed.undo_log === 'unreadable') return `${datePrefix}Could not read the undo log.`
-    if (feed.undo_log === 'tail') return `${datePrefix}No changes in the newest log entries.`
-    return `${datePrefix}No changes found in the records read.`
+    if (feed.undo_log === 'unreadable') return datePrefix + t('Could not read the undo log.')
+    if (feed.undo_log === 'tail') return datePrefix + t('No changes in the newest log entries.')
+    return datePrefix + t('No changes found in the records read.')
   }
   const notes: string[] = []
-  if (feed.undo_log === 'unreadable') notes.push('undo log unreadable')
-  if (feed.undo_log === 'tail') notes.push('newest log entries only')
+  if (feed.undo_log === 'unreadable') notes.push(t('undo log unreadable'))
+  if (feed.undo_log === 'tail') notes.push(t('newest log entries only'))
   return `${datePrefix}${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}.`
 }
 

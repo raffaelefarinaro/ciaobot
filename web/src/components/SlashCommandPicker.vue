@@ -1,5 +1,5 @@
 <template>
-  <div class="commands-picker" role="listbox" aria-label="Slash commands">
+  <div ref="picker" class="commands-picker" role="listbox" :aria-label="t('Slash commands')">
     <div
       v-for="(cmd, i) in commands"
       :key="cmd.name"
@@ -11,7 +11,7 @@
       @mouseenter="$emit('highlight', i)"
     >
       <div class="commands-picker-head">
-        <span v-if="cmd.source === 'skill'" class="commands-picker-kind">skill</span>
+        <span v-if="cmd.source === 'skill'" class="commands-picker-kind">{{ t('skill') }}</span>
         <span class="commands-picker-name">/{{ cmd.name }}</span>
         <span v-if="cmd.argument_hint" class="commands-picker-hint">{{ cmd.argument_hint }}</span>
       </div>
@@ -21,7 +21,15 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, onUpdated, ref } from 'vue'
+import { revealHighlightedPickerRow } from '../composables/useSlashCommands'
+import { t } from '../i18n'
 import type { SlashCommand } from '../lib/types'
+
+const picker = ref<HTMLElement>()
+const reveal = () => revealHighlightedPickerRow(picker.value)
+onMounted(reveal)
+onUpdated(reveal)
 
 defineProps<{
   commands: SlashCommand[]

@@ -21,6 +21,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web import transcript_service
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 
 CAPSULE = "[CIAO_CONTEXT_BEGIN]\nctx\n[CIAO_CONTEXT_END]\n\n"
 
@@ -95,7 +96,7 @@ async def test_a_legacy_code_mode_continuation_keeps_turn_markers_aligned(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, cid))
-    messages = json.loads(response.body)
+    messages = snapshot_rows(json.loads(response.body))
 
     assert LEGACY_CODE_MODE_CONTINUE_PROMPT not in response.body.decode()
     users = [(m["content"], m["turn_index"]) for m in messages if m["role"] == "user"]
@@ -224,7 +225,8 @@ async def _claude_rows(
     response = await chat_messages(
         _request(pcm, pcm._config, cid, query_string=query_string)
     )
-    return json.loads(response.body)
+    body = json.loads(response.body)
+    return body if query_string else snapshot_rows(body)
 
 
 @pytest.mark.parametrize("prompt", [LEGACY_CODE_MODE_CONTINUE_PROMPT, RELOAD_CONTINUE_PROMPT])
@@ -258,7 +260,7 @@ async def test_claude_hidden_continuation_marks_completed_answer_without_adding_
         query_string=b"offset=0&limit=7",
     )
     assert envelope["total"] == 7
-    assert [item["i"] for item in envelope["items"]] == list(range(7))
+    assert [item["i"] for item in snapshot_rows(envelope["events"])] == list(range(7))
 
 
 def test_mark_preceding_answer_respects_user_and_commentary_boundaries() -> None:

@@ -734,7 +734,7 @@
   }
   .settings-pane .set-menu-btn { width: var(--touch); height: var(--touch); }
   .settings-pane .routine-select, .settings-pane .routine-input { min-height: var(--touch); }
-  .settings-pane .custom-colors-actions .btn-small { min-height: var(--touch); }
+  .settings-pane .colour-theme-actions .btn-small { min-height: var(--touch); }
 }
 
 @container (max-width: 720px) {
@@ -926,8 +926,10 @@
    accent fill - the accent stays reserved for each section's one action. */
 .settings-pane .toggle-btn {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 4px clamp(4px, 2cqi, 14px);
   border: 0;
   border-radius: 6px;
   cursor: pointer;
@@ -1009,11 +1011,6 @@
   border-radius: 3px;
   background: var(--bg);
   color: var(--fg);
-}
-.settings-pane .custom-colors-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
 }
 .settings-pane .settings-control {
   width: min(100%, 430px);

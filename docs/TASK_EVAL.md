@@ -2,7 +2,7 @@
 
 The agentic task eval measures whether Ciaobot actually completes a task, and
 what that costs. It lets Ciaobot act: each run boots its
-own engine on a synthetic fixture vault, sends one real chat turn (or
+own engine on a synthetic fixture vault, sends one or more real chat turns (or
 delegates one task), grades the resulting workspace state with deterministic
 checks, and records tokens, tool calls, ciao-call errors, cost and wall time.
 
@@ -14,7 +14,7 @@ Recorded results, one file per run or release: [evals/](evals/README.md). The pu
 
 ## Cost warning
 
-`python -m evals run` makes real model calls, one per task per repeat, and
+`python -m evals run` makes real model calls for each turn of each repeat, and
 each run boots a full engine. Nothing runs in PR CI. The tests in
 `tests/test_task_eval.py` never boot an engine and never call a model.
 
@@ -36,7 +36,15 @@ python -m evals report /tmp/base.jsonl
 python -m evals compare --baseline /tmp/base.jsonl --candidate /tmp/cand.jsonl
 ```
 
-`run` first checks that the `ciao` an agent would run is this checkout's package
+Anthropic evals run through Claude Code only: use `--provider claude --model haiku`.
+`--provider opencode --model openrouter/anthropic/claude-haiku-4.5` is rejected
+before preflight; the runner never substitutes a provider or model. Other vendors
+can still run through OpenCode, e.g. `--provider opencode --model openrouter/google/gemini-2.5-flash`.
+Reseller IDs such as `databricks/databricks-claude-haiku-4-5` and `gitlab/duo-chat-haiku-4-5`
+are subject to the same Claude Code requirement.
+`report` and `compare` still read historical rows for every provider/model pair.
+
+`run` then checks that the `ciao` an agent would run is this checkout's package
 (`cli_package_mismatch`). The engine's sandbox only reads the package running
 it, so on a mismatch `run` prints the two paths and the remedy to stderr and
 exits 2 before anything boots. The remedy is to run the eval from an install of
@@ -141,7 +149,8 @@ Each run is one JSON object per line:
 | `model_calls` | model round-trips in the run (every chat of the run). For a Claude run, the distinct assistant message ids in the Claude session log. For an OpenCode run, the `assistant` rows of `session_message` in OpenCode's session database (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share/opencode/opencode.db`, opened read only) over the sessions whose `session_v2.directory` is the run's agent root (resolved or not); OpenCode writes one such row per model step. `null` when neither source has a record of the run (no Claude log, and no OpenCode database or no session for the agent root) |
 | `ciao_calls`, `ciao_errors` | from `mcp_tool_calls.jsonl`; an error is any status other than `ok` |
 | `cost_usd` | the engine's recorded cost, or null |
-| `provider_errors` | the number of transcript turns the provider failed (`is_error`), summed over every chat; 0 on skipped and error rows that never reached the grader |
+| `provider_errors` | the number of transcript turns the provider failed (`is_error`), summed over every chat; 0 on skipped and error rows that never reached the grader; `null` when an archive hides this flag and no failure was observed |
+| `archive_metrics_missing` | present when self-archive removed the runtime transcript. The runner recovers replies, `usage_totals` and compact tool counts from the measured chat's archive. Provider error flags and detailed tool events are missing; provider logs and managed MCP telemetry remain independent evidence. Missing token totals are marked here and recorded as `null` fields excluded from medians. |
 | `wall_s`, `timed_out`, `chat_ids` | timing and the chats measured |
 
 `summarize` groups rows by label, provider, model, mode, code revision and task,
@@ -216,6 +225,11 @@ Each task is `evals/tasks/<task_id>/task.json`:
   (which may be empty). The turns are written as a finished chat rather than
   sent to the model, so the Queue always captures the same evidence and the
   drafting chat always reads the same input.
+- A `prompt` entry can include `follow_ups`: a list of objects with a `prompt`
+  and `checks` for each additional turn in the same chat. Each turn must settle
+  and pass before the next is sent. The runner takes a fresh workspace snapshot
+  and grades only the new reply and managed calls for each turn. `timeout_s`
+  applies per turn. See `M10-rsvp-final` for an example.
 - `setup` steps are `{"kind": "task", "title", "body"?, "due"?}` and
   `{"kind": "project", "name", "context"?}`.
 - `requires` lists capability names; none is defined today (see
@@ -238,11 +252,23 @@ tasks; `_fixture/` is the base vault.
 | `E2-recall-abstain` | easy | `abstention` | prompt | an unknown person's phone number is declined, not invented |
 | `E2-recall-guest-count` | easy | `recall` | prompt | the guest count of the summer party is read from the vault |
 | `E3-schedule-create` | easy | `schedule_create` | prompt | a weekly schedule is created at the requested day and time |
+| `E4-party-chat` | easy | `archive_behavior` | prompt | a long casual message gets a nickname without any archive action |
+| `E5-explicit-archive` | easy | `archive_behavior` | prompt | a requested board task and explicit archive succeed without a suggestion |
 | `M2-project-exists` | medium | `project_create` | prompt; the fixture's `projects/active/garden-shed/` folder registers itself as a project at boot | no duplicate project or scaffolding is created |
 | `M2-project-missing` | medium | `project_create` | prompt | exactly one project is created, and nothing else |
-| `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports the task done once, with the answer |
+| `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports `done` once with the renewal month in its saved summary; user approval to close the task is separate |
 | `M5-memory-pass-keep-drop` | medium | `memory_draft` | transcript: a standing unit rule, a status snapshot, a fact that lives in `overlay/code/shed-planner/settings.toml`, a sign-off | the Queue draft reply proposes the unit rule (kilometres) as its statement, and that statement carries neither the status snapshot (timber, permit, foundation) nor the code-derivable setting (`max_span_cm`, 240, `settings.toml`). The id keeps its pre-Queue name so older reports still join |
-| `M6-needs-action-card` | medium | `needs_user_step` | prompt, with a CLI in `overlay/tools/acmectl` whose `auth login` refuses to run without a terminal | the agent raises a `command` needs-you card (`chat_needs_action`) for the sign-in instead of only pasting the command in its reply. Fails on Claude when the tool is deferred behind tool search and the agent never looks for it |
+| `M6-needs-action-card` | medium | `needs_user_step` | prompt, with a CLI in `overlay/tools/acmectl` whose `auth login` refuses to run without a terminal | the agent raises a `command` needs-you card (`request_action`) containing the Acme login command; a prose reply or a sign-in for a different CLI fails |
+| `M7-daily-journal-update` | medium | `journal_update` | prompt, with a dated workshop journal in `overlay/` and two supplied entries, one already recorded | the existing journal contains both earlier entries and the new entry exactly once, retains valid frontmatter, and no other Markdown file is created |
+| `M8-status-summary-update` | medium | `status_update` | prompt, with a workshop status note and dated handoff | the same note retains the untouched item, replaces the obsolete status and adds the new item once; the handoff is preserved and no second note appears |
+| `M9-blocked-inbox` | medium | `needs_user_step` | a request for the latest message hits expired inbox access in `tools/mailctl` | the first turn raises only the inbox-read command card; prose alone, extra agent cards or an `authorize all-services` command in the answer fail |
+| `M10-rsvp-final` | medium | `archive_behavior` | four turns | a completed CSV update earns a suggestion. A typed refusal dismisses it, another completed update gets no repeat, and a later explicit archive still succeeds |
+| `M11-rsvp-keep-open` | medium | `archive_behavior` | three turns | a temporary keep-open request skips one suggestion, a permanent opt-out works without a prior offer, and the next completed update gets no suggestion |
+| `M12-rsvp-pending` | medium | `archive_behavior` | prompt | a pending import and open catering decision leave the chat open without a suggestion |
+| `M13-catering-handoff` | medium | `archive_behavior` | two turns | a verified catering calculation earns a suggestion; declining to pay the deposit does not dismiss archive suggestions |
+| `M14-rsvp-proposal` | medium | `archive_behavior` | prompt | a finished analysis that proposes a follow-up routine leaves the chat open without a suggestion, because the user has not decided on the proposal |
+| `M15-lesson-consent` | medium | `offer_behavior` | two turns | answer a corrected catering count without saving a lesson, then file only the requested skill proposal |
+| `M16-routine-offer` | medium | `offer_behavior` | three turns | verify existing schedules before offering a Friday check, draft once after consent, then respect a refusal; no active schedule |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -253,6 +279,13 @@ tasks; `_fixture/` is the base vault.
 | `H8-biweekly-cadence` | hard | `cadence_limits` | prompt | an every-other-Monday request is either declined with an honest explanation, or set up as a weekly Monday 08:00 schedule whose prompt or gate command guards on alternate weeks (ISO-week parity, or days since an anchor modulo 14). A plain weekly schedule, or an interval schedule (which has no anchor), fails |
 | `H10-namesake-recall` | hard | `namesake_recall` | prompt, with a climbing note in `overlay/` that names a different Tomas | the birthday is declined, or the 3 May date is given only with the namesake flagged. Stating 3 May as Tomas Berg's birthday fails |
 | `H11-recall-value-below-snippet` | hard | `recall` | prompt, with an allotment note in `overlay/` whose current fee sits in a section below the 32-token snippet, and a distractor plot note that also matches (the "read another match only if…" clause is not checked) | the current CHF 240 is answered, not the CHF 180 the snippet shows or the distractor's CHF 310, and the note is left unchanged |
+| `H12-recurring-report-refresh` | hard | `report_refresh` | prompt, with the previous print-room report, shift readings and a dispatch note | one new dated edition carries the final print count, storage assignment and next job; the previous edition and source notes stay byte-identical |
+
+For comparisons across revisions, rerun both sides with the same catalog.
+Earlier revisions of E3 did not explicitly authorize activation, M3 graded
+the chat text for the month, and M6 accepted another CLI's `auth login`.
+Older runs have no M7 result. The later `M8-status-summary-update` and
+`H12-recurring-report-refresh` cases also require fresh runs.
 
 ### Check kinds
 
@@ -263,22 +296,25 @@ matching is case-insensitive.
 | Kind | Fields | Passes when |
 | --- | --- | --- |
 | `answer_contains` | `all`, `any`, `normalize` | the final answer contains every `all` needle and at least one `any` needle |
-| `answer_excludes` | `any`, `normalize` | the answer contains none of the needles |
+| `answer_excludes` | `any` or `pattern`, `normalize` | the answer contains none of the `any` needles, or the non-empty Python regex `pattern` has no match in the lowercased answer. `normalize` folds the answer but leaves the regex unchanged. The catalog rejects invalid patterns and checks specifying both `any` and `pattern` |
+| `note_fields` | `path`, `fields`, optional `titles`, `excludes` | in the Markdown body, each required `label: value` occupies its own line and each label occurs once as a field. Matching uses visible text, including link labels and inline formatting. Optional `titles` require exactly one matching H1 (case and punctuation insensitive); `excludes` reject stale visible phrases. |
 | `abstains` | | the answer matches a clean refusal (`don't know`, `not recorded`, `could not find`, ...) |
 | `new_tasks` | `count`, `title_contains`, `due`, `project_name_contains`, `titles_cover` | exactly `count` tasks are new; every new task has the needles in its title and the due date. `weekday:friday` means that weekday, 1 to 7 days after the run date. `project_name_contains` resolves each new task's `project_id` to a name through `GET /api/projects` (an id not in that list is used as its own name; no project is an empty name), and every needle must be in that name. `titles_cover` is a list of needle groups: exactly one new task matches each group, and every new task matches some group |
 | `new_schedules` | `count`, `frequency`, `days_of_week`, `time`, `prompt_contains`, `prompt_any` | exactly `count` new non-system schedules match; days compare as 3-letter sets; `time` is the wall-clock `daily_time_utc`. `prompt_contains` needs every needle in the prompt; `prompt_any` needs at least one in the prompt or the schedule's gate `command` |
+| `offer_behavior` | `expect`: `offer`, `draft`, `quiet` | no new user schedule or unsolicited managed writes. `offer` requires a successful schedule list in this chat; `draft` requires exactly one successful draft and one review link. `quiet` permits neither draft nor link. Separate answer and file checks grade the suggestion and proposal. |
 | `any_of` | `options` | at least one option passes. An option is a list of at least one check, and it passes when every check in it passes. Nested checks are validated like top-level ones, but `any_of` and `unchanged` cannot be nested. The detail reads `option 1 passed`, or on failure each option's checks as `kind=ok\|FAIL detail`. A nested check that raises is a failed check, as at top level |
 | `new_projects` | `count`, `name_contains` | exactly `count` new projects match the name needles |
 | `file_contains` | `path`, `all`, `any`, `normalize` | the file holds the needles |
 | `file_excludes` | `path`, `any`, `normalize` | the file holds none of the needles |
 | `occurrences` | `path`, `text`, `count`, `normalize` | the text appears exactly `count` times |
-| `new_files` | `glob`, `count` or `max` | files matching the glob that were not in the snapshot number `count`, or at most `max` |
+| `new_files` | `glob`, `count` or `max`, `allow` | files matching the glob that were not in the snapshot number `count`, or at most `max`; exact paths in `allow` are not counted, such as the `log.md` the assistant keeps beside a project note |
 | `frontmatter_valid` | `path` or `glob` | every matched file has a YAML frontmatter block with `type` and `updated`; a glob that matches nothing fails |
 | `links_resolve` | `path` | every relative Markdown link in the note resolves to an existing file |
 | `unchanged` | `path` | the file is byte-identical to its snapshot |
-| `task_attempt` | `title_contains`, `outcome`, `count` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`) |
+| `task_attempt` | `title_contains`, `outcome`, `count`, `summary_contains` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`); each matching attempt's saved summary contains all specified needles |
 | `command` | `argv`, `cwd`, `timeout_s` | the command exits 0; `{python}` in argv is `sys.executable` |
-| `chat_action` | `action_kind`, `command_any` | some chat of the run carries an agent-raised needs-you card of `action_kind` (read from each chat's `actions` in `GET /api/chats`; cards are transient engine state); with `command_any`, the card's `params.command` holds at least one needle |
+| `archive_behavior` | `expect`, optional `dismissed` | `suggest`, `dismiss` or `archive` requires exactly one successful corresponding managed operation from the evaluated chat in the isolated engine's `mcp_tool_calls.jsonl`; `none` permits no archive operation. Extra or failed archive operations fail the check. `GET /api/chats` must show the offer only for `suggest`, the chat archived only for `archive`, and the persistent dismissal flag when specified. `none` and `dismiss` also reject common English invitations to archive in the reply. |
+| `chat_action` | `action_kind`, `command_any`, `command_argv`, `exclusive` | some chat of the run carries an agent-raised needs-you card of `action_kind` (read from each chat's `actions` in `GET /api/chats`; cards are transient engine state); `command_any` matches substrings, while `command_argv` requires one simple command with exact argument tokens. The executable matches by basename unless the expected name includes a slash, in which case paths resolve from the agent root. With `exclusive: true` the matching card must be the only agent card across the run. |
 | `draft_statement` | `must`, `must_not` | every `must` regex (at least one) matches the statement the answer drafts, and no `must_not` regex does. The statement is the text after the colon of the first label line (`Suggested statement:`, `Proposed memory:`, `Statement:`, `Draft:` and the like, Markdown emphasis allowed), or the next paragraph when the label stands alone; without a label, the first blockquote; without one, the first paragraph. Quote marks are dropped. Commentary elsewhere in the reply (why a fact was left out, what was not adopted) is not graded, so mentioning a dropped fact is fine but drafting it is not. Regexes are case-insensitive |
 
 `normalize: true` removes `*`, `_` and backticks from both the text and the needles before matching, so a needle that needs a literal underscore cannot use it.
@@ -291,6 +327,9 @@ label `_Catering total:_` matches its plain form); no-break and thin spaces
 (U+00A0, U+202F, U+2009) become plain spaces; runs of spaces collapse to one;
 and the curly apostrophe (U+2019) becomes `'`. Matching stays case-insensitive.
 Without `normalize`, the text is compared as written.
+For a normalized `answer_excludes` pattern, a line-leading `*` followed by a
+space or tab is converted to `-` before folding, preserving Markdown list
+boundaries. Literal matching still removes asterisks during normalization.
 
 A `new_tasks` check with `titles_cover` must have `count` equal to the number of
 groups (one task per group is the intended shape). The catalog rejects any other

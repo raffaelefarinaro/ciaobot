@@ -83,8 +83,7 @@ typealias MenuTextSanitizer = NativeDisplayText
 
 /// A deliberately small status item: the connection fact, an attention badge,
 /// a truthful chat list from the selected server, Open, a restart row when the
-/// local engine is stopped, one compact Settings
-/// submenu (which owns the notification state and every recovery action), and
+/// local engine is stopped, a Settings link or native recovery submenu, and
 /// Quit. The quit item sends this app through its own confirmation and stops
 /// the app-owned engine with it; it never invents chats, counts, or lifecycle
 /// state beyond what the supervisor reports.
@@ -95,6 +94,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// closed; the chat list's base poll covers that.
     static let menuRefreshInterval: TimeInterval = 5
     static let openTitle = "Open Ciaobot"
+    static let newChatTitle = "New Chat…"
     static let quitTitle = "Quit Ciaobot"
     /// Shown while the quit path stops the engine (S6): quitting ends this
     /// app's own engine, and the tray says so instead of the connection line.
@@ -137,6 +137,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     static let loginItemFailedTitle = "Start at Login Failed"
     static let loginItemRemoveFailedTitle = "Start at Login — Stop Failed"
     static let hideDockIconTitle = "Hide Dock Icon"
+    static let newChatShortcutTitle = "New Chat Shortcut"
+    static let newChatShortcutUnavailableTitle = "New Chat Shortcut — Unavailable"
+    static let newChatShortcutTakenToolTip = "macOS refused this shortcut; another app has registered it."
     static let changeHostTitle = "Change Connected Host…"
     /// The top-level Servers section, shown only with more than one choice.
     static let serversTitle = "Servers"
@@ -156,7 +159,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let statusItemFactory: StatusItemFactory
     private let sourceImage: NSImage?
     private let openWindow: () -> Void
+    private let openSettings: (() -> Void)?
+    private let settingsReady: () -> Bool
+    private let keepAwake: KeepAwake?
     private let quit: () -> Void
+    /// Opens the New Chat panel; always a show, never a toggle.
+    private let newChatHandler: (() -> Void)?
+    /// The global New Chat shortcut choice; nil on an addressed test launch.
+    private let newChatShortcutControl: NewChatShortcutControlling?
     private let chatList: ChatListProviding?
     /// The Dock badge reads the same snapshot as the status-bar badge; it is
     /// optional so a test never touches the real Dock tile.
@@ -250,6 +260,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         image: NSImage? = AppAssets.menuBarImage,
         openWindow: @escaping () -> Void,
         quit: @escaping () -> Void,
+        newChat: (() -> Void)? = nil,
+        newChatShortcut: NewChatShortcutControlling? = nil,
         chatList: ChatListProviding? = nil,
         dockBadge: DockBadgeApplying? = nil,
         openChat: ((String) -> Bool)? = nil,
@@ -273,6 +285,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         ownPorts: @escaping () -> Set<Int> = { [] },
         serverSwitch: ((ServerSwitchRequest) -> Void)? = nil,
         widgetFeed: WidgetFeed? = nil,
+        keepAwake: KeepAwake? = nil,
+        settingsReady: @escaping () -> Bool = { true },
+        openSettings: (() -> Void)? = nil,
         now: @escaping () -> Date = Date.init,
         reduceMotion: @escaping () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -288,7 +303,12 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.statusItemFactory = statusItemFactory
         self.sourceImage = image
         self.openWindow = openWindow
+        self.openSettings = openSettings
+        self.settingsReady = settingsReady
+        self.keepAwake = keepAwake
         self.quit = quit
+        self.newChatHandler = newChat
+        self.newChatShortcutControl = newChatShortcut
         self.chatList = chatList
         self.dockBadge = dockBadge
         self.openChatHandler = openChat
@@ -410,6 +430,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     func stop() {
+        keepAwake?.stop()
         stopMenuTickers()
         markAnimator?.stop()
         markAnimator = nil
@@ -791,6 +812,12 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        if newChatHandler != nil {
+            let item = NSMenuItem(title: Self.newChatTitle, action: #selector(startNewChat(_:)), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+
         let open = NSMenuItem(
             title: Self.openTitle,
             action: #selector(openCiaobot(_:)),
@@ -803,7 +830,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             menu.addItem(restart)
         }
 
-        if hasSettingsControls {
+        if status.isConnected, openSettings != nil, settingsReady() {
+            menu.addItem(.separator())
+            let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: "")
+            settings.target = self
+            menu.addItem(settings)
+            if changeHost != nil { menu.addItem(changeHostItem()) }
+        } else if hasSettingsControls {
+            // The native recovery controls must still work without a server.
             menu.addItem(.separator())
             menu.addItem(settingsItem())
         }
@@ -824,8 +858,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         updateBadge()
     }
 
+    @objc func showSettings(_ sender: Any?) {
+        guard status.isConnected, settingsReady() else { return }
+        openSettings?()
+    }
+
     private var hasSettingsControls: Bool {
         notifications != nil || loginItem != nil || dockIcon != nil || menuBarDefaults != nil || changeHost != nil || updates != nil
+            || newChatShortcutControl != nil || keepAwake != nil
             || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
@@ -872,6 +912,36 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
         }
+        if let keepAwakeEnabled {
+            let power = NSMenuItem(title: "Keep This Mac Awake", action: #selector(toggleKeepAwake(_:)), keyEquivalent: "")
+            power.target = self
+            power.state = keepAwakeEnabled ? .on : .off
+            power.toolTip = "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off."
+            otherItems.append(power)
+        }
+        if let newChatShortcutControl {
+            otherItems.append(newChatShortcutItem(newChatShortcutControl))
+        }
+        if let workspace = widgetWorkspaceItem() { otherItems.append(workspace) }
+        if changeHost != nil {
+            otherItems.append(changeHostItem())
+        }
+        otherItems.append(contentsOf: updatesItems())
+
+        for notification in notificationItems {
+            submenu.addItem(notification)
+        }
+        if !notificationItems.isEmpty, !otherItems.isEmpty {
+            submenu.addItem(.separator())
+        }
+        for other in otherItems {
+            submenu.addItem(other)
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    private func widgetWorkspaceItem() -> NSMenuItem? {
         if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
             let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
             let choices = NSMenu(title: workspaceItem.title)
@@ -889,27 +959,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                 choices.addItem(choice)
             }
             workspaceItem.submenu = choices
-            otherItems.append(workspaceItem)
+            return workspaceItem
         }
-        if changeHost != nil {
-            otherItems.append(changeHostItem())
-        }
-        otherItems.append(contentsOf: updatesItems())
-
-        for notification in notificationItems {
-            submenu.addItem(notification)
-        }
-        // One separator only where two real groups meet. This keeps a
-        // notifications-only Settings submenu free of a leading, trailing, or
-        // doubled separator.
-        if !notificationItems.isEmpty, !otherItems.isEmpty {
-            submenu.addItem(.separator())
-        }
-        for other in otherItems {
-            submenu.addItem(other)
-        }
-        item.submenu = submenu
-        return item
+        return nil
     }
 
     /// Never shows a loaded snapshot from a different origin, even for the
@@ -1235,6 +1287,31 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         rebuildMenu()
     }
 
+    /// One checkmark row per choice. The New Chat… row itself never shows the
+    /// chord: only this submenu and the window's This Mac section do.
+    private func newChatShortcutItem(_ control: NewChatShortcutControlling) -> NSMenuItem {
+        let failed = control.registrationFailed
+        let item = NSMenuItem(
+            title: failed ? Self.newChatShortcutUnavailableTitle : Self.newChatShortcutTitle,
+            action: nil,
+            keyEquivalent: ""
+        )
+        let choices = NSMenu(title: item.title)
+        choices.autoenablesItems = false
+        for choice in NewChatShortcut.allCases {
+            let row = NSMenuItem(title: choice.title, action: #selector(selectNewChatShortcut(_:)), keyEquivalent: "")
+            row.target = self
+            row.representedObject = choice.rawValue
+            row.state = choice == control.shortcut ? .on : .off
+            if failed, choice == control.shortcut {
+                row.toolTip = Self.newChatShortcutTakenToolTip
+            }
+            choices.addItem(row)
+        }
+        item.submenu = choices
+        return item
+    }
+
     private func dockIconItem(_ dockIcon: DockIconControlling) -> NSMenuItem {
         let item = NSMenuItem(
             title: Self.hideDockIconTitle,
@@ -1450,6 +1527,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         openWindow()
     }
 
+    @objc func startNewChat(_ sender: Any?) {
+        newChatHandler?()
+    }
+
     @objc func toggleNotifications(_ sender: Any?) {
         notifications?.performMenuAction()
     }
@@ -1533,6 +1614,30 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         _ = setShowInMenuBar(!showInMenuBar)
     }
 
+    /// The bridge's `newChatShortcut` value; nil without a controller.
+    var newChatShortcutSnapshot: [String: Any]? {
+        guard let control = newChatShortcutControl else { return nil }
+        return [
+            "selected": control.shortcut.rawValue,
+            "choices": NewChatShortcut.allCases.map { ["id": $0.rawValue, "title": $0.title] },
+            "available": !control.registrationFailed,
+        ]
+    }
+
+    /// Shared by the tray rows and the window. An unknown id, or a tray with
+    /// no shortcut controller, changes nothing.
+    func setNewChatShortcut(_ id: String) -> Bool {
+        guard let control = newChatShortcutControl, let choice = NewChatShortcut(rawValue: id) else { return false }
+        control.setShortcut(choice)
+        rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func selectNewChatShortcut(_ sender: NSMenuItem) {
+        _ = setNewChatShortcut(sender.representedObject as? String ?? "")
+    }
+
     /// The explicit opt-in. When macOS refuses the registration, the row keeps
     /// the exact failure and Login Items opens with the drag tile, so the user
     /// can still add Ciaobot to Open at Login by hand.
@@ -1566,10 +1671,33 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         alert.runModal()
     }
 
-    @objc func toggleDockIcon(_ sender: Any?) {
-        guard let dockIcon else { return }
-        dockIcon.setHidesDockIcon(!dockIcon.hidesDockIcon)
+    var keepAwakeEnabled: Bool? { keepAwake?.active }
+
+    func setKeepAwake(_ on: Bool) -> Bool {
+        guard keepAwake?.setEnabled(on) == true else { return false }
         rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func toggleKeepAwake(_ sender: Any?) {
+        guard let keepAwakeEnabled else { return }
+        if !setKeepAwake(!keepAwakeEnabled) { NSSound.beep() }
+    }
+
+    var hideDockIcon: Bool? { dockIcon?.hidesDockIcon }
+
+    func setHideDockIcon(_ on: Bool) -> Bool {
+        guard let dockIcon else { return false }
+        dockIcon.setHidesDockIcon(on)
+        rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func toggleDockIcon(_ sender: Any?) {
+        guard let hideDockIcon else { return }
+        _ = setHideDockIcon(!hideDockIcon)
     }
 
     @objc func changeConnectedHost(_ sender: Any?) {

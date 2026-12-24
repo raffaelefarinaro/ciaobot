@@ -4,11 +4,12 @@
       <div class="sidebar-brand-row">
         <template v-if="!collapsed">
           <BrandMark class="sidebar-brand" />
-          <span data-ios-server-slot class="ios-server-slot"></span>
+          <!-- Older iOS shells inject beside the logo if this slot is missing. -->
+          <span data-ios-server-slot hidden></span>
           <!-- Back / forward through in-app navigation, just before the
                collapse control; a hairline keeps the three from reading as
                one group. Collapsed, the pair drops below the header. -->
-          <div class="sidebar-history" role="group" aria-label="History">
+          <div class="sidebar-history" role="group" :aria-label="t('History')">
         <button
           type="button"
           class="history-btn touch-hit"
@@ -38,8 +39,8 @@
         class="toggle-btn touch-hit"
         :class="{ 'toggle-btn--collapsed': collapsed }"
         @click="$emit('toggle')"
-        :title="collapsed ? 'Open sidebar' : 'Collapse sidebar'"
-        :aria-label="collapsed ? 'Open sidebar' : 'Collapse sidebar'"
+        :title="collapsed ? t('Open sidebar') : t('Collapse sidebar')"
+        :aria-label="collapsed ? t('Open sidebar') : t('Collapse sidebar')"
       >
         <!-- Panel icon: a rectangle with a vertical bar showing the sidebar's
              position. Mirrors based on `collapsed` so it always points at the
@@ -53,14 +54,14 @@
       </button>
       </div>
       <template v-if="!collapsed">
-        <nav class="nav-links" aria-label="Primary navigation">
+        <nav class="nav-links" :aria-label="t('Primary navigation')">
           <router-link
             to="/"
             class="nav-item"
-            :class="{ 'nav-item--active': mode === 'chat' || mode === 'project' }"
-            title="Home"
+            :class="{ 'nav-item--active': mode === 'chat' }"
+            :title="t('Home')"
             :data-count="todayCount || undefined"
-            :aria-label="(todayCount > 0 ? `Home — ${todayCount} chat${todayCount === 1 ? '' : 's'} need${todayCount === 1 ? 's' : ''} attention` : 'Home') + (isAnyChatWorking ? ' (chat activity running)' : '')"
+            :aria-label="homeNavLabel"
           >
             <span class="nav-item-icon" aria-hidden="true">
               <!-- Stacked message lines: sharper, more "log-window" than a speech bubble -->
@@ -73,9 +74,10 @@
               </svg>
 
             </span>
-            <span class="nav-item-label" aria-hidden="true">Home</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Home') }}</span>
             <ActivityGlyph v-if="isAnyChatWorking" kind="working" />
           </router-link>
+          <template v-if="mode !== 'settings' || width < 768">
           <router-link
             to="/schedules"
             class="nav-item"
@@ -83,9 +85,9 @@
               'nav-item--active': mode === 'schedules',
               'nav-item--warning': hasAutomationWarning
             }"
-            title="automations"
+            :title="t('automations')"
             :data-count="automationsCount || undefined"
-            :aria-label="automationsCount ? `automations — ${automationsCount} missed run${automationsCount === 1 ? '' : 's'}` : (hasAutomationWarning ? 'automations (attention required)' : 'automations')"
+            :aria-label="automationsNavLabel"
           >
             <span class="nav-item-icon" aria-hidden="true">
               <!-- Clock face with hour markers: more diagrammatic than calendar grid -->
@@ -99,16 +101,16 @@
                 <polyline points="12 8 12 12 15 14" />
               </svg>
             </span>
-            <span class="nav-item-label" aria-hidden="true">Automations</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Automations') }}</span>
             <span v-if="hasAutomationWarning" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
           </router-link>
           <router-link
             to="/memory"
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'memory' }"
-            title="memory"
+            :title="t('memory')"
             :data-count="memoryWaiting ? `${memoryWaiting}${memoryIncomplete ? '+' : ''}` : undefined"
-            :aria-label="memoryWaiting ? `memory — ${memoryIncomplete ? 'at least ' : ''}${memoryWaiting} waiting in Queue${memoryIncomplete ? '; some sources could not be fully checked' : ''}` : 'memory'"
+            :aria-label="memoryNavSummary"
           >
             <!-- Book/tray: rectilinear like the rest of the rail, which the
                  organic-curve brain never was. -->
@@ -121,7 +123,7 @@
               </svg>
 
             </span>
-            <span class="nav-item-label" aria-hidden="true">Memory</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Memory') }}</span>
           </router-link>
           <!-- The board the workspace's own task records live on: four fixed
                columns, filed by status, one row per task file. A destination
@@ -131,9 +133,9 @@
             to="/tasks"
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'tasks' }"
-            title="tasks"
+            :title="t('tasks')"
             :data-count="tasksCount || undefined"
-            :aria-label="tasksCount ? `tasks — ${tasksCount} waiting for review` : 'tasks'"
+            :aria-label="tasksCount ? `${t('tasks')} — ${t('{n} waiting for review').replace('{n}', String(tasksCount))}` : t('tasks')"
           >
             <!-- Clipboard with a check: the board's own subject, in the same
                  rectilinear stroke as the rest of the rail. -->
@@ -147,7 +149,12 @@
                 <polyline points="8 15 11 18 16 13" />
               </svg>
             </span>
-            <span class="nav-item-label" aria-hidden="true">Tasks</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Tasks') }}</span>
+          </router-link>
+          <router-link to="/artifacts" class="nav-item" :class="{ 'nav-item--active': mode === 'artifacts' }"
+                       :title="t('Artifacts')" :aria-label="t('Artifacts')">
+            <span class="nav-item-icon"><AppIcon name="grid" :size="18" /></span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Artifacts') }}</span>
           </router-link>
           <!-- Usage: the read-only look back at runs, tokens and time. Also
                reached from Home's At a glance. -->
@@ -155,8 +162,8 @@
             to="/stats"
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'stats' }"
-            title="usage"
-            aria-label="usage"
+            :title="t('usage')"
+            :aria-label="t('usage')"
           >
             <!-- Three bars on a baseline, in the rail's rectilinear stroke. -->
             <span class="nav-item-icon" aria-hidden="true">
@@ -168,7 +175,7 @@
                 <rect x="16" y="9" width="3" height="9" />
               </svg>
             </span>
-            <span class="nav-item-label" aria-hidden="true">Usage</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Usage') }}</span>
           </router-link>
           <!-- mode, not active-class: every settings tab is its own route
                (/settings/providers, ...) and none of them match
@@ -179,9 +186,9 @@
             to="/settings"
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'settings', 'nav-item--warning': hasBlockingHousekeeping }"
-            :title="settingsNeedsAttention ? (store.packageStatus?.update_available && hasBlockingHousekeeping ? 'settings — update available and action required' : store.packageStatus?.update_available ? `settings — update to ${store.packageStatus.latest_version} available` : 'settings — action required') : 'settings'"
+            :title="settingsNavLabel"
             :data-note="settingsNote || undefined"
-            :aria-label="settingsNeedsAttention ? (store.packageStatus?.update_available && hasBlockingHousekeeping ? 'settings — update available and action required' : store.packageStatus?.update_available ? `settings — update to ${store.packageStatus.latest_version} available` : 'settings — action required') : 'settings'"
+            :aria-label="settingsNavLabel"
           >
             <!-- Sliders / equalizer: more direct than a gear, mono-grid friendly -->
             <span class="nav-item-icon" aria-hidden="true">
@@ -195,23 +202,15 @@
                 <rect x="15" y="15" width="4" height="4" fill="currentColor" />
               </svg>
             </span>
-            <span class="nav-item-label" aria-hidden="true">Settings</span>
+            <span class="nav-item-label" aria-hidden="true">{{ t('Settings') }}</span>
             <span v-if="hasBlockingHousekeeping" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
           </router-link>
+          </template>
         </nav>
-        <div class="sidebar-search-utility">
-          <button type="button" class="nav-item sidebar-search-item" @click="chatSearchOpen = true">
-            <span class="nav-item-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-            </span>
-            <span class="nav-item-label">Search chats</span>
-          </button>
-        </div>
-
       </template>
     </div>
     <div v-if="collapsed" class="sidebar-history-rail">
-      <div class="sidebar-history sidebar-history--rail" role="group" aria-label="History">
+      <div class="sidebar-history sidebar-history--rail" role="group" :aria-label="t('History')">
         <button
           type="button"
           class="history-btn touch-hit"
@@ -236,7 +235,7 @@
       <!-- 'chat-selected' is a misnomer here: it is the event ChatLayout already
            maps to collapsing the mobile drawer. -->
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
-      <button type="button" class="sidebar-search-rail touch-hit" aria-label="Search chats" title="Search chats" @click="chatSearchOpen = true">
+      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Search chats')" :title="t('Search chats')" @click="chatSearchOpen = true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
       </button>
     </div>
@@ -252,14 +251,14 @@
       <div class="schedules-list automations-sidebar">
         <div class="schedule-group">
           <div class="sidebar-label-row">
-            <h2 id="automations-nav-heading" class="schedule-group-header">Automations</h2>
+            <h2 id="automations-nav-heading" class="schedule-group-header">{{ t('Automations') }}</h2>
             <button
               type="button"
               class="sidebar-label-link"
-              aria-label="New automation"
-              title="New automation"
+              :aria-label="t('New automation')"
+              :title="t('New automation')"
               @click="emit('new-schedule')"
-            ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>New</button>
+            ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>{{ t('New') }}</button>
           </div>
           <nav class="automations-subnav" aria-labelledby="automations-nav-heading">
             <router-link
@@ -270,19 +269,19 @@
               :class="{ 'nav-item--active': automationsPage === page.id }"
               :aria-current="automationsPage === page.id && !routeScheduleId ? 'page' : undefined"
               :data-count="automationsCounts[page.id] || undefined"
-              :aria-label="automationsSubnavLabel(page.id, page.label)"
+              :aria-label="automationsSubnavLabel(page.id, t(page.label))"
               @click="emit('chat-selected')"
             >
-              <span class="nav-item-label" aria-hidden="true">{{ page.label }}</span>
+              <span class="nav-item-label" aria-hidden="true">{{ t(page.label) }}</span>
               <span v-if="page.id === 'schedules' && schedulesNeedLook" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
             </router-link>
           </nav>
         </div>
 
         <div class="schedule-group" role="group" aria-labelledby="automations-next-heading">
-          <h2 id="automations-next-heading" class="schedule-group-header">Next up</h2>
-          <SidebarListSkeleton v-if="!taskStore.schedulesLoaded && !taskStore.scheduleLoadError" label="Loading automations" :rows="3" />
-          <p v-else-if="!nextUp.length" class="sidebar-empty-note">Nothing scheduled.</p>
+          <h2 id="automations-next-heading" class="schedule-group-header">{{ t('Next up') }}</h2>
+          <SidebarListSkeleton v-if="!taskStore.schedulesLoaded && !taskStore.scheduleLoadError" :label="t('Loading automations')" :rows="3" />
+          <p v-else-if="!nextUp.length" class="sidebar-empty-note">{{ t('Nothing scheduled.') }}</p>
           <div v-else class="schedule-group-items">
             <SidebarRow
               v-for="s in nextUp"
@@ -297,72 +296,21 @@
               <span
                 v-if="nextUpWorking(s)"
                 class="schedule-mark"
-                title="This automation is working"
-              ><ActivityGlyph kind="working" /><span class="sr-only">Working</span></span>
-              <span v-if="s.missed" class="schedule-mark missed-dot" :title="slotNeverRan(s) ? 'Expected to run but didn\'t' : 'The last run failed'"><ActivityGlyph kind="alert" /><span class="sr-only">{{ slotNeverRan(s) ? 'Missed a run' : 'The last run failed' }}</span></span>
+                :title="t('This automation is working')"
+              ><ActivityGlyph kind="working" /><span class="sr-only">{{ t('Working') }}</span></span>
+              <span v-if="s.missed" class="schedule-mark missed-dot" :title="slotNeverRan(s) ? t('Expected to run but didn\'t') : t('The last run failed')"><ActivityGlyph kind="alert" /><span class="sr-only">{{ slotNeverRan(s) ? t('Missed a run') : t('The last run failed') }}</span></span>
             </SidebarRow>
           </div>
         </div>
       </div>
     </template>
 
-    <!-- Tasks lists the board's lanes the way Automations lists its groups:
-         SidebarRows under each lane's label, the create action on To do's
-         label. Rows open the task as a page, the same as its card. -->
-    <template v-if="!collapsed && mode === 'tasks'">
-      <div class="schedules-list task-sidebar-list">
-        <SidebarListSkeleton v-if="!tasksLoaded && !taskBoard.loadError" label="Loading tasks" :groups="2" :rows="2" />
-        <!-- The first read failed: the server's sentence and a Retry, never an
-             empty list that reads as "no tasks". -->
-        <div v-else-if="!tasksLoaded" class="task-sidebar-error" role="alert">
-          <p class="sidebar-empty-note">{{ taskBoard.loadError }}</p>
-          <button type="button" class="sidebar-label-link" @click="retryTasks">Retry</button>
-        </div>
-        <template v-else>
-          <div
-            v-for="lane in sidebarTaskLanes"
-            :key="lane.status"
-            class="schedule-group"
-            role="group"
-            :aria-labelledby="`task-lane-heading-${lane.status}`"
-          >
-            <div v-if="lane.status === 'backlog'" class="sidebar-label-row">
-              <h2 :id="`task-lane-heading-${lane.status}`" class="schedule-group-header">{{ lane.label }}</h2>
-              <button
-                type="button"
-                class="sidebar-label-link"
-                aria-label="New task"
-                title="New task"
-                @click="emit('new-task')"
-              ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>New</button>
-            </div>
-            <h2 v-else :id="`task-lane-heading-${lane.status}`" class="schedule-group-header">{{ lane.label }}</h2>
-            <p v-if="!lane.tasks.length" class="sidebar-empty-note">Nothing to do yet.</p>
-            <div v-else class="schedule-group-items">
-              <SidebarRow
-                v-for="task in lane.tasks"
-                :key="task.id"
-                :to="`/tasks/${task.id}`"
-                class="task-sidebar-item"
-                :text="task.title"
-                :meta="formatCardDue(task.due)"
-                :muted="lane.status === 'done'"
-                :active="routeTaskId === task.id"
-                :aria-current="routeTaskId === task.id ? 'page' : undefined"
-              >
-                <!-- The rail's marks (taskRailMark), so the two always agree. -->
-                <span v-if="taskRailMark(task) === 'working'" class="schedule-mark" title="The agent is working on this task"><ActivityGlyph kind="working" /></span>
-                <span v-else-if="taskRailMark(task) === 'needs'" class="schedule-mark" title="The agent needs you"><ActivityGlyph kind="alert" /></span>
-                <span v-else-if="taskRailMark(task) === 'unread'" class="schedule-mark task-review-mark" title="Ready to review"><span class="task-review-dot" aria-hidden="true" /><span class="sr-only">Ready to review</span></span>
-              </SidebarRow>
-            </div>
-          </div>
-        </template>
-      </div>
-    </template>
+    <div v-if="mode === 'tasks' && !taskBoardUnavailable" class="schedules-list task-sidebar-list">
+      <TaskSidebarList :workspace="store.activeWorkspace" @new-task="emit('new-task')" />
+    </div>
 
     <SettingsSidebarNav
-      v-if="!collapsed && mode === 'settings'"
+      v-if="!collapsed && mode === 'settings' && width >= 768"
       :label="workspaceLabel(store.activeWorkspace)"
       :mark="workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace)"
       :color="activeWorkspaceAccent(store.workspaces, store.activeWorkspace)"
@@ -373,15 +321,15 @@
          categories) follow under the list only while the map is showing,
          because they act on nothing else. -->
     <template v-if="!collapsed && mode === 'memory'">
-      <nav class="settings-nav-list memory-nav-list" aria-label="Memory sections">
+      <nav class="settings-nav-list memory-nav-list" :aria-label="t('Memory sections')">
         <template v-for="(group, gi) in MEMORY_NAV" :key="gi">
-          <h2 v-if="group.label" class="sidebar-list-label">{{ group.label }}</h2>
+          <h2 v-if="group.label" class="sidebar-list-label">{{ t(group.label) }}</h2>
           <SidebarRow
             v-for="item in group.items"
             :key="item.section"
             :to="memorySectionPath(item.section)"
             class="settings-nav-item memory-nav-item"
-            :text="item.label"
+            :text="t(item.label)"
             :active="mm.section === item.section"
             :aria-current="mm.section === item.section ? 'page' : undefined"
             :aria-label="memoryNavLabel(item)"
@@ -390,15 +338,15 @@
               v-if="memoryNavCount(item.section) !== null"
               class="memory-nav-count"
               aria-hidden="true"
-            >{{ memoryNavCount(item.section)?.toLocaleString() }}{{ item.section === 'queue' && memoryIncomplete ? '+' : '' }}</span>
+            >{{ memoryNavCount(item.section)?.toLocaleString(formatLocale) }}{{ item.section === 'queue' && memoryIncomplete ? '+' : '' }}</span>
           </SidebarRow>
         </template>
         <!-- The explainer lives on the site, not in the app: one quiet row, last. -->
         <SidebarRow
           class="settings-nav-item memory-nav-item memory-nav-help"
-          text="How memory works"
+          :text="t('How memory works')"
           :href="MEMORY_GUIDE_URL"
-          aria-label="How memory works, opens the website in a new tab"
+          :aria-label="t('How memory works, opens the website in a new tab')"
         >
           <span class="memory-nav-count" aria-hidden="true">↗</span>
         </SidebarRow>
@@ -407,23 +355,23 @@
       <div v-if="mm.section === 'map'" class="mm-sidebar-scroll">
         <template v-if="mm.loading">
           <div class="mm-search">
-            <input type="text" placeholder="Search notes, tags…" autocomplete="off" disabled />
+            <input type="text" :placeholder="t('Search notes, tags…')" autocomplete="off" disabled />
           </div>
-          <SidebarListSkeleton class="mm-sidebar-skeleton" label="Loading vault graph" :rows="4" />
+          <SidebarListSkeleton class="mm-sidebar-skeleton" :label="t('Loading vault graph')" :rows="4" />
         </template>
         <template v-else>
           <div class="mm-search">
-            <input v-model="mm.search" type="text" placeholder="Search notes, tags…" autocomplete="off" />
+            <input v-model="mm.search" type="text" :placeholder="t('Search notes, tags…')" autocomplete="off" />
           </div>
 
         <div class="mm-row-between">
-          <h3>Categories</h3>
+          <h3>{{ t('Categories') }}</h3>
           <span class="mm-row-links">
             <!-- These chips filter the drawing; they are not the list of kinds
                  the vault keeps. That list is editable, and this is the way to
                  it from the one surface that names the categories. -->
-            <router-link class="mm-link" :to="memorySectionPath('categories')">Manage</router-link>
-            <button type="button" class="mm-link" @click="mm.resetCategories()">Reset</button>
+            <router-link class="mm-link" :to="memorySectionPath('categories')">{{ t('Manage') }}</router-link>
+            <button type="button" class="mm-link" @click="mm.resetCategories()">{{ t('Reset') }}</button>
           </span>
         </div>
         <div class="mm-chip-row">
@@ -437,7 +385,7 @@
             <span class="dot" :style="{ background: cat.color }" />
             <span class="label">{{ cat.label }}</span>
             <span class="cnt">{{ cat.count }}</span>
-            <button type="button" class="only" @click.stop="mm.isolateCategory(cat.key)">Only</button>
+            <button type="button" class="only" @click.stop="mm.isolateCategory(cat.key)">{{ t('Only') }}</button>
           </div>
         </div>
 
@@ -449,13 +397,13 @@
       <!-- Scrollable area for chats/projects -->
       <div class="chats-scroll-area">
         <template v-if="!store.bootstrapped && store.projects.length === 0">
-          <SidebarListSkeleton label="Loading chats" :groups="3" :rows="2" nested />
+          <SidebarListSkeleton :label="t('Loading chats')" :groups="3" :rows="2" nested />
         </template>
         <template v-else>
           <!-- Recent chats (max 5) -->
           <!-- Recent moved to the home-screen "jump back in" grid (HomeRecentChats). -->
         <div v-if="false" class="recent-section">
-          <div class="recent-label">recent</div>
+          <div class="recent-label">{{ t('recent') }}</div>
           <div class="recent-items">
             <button
               type="button"
@@ -468,13 +416,13 @@
               }"
               @click="chat.local !== false && selectChat(chat.chat_id)"
               :disabled="chat.local === false"
-              :title="chat.local === false ? 'This chat lives on another instance' : ''"
+              :title="chat.local === false ? t('This chat lives on another instance') : ''"
             >
               <span
                 v-if="chat.title_status === 'pending'"
                 class="title-shimmer"
                 aria-hidden="true"
-                title="Naming conversation"
+                :title="t('Naming conversation')"
               />
               <span
                 v-else
@@ -484,13 +432,13 @@
               <!-- A bare span is role=generic, which cannot be named: the bar
                    is hidden from assistive tech and the name travels as text
                    beside it. -->
-              <span v-if="chat.title_status === 'pending'" class="sr-only">Naming conversation</span>
+              <span v-if="chat.title_status === 'pending'" class="sr-only">{{ t('Naming conversation') }}</span>
               <ChatSignals
                 :chat-id="chat.chat_id"
                 density="row"
                 :hue="colorForChat(chat)"
               />
-              <span v-if="chat.local === false" class="remote-chip">remote</span>
+              <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
               <span class="recent-project" v-if="store.projectFor(chat.chat_id)?.name">
                 {{ store.projectFor(chat.chat_id)?.name }}
               </span>
@@ -499,22 +447,31 @@
         </div>
 
         <!-- Project list -->
-        <!-- The label carries the list's actions: New (it used to be a
-             footer button) and the completed-projects archive. -->
-        <div class="sidebar-label-row">
-          <h2 class="sidebar-list-label">Projects</h2>
+        <div class="sidebar-label-row project-list-heading">
+          <h2 class="sidebar-list-label">{{ t('Projects') }}</h2>
           <button
             type="button"
-            class="sidebar-label-link"
-            aria-label="New project"
-            title="New project"
+            class="sidebar-label-icon sidebar-search-item"
+            :aria-label="t('Search chats')"
+            :title="t('Search chats')"
+            @click="chatSearchOpen = true"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+          </button>
+          <button
+            type="button"
+            class="sidebar-label-icon"
+            :aria-label="t('New project')"
+            :title="t('New project')"
             @click="addProject"
-          ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>New</button>
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
+          </button>
           <button
             type="button"
             class="sidebar-label-icon archive-btn"
-            title="Completed projects"
-            aria-label="Completed projects"
+            :title="t('Completed projects')"
+            :aria-label="t('Completed projects')"
             @click="openArchive"
           >
             <!-- Archive box: lid over a bin, the conventional "archived" glyph -->
@@ -566,13 +523,14 @@
                   type="button"
                   class="project-icon"
                   @click="toggleProject(project.project_id)"
-                  :title="expandedProjects.has(project.project_id) ? 'Collapse' : 'Expand'"
-                  :aria-label="`${expandedProjects.has(project.project_id) ? 'Collapse' : 'Expand'} ${project.name}`"
+                  :title="expandedProjects.has(project.project_id) ? t('Collapse') : t('Expand')"
+                  :aria-label="`${expandedProjects.has(project.project_id) ? t('Collapse') : t('Expand')} ${project.name}`"
                   :aria-expanded="expandedProjects.has(project.project_id)"
                 ><svg class="project-chevron" :class="{ open: expandedProjects.has(project.project_id) }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
                 <button
                   type="button"
                   class="project-name"
+                  :aria-current="mode === 'project' && route.params.projectId === project.project_id ? 'page' : undefined"
                   :data-workspace-color="colorForProject(project.workspace)"
                   :data-drag-primary="isReorderable(project) ? '' : undefined"
                   v-if="editingProject !== project.project_id"
@@ -584,7 +542,7 @@
                        after the name, the repository named in text for AT. -->
                   <CodeMark :repo="project.repo" />
                   <span v-if="inCodeMode(project.repo)" class="sr-only">, {{ projectCodeTitle(project.repo) }}</span>
-                  <span v-if="project.is_auto" class="system-chip" title="Auto-managed project">auto</span>
+                  <span v-if="project.is_auto" class="system-chip" :title="t('Auto-managed project')">{{ t('auto') }}</span>
                   <!-- Only a collapsed project summarises its chats: expanded,
                        each chat row already carries its own signal. One static
                        dot when a chat wants the user (accent if it waits for an
@@ -601,31 +559,32 @@
                       :aria-label="projectAttentionLabel(project.project_id)"
                     />
                     <span
-                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0)"
+                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatReplyPending(chat.chat_id))"
                       class="project-working"
-                      title="A chat in this project is working"
-                      aria-label="A chat in this project is working"
+                      :title="t('A chat in this project is working')"
+                      :aria-label="t('A chat in this project is working')"
                       role="img"
                     ><ActivityGlyph kind="working" /></span>
                     <span
                       v-if="store.projectChats(project.project_id).some(chat => store.chatRunningShells(chat.chat_id) > 0)"
                       class="project-working project-shells"
-                      title="Background shells are running in this project"
-                      aria-label="Background shells are running in this project"
+                      :title="t('Background shells are running in this project')"
+                      :aria-label="t('Background shells are running in this project')"
                       role="img"
                     ><ActivityGlyph kind="run" /></span>
                   </template>
                 </button>
-                <input
-                  v-else
-                  class="edit-input"
-                  :value="project.name"
-                  @keyup.enter="finishEditProject($event, project.project_id)"
-                  @keyup.escape="editingProject = null"
-                  @blur="finishEditProject($event, project.project_id)"
-                  ref="editInput"
-                  autofocus
-                />
+                <DictationField v-else ref="renameFields">
+                  <input
+                    class="edit-input"
+                    v-model="renameDraft"
+                    @keyup.enter="finishEditProject($event, project.project_id)"
+                    @keyup.escape="editingProject = null"
+                    @blur="finishEditProject($event, project.project_id)"
+                    ref="editInput"
+                    autofocus
+                  />
+                </DictationField>
                 <DropdownMenuTrigger
                   v-if="!project.is_auto"
                   as-child
@@ -633,8 +592,8 @@
                 >
                   <button
                     class="project-actions-btn"
-                    aria-label="Project actions"
-                    title="Rename or delete project"
+                    :aria-label="t('Project actions')"
+                    :title="t('Rename or delete project')"
                     @click.stop
                     @pointerdown="useProjectActionAnchor"
                     @focus="useProjectActionAnchor"
@@ -646,8 +605,8 @@
                   :disabled="store.creatingChatProjectIds[project.project_id]"
                   aria-haspopup="dialog"
                   @click.stop="chooseNewChat(project.workspace, project.project_id)"
-                  title="New chat"
-                  :aria-label="`New chat in ${project.name}`"
+                  :title="t('New chat')"
+                  :aria-label="t('New chat in {project}').replace('{project}', () => project.name)"
                 >{{ store.creatingChatProjectIds[project.project_id] ? '...' : '+' }}</button>
               </div>
 
@@ -664,14 +623,14 @@
                   @close-auto-focus="onProjectMenuCloseAutoFocus"
                 >
                   <DropdownMenuItem as-child>
-                    <button @click="startEditProject(project.project_id)">Rename</button>
+                    <button @click="startEditProject(project.project_id)">{{ t('Rename') }}</button>
                   </DropdownMenuItem>
                   <template v-if="isReorderable(project)">
                     <DropdownMenuItem as-child :disabled="projectPosition(project.project_id) <= 0">
                       <button
                         :disabled="projectPosition(project.project_id) <= 0"
                         @click="moveProjectFromMenu(project, 'up')"
-                      >Move up</button>
+                      >{{ t('Move up') }}</button>
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       as-child
@@ -680,11 +639,11 @@
                       <button
                         :disabled="projectPosition(project.project_id) >= reorderableIds.length - 1"
                         @click="moveProjectFromMenu(project, 'down')"
-                      >Move down</button>
+                      >{{ t('Move down') }}</button>
                     </DropdownMenuItem>
                   </template>
                   <DropdownMenuItem as-child>
-                    <button @click="confirmDeleteProject(project.project_id)">Delete</button>
+                    <button @click="confirmDeleteProject(project.project_id)">{{ t('Delete') }}</button>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
@@ -737,20 +696,20 @@
                       density="row"
                       :hue="colorForChat(chat)"
                     />
-                    <span v-if="chat.local === false" class="remote-chip">remote</span>
+                    <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                     <button
                       v-if="canOpenChatBeside(chat)"
                       type="button"
                       class="chat-beside-btn"
-                      aria-label="Open beside"
-                      title="Open beside the open chat"
+                      :aria-label="t('Open beside')"
+                      :title="t('Open beside the open chat')"
                       @click.stop="emit('open-beside', chat.chat_id)"
                     ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg></button>
                     <DropdownMenuTrigger as-child>
                       <button
                         class="chat-actions-btn"
-                        aria-label="Chat actions"
-                        title="Copy ID, rename, move, archive, delete"
+                        :aria-label="t('Chat actions')"
+                        :title="t('Copy ID, rename, move, archive, delete')"
                         @click.stop
                         @pointerdown="useChatActionAnchor"
                         @focus="useChatActionAnchor"
@@ -768,23 +727,24 @@
                       :collision-padding="8"
                       :position-strategy="'fixed'"
                       :update-position-strategy="'always'"
-                      aria-label="Chat actions"
+                      :aria-label="t('Chat actions')"
                     >
+                      <ChatHomePinItem :key="store.activeWorkspace" :chat="chat" v-slot="{ label }">{{ label }}</ChatHomePinItem>
                       <DropdownMenuItem as-child>
-                        <button @click="copyChatId(chatMenu!)">Copy chat ID</button>
+                        <button @click="copyChatId(chatMenu!)">{{ t('Copy chat ID') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem as-child>
-                        <button @click="startRenameChat(chatMenu!)">Rename</button>
+                        <button @click="startRenameChat(chatMenu!)">{{ t('Rename') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem v-if="chatMenuChat && canOpenChatBeside(chatMenuChat)" as-child>
-                        <button @click="emit('open-beside', chatMenu!)">Open beside</button>
+                        <button @click="emit('open-beside', chatMenu!)">{{ t('Open beside') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuSub
                         v-if="moveTargets.length"
                         v-model:open="moveSubmenu"
                       >
                         <DropdownMenuSubTrigger as-child>
-                          <button>Move to...</button>
+                          <button>{{ t('Move to...') }}</button>
                         </DropdownMenuSubTrigger>
                         <DropdownMenuSubContent
                           class="context-menu"
@@ -803,27 +763,27 @@
                             >{{ target.name }}</button>
                           </DropdownMenuItem>
                           <DropdownMenuItem as-child @select.prevent>
-                            <button class="context-menu-back" @click="moveSubmenu = false">← Back</button>
+                            <button class="context-menu-back" @click="moveSubmenu = false">← {{ t('Back') }}</button>
                           </DropdownMenuItem>
                         </DropdownMenuSubContent>
                       </DropdownMenuSub>
                       <DropdownMenuItem v-if="chatMenuChat?.retry?.status === 'pending'" as-child>
-                        <button v-if="chatMenuChat.retry.mode !== 'continue_recovery' && chatMenuChat.retry.schedule_id" @click="stopLiteralRetry(chatMenu!, chatMenuChat.retry.schedule_id)">Stop trying</button>
-                        <button v-else disabled title="Open the chat to inspect this schedule">Inspect schedule in chat</button>
+                        <button v-if="chatMenuChat.retry.mode !== 'continue_recovery' && chatMenuChat.retry.schedule_id" @click="stopLiteralRetry(chatMenu!, chatMenuChat.retry.schedule_id)">{{ t('Stop trying') }}</button>
+                        <button v-else disabled :title="t('Open the chat to inspect this schedule')">{{ t('Inspect schedule in chat') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem v-else as-child>
-                        <button @click="setRetry(chatMenu!)">Schedule literal rerun…</button>
+                        <button @click="setRetry(chatMenu!)">{{ t('Schedule literal rerun…') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem v-if="chatMenuChat && !chatMenuChat.archived" as-child>
-                        <button @click="doMarkUnread(chatMenu!)">Mark unread</button>
+                        <button @click="doMarkUnread(chatMenu!)">{{ t('Mark unread') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem as-child>
                         <button @click="doArchiveChat(chatMenu!)">
-                          {{ ARCHIVE_MENU_LABEL }}
+                          {{ t(ARCHIVE_MENU_LABEL) }}
                         </button>
                       </DropdownMenuItem>
                       <DropdownMenuItem as-child>
-                        <button @click="confirmDeleteChat(chatMenu!)">Delete</button>
+                        <button @click="confirmDeleteChat(chatMenu!)">{{ t('Delete') }}</button>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenuPortal>
@@ -846,7 +806,7 @@
         type="button"
         class="workspace-scope-trigger"
         :data-workspace-color="activeWorkspaceAccent(store.workspaces, store.activeWorkspace)"
-        :aria-label="`Workspace: ${workspaceLabel(store.activeWorkspace)}`"
+        :aria-label="`${t('Workspace')}: ${workspaceLabel(store.activeWorkspace)}`"
         :aria-haspopup="canOpenWorkspaceMenu ? 'menu' : undefined"
         :aria-expanded="canOpenWorkspaceMenu ? workspaceScopeOpen : undefined"
         :aria-controls="canOpenWorkspaceMenu ? 'workspace-scope-menu' : undefined"
@@ -859,7 +819,7 @@
         <!-- The workspace colour lives in a tinted initial tile, not a dot:
              a coloured dot is the app's "something needs you" signal. -->
         <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace) }}</span>
-        <span class="workspace-scope-name">{{ workspaceLabel(store.activeWorkspace) }}</span>
+        <span class="workspace-scope-name workspace-scope-name--workspace">{{ workspaceLabel(store.activeWorkspace) }}</span>
         <svg v-if="canOpenWorkspaceMenu" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
           <polyline points="6 9 12 15 18 9" />
         </svg>
@@ -872,7 +832,7 @@
         class="workspace-scope-menu"
         :style="{ maxHeight: `${workspaceMenuMaxHeight}px` }"
         role="menu"
-        aria-label="Choose workspace"
+        :aria-label="t('Choose workspace')"
         @keydown="onWorkspaceMenuKeydown"
       >
         <button
@@ -888,7 +848,7 @@
           @click="selectWorkspaceScope(workspace.name)"
         >
           <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(workspace.name)?.mark || workspaceInitial(workspace.name) }}</span>
-          <span class="workspace-scope-name">{{ workspaceLabel(workspace.name) }}</span>
+          <span class="workspace-scope-name workspace-scope-name--workspace">{{ workspaceLabel(workspace.name) }}</span>
         </button>
         <div class="workspace-scope-divider" role="separator"></div>
         <router-link
@@ -897,7 +857,7 @@
           class="workspace-scope-option workspace-scope-link"
           @click="closeWorkspaceMenu(false)"
         >
-          <span class="workspace-scope-name">Workspace settings</span>
+          <span class="workspace-scope-name">{{ t('Workspace settings') }}</span>
         </router-link>
         <router-link
           to="/settings/workspace#new-workspace"
@@ -906,7 +866,7 @@
           @click="closeWorkspaceMenu(false)"
         >
           <span class="workspace-scope-mark workspace-scope-mark--new" aria-hidden="true">+</span>
-          <span class="workspace-scope-name">New workspace</span>
+          <span class="workspace-scope-name">{{ t('New workspace') }}</span>
         </router-link>
       </div>
     </div>
@@ -915,13 +875,13 @@
   <!-- Completed (archived) projects dialog -->
   <div v-if="archiveOpen" class="modal-overlay" @click.self="archiveOpen = false">
     <div class="modal modal--archive">
-      <h3>completed projects</h3>
+      <h3>{{ t('completed projects') }}</h3>
       <p class="archive-hint">
-        Click a project to open its canonical doc. Restoring moves it back to active; old chats stay archived.
+        {{ t('Click a project to open its canonical doc. Restoring moves it back to active; old chats stay archived.') }}
       </p>
-      <div v-if="loadingCompleted" class="archive-empty">Loading...</div>
+      <div v-if="loadingCompleted" class="archive-empty">{{ t('Loading...') }}</div>
       <div v-else-if="!completedProjects.length" class="archive-empty">
-        // no completed projects in {{ store.activeWorkspace }}
+        {{ t('// no completed projects in {workspace}').replace('{workspace}', () => store.activeWorkspace) }}
       </div>
       <div v-else class="archive-list">
         <div v-for="cp in completedProjects" :key="cp.stem" class="archive-item">
@@ -929,7 +889,7 @@
             type="button"
             class="archive-name"
             :class="{ 'archive-name--clickable': cp.vault_doc_path }"
-            :title="cp.vault_doc_path ? 'Open canonical doc' : (cp.context || cp.name)"
+            :title="cp.vault_doc_path ? t('Open canonical doc') : (cp.context || cp.name)"
             :disabled="!cp.vault_doc_path"
             @click="openCompletedDoc(cp)"
           >{{ cp.name }}</button>
@@ -937,11 +897,11 @@
             class="btn-small archive-restore"
             :disabled="restoringStem === cp.stem"
             @click="doRestore(cp)"
-          >{{ restoringStem === cp.stem ? '...' : 'Restore' }}</button>
+          >{{ restoringStem === cp.stem ? '...' : t('Restore') }}</button>
         </div>
       </div>
       <div class="modal-actions">
-        <button @click="archiveOpen = false">Close</button>
+        <button @click="archiveOpen = false">{{ t('Close') }}</button>
       </div>
     </div>
   </div>
@@ -949,17 +909,21 @@
   <!-- Rename chat dialog -->
   <div v-if="renamingChat" class="modal-overlay" @click.self="renamingChat = null">
     <div class="modal">
-      <h3>rename chat</h3>
-      <input v-model="renameValue" @keyup.enter="doRenameChat" autofocus />
+      <h3>{{ t('rename chat') }}</h3>
+      <DictationField @recording="dictatingRename = $event">
+        <input v-model="renameValue" @keyup.enter="doRenameChat" autofocus />
+      </DictationField>
       <div class="modal-actions">
-        <button @click="renamingChat = null">Cancel</button>
-        <button class="btn-primary" @click="doRenameChat">Save</button>
+        <button @click="renamingChat = null">{{ t('Cancel') }}</button>
+        <button class="btn-primary" :disabled="dictatingRename" @click="doRenameChat">{{ t('Save') }}</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { formatLocale, t } from '@/i18n'
+import DictationField from './DictationField.vue'
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
 import {
   DropdownMenuContent,
@@ -976,8 +940,7 @@ import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
-import { useTaskBoardStore } from '../stores/taskBoard'
-import { formatCardDue, readableTasks, taskLanes, taskRailMark } from '../lib/taskBoard'
+import { chunkError } from './chunkError'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
@@ -989,6 +952,7 @@ import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
 import ActivityGlyph from './ActivityGlyph.vue'
+import AppIcon from './AppIcon.vue'
 import TaskGlyph from './TaskGlyph.vue'
 import { chatCodeFacts } from '../lib/repoLocation'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
@@ -1002,9 +966,11 @@ import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWo
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, slotNeverRan, untilNext } from '../lib/scheduleList'
 import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type AutomationsPage } from '../lib/automationsNav'
-import { useWebhookStore } from '../stores/webhooks'
+import type { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
+import SettingsSidebarNav from './SettingsSidebarNav.vue'
+import { useWindowSize } from '@vueuse/core'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
@@ -1013,33 +979,15 @@ import { projectDeleteMessage, projectDeleteToastBody } from '../lib/projectDele
 import { useArchiveChat } from '../composables/useArchiveChat'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { askPrompt } from '../lib/prompt'
-import { writeClipboard } from '../lib/codeCopy'
+import { useChatActions } from '../composables/useChatActions'
+import ChatHomePinItem from './ChatHomePinItem.vue'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
-const SettingsSidebarNav = defineAsyncComponent({
-  loader: () => import('./SettingsSidebarNav.vue'),
-  delay: 0,
-  loadingComponent: { render: () => h('div', { class: 'settings-nav-list', role: 'status' }, 'Loading settings navigation…') },
-  errorComponent: {
-    render: () => h('div', { class: 'settings-nav-list', role: 'alert' }, [
-      'Settings navigation could not load.',
-      h('button', {
-        type: 'button',
-        class: 'btn-small',
-        onClick: async () => {
-          if (await askConfirm('Reload Ciaobot? Unsaved changes in this page will be lost.', {
-            title: 'Reload Ciaobot',
-            confirmLabel: 'Reload',
-          })) window.location.reload()
-        },
-      }, 'Reload Ciaobot'),
-    ]),
-  },
-})
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
   collapsed: boolean
-  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'
+  taskBoardUnavailable?: boolean
+  mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'
   /** The layout can show a second chat beside the open one (a desktop pane wide enough). */
   canOpenBeside?: boolean
   /** The second chat of a split, when its pane has the focus: a row click then replaces it,
@@ -1058,6 +1006,7 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 }
 
 const store = useProjectStore()
+const chatActions = useChatActions()
 const chatSearchOpen = ref(false)
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
@@ -1069,7 +1018,7 @@ async function askAboutSearch(query: string, workspace: string) {
   chatSearchError.value = ''
   const project = store.generalProject(workspace)
   if (!project) {
-    chatSearchError.value = `Cannot open draft: no General project found in the ${workspace} workspace.`
+    chatSearchError.value = t('Cannot open draft: no General project found in the {workspace} workspace.').replace('{workspace}', () => workspace)
     return
   }
   const seed = [
@@ -1094,15 +1043,15 @@ async function askAboutSearch(query: string, workspace: string) {
       emit('chat-selected')
     } else {
       if (current && chatSearchOpen.value) chatSearchOpen.value = false
-      store.pushToast({ chat_id: '', title: 'Search draft saved', body: 'Open “Find saved chats” in its original workspace when you are ready.' })
+      store.pushToast({ chat_id: '', title: t('Search draft saved'), body: t('Open “Find saved chats” in its original workspace when you are ready.') })
     }
   } catch (error) {
     if (current) {
       chatSearchError.value = error instanceof Error && error.message.startsWith('The unfinished chat has changed')
-        ? 'The unfinished search chat has changed. Open it from the sidebar; its draft was not replaced.'
-        : 'Could not open the search draft. Try again.'
+        ? t('The unfinished search chat has changed. Open it from the sidebar; its draft was not replaced.')
+        : t('Could not open the search draft. Try again.')
     }
-    else store.pushErrorToast('Could not open search draft', error instanceof Error ? error.message : String(error))
+    else store.pushErrorToast(t('Could not open search draft'), error instanceof Error ? error.message : String(error))
   } finally {
     stop()
     chatSearchAsking.value = false
@@ -1183,13 +1132,43 @@ function memoryNavCount(section: MemorySection): number | null {
 }
 function memoryNavLabel(item: MemoryNavItem): string {
   const count = memoryNavCount(item.section)
-  if (count === null) return item.label
-  if (item.section === 'map') return `${item.label}, ${count} notes`
-  if (item.section === 'queue') return `${item.label}, ${memoryIncomplete.value ? 'at least ' : ''}${count} waiting${memoryIncomplete.value ? '; some sources could not be fully checked' : ''}`
-  return `${item.label}, ${count}`
+  if (count === null) return t(item.label)
+  if (item.section === 'map') return `${t(item.label)}, ${t('{n} notes').replace('{n}', String(count))}`
+  if (item.section === 'queue') {
+    const summary = memoryIncomplete.value
+      ? t('at least {n} waiting; some sources could not be fully checked')
+      : t('{n} waiting')
+    return `${t(item.label)}, ${summary.replace('{n}', String(count))}`
+  }
+  return `${t(item.label)}, ${count}`
 }
 const hasBlockingHousekeeping = computed(() => housekeeping.actions.some(action => action.blocking))
 const settingsNeedsAttention = computed(() => Boolean(store.packageStatus?.update_available || hasBlockingHousekeeping.value))
+const settingsNavLabel = computed(() => {
+  if (!settingsNeedsAttention.value) return t('settings')
+  if (!store.packageStatus?.update_available) return t('settings — action required')
+  if (hasBlockingHousekeeping.value) return t('settings — update available and action required')
+  return t('settings — update to {version} available').replace('{version}', String(store.packageStatus.latest_version))
+})
+const homeNavLabel = computed(() => {
+  const n = todayCount.value
+  let label = t('Home')
+  if (n > 0) label += ` — ${n === 1 ? t('1 chat needs attention') : t('{n} chats need attention').replace('{n}', String(n))}`
+  return isAnyChatWorking.value ? `${label} (${t('chat activity running')})` : label
+})
+const automationsNavLabel = computed(() => {
+  const n = automationsCount.value
+  const label = t('automations')
+  if (!n) return hasAutomationWarning.value ? `${label} (${t('attention required')})` : label
+  return `${label} — ${n === 1 ? t('1 missed run') : t('{n} missed runs').replace('{n}', String(n))}`
+})
+const memoryNavSummary = computed(() => {
+  if (!memoryWaiting.value) return t('memory')
+  const summary = memoryIncomplete.value
+    ? t('at least {n} waiting in Queue; some sources could not be fully checked')
+    : t('{n} waiting in Queue')
+  return `${t('memory')} — ${summary.replace('{n}', String(memoryWaiting.value))}`
+})
 
 onMounted(() => {
   housekeeping.init()
@@ -1247,8 +1226,8 @@ function projectAttentionLabel(projectId: string): string {
   const needs = store.projectNeedsInput(projectId)
   const unread = store.projectUnread(projectId)
   const parts: string[] = []
-  if (needs) parts.push(`${needs} waiting for your answer`)
-  if (unread) parts.push(`${unread} unread`)
+  if (needs) parts.push(t('{n} waiting for your answer').replace('{n}', String(needs)))
+  if (unread) parts.push(t('{n} unread').replace('{n}', String(unread)))
   return parts.join(', ')
 }
 
@@ -1264,8 +1243,8 @@ function codeBadgeTitle(chat: ChatInfo, repo: ProjectInfo['repo']): string | und
 // chats work in code mode.
 function projectRowTitle(project: ProjectInfo): string {
   return inCodeMode(project.repo)
-    ? `Open project page\n${projectCodeTitle(project.repo)}`
-    : 'Open project page'
+    ? `${t('Open project page')}\n${projectCodeTitle(project.repo)}`
+    : t('Open project page')
 }
 
 // Which relation the task badge stands for: the board task is delegated to
@@ -1273,15 +1252,15 @@ function projectRowTitle(project: ProjectInfo): string {
 // `task`; the qualifier is in the tooltip and the accessible name, so a
 // linked chat never claims to be the task's attempt.
 function taskBadgeTitle(chat: ChatInfo): string {
-  return taskSignals.isDelegatedChat(chat) ? 'Delegated board task' : 'Linked to a board task'
+  return taskSignals.isDelegatedChat(chat) ? t('Delegated board task') : t('Linked to a board task')
 }
 
 // The chat row's own title: the chat's name, the row's guidance, and, in code
 // mode, the repository facts. A mouse hides the row's marks while its actions
 // show, so the facts live here too, where they stay reachable.
 function chatRowTitle(chat: ChatInfo, repo: ProjectInfo['repo']): string {
-  if (chat.local === false) return `${chat.title}\nThis chat lives on another instance`
-  const lines = [chat.title, 'Drag to move to another project']
+  if (chat.local === false) return `${chat.title}\n${t('This chat lives on another instance')}`
+  const lines = [chat.title, t('Drag to move to another project')]
   const task = taskSignals.isTaskChat(chat) ? taskBadgeTitle(chat) : ''
   if (task) lines.push(task)
   const facts = codeBadgeTitle(chat, repo)
@@ -1371,7 +1350,8 @@ function selectWorkspaceScope(workspace: string): void {
   // From a chat or project, switching lands on the new workspace's Home, the
   // same as its number key. Views with no chat to leave stay where they are.
   void store.switchWorkspace(workspace, {
-    transition: !props.mode || props.mode === 'chat' || props.mode === 'project',
+    transition: !props.mode || props.mode === 'chat' || props.mode === 'project'
+      || (props.mode === 'artifacts' && !!(route.params.artifactId || route.query.project_id)),
   })
 }
 
@@ -1411,7 +1391,7 @@ function closeWorkspaceMenuOnOutside(event: MouseEvent): void {
 const workspaceSchedules = useWorkspaceSchedules()
 
 // ── Automations: the three pages, their counts, and Next up ──────────────
-const webhookStore = useWebhookStore()
+const webhookStore = shallowRef<ReturnType<typeof useWebhookStore>>()
 const routeScheduleId = computed(() => (typeof route.params.scheduleId === 'string' ? route.params.scheduleId : ''))
 const automationsPage = computed<AutomationsPage>(() => automationsPageFor(
   route.path,
@@ -1426,7 +1406,8 @@ const automationsCounts = computed<Partial<Record<AutomationsPage, number>>>(() 
     counts.schedules = automationGroups.value.system.length + automationGroups.value.routines.length
     counts.loops = automationGroups.value.loops.length
   }
-  if (webhookStore.loadedWorkspace === store.activeWorkspace) counts.webhooks = webhookStore.triggers.length
+  const webhooks = webhookStore.value
+  if (webhooks && webhooks.loadedWorkspace === store.activeWorkspace) counts.webhooks = webhooks.triggers.length
   return counts
 })
 // A routine that missed a run or failed puts the alert on Schedules, the page
@@ -1436,13 +1417,23 @@ const schedulesNeedLook = computed(() => [...automationGroups.value.system, ...a
 function automationsSubnavLabel(page: AutomationsPage, label: string): string {
   const count = automationsCounts.value[page]
   const parts = [count === undefined ? label : `${label}, ${count}`]
-  if (page === 'schedules' && schedulesNeedLook.value) parts.push('attention required')
+  if (page === 'schedules' && schedulesNeedLook.value) parts.push(t('attention required'))
   return parts.join(', ')
 }
 // The triggers are their own read; the sidebar asks for them once Automations is showing.
 watch(
   () => (props.mode === 'schedules' && !props.collapsed ? store.activeWorkspace : ''),
-  workspace => { if (workspace) void webhookStore.ensureLoaded(workspace).catch(() => {}) },
+  async (workspace, _, onCleanup) => {
+    if (!workspace) return
+    // Keep webhook management off Home and chat. A late import must not start
+    // a read for a workspace the user has already left.
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    const module = await import('../stores/webhooks').catch(() => null)
+    if (cancelled || !module) return
+    webhookStore.value = module.useWebhookStore()
+    await webhookStore.value.ensureLoaded(workspace).catch(() => {})
+  },
   { immediate: true },
 )
 // Next up's "in 9h" stays current while the sidebar is open.
@@ -1455,21 +1446,14 @@ function nextUpWorking(s: Schedule): boolean {
   return lastRunState(s, id => store.isChatStreaming(id)) === 'working'
 }
 
-// ── Tasks: the board's lanes, read from the board's own store ────────────
-const taskBoard = useTaskBoardStore()
-const tasksLoaded = computed(() => taskBoard.loadedWorkspace === store.activeWorkspace)
-// To do always shows (its label carries New); the other lanes only when they
-// hold something. Done keeps the board's rule: today's completions only.
-const sidebarTaskLanes = computed(() => {
-  if (!tasksLoaded.value) return []
-  return taskLanes(readableTasks(taskBoard.rows), { status: 'all', order: taskBoard.order })
-    .filter(lane => lane.status === 'backlog' || lane.tasks.length > 0)
+// Badges use taskSignals. Only the expanded Tasks list needs the editor store.
+const TaskSidebarList = defineAsyncComponent({
+  loader: () => import('./TaskSidebarList.vue'),
+  loadingComponent: () => h(SidebarListSkeleton, { label: t('Loading tasks'), groups: 2, rows: 2 }),
+  delay: 0,
+  errorComponent: chunkError('Tasks'),
 })
-const routeTaskId = computed(() => (typeof route.params.taskId === 'string' ? route.params.taskId : ''))
 const contextListEl = ref<HTMLElement | null>(null)
-function retryTasks(): void {
-  void taskBoard.reload(store.activeWorkspace)
-}
 
 // ── Keyboard navigation for the schedules list: one flat list, the same
 // roaming as Home's chats and the Automations overview (lib/listRoaming.ts). ──
@@ -1511,6 +1495,8 @@ function missedCountFor(workspace: string): number {
 }
 
 import type { ChatInfo, ProjectInfo, Schedule } from '../lib/types'
+
+const { width } = useWindowSize({ listenOrientation: false })
 function openProject(projectId: string) {
   router.push(`/project/${projectId}`)
   emit('chat-selected') // collapse sidebar on mobile
@@ -1528,12 +1514,15 @@ const projectMenuReference = computed(() => projectMenuAnchor.value ?? undefined
 const chatMenuReference = computed(() => chatMenuAnchor.value ?? undefined)
 const moveSubmenu = ref(false)
 const editingProject = ref<string | null>(null)
+const renameFields = shallowRef<InstanceType<typeof DictationField>[]>([])
+const renameDraft = ref('')
 const renamingChat = ref<string | null>(null)
 const renameValue = ref('')
+const dictatingRename = ref(false)
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
   chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
-    && (store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0),
+    && store.chatReplyPending(chat.chat_id) && !store.chatStalled(chat.chat_id),
 ))
 
 const hasAutomationWarning = computed(() => {
@@ -1552,21 +1541,7 @@ const chatMenuChat = computed<ChatInfo | null>(() => {
   return store.chats.find(c => c.chat_id === cid) || null
 })
 
-const moveTargets = computed<ProjectInfo[]>(() => {
-  const cid = chatMenu.value
-  if (!cid) return []
-  const chat = store.chats.find(c => c.chat_id === cid)
-  if (!chat) return []
-  return store.workspaceProjects
-    .filter(p => p.project_id !== chat.project_id)
-    .slice()
-    .sort((a, b) => {
-      // Pin "General" first, then alphabetical.
-      if (a.name === 'General') return -1
-      if (b.name === 'General') return 1
-      return a.name.localeCompare(b.name)
-    })
-})
+const moveTargets = computed(() => chatActions.moveTargets(chatMenuChat.value))
 
 function contextReference(event: MouseEvent): MenuReference {
   const x = event.clientX
@@ -1666,11 +1641,8 @@ async function doMoveChat(targetProjectId: string) {
 }
 
 async function moveChatToProject(chatId: string, targetProjectId: string) {
-  try {
-    await store.moveChat(chatId, targetProjectId)
+  if (await chatActions.moveChat(chatId, targetProjectId)) {
     expandedProjects.add(targetProjectId)
-  } catch (e) {
-    store.pushErrorToast('Could not move chat', `${errorMessage(e)}`)
   }
 }
 
@@ -1769,8 +1741,8 @@ async function commitProjectOrder(commit: DragCommit): Promise<boolean> {
   ids.splice(commit.index, 0, commit.id)
   const result = await store.reorderProjects(ids, expected)
   if (result.ok) return true
-  projectSortMessage.value = `Could not save the project order. ${result.message}`
-  store.pushErrorToast('Could not save the project order', result.message)
+  projectSortMessage.value = `${t('Could not save the project order')}. ${result.message}`
+  store.pushErrorToast(t('Could not save the project order'), result.message)
   return false
 }
 
@@ -1780,7 +1752,7 @@ const projectDrag = useDragSort({
   itemIds: () => reorderableIds.value,
   itemEl: projectGroupEl,
   canDrag: id => reorderableIds.value.includes(id) && editingProject.value !== id,
-  label: id => store.workspaceProjects.find(p => p.project_id === id)?.name ?? 'project',
+  label: id => store.workspaceProjects.find(p => p.project_id === id)?.name ?? t('project'),
   scopeLabel: () => 'projects',
   onCommit: commitProjectOrder,
 })
@@ -1805,7 +1777,7 @@ watch(() => store.activeWorkspace, () => projectDrag.cancel())
 watch(() => store.projectOrderEpoch, () => {
   if (!projectDrag.drag.value) return
   projectDrag.cancel()
-  projectSortMessage.value = 'Projects were reordered elsewhere, so your move was cancelled.'
+  projectSortMessage.value = t('Projects were reordered elsewhere, so your move was cancelled.')
 })
 
 function onChatDragStart(chat: ChatInfo, event: DragEvent) {
@@ -1860,7 +1832,7 @@ function toggleProject(id: string) {
 // the desktop app it returned null and this button did nothing at all. See
 // lib/prompt.
 async function addProject() {
-  const name = await askPrompt('Project name', { title: 'New project' })
+  const name = await askPrompt(t('Project name'), { title: t('New project') })
   if (!name) return
   try {
     const p = await store.createProject(name)
@@ -1870,7 +1842,7 @@ async function addProject() {
     // A failed create used to reject silently, leaving the same "nothing
     // happened" symptom the missing dialog caused. `alert` is also a no-op in
     // the desktop webview, so surface it as a toast.
-    store.pushErrorToast('Could not create project', errorMessage(e))
+    store.pushErrorToast(t('Could not create project'), errorMessage(e))
   }
 }
 
@@ -1913,7 +1885,7 @@ async function openArchive() {
   try {
     completedProjects.value = await store.fetchCompletedProjects()
   } catch (e) {
-    store.pushErrorToast('Could not load completed projects', `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not load completed projects'), `${errorMessage(e)}`)
     archiveOpen.value = false
   } finally {
     loadingCompleted.value = false
@@ -1934,24 +1906,68 @@ async function doRestore(cp: CompletedProject) {
     if (restored) expandedProjects.add(restored.project_id)
     if (!completedProjects.value.length) archiveOpen.value = false
   } catch (e) {
-    store.pushErrorToast('Could not restore project', `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not restore project'), `${errorMessage(e)}`, {
+      source: { workspace: cp.workspace, completedProject: cp.stem },
+    })
   } finally {
     restoringStem.value = null
   }
 }
 
 function startEditProject(id: string) {
+  renameDraft.value = store.projects.find(p => p.project_id === id)?.name ?? ''
   editingProject.value = id
   closeProjectMenu()
 }
 
+// The drawer's context list is its own scroller. With the iOS keyboard up it
+// ends above the keys, so a project row near the bottom needs to be scrolled
+// back into that visible box when the keyboard opens and the drawer shrinks.
+const PROJECT_EDIT_MARGIN = 12
+
+function revealProjectEditor(): void {
+  if (!editingProject.value) return
+  const scroller = contextListEl.value
+  const input = scroller?.querySelector<HTMLElement>('.edit-input')
+  if (!scroller || !input) return
+  const row = input.closest<HTMLElement>('.project-header') ?? input
+  const view = scroller.getBoundingClientRect()
+  const bounds = row.getBoundingClientRect()
+  // The keyboard can leave only about one row of context visible; never pad a
+  // short scroller so hard that the row itself spills past the opposite edge.
+  const margin = Math.min(PROJECT_EDIT_MARGIN, Math.max(0, (view.height - bounds.height) / 2))
+  if (bounds.bottom > view.bottom - margin) {
+    scroller.scrollTop += bounds.bottom - (view.bottom - margin)
+  } else if (bounds.top < view.top + margin) {
+    scroller.scrollTop -= (view.top + margin) - bounds.top
+  }
+}
+
+watch(editingProject, (id, _old, onCleanup) => {
+  if (!id) return
+  const viewport = window.visualViewport
+  // --app-h changes on the same visual-viewport resize; wait for layout so
+  // the scroller's new bounds are what we measure.
+  const reveal = () => { void nextTick(revealProjectEditor) }
+  window.addEventListener('resize', reveal)
+  viewport?.addEventListener('resize', reveal)
+  void nextTick(revealProjectEditor)
+  onCleanup(() => {
+    window.removeEventListener('resize', reveal)
+    viewport?.removeEventListener('resize', reveal)
+  })
+})
+
 async function finishEditProject(event: Event, id: string) {
   const input = event.target as HTMLInputElement
+  const field = renameFields.value[0]
+  if (!field || editingProject.value !== id || !(await field.finish())) return
+  if (editingProject.value !== id || field !== renameFields.value[0]) return
   const name = input.value.trim()
+  editingProject.value = null
   if (name) {
     await store.updateProject(id, { name })
   }
-  editingProject.value = null
 }
 
 async function confirmDeleteProject(id: string) {
@@ -1960,19 +1976,19 @@ async function confirmDeleteProject(id: string) {
   if (!project) return
   const chatCount = store.chats.filter(c => c.project_id === id).length
   if (!await askConfirm(projectDeleteMessage(project, chatCount), {
-    title: 'Delete project',
-    confirmLabel: 'Delete project',
+    title: t('Delete project'),
+    confirmLabel: t('Delete project'),
     destructive: true,
   })) return
   try {
     const report = await store.deleteProject(id)
     store.pushToast({
       chat_id: '',
-      title: 'Project deleted',
+      title: t('Project deleted'),
       body: projectDeleteToastBody(report),
     })
   } catch (e) {
-    store.pushErrorToast('Could not delete project', `${errorMessage(e)}`)
+    store.pushErrorToast(t('Could not delete project'), `${errorMessage(e)}`, { source: { projectId: id } })
   }
 }
 
@@ -1994,6 +2010,7 @@ function startRenameChat(chatId: string) {
 }
 
 async function doRenameChat() {
+  if (dictatingRename.value) return
   if (renamingChat.value && renameValue.value.trim()) {
     await store.renameChat(renamingChat.value, renameValue.value.trim())
   }
@@ -2002,17 +2019,7 @@ async function doRenameChat() {
 
 async function copyChatId(chatId: string) {
   closeChatMenus()
-  try {
-    const copied = await writeClipboard(chatId)
-    if (!copied) throw new Error('copy failed')
-    store.pushToast({
-      chat_id: chatId,
-      title: 'Chat ID copied',
-      body: chatId,
-    })
-  } catch (e) {
-    store.pushErrorToast('Could not copy chat ID', `${errorMessage(e)}`)
-  }
+  await chatActions.copyChatId(chatId)
 }
 
 async function doMarkUnread(chatId: string) {
@@ -2036,43 +2043,17 @@ async function doArchiveChat(chatId: string) {
 
 async function setRetry(chatId: string) {
   closeChatMenus()
-  if (!await askConfirm('This schedules the last request and its images again, and may repeat actions already performed.', {
-    title: 'Schedule literal rerun?', confirmLabel: 'Schedule rerun',
-  })) return
-  try {
-    await store.loadMessages(chatId)
-    const lastUser = [...(store.messages[chatId] || [])].reverse().find(m => m.role === 'user')
-    const text = lastUser?.content?.trim()
-    if (!text) {
-      store.pushToast({ chat_id: '', title: 'Nothing to retry', body: 'Open the chat or send a message first — there is no user turn to retry.' })
-      return
-    }
-    await store.setChatRetry(chatId, text, lastUser?.images)
-  } catch (e) {
-    store.pushErrorToast('Could not schedule rerun', `The retry slot may have changed. Inspect the saved schedule. ${errorMessage(e)}`)
-  }
+  await chatActions.setRetry(chatId)
 }
 
 async function stopLiteralRetry(chatId: string, scheduleId: string) {
   closeChatMenus()
-  if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
-    title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
-  })) return
-  try { await store.stopChatRetry(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+  await chatActions.stopLiteralRetry(chatId, scheduleId)
 }
 
 async function confirmDeleteChat(chatId: string) {
   closeChatMenus()
-  if (!await askConfirm('Delete this chat permanently? It cannot be recovered.', {
-    title: 'Delete chat',
-    confirmLabel: 'Delete chat',
-  })) return
-  try {
-    await store.deleteChat(chatId)
-  } catch (e) {
-    store.pushErrorToast('Could not delete chat', errorMessage(e))
-  }
+  await chatActions.deleteChat(chatId)
 }
 </script>
 
@@ -2115,6 +2096,20 @@ async function confirmDeleteChat(chatId: string) {
 
 .sidebar.collapsed .sidebar-header {
   justify-content: center;
+  padding-inline: 0;
+}
+
+/* Reserve the entire target. The default negative touch-hit margins would
+   overlap adjacent controls and give the next button part of the hit area. */
+.sidebar.collapsed :deep(.touch-hit) {
+  --touch-hit-visual: var(--touch);
+  width: var(--touch);
+  height: var(--touch);
+  flex: none;
+  border-radius: var(--radius-sm);
+}
+.sidebar.collapsed :deep(.touch-hit:enabled:active::before) {
+  background: var(--bg3);
 }
 
 /* The header only scrolls when the pane is too short to fit it. */
@@ -2130,8 +2125,6 @@ async function confirmDeleteChat(chatId: string) {
   overflow-y: auto;
   padding: 10px 12px 12px;
 }
-
-.ios-server-slot:empty { display: none; }
 
 .sidebar-brand-row {
   display: flex;
@@ -2152,7 +2145,11 @@ async function confirmDeleteChat(chatId: string) {
 /* Touch targets grow the row's controls to 44px boxes; the tighter gap keeps
    the collapse control inside the 320px phone drawer. */
 @media (pointer: coarse) {
-  .sidebar-header--expanded .sidebar-brand-row { gap: 6px; }
+  .sidebar-header--expanded .sidebar-brand-row { gap: 2px; flex-wrap: wrap; }
+  .sidebar-header--expanded .sidebar-brand-row :deep(.touch-hit) {
+    flex: none;
+    margin: 0;
+  }
 }
 
 .sidebar-brand-row :deep(.sidebar-brand) {
@@ -2183,8 +2180,9 @@ async function confirmDeleteChat(chatId: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding: 8px 0;
+  overflow-y: auto;
 }
 .sidebar-history--rail {
   flex-direction: column;
@@ -2367,12 +2365,8 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
-.sidebar-search-utility { padding: 3px 0 8px; }
-/* A destination-style row: .nav-item supplies height, hover and focus; this
-   only resets the native button chrome. */
-.sidebar-search-item { box-sizing: border-box; width: 100%; background: transparent; font: inherit; text-align: left; cursor: pointer; }
-.sidebar-search-rail:hover { background: var(--bg2); color: var(--fg); }
-.sidebar-search-rail { display: flex; align-items: center; justify-content: center; width: 44px; color: var(--fg2); background: transparent; border: 0; border-radius: var(--radius); }
+.sidebar-search-rail:hover { color: var(--fg); }
+.sidebar-search-rail { display: flex; align-items: center; justify-content: center; color: var(--fg2); background: transparent; border: 0; cursor: pointer; }
 
 .nav-item {
   position: relative;
@@ -2533,14 +2527,14 @@ async function confirmDeleteChat(chatId: string) {
   font-size: var(--text-base);
   /* The project is the group heading: full-strength text. Its chats sit
      beneath in the muted register, so the two levels never look alike. */
-  color: var(--fg);
+  color: var(--ink-project, var(--fg));
   font-weight: 600;
   min-height: var(--touch);
 }
 
 .project-header:hover {
   background: var(--bg-elev);
-  color: var(--fg);
+  color: var(--ink-project, var(--fg));
 }
 
 /* Fine pointers take prototype A's 36px row. The header's controls keep their
@@ -2700,12 +2694,14 @@ async function confirmDeleteChat(chatId: string) {
   text-transform: inherit;
   letter-spacing: inherit;
 }
-.project-name:hover { color: var(--fg); }
+.project-name:hover { color: var(--ink-project, var(--fg)); }
 .project-name-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.project-name[aria-current="page"] { color: var(--accent); }
+.project-header:has(.project-name[aria-current="page"]) { background: var(--bg3); }
 .project-name > :not(.project-name-text) { flex-shrink: 0; }
 
 /* The state marks sit flush after the name (the row has no gap), spaced the
@@ -2907,6 +2903,8 @@ async function confirmDeleteChat(chatId: string) {
   line-height: 1;
 }
 
+/* A workspace's own name, as opposed to the menu's actions. */
+.workspace-scope-name--workspace { color: var(--ink-workspace, inherit); }
 .workspace-scope-name {
   flex: 1;
   min-width: 0;
@@ -3019,7 +3017,10 @@ async function confirmDeleteChat(chatId: string) {
     position: relative;
     --chat-row-fill: var(--bg2);
   }
-  .chat-item:hover { --chat-row-fill: var(--bg-elev); }
+  .chat-item:hover:not(.active) {
+    --chat-row-fill: color-mix(in srgb, var(--bg3) 75%, var(--bg2));
+    background: var(--chat-row-fill);
+  }
   .chat-item.active { --chat-row-fill: var(--bg3); }
   .chat-actions-btn {
     position: absolute;
@@ -3088,8 +3089,8 @@ async function confirmDeleteChat(chatId: string) {
   }
 }
 
-/* A list label with its actions on the right: "Projects · New ⊟". The
-   actions are quiet text/icon controls at full touch size on coarse pointers. */
+/* List actions sit beside the heading and expand to full touch size on coarse pointers. */
+.task-sidebar-list :deep(.sidebar-label-row),
 .sidebar-label-row {
   display: flex;
   align-items: center;
@@ -3097,10 +3098,15 @@ async function confirmDeleteChat(chatId: string) {
   margin-top: 4px;
   padding-right: 4px;
 }
+.task-sidebar-list :deep(.sidebar-label-row .schedule-group-header),
 .sidebar-label-row .sidebar-list-label,
 .sidebar-label-row .schedule-group-header { flex: 1; min-width: 0; margin: 0; }
+.project-list-heading { flex-wrap: wrap; }
+.project-list-heading .sidebar-list-label { min-width: max-content; }
+.project-list-heading .sidebar-label-icon { flex-shrink: 0; }
 /* A ghost action: muted at rest, a fill on hover. Never the accent, which in
    the sidebar marks only the current row and the workspace. */
+.task-sidebar-list :deep(.sidebar-label-link),
 .sidebar-label-link {
   display: inline-flex;
   align-items: center;
@@ -3114,6 +3120,7 @@ async function confirmDeleteChat(chatId: string) {
   font: 600 var(--text-xs)/1 var(--font);
   cursor: pointer;
 }
+.task-sidebar-list :deep(.sidebar-label-link:hover),
 .sidebar-label-link:hover { background: var(--bg3); color: var(--fg); }
 .sidebar-label-icon {
   width: 28px;
@@ -3128,12 +3135,15 @@ async function confirmDeleteChat(chatId: string) {
   cursor: pointer;
 }
 .sidebar-label-icon:hover { background: var(--bg3); color: var(--fg); }
+.task-sidebar-list :deep(.sidebar-label-link:focus-visible),
 .sidebar-label-link:focus-visible,
 .sidebar-label-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (pointer: coarse) {
+  .task-sidebar-list :deep(.sidebar-label-link),
   .sidebar-label-link { min-height: var(--touch); padding: 0 12px; }
   .sidebar-label-icon { width: var(--touch); height: var(--touch); }
 }
+.task-sidebar-list :deep(.sidebar-empty-note),
 .sidebar-empty-note {
   margin: 0;
   padding: 4px 10px 8px;
@@ -3248,10 +3258,14 @@ async function confirmDeleteChat(chatId: string) {
   font-size: var(--text-base);
 }
 
-@media (max-width: 768px) {
+@media (width < 768px) {
   .sidebar {
     position: fixed;
-    top: 0; left: 0; bottom: 0;
+    top: 0; left: 0;
+    /* Track the visible viewport, not bottom: 0 (the full layout viewport):
+       the iOS keyboard shrinks --app-h, and the drawer's footer and the rows
+       above it must stay reachable rather than sitting behind the keys. */
+    height: var(--app-h, 100dvh);
     z-index: 50;
     width: 84vw;
     min-width: 0;
@@ -3310,6 +3324,7 @@ async function confirmDeleteChat(chatId: string) {
 
 /* Grouped schedule sections: a sentence-case label over the sidebar's chat
    rows (SidebarRow) - title on the left, the muted time or cadence on the right. */
+.task-sidebar-list :deep(.schedule-group),
 .schedule-group {
   display: flex;
   flex-direction: column;
@@ -3317,46 +3332,33 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
   flex-shrink: 0;
 }
+.task-sidebar-list :deep(.schedule-group-header),
 .schedule-group-header {
   margin: 4px 0 0;
   padding: 6px 10px 5px;
   color: var(--fg3);
   font: 600 var(--text-xs)/1.2 var(--font);
 }
+.task-sidebar-list :deep(.schedule-group-items),
 .schedule-group-items {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-/* Automation rows are SidebarRows, the same row as a chat's; only their marks
-   need a rule here. */
-.task-review-dot {
-  display: block;
-  width: 6px;
-  height: 6px;
-  margin: 0 4px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.task-sidebar-error {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-}
+.task-sidebar-list :deep(.schedule-mark),
 .schedule-mark {
   display: inline-flex;
   flex-shrink: 0;
 }
 
-/* Settings sub-page navigation */
-.settings-nav-list {
+/* Memory sub-page navigation */
+.memory-nav-list {
   display: flex;
   flex-direction: column;
   padding: 4px 12px 12px;
   gap: 2px;
 }
-.settings-nav-list .sidebar-list-label {
+.memory-nav-list .sidebar-list-label {
   margin: 0;
 }
 /* Memory's sections: Settings' rows (SidebarRow) with a count at the row's end.

@@ -160,6 +160,11 @@ class AgentRequest:
     managed_mcp: ManagedMcpAttachment | None = None
     # Last host-side ownership check before a managed provider enters a queued prompt.
     prompt_entry_check: Callable[[], PromptNotStartedEvent | None] | None = None
+    # Synchronous host commit after a successful guarded write, before ACP
+    # can make tool calls on behalf of the new run.
+    on_prompt_written: Callable[[], None] | None = field(default=None, init=False, repr=False, compare=False)
+    # ACP's explicit replacement of a missing resume, scoped to this one request.
+    replacement_session_id: str | None = field(default=None, init=False, repr=False, compare=False)
     # Tools the spawned CLI must refuse to call. Forwarded to the Claude adapter as
     # ``_meta.claudeCode.options.disallowedTools``. Lets per-workspace policy
     # (the trim catalog denies plus workspace extras, e.g. ``Bash``) reach the subprocess
@@ -196,8 +201,8 @@ class AgentRequest:
     compact: bool = False
     # Automation-driven turn: the ACP layer rejects permission requests instead of raising a card.
     unattended: bool = False
-    # Resolved path of the project's linked git repository ("" = none). Both
-    # providers load its skills; it is fixed when the provider process starts.
+    # Resolved linked checkout ("" = none), part of the ACP connection key.
+    # The engine expands explicitly requested repo skills before dispatch.
     linked_repo: str = ""
     # An intentionally empty display prompt must not fall back to provider
     # text when the engine supplied a private context attachment.
@@ -305,9 +310,17 @@ class ToolUseEvent(StreamEvent):
     output_path: str = ""
     exit_code: int | None = None
     output_tail: str = ""
+    # An engine-observed shell exit updates the trace but is not a provider turn.
+    polled_shell_settle: bool = False
     # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
     # ``{"id", "action", "title"}`` read from the result. None for every other call.
     schedule: dict[str, str] | None = None
+    # Successful managed artifact write; never the HTML, data or revision history.
+    artifact: dict[str, str] | None = None
+    # A Workflow child is background activity internally, but has its own card on the wire.
+    workflow_tool_use_id: str | None = None
+    # Private drain boundary: a journal-only batch has no native turn result.
+    workflow_batch_end: bool = False
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
@@ -451,6 +464,11 @@ LATE_WAKE_NOTICE = "The agent continued after background work finished."
 
 
 @dataclass(slots=True)
+class WorkflowSettledEvent(StreamEvent):
+    """Drain-only checkpoint after the last workflow reader releases the provider."""
+
+
+@dataclass(slots=True)
 class WakeNoticeEvent(StreamEvent):
     """A claimed shell notice, sent ahead of the continuation's reply. Host bookkeeping: never sent as is.
 
@@ -505,6 +523,8 @@ class ResultEvent(StreamEvent):
     # Of those, a failure caused by the network: the provider's endpoint was
     # unreachable. The engine arms the network retry for it.
     network_unavailable: bool = False
+    # ACP auth_required can also mean a timeout during OpenCode startup.
+    retryable_setup_auth: bool = False
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:
@@ -533,6 +553,10 @@ class ResultEvent(StreamEvent):
     # OpenCode only: the "background runs finished" notice for the shells that
     # woke this execution. Recorded with the wake turn; never serialised.
     wake_notice: str = ""
+    # A fixed notice attached to a successful result when something failed
+    # after the answer had already finished streaming. Published to the PWA
+    # and kept in the durable transcript; never raw adapter text.
+    warning: str = ""
     # A turn the agent ran on its own (``origin`` "task-notification") while
     # background work it started was still running, and whose reply asks the
     # person nothing: progress, not a result. The PWA draws its text in the

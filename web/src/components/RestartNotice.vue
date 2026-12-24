@@ -11,8 +11,8 @@
     role="status"
     aria-live="polite"
     tabindex="0"
-    aria-label="Restart status. Drag, or use the arrow keys, to move this card."
-    title="Drag to move"
+    :aria-label="t('Restart status. Drag, or use the arrow keys, to move this card.')"
+    :title="t('Drag to move')"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="endDrag"
@@ -21,23 +21,24 @@
   >
     <div class="restart-head">
       <Wordmark size="sm" />
-      <span class="restart-tag">restart</span>
+      <span class="restart-tag">{{ t('restart') }}</span>
     </div>
 
     <div class="restart-body">
       <span class="restart-spinner" aria-hidden="true">{{ spinnerFrame }}</span>
-      <p class="restart-message">{{ message || DEFAULT_RESTART_MESSAGE }}</p>
+      <p class="restart-message">{{ t(message || DEFAULT_RESTART_MESSAGE) }}</p>
     </div>
 
     <div class="restart-foot">
       <span class="restart-prompt">$</span>
-      <span class="restart-prompt-text">waiting for server</span>
+      <span class="restart-prompt-text">{{ t('waiting for server') }}</span>
       <span class="caret"></span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { DEFAULT_RESTART_MESSAGE } from '../lib/serverRestart'
 import Wordmark from './Wordmark.vue'

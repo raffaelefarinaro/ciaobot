@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI Models · Ciaobot</title>
-  <meta name="description" content="Ciaobot uses Claude Code for your Anthropic subscription and opencode for everything else: OpenAI, OpenRouter, Z.ai, Ollama Cloud, local Ollama and more.">
+  <meta name="description" content="Use Claude Code, Codex, Antigravity CLI or OpenCode with Ciaobot. Connect to Claude, OpenAI, Gemini, OpenRouter, local Ollama and more.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/models.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="AI Models · Ciaobot">
-  <meta property="og:description" content="Ciaobot uses Claude Code for your Anthropic subscription and opencode for everything else: OpenAI, OpenRouter, Z.ai, Ollama Cloud, local Ollama and more.">
+  <meta property="og:description" content="Use Claude Code, Codex, Antigravity CLI or OpenCode with Ciaobot. Connect to Claude, OpenAI, Gemini, OpenRouter, local Ollama and more.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/models.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="AI Models · Ciaobot">
-  <meta name="twitter:description" content="Ciaobot uses Claude Code for your Anthropic subscription and opencode for everything else: OpenAI, OpenRouter, Z.ai, Ollama Cloud, local Ollama and more.">
+  <meta name="twitter:description" content="Use Claude Code, Codex, Antigravity CLI or OpenCode with Ciaobot. Connect to Claude, OpenAI, Gemini, OpenRouter, local Ollama and more.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -27,10 +27,14 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
+        <a href="releases.html">What’s new</a>
         <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
@@ -42,31 +46,43 @@
   <main class="narrow">
     <section class="doc-intro">
       <h1>Bring the agent you already use</h1>
-      <p class="lead">Claude Code, Codex and OpenCode already know how to reason, write code and call tools. Ciaobot drives the one you signed in to and adds the workspace, memory and files around it.</p>
+      <p class="lead">Claude Code, Codex, Antigravity CLI and OpenCode already know how to reason, write code and call tools. Ciaobot drives the one you signed in to and adds the workspace, memory and files around it.</p>
     </section>
 
     <section id="map" aria-labelledby="map-h">
       <h2 id="map-h">One layer on top, nothing in between</h2>
-      <div class="home-map">
+      <div class="home-map provider-map">
         <svg class="diagram" viewBox="0 0 1000 410" role="img" aria-labelledby="prov-title prov-desc">
           <title id="prov-title">How Ciaobot reaches a model</title>
-          <desc id="prov-desc">Ciaobot sits on top and talks to three agent CLIs over the Agent Client Protocol: Claude Code, Codex and OpenCode. Each CLI owns its own sign-in, models, MCP servers and connectors. Claude Code reaches Claude, Codex reaches OpenAI, OpenCode reaches OpenRouter, Ollama, local models and other providers.</desc>
+          <desc id="prov-desc">Ciaobot uses the Agent Client Protocol to reach Claude through Claude Code, OpenAI through Codex, Gemini through Antigravity CLI, and OpenRouter, Ollama and other providers through OpenCode. Each CLI manages its sign-in and settings.</desc>
           <rect class="box-solid" x="300" y="0" width="400" height="80" rx="16"/>
           <text class="on-solid" x="500" y="36" text-anchor="middle" font-size="26" font-weight="700">Ciaobot</text>
           <text class="on-solid" x="500" y="61" text-anchor="middle" font-size="18">workspaces · memory · files · routines</text>
-          <path class="line" d="M500 80V115M160 115H840M160 115V150M500 115V150M840 115V150"/>
+          <path class="line" d="M500 80V115M125 115H875M125 115V150M375 115V150M625 115V150M875 115V150"/>
           <text class="muted" x="660" y="106" font-size="18">Agent Client Protocol</text>
-          <rect class="box" x="40" y="150" width="240" height="90" rx="16"/><text x="160" y="190" text-anchor="middle" font-size="23" font-weight="700">Claude Code</text><text class="muted" x="160" y="216" text-anchor="middle" font-size="18">claude auth login</text>
-          <rect class="box" x="380" y="150" width="240" height="90" rx="16"/><text x="500" y="190" text-anchor="middle" font-size="23" font-weight="700">Codex</text><text class="muted" x="500" y="216" text-anchor="middle" font-size="18">codex login</text>
-          <rect class="box" x="720" y="150" width="240" height="90" rx="16"/><text x="840" y="190" text-anchor="middle" font-size="23" font-weight="700">OpenCode</text><text class="muted" x="840" y="216" text-anchor="middle" font-size="18">opencode auth login</text>
-          <path class="line" d="M160 240V290M500 240V290M840 240V290"/>
-          <rect class="box-pending" x="40" y="290" width="240" height="76" rx="16"/><text x="160" y="324" text-anchor="middle" font-size="20">Claude</text><text class="muted" x="160" y="348" text-anchor="middle" font-size="17">+ claude.ai connectors</text>
-          <rect class="box-pending" x="380" y="290" width="240" height="76" rx="16"/><text x="500" y="324" text-anchor="middle" font-size="20">OpenAI</text><text class="muted" x="500" y="348" text-anchor="middle" font-size="17">ChatGPT plan or API key</text>
-          <rect class="box-pending" x="720" y="290" width="240" height="76" rx="16"/><text x="840" y="324" text-anchor="middle" font-size="20">OpenRouter · Ollama</text><text class="muted" x="840" y="348" text-anchor="middle" font-size="17">cloud or local, and more</text>
+          <rect class="box" x="10" y="150" width="230" height="90" rx="16"/><text x="125" y="190" text-anchor="middle" font-size="23" font-weight="700">Claude Code</text><text class="muted" x="125" y="216" text-anchor="middle" font-size="18">claude auth login</text>
+          <rect class="box" x="260" y="150" width="230" height="90" rx="16"/><text x="375" y="190" text-anchor="middle" font-size="23" font-weight="700">Codex</text><text class="muted" x="375" y="216" text-anchor="middle" font-size="18">codex login</text>
+          <rect class="box" x="510" y="150" width="230" height="90" rx="16"/><text x="625" y="190" text-anchor="middle" font-size="23" font-weight="700">Antigravity CLI</text><text class="muted" x="625" y="216" text-anchor="middle" font-size="18">agy acp --login</text>
+          <rect class="box" x="760" y="150" width="230" height="90" rx="16"/><text x="875" y="190" text-anchor="middle" font-size="23" font-weight="700">OpenCode</text><text class="muted" x="875" y="216" text-anchor="middle" font-size="18">opencode auth login</text>
+          <path class="line" d="M125 240V290M375 240V290M625 240V290M875 240V290"/>
+          <rect class="box-pending" x="10" y="290" width="230" height="76" rx="16"/><text x="125" y="324" text-anchor="middle" font-size="20">Claude</text><text class="muted" x="125" y="348" text-anchor="middle" font-size="17">+ claude.ai connectors</text>
+          <rect class="box-pending" x="260" y="290" width="230" height="76" rx="16"/><text x="375" y="324" text-anchor="middle" font-size="20">OpenAI</text><text class="muted" x="375" y="348" text-anchor="middle" font-size="17">ChatGPT plan or API key</text>
+          <rect class="box-pending" x="510" y="290" width="230" height="76" rx="16"/><text x="625" y="324" text-anchor="middle" font-size="20">Gemini</text><text class="muted" x="625" y="348" text-anchor="middle" font-size="17">Google Account</text>
+          <rect class="box-pending" x="760" y="290" width="230" height="76" rx="16"/><text x="875" y="324" text-anchor="middle" font-size="20">OpenRouter · Ollama</text><text class="muted" x="875" y="348" text-anchor="middle" font-size="17">cloud or local, and more</text>
           <text class="muted" x="500" y="394" text-anchor="middle" font-size="18">Each agent keeps its own sign-in, models, MCP servers and settings.</text>
         </svg>
+        <dl class="provider-list" aria-label="How Ciaobot reaches each model">
+          <dt>Claude Code → Claude</dt>
+          <dd><code>claude auth login</code></dd>
+          <dt>Codex → OpenAI</dt>
+          <dd><code>codex login</code></dd>
+          <dt>Antigravity CLI → Gemini</dt>
+          <dd><code>agy acp --login</code></dd>
+          <dt>OpenCode → OpenRouter, Ollama and more</dt>
+          <dd><code>opencode auth login</code></dd>
+        </dl>
       </div>
-      <p>Ciaobot talks to each agent through the <a href="https://agentclientprotocol.com">Agent Client Protocol</a>, using a small adapter it installs on first use (Node 22 or newer). It never installs or replaces the agent itself: it runs the <code>claude</code>, <code>codex</code> or <code>opencode</code> already on your machine.</p>
+      <p>Ciaobot talks to each agent through the <a href="https://agentclientprotocol.com">Agent Client Protocol</a>. Antigravity CLI and OpenCode have it built in. For Claude Code and Codex, Ciaobot installs a small adapter on first use (Node 22 or newer).</p>
     </section>
 
     <section>
@@ -82,7 +98,7 @@
     </section>
 
     <section id="agents">
-      <h2>The three agents</h2>
+      <h2>Supported agents</h2>
       <div class="doc-cards">
         <div>
           <h3>Claude Code</h3>
@@ -91,6 +107,10 @@
         <div>
           <h3>Codex</h3>
           <p>OpenAI's agent CLI. Install <code>@openai/codex</code> and sign in with <code>codex login</code>. Settings can run both steps in its terminal.</p>
+        </div>
+        <div>
+          <h3>Antigravity CLI</h3>
+          <p>Use Gemini with <a href="https://antigravity.google/docs/getting-started/?tab=cli">Google’s Antigravity CLI</a> 1.6.0 or newer. Sign in with a personal Google Account using <code>agy acp --login</code>.</p>
         </div>
         <div>
           <h3>OpenCode</h3>
@@ -103,7 +123,7 @@
     <section id="inherit">
       <h2>Your connectors and MCP servers come along</h2>
       <p>Each agent owns its MCP servers, their sign-in and their on/off state, so whatever you have already set up keeps working in Ciaobot chats. That includes the connectors you enabled on claude.ai, such as Slack, Notion or Atlassian, which reach Claude Code sessions.</p>
-      <p><strong>Settings → Extensions → MCP servers</strong> opens each installed agent's own MCP view in the built-in terminal, so you add and sign in to servers the way that agent expects. Google Workspace connects the same way (<a href="companions.html#google">how to add it</a>). <a href="builtin.html">What else is built in →</a></p>
+      <p><strong>Settings → Connections (MCP)</strong> opens each installed agent's own MCP view in the built-in terminal, so you add and sign in to servers the way that agent expects. Google Workspace connects the same way (<a href="companions.html#google">how to add it</a>). <a href="builtin.html">What else is built in →</a></p>
     </section>
 
     <section>
@@ -125,8 +145,8 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 6 December 2026</span>
-      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+      <span>Last updated 19 December 2026</span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
   <script src="assets/site.js" defer></script>

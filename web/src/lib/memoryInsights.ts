@@ -1,16 +1,10 @@
-// One Home row per archived conversation's memory work.
+// One status per archived conversation, shared by At a glance and Home's list.
 //
-// Archiving a chat queues a memory pass — an ordinary chat of the app's own —
-// that distils the transcript into the vault (ciao/web/memory_pass.py). The pass
-// used to appear in the normal chat tiers as "Memory pass · <title>", which did
-// not say what a person was meant to do.
+// New archive requests include Memory Queue capture. Older conversations can
+// also have a separate memory pass (ciao/web/memory_pass.py).
 //
-// This is the one row, and the ordinary tiers no longer carry the pass at all
-// (the store filters it out of `activeChatsAll`). The row is keyed on the
-// archived conversation, and the pass is the thing a person actually opens — a
-// question, a permission prompt and the reply all live in that chat. While the
-// archive POST is still in flight there is nothing to open but the transcript,
-// so the row falls back to it.
+// Count active work once in At a glance. Only a blocked pass needs its own row:
+// its question, permission prompt and reply all live in that chat.
 //
 // Vue-free and store-free: every signal arrives as an argument, so the ordering,
 // the phase precedence and the wording are testable without Pinia or a mount.
@@ -49,8 +43,6 @@ export interface MemoryInsight {
   label: string
   /** The pass chat a click opens, or '' while none exists yet. */
   passChatId: string
-  /** The archived transcript, the fallback target before a pass exists. */
-  archivePath: string
   /** The question the pass is blocked on, when it is blocked on one. */
   question: string
   /** Waiting on the owner, as opposed to running. */
@@ -94,12 +86,11 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
 
   const rows = new Map<string, MemoryInsight>()
 
-  function createRow(sourceChatId: string, title: string, timestamp: string, archivePath: string): MemoryInsight {
+  function createRow(sourceChatId: string, title: string, timestamp: string): MemoryInsight {
     return {
       sourceChatId,
       title,
       timestamp,
-      archivePath,
       // Provisional and never read back: both loops below set the real phase in
       // the same step they create the row, and a pass then overrides the phase
       // of the row it joins.
@@ -125,8 +116,8 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
     const origin = byId.get(source.chatId) || chat.memory_source
     if (!rows.has(source.chatId)) {
       rows.set(source.chatId, origin
-        ? createRow(source.chatId, origin.title, chatActivityTimestamp(origin), origin.archive_path || '')
-        : createRow(source.chatId, source.title || 'Archived conversation', chatActivityTimestamp(chat), ''))
+        ? createRow(source.chatId, origin.title, chatActivityTimestamp(origin))
+        : createRow(source.chatId, source.title || 'Archived conversation', chatActivityTimestamp(chat)))
     }
     const row = rows.get(source.chatId)!
 
@@ -151,7 +142,7 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
     if (isMemoryPassChat(chat) || !isArchiving(chat.chat_id)) continue
     if (rows.has(chat.chat_id)) continue
     rows.set(chat.chat_id, {
-      ...createRow(chat.chat_id, chat.title, chatActivityTimestamp(chat), chat.archive_path || ''),
+      ...createRow(chat.chat_id, chat.title, chatActivityTimestamp(chat)),
       phase: 'archiving',
     })
   }
@@ -165,8 +156,8 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
   return Array.from(rows.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp))
 }
 
-/** "2 updating memory" for a lane's status sentence, or '' when none are. */
-export function activeInsightSummary(count: number): string {
+/** One compact row in At a glance, only while archives are in flight. */
+export function activeInsightSummary(count: number, t: (text: string) => string = text => text): string {
   if (count < 1) return ''
-  return `${count} updating memory`
+  return count === 1 ? t('Archiving 1 chat') : t('Archiving {n} chats').replace('{n}', String(count))
 }

@@ -4,7 +4,7 @@ Ciaobot's engine and PWA run on Ubuntu 24.04 (a similar distribution works) as
 a systemd service under a dedicated account. Use a browser or installed PWA
 from macOS, Windows, Linux, or a phone. The agents execute on the server and
 use its files and credentials. Apple Intelligence requires a Mac host; select
-Claude/OpenCode models for Linux routines. A native Linux desktop bundle is
+an installed CLI's model for Linux routines. A native Linux desktop bundle is
 separate work.
 
 ## Install (one line)
@@ -45,6 +45,9 @@ account, not root. Claude uses the `claude` CLI installed on the machine (the AC
 `ciao auth claude --print-only` prints the login command. Run it from an interactive SSH session as that account.
 Install OpenCode 2 separately if using that provider (`npm install -g @opencode/cli`, see [INTEGRATIONS.md](../INTEGRATIONS.md#opencode)), then run `ciao auth opencode`.
 Codex works the same way: install `@openai/codex` yourself, then run `ciao auth codex`. When the codex CLI is present, the pinned `@agentclientprotocol/codex-acp` adapter is used if it is already on the PATH at that version; otherwise the engine installs it on first start into its own folder, as described in [INTEGRATIONS.md](../INTEGRATIONS.md#codex). The installer has nothing to do for either adapter.
+For [Antigravity CLI](../INTEGRATIONS.md#antigravity-cli), install `agy` 1.6.0 or newer as
+the service account and run `ciao auth agy` (`agy acp --login`). Its ACP
+server is built in. Check `agy acp --help` for `--process-per-session`.
 Provider OAuth may require completing a browser flow on your own computer.
 
 The service account also needs a Git author identity for automatic workspace
@@ -96,7 +99,7 @@ does not read or change a Linux engine's start-at-sign-in state: an
 administrator who disabled the unit re-enables it with
 `sudo systemctl enable --now ciaobot`.
 
-Settings → Restart drains active chat work and re-executes the backend. A direct
+Settings → Server → Restart drains active chat work and re-executes the backend. A direct
 `systemctl stop/restart` is an administrative stop, not that application drain:
 wait for active work to finish first. Systemd allows up to 120 seconds for shutdown.
 
@@ -207,7 +210,7 @@ service account), copies the account's Claude Code sessions to the new folder's
 name, repoints `WorkingDirectory=` and `CIAO_WORKSPACE` in
 `/etc/systemd/system/ciaobot.service`, runs `daemon-reload` and starts the unit.
 If the engine does not come back, everything is put back. It refuses a folder
-the service account cannot enter. Settings → Advanced → Ciaobot folder shows this command
+the service account cannot enter. Settings → Server → Ciaobot folder shows this command
 instead of a Move button, since the service account cannot stop its own unit.
 To undo, move it back.
 

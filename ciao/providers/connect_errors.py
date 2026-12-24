@@ -63,6 +63,8 @@ _REAUTH_MARKERS = (
     "invalid_grant",
     "refresh token is invalid",
     "refresh_token_reused",
+    # OpenCode's explicit wording for expired or revoked credentials.
+    "sign-in has expired or was revoked",
 )
 
 _DNS_MARKERS = (

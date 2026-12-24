@@ -59,7 +59,7 @@ CHAT_SEARCH_MAX_CANDIDATES = 100
 CHAT_SEARCH_PAGE_SIZE = 30
 
 
-def _read_search_file(path: Path, limit: int) -> bytes | None:
+def _read_search_file(path: Path, limit: int | None) -> bytes | None:
     """Read one regular file without following any path component symlink."""
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         return None
@@ -77,7 +77,7 @@ def _read_search_file(path: Path, limit: int) -> bytes | None:
         if not stat.S_ISREG(os.fstat(file_fd).st_mode):
             return None
         with os.fdopen(os.dup(file_fd), "rb") as stream:
-            return stream.read(limit + 1)
+            return stream.read() if limit is None else stream.read(limit + 1)
     except OSError:
         return None
     finally:
@@ -471,6 +471,7 @@ def _extract_assistant_blocks(
     raw: object,
     workspace_root: Path | None = None,
     agent_root: Path | None = None,
+    resolved_paths: dict[str, Path] | None = None,
 ) -> list[dict]:
     """Return ordered text/tool_use blocks for an assistant message.
 
@@ -527,6 +528,7 @@ def _extract_assistant_blocks(
                 extract_file_touches(name, tinput),
                 workspace_root,
                 agent_root=agent_root,
+                resolved_paths=resolved_paths,
             )
             entry = {"kind": "tool_use", "name": name, "summary": summary}
             # Kept so the history builder can match this call against its
@@ -875,10 +877,11 @@ class _ActivityRun:
 class _SubagentCard:
     """One subagent call while the journal renders: its wire fields and nested steps."""
 
-    __slots__ = ("tool_use_id", "agent_type", "description", "state", "steps", "_step_at")
+    __slots__ = ("tool_use_id", "agent_type", "description", "state", "steps", "_step_at", "workflow")
 
     def __init__(self, tool_use_id: str, agent_type: str, description: str) -> None:
         self.tool_use_id = tool_use_id
+        self.workflow = ""
         self.agent_type = agent_type
         self.description = description
         # No terminal record yet: running. A launch acknowledgement or a later result settles it.
@@ -920,8 +923,10 @@ class _SubagentCard:
             "content": _subagent_title(self.description),
             "tool_name": "_subagent",
             "tool_use_id": self.tool_use_id,
+            **({"workflow_tool_use_id": self.workflow} if self.workflow else {}),
             "subagent": {
                 "tool_use_id": self.tool_use_id,
+                **({"workflow_tool_use_id": self.workflow} if self.workflow else {}),
                 "agent_type": self.agent_type,
                 "description": self.description,
                 "state": self.state,
@@ -1024,6 +1029,7 @@ def _render_acp_journal(
     cards: dict[str, _SubagentCard] = {}
     shells: dict[str, _ShellCard] = {}
     filed: set[str] = set()
+    workflows: set[str] = set()
     # Where the current turn's rows start, and whether a ``result`` closed the last turn with no
     # prompt since: a reply after that is the provider's own continuation (a wake).
     turn_start = 0
@@ -1062,6 +1068,8 @@ def _render_acp_journal(
         if call_id:
             line_at[call_id] = (run, len(run.lines) - 1)
 
+    resolved_paths: dict[str, Path] = {}
+
     def file_steps(record: dict, tool: str, call_id: str) -> list[dict] | None:
         raw_touches = record.get("file_touches") or (
             [record["file_touch"]] if record.get("file_touch") else []
@@ -1070,6 +1078,7 @@ def _render_acp_journal(
             [t for t in raw_touches if isinstance(t, dict) and t.get("file_path")],
             workspace_root,
             agent_root=agent_root,
+            resolved_paths=resolved_paths,
         )
         if not touches:
             return None
@@ -1142,6 +1151,17 @@ def _render_acp_journal(
             tool = str(record.get("tool_name") or "tool")
             call_id = str(record.get("tool_use_id") or "")
             summary = str(record.get("tool_input") or "")
+            if tool == "Workflow" and not parent and call_id:
+                if call_id not in workflows:
+                    workflows.add(call_id)
+                    begin_continuation()
+                    flush_text()
+                    flush_tools()
+                    result.append({
+                        "role": "system", "content": f"{_tool_icon(tool)} Workflow",
+                        "tool_name": "_activity", "tool_use_id": call_id, "workflow_tool_use_id": call_id,
+                    })
+                continue
             if not parent:
                 begin_continuation()
             if parent and parent in cards:
@@ -1165,6 +1185,7 @@ def _render_acp_journal(
                 flush_text()
                 flush_tools()
                 card = _SubagentCard(call_id, agent_type, description)
+                card.workflow = str(record.get("workflow_tool_use_id") or "")
                 cards[call_id] = card
                 result.append(card)
                 continue
@@ -1172,7 +1193,8 @@ def _render_acp_journal(
                 continue
             steps = file_steps(record, tool, call_id)
             if steps is not None:
-                flush_text()
+                if not parent:
+                    flush_text()
                 flush_tools()
                 filed.add(call_id)
                 for step in steps:
@@ -1196,7 +1218,10 @@ def _render_acp_journal(
                     result.append(shell)
                 shell.remember(summary, bool(record.get("shell_background")))
                 continue
-            flush_text()
+            # A nested call can outlive its card or start on a previous page.
+            # Keep the activity visible without cutting the parent's sentence.
+            if not parent:
+                flush_text()
             line = f"{_tool_icon(tool)} {tool}"
             if summary:
                 line += f" {summary}"
@@ -1210,6 +1235,17 @@ def _render_acp_journal(
             shell = shells.get(call_id)
             if shell is not None and not parent:
                 shell.settle(record)
+            artifact = record.get("artifact")
+            if (not parent and not record.get("is_error") and isinstance(artifact, dict)
+                    and isinstance(artifact.get("id"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", artifact["id"])
+                    and artifact.get("action") in ("created", "edited") and isinstance(artifact.get("title"), str)):
+                flush_text()
+                flush_tools()
+                result.append({
+                    "role": "system", "tool_name": "_filecard", "tool": "artifact",
+                    "content": artifact["title"], "action": artifact["action"],
+                    "file_path": f"Artifacts/active/{artifact['id']}/index.html",
+                })
             schedule = _schedule_card(record) if not parent else None
             if schedule is not None:
                 flush_text()
@@ -1225,6 +1261,9 @@ def _render_acp_journal(
             # A turn ends here. Its reply text must not run on into the next turn's
             # (a provider's own continuation has no user row between them).
             flush_text()
+            warning = str(record.get("warning") or "").strip()
+            if warning:
+                result.append({"role": "system", "content": warning})
             if record.get("background_progress"):
                 # A wake while background work still ran: its reply is progress (Activity).
                 _fold_background_progress(result, turn_start)
@@ -1499,6 +1538,10 @@ def _align_user_turns(
             "turn_index": abs_turn,
             "sent_at": str(row.get("sent_at") or ""),
         }
+        # The journal never saw this send. Only the durable turn itself can
+        # identify a wake safely when the two histories have different gaps.
+        if row.get("origin") == "loop":
+            user_row.update(origin="loop", unattended=True)
         refs = chat.user_turn_images.get(str(abs_turn))
         if refs is None:
             refs = chat.user_turn_images.get(abs_turn)
@@ -1547,6 +1590,20 @@ def _align_user_turns(
     # the durable row itself.
     shifts: list[tuple[int, str, int, dict]] = []
     session_pos = 0
+    # A truncated transcript may start at a failure absent from the journal.
+    # Locate it between sends only when the complete, ordered UTC timeline
+    # accounts for exactly one gap. Counts alone cannot distinguish a missing
+    # prefix from later journal-only sends.
+    if (surplus == 1 and len(durable) < expected and is_lost_like(0)
+            and durable_texts[0] not in session_counts and count - base == expected):
+        recorded = str(durable[0][1].get("sent_at") or "")
+        starts = [
+            str(chat.user_turn_timings.get(str(i), {}).get("sent_at") or "")
+            for i in range(base, count)
+        ]
+        if (all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) for stamp in [recorded, *starts])
+                and all(a < b for a, b in zip(starts, starts[1:]))):
+            session_pos = max(0, sum(stamp <= recorded for stamp in starts) - 1)
     for position, (index, row) in enumerate(durable):
         text = durable_texts[position]
         if session_pos >= len(session_user_rows):
@@ -1795,16 +1852,29 @@ def _messages_from_archived_transcript(
     archive_path = Path(chat.archive_path)
     if not archive_path.is_absolute():
         archive_path = config.workspace_root / archive_path
-    try:
-        text = archive_path.read_text(encoding="utf-8")
-    except OSError:
+    # Old installations also wrote shared archives below memory-vault.
+    # Never turn an arbitrary registry path into permanent replay data.
+    project = pcm.get_project(chat.project_id)
+    if project is None:
+        return None
+    roots = (
+        config.chats_root(project.workspace),
+        config.logs_root / "Chats",
+        config.workspace_root / "memory-vault" / "Logs" / "Chats",
+        pcm._transcripts.archive_dir(ChatContext.for_web(chat.chat_id), chat.provider).parent.parent,
+    )
+    if (archive_path.suffix != ".md" or ".." in archive_path.parts
+            or not any(archive_path.parent.parent == root / chat.chat_id for root in roots)):
+        return None
+    raw = _read_search_file(archive_path, None)
+    if raw is None:
         logger.warning(
             "Failed to read archived transcript for %s at %s",
             getattr(chat, "chat_id", ""),
             archive_path,
         )
         return None
-    parsed: list[dict] = pcm._parse_transcript_messages(text)
+    parsed: list[dict] = pcm._parse_transcript_messages(raw.decode("utf-8"))
     # Map transcript timestamp field to the frontend's sent_at key.
     for parsed_entry in parsed:
         if "timestamp" in parsed_entry and "sent_at" not in parsed_entry:
@@ -1847,7 +1917,7 @@ def _read_session_segment(session_id: str, directories: list[str]) -> list:
 _THINKING_KEEP_CHARS = 512
 
 
-def _prune_rows_for_wire(rows: list[dict]) -> list[dict]:
+def _prune_rows_for_wire(rows: list[dict], *, start: int = 0) -> list[dict]:
     """Annotate every row with its absolute index and prune oversized rows.
 
     Only ``_thinking`` rows are truncated today (head+tail with a lazy marker);
@@ -1855,7 +1925,7 @@ def _prune_rows_for_wire(rows: list[dict]) -> list[dict]:
     The unpruned row stays fetchable via the part endpoint using index ``i``.
     """
     out: list[dict] = []
-    for idx, row in enumerate(rows):
+    for idx, row in enumerate(rows, start=start):
         item = dict(row)
         item["i"] = idx
         if item.get("tool_name") == "_thinking":
@@ -1878,9 +1948,8 @@ async def _assemble_chat_messages(
 ) -> list[dict]:
     """Build the full chronological history row list for one chat.
 
-    This is the expensive part of ``GET /api/chats/{id}/messages`` — provider
-    session reads plus rendering — split out so the pagination envelope and
-    the per-part endpoint can share one assembly path.
+    Used by one-time AG-UI migration. Once published, the snapshot and native
+    events own history, including lazy part reads.
     """
     chat_id = chat.chat_id
     handover_messages = list(getattr(chat, "handover_messages", []) or [])
@@ -2018,12 +2087,14 @@ async def _assemble_chat_messages(
     failed_tool_ids = _failed_tool_use_ids(msgs)
     # Where the reply to the last Monitor event starts, until the next user record ends it.
     progress_start: int | None = None
+    resolved_paths: dict[str, Path] = {}
     for m in msgs:
         if m.type == "assistant":
             blocks = _extract_assistant_blocks(
                 m.message,
                 workspace_root=config.workspace_root,
                 agent_root=session_root,
+                resolved_paths=resolved_paths,
             )
             # Drop the CLI's "No response requested." sentinel that marks
             # interrupted turns. If the message contained ONLY that sentinel

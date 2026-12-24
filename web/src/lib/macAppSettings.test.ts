@@ -6,6 +6,7 @@ import {
   requestMacAutomaticUpdates,
   requestMacCheckForUpdates,
   requestMacDevicePreference,
+  requestMacNewChatShortcut,
   requestMacNotificationAction,
 } from './macAppSettings'
 
@@ -40,6 +41,7 @@ describe('macAppSettings', () => {
     expect(hasMacAppSettings()).toBe(true)
     expect(await readMacAppSettings()).toEqual({
       v: 1, notifications: note, updates: null, startAtSignIn: null, showInMenuBar: null,
+      keepAwake: null, hideDockIcon: null, widgetWorkspace: null, newChatShortcut: null,
     })
     expect(post).toHaveBeenCalledWith({ op: 'get' })
   })
@@ -141,11 +143,26 @@ describe('macAppSettings', () => {
       v: 1, notifications: null,
       startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
       showInMenuBar: 'false',
+      keepAwake: 1, hideDockIcon: 'true',
     }))
     expect(await readMacAppSettings()).toMatchObject({
       startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
       showInMenuBar: null,
+      keepAwake: null, hideDockIcon: null,
     })
+  })
+})
+
+describe('macAppSettings widget workspace', () => {
+  it.each([
+    { choices: [], selected: null },
+    { choices: ['a', 'a'], selected: 'a' },
+    { choices: ['a\n'], selected: null },
+    { choices: ['a'], selected: false },
+    { choices: ['a', 1], selected: null },
+  ])('isolates invalid widget preferences: %j', async widgetWorkspace => {
+    install(async () => ({ v: 1, notifications: note, widgetWorkspace }))
+    expect(await readMacAppSettings()).toMatchObject({ notifications: note, widgetWorkspace: null })
   })
 })
 
@@ -214,5 +231,59 @@ describe('macAppSettings updates block', () => {
     install(async () => { throw 'refused' })
     expect(await requestMacCheckForUpdates()).toBeNull()
     expect(await requestMacAutomaticUpdates(true)).toBeNull()
+  })
+})
+
+const shortcut = {
+  selected: 'option-command-k',
+  choices: [
+    { id: 'option-command-k', title: '⌥⌘K' },
+    { id: 'option-command-j', title: '⌥⌘J' },
+    { id: 'option-command-n', title: '⌥⌘N' },
+    { id: 'off', title: 'Off' },
+  ],
+  available: true,
+}
+
+describe('macAppSettings new chat shortcut block', () => {
+  it('parses the new chat shortcut block', async () => {
+    install(async () => ({ v: 1, notifications: null, newChatShortcut: shortcut }))
+    expect((await readMacAppSettings())?.newChatShortcut).toEqual(shortcut)
+
+    install(async () => ({
+      v: 1, notifications: null,
+      newChatShortcut: { ...shortcut, choices: [{ id: 'off', title: 'O\u0001f\u202Ef' }, shortcut.choices[0]] },
+    }))
+    expect((await readMacAppSettings())?.newChatShortcut?.choices[0]).toEqual({ id: 'off', title: 'Off' })
+  })
+
+  const nine = Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, title: `C${i}` }))
+  it.each([
+    ['selected not among the ids', { ...shortcut, selected: 'option-command-x' }],
+    ['an empty choices list', { ...shortcut, choices: [] }],
+    ['nine choices', { ...shortcut, selected: 'c0', choices: nine }],
+    ['an id with spaces and capitals', { ...shortcut, choices: [...shortcut.choices, { id: 'Bad Id', title: 'Bad' }] }],
+    ['a duplicate id', { ...shortcut, choices: [...shortcut.choices, { id: 'off', title: 'Off again' }] }],
+    ['a blank title', { ...shortcut, choices: [{ id: 'option-command-k', title: ' \u0001 ' }] }],
+    ['a non-boolean available', { ...shortcut, available: 'yes' }],
+    ['choices as an object', { ...shortcut, choices: { 0: shortcut.choices[0] } }],
+    ['a string', 'option-command-k'],
+  ])('reads a contradictory new chat shortcut block as null and keeps the rest (%s)', async (_label, block) => {
+    install(async () => ({ v: 1, notifications: note, newChatShortcut: block }))
+    const settings = await readMacAppSettings()
+    expect(settings?.newChatShortcut).toBeNull()
+    expect(settings?.notifications).toEqual(note)
+  })
+
+  it('posts exactly { op: setNewChatShortcut, id }', async () => {
+    const post = install(async () => ({ v: 1, notifications: null, newChatShortcut: { ...shortcut, selected: 'off' } }))
+    expect((await requestMacNewChatShortcut('off'))?.newChatShortcut?.selected).toBe('off')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0]![0]).toEqual({ op: 'setNewChatShortcut', id: 'off' })
+  })
+
+  it('reads a refused shortcut request as null', async () => {
+    install(async () => { throw 'refused' })
+    expect(await requestMacNewChatShortcut('off')).toBeNull()
   })
 })

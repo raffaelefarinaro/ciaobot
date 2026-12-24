@@ -1,5 +1,18 @@
 # PWA frontend
 
+**Interface language** in Settings follows the browser’s ordered
+language preferences by default. English, Italian, German, French, Spanish
+and Turkish are supported. Selecting a language stores the override in this
+browser across workspaces; Auto clears it. The interface choice leaves chat
+content, voice preferences, time zones and API payloads alone.
+
+Use `t('English source')` from `src/i18n` in a template, computed value or
+event handler. Keep user text and identifiers separate. Put translations in
+each language file under `src/i18n/catalogs/`. Each language loads on demand.
+The English source is the fallback while translations load and for missing
+entries. Use `formatLocale.value` for displayed numbers and dates; keep
+machine-readable dates and protocol values independent of the UI locale.
+
 Usage offers Today and Yesterday as local calendar days, plus the existing rolling
 ranges; comparisons use the preceding calendar day or equally long period.
 Its activity heatmap remains a fixed 52-week window. Chats and messages include
@@ -12,6 +25,16 @@ The dialog is loaded on first open and then kept mounted so its normal focus res
 An attended search creation never shares its result with a Home creation: a Home request waits and creates its own chat. If saving the local search draft fails, a retry in the same browser session checks the unfinished chat and its server history before reusing it; it refuses a changed or mounted chat, or a draft, staged attachments or messages added in the meantime. This is a fresh read, not an atomic cross-device lock.
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
+
+`ChatLayout` starts the selected pane's import alongside the workspace catalog.
+Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
+`chat-file-open.spec.ts` measures the compressed assets requested by each route.
+The upgrade prompt loads its release checks only for a changed or unknown
+installed version. The shared confirmation dialog loads the optional task
+reason field only for requests that ask for it.
+The collapsed update and expanded trace in `ChatPanel` share a 100 ms window
+for growing Markdown. Replacements and completed steps appear immediately;
+only settled text belongs in the transcript cache.
 
 If the engine rejects a message, **Not sent** shows the reason. **Retry send**
 preserves its text, file references, images and send ID, even after a tab reload.
@@ -29,6 +52,10 @@ current workspace. Browser coverage exercises desktop and phone viewports.
 Manual and interval proposals do not require a timezone; wall-clock proposals
 require an explicit timezone before creation.
 
+Settings → Shared brains defaults new links to **Selected projects** (1–100). Search by name and use the displayed IDs to distinguish duplicates or remove unavailable projects. Adding projects to a limited scope or granting **Entire workspace** requires confirmation. Scope determines which chats receive the reference. File permissions and the Memory Map are independent. Care reports aggregate counts only for project-scoped brains. Private guidance stays in the registry; each field accepts up to 1,000 characters. Push consent requires Git sync approval and the exact verified destination. Writing and publishing require a user request.
+
+**Open setup draft** rechecks the registration and opens an editable, unsent draft in a new eligible project chat. The project selector defaults to General when available and otherwise to the first eligible project. The draft names the brain, asks for an inspection and a setup proposal or guidance on the existing structure, and waits for approval. It contains no path or routing settings. Disabled and unavailable links have no setup action.
+
 The Memory Map uses one canvas for the local vault and each shared brain with
 notes. Each source has its own named force layout. Citations are drawn between
 the notes they actually connect when both endpoints are visible. Settings
@@ -44,7 +71,9 @@ the local vault usable while they load or fail. Registration changes discard
 older scans. The toolbar counts notes shown after filters; links (including
 citations) and unlinked notes describe the loaded map before filters. Notes
 with a citation are linked, including when their counterpart is hidden by a
-filter. The unchecked counts concern the local vault. Filters hide notes
+filter. **Due for review** counts eligible local notes in active categories
+before the daily limit. **With flagged facts** counts notes with at least one
+overdue or unverified list item, independently of Care's cooldown. Filters hide notes
 without moving clusters or refitting the camera. Opening a local file in the
 Memory Map returns from List to Graph and focuses its node.
 
@@ -93,9 +122,20 @@ requires a fresh edit against the updated row. A direct visit or modified
 click opens the regular Automations route. Viewing a link does not run or write
 the automation. One-off timing can be edited in the same When card.
 
+For failed automations, **Needs attention** offers **Run again** with a
+duplicate-work warning. **Open run chat** links to an available conversation;
+otherwise **View routine** opens the schedule. A project run creates a new
+chat; a fixed target reuses its chat. Pending retries block a new run.
+Bulk starts include only missed slots that did not run.
+
+In the failed chat, **Retry** resumes a session or resends an unsent request.
+If no session survived and the request may have run, Retry asks before
+replaying the saved request. A successful replay clears the failed slot;
+an unrelated reply does not count as recovery.
+
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
-Home model picker loads on first open, rather than with the Home composer.
+Home model picker shares `ComposerModelPicker.vue` with the chat composer and loads `ModelSelector` on first open, rather than with the Home composer.
 Escape, an outside press or moving focus cancels a pending open, so a late
 download cannot steal focus. The file viewer loads on first open and stays
 mounted afterward so dialog focus
@@ -114,8 +154,11 @@ startup display delay avoids showing the curtain on a warm load.
 During a live chat turn, Activity stays compact by default: one `Working` row
 shows the latest safe activity description and elapsed time. Activate the row
 with click, Enter, or Space to inspect the complete scrolling timeline; the
-expanded choice is preserved at turn completion. New activity slides within
-the preview, except when reduced motion is requested.
+trace folds at turn completion if the reader is at the bottom of both the
+chat and the trace. Otherwise it stays open until the reader returns to the
+bottom. New activity slides within the preview, except when reduced motion
+is requested. Claude Workflow appears as a single tool line without its
+script; each reported child has its own subagent card.
 
 Failure recovery sends a server-guarded “continue”, not the request or its
 attachments. Controls wait for matching fresh chat metadata and indexed history;
@@ -164,9 +207,21 @@ external editors, so the final check-to-rename window is not an atomic CAS.
 
 ## Dev workflow
 
-The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-changes` only after **View changes** is opened; **Refresh** is explicit. It shows staged and unstaged patches, untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat or checkout changes. The view is read-only and uses Vue text interpolation for paths and patches.
+`useReleaseNotes` observes the authenticated shell’s package check. It records
+the highest installed stable version per browser, silently on first use unless
+the existing update toast previously advertised that exact release. Only an
+upgrade checks the onboarding receipt before offering version-specific demos.
+If a dialog owns focus, the next package check can try again.
 
-The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup form asks only for the Ciaobot folder (with an optional separate existing notes folder), the workspace name and the password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.
+The Repository section in Chat details shows **View changes** only when the checkout may have changes (a worktree, or a linked checkout reported dirty). The button opens `RepoChangesDialog`, a window in the file viewer's frame, which reads `/api/chats/{chat_id}/worktree-changes` on every open; **Refresh** is explicit and closing returns to Chat details. It shows staged and unstaged patches as a line-by-line diff (file rows with +/− counts, hunk headers, signed added and removed lines), untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat changes or the window closes. The view is read-only and uses Vue text interpolation for paths and patches.
+
+The Origin section names chats started from Unsure even after archive.
+For a live discussion, opening Chat details reads the workspace's Unsure
+list. **Open finding** carries the workspace and chat. Queue offers to switch
+if another workspace is selected, then re-reads the list and selects only
+the row still bound to that chat.
+
+The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and manages its operational directory at `~/Ciaobot`. The form asks for the vault folder, workspace name and password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.
 
 ```bash
 cd web
@@ -178,7 +233,7 @@ npm test             # vitest
 npm run test:e2e     # Playwright browser suite (see Testing below)
 ```
 
-Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. PR-blocking minimum: `npm run build` passes.
+Type-checking runs via `vue-tsc --noEmit` as part of `npm run build`. It needs about 2 GB of heap, more than Node allows by default on a machine with 8 GB of memory or less (the GitHub macOS runner has 7 GB), so the script raises the limit. PR-blocking minimum: `npm run build` passes.
 
 The component workshop runs without an engine: `npm run storybook` serves it at
 `http://127.0.0.1:6006`, and `npm run build-storybook` writes the ignored
@@ -196,7 +251,8 @@ separate application suite.
 
 For loading stories and parity tests, follow [Loading placeholders](#loading-placeholders).
 
-The **Settings / Pages** stories mount all eleven production Settings routes.
+The **Settings / Pages** stories mount production Settings routes, including
+the separate General, Chats & models and Shared brains pages.
 **Tasks and automations / Automations** includes the production Schedule detail
 with a result and the narrow, never-run state. Both use synthetic route data.
 
@@ -272,22 +328,25 @@ After changes that touch running static assets (anything that lands in `ciao/web
 
 ## Layout
 
-Settings has six pages in two rail groups: Ciaobot (General, Devices, Providers,
-Advanced) and the active workspace (Workspace, Extensions). The Workspace page
-(`/settings/workspace`) is the selected workspace's Overview followed by the
-registry of all workspaces, which owns creation, ordering, archiving and
-restoration; `/settings/workspace#new-workspace` opens the registry form.
-Extensions holds Skills, Subagents, Commands and MCP servers as sections
-(`#skills`, `#subagents`, `#commands`, `#mcp`) under a jump bar of pills with
-counts. The router redirects the retired paths (`/settings/appearance`,
-`/settings/access`, `/settings/workspaces`, `/settings/skills` and its siblings)
-so links in older chats keep working.
-The Settings sidebar navigation loads on first entry to Settings rather than
-adding its code and styles to Home's initial shell. A slow load shows a status;
-if the chunk fails, the rail offers a browser reload after warning that unsaved
-changes will be lost.
+Project opens on Overview. The project’s chats, automations and details stay
+inside the project pane. The sidebar’s Automations destination covers the
+workspace and stays inactive when browsing a project’s schedules.
 
-The expanded sidebar places the six destinations above one contextual scroller (including Settings and Memory filters), with workspace selection in a fixed footer. Its upward menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
+Settings uses a searchable, grouped list and a single detail pane. Keep the
+destination labels in `lib/settingsNav.ts` and search controls in
+`lib/settingsSearch.ts`. The sidebar loads the catalogue on mount. A search
+also reads the server capabilities needed for conditional entries. Results
+show the parent path, expand disclosures and briefly highlight the focused
+control. Navigation and user focus changes cancel pending focus. Deep links from
+older chats still reach the corresponding control, including
+`/settings/workspace#new-workspace` and `/settings/extensions#mcp`.
+Settings navigation ships with the sidebar so it remains usable if the
+separate Settings view fails to download. That view offers a browser reload
+after warning that unsaved changes will be lost.
+
+`/settings/workspace?brainReview=<id>#settings-shared-brains` opens the signed-in shared-brain review in the active workspace. The opaque id selects an in-memory proposal. Only the confirmation button submits the separate browser confirmation value. The read-only preview and the ordinary picker are mutually exclusive.
+
+The expanded sidebar places primary navigation above one contextual scroller, with workspace selection in a fixed footer. Desktop Settings keeps Home and history controls above its index. The workspace menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
 
 Onboarding's Access stage chooses the runtime approval mode and states, with the agent CLI's permission-docs link, that bypass is full user access (`lib/permissionDocs.ts`). It writes only explicit changes through workspace settings; an unset permission mode remains unknown/engine default and is never presented as a known guarantee.
 
@@ -297,11 +356,15 @@ web/
   src/
     main.ts               Vue bootstrap + iOS viewport / keyboard / zoom plumbing
     App.vue               root component; loads the global stylesheet
-    styles/app.css        global CSS tokens (--bg, --fg, --accent; `data-text-contrast="soft"` on `<html>` lowers --fg; `data-body-font` swaps --font), caret, shared focus utilities
+    styles/app.css        global CSS tokens (--bg, --fg, --accent; `data-body-font` on `<html>`, set by the colour theme, swaps --font), caret, shared focus utilities
     router.ts             routes: /login, /, /chat/:id, /project/:id, /schedules, /tasks,
-                           /memory, /stats, /settings, /settings/:tab
+                           /memory, /stats, /settings, /settings/:tab, /quick
     components/           one Vue SFC per feature pane (including HomeIntake, HomeReviewSummary, UsageView (the /stats Usage page; data from lib/usageStats.ts),
                            CommandPaletteModal, FileViewerModal, NotificationBell (the inbox bell and its popover or phone sheet), NotificationInboxList (the inbox body), HomeNoticeWindow, HousekeepingStrip (Home's single "Needs you" list above the composer: workspace-health errors and operator notices, one title, one line and one primary button per row) with NeedsYouRow (the row and its ⋯ menu), and WebhookTriggers)
+    components/TaskSidebarList.vue  the expanded Tasks sidebar loads the board's
+                           lanes on demand. The page owns the read; the list shares
+                           its store. Home and chat get badges from taskSignals
+                           and the shared task list reader in lib/taskRows.ts.
     components/TaskBoardView.vue  the `/tasks` route entry point: a thin wrapper that
                            renders `TaskWorkspaceSurface.vue` and forwards its
                            `open-sidebar` request and the open task's pull-to-close, and
@@ -328,7 +391,7 @@ web/
     components/settings/  panels split out of SettingsView.vue (the host's start-at-sign-in row is
                            SettingsEngineLogin.vue; SettingsWorkspaceOverview.vue opens the Workspace page;
                            SettingsWorkspaceModels.vue is its Chats and models card;
-                           SettingsClaudeTrim.vue is the Providers page’s workspace-scoped Claude context trimming card (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
+                           SettingsClaudeTrim.vue holds workspace-scoped context trimming under Providers → Claude Code → Advanced (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
                            SettingsAllWorkspaces.vue is the Workspace page's last card: boxed
                            rows, the short New workspace form and Archived; rows reorder by
                            drag, Alt/Option+Up/Down on the handle, or Move up / Move down in
@@ -348,7 +411,7 @@ web/
                            actions into it on a phone, with no media-query listener
     components/ListRow.vue  the page lists' one hairline row: Home's chats and the Automations pages;
                            lib/listRoaming.ts is the arrow-key roaming they (and the sidebar's Automations rows) share
-    components/DockedWindow.vue  a page rail's docked window (Home, Memory, Settings and Automations):
+    components/DockedWindow.vue  a page rail's docked window (Memory, Settings and Automations):
                            the Chat details window's surface, border, radius, shadow and 44px title bar
                            over hairline `docked-row` links and `docked-fact` definition rows
     components/Automation*.vue  the Automations pages: AutomationSchedulesPage (system routines, your
@@ -406,7 +469,9 @@ browser supports sharing that file type, alongside the existing Download.
 Safari/iOS may not expose the installed app as a share target; ordinary file
 attachment remains available there. PWA features need HTTPS or localhost.
 
-Permanent install guidance lives in Settings → General → **Use Ciaobot as an app**
+Inside the iPhone and iPad app, Settings → **Notifications** reads the native authorization state and device preference through `ciaobotNative.notifications`. Only enabling can prompt. The card refreshes when the app returns from iOS Settings. Older apps keep their manual Settings instructions; neither version subscribes to Web Push.
+
+Permanent install guidance lives in Settings → Devices & access → **Use Ciaobot as an app**
 (`components/settings/SettingsAppInstall.vue`), not in the Home setup reminder:
 that reminder can be closed for good, and its X is the only dismissal control
 it has. The card keeps the general facts — installing is optional, the browser
@@ -420,7 +485,9 @@ holds both URLs and `nativeAppForDevice()`); the Home setup card and the
 notifications card follow the same rule. It reports the reader's
 current platform as a highlight, never a filter: all five rows are always on the
 page, and it only claims what this window can see (`isStandalone`), because a
-browser tab cannot know whether the app is installed on the device. Inside Ciaobot for Mac, which sets `window.__CIAOBOT_DESKTOP__` (`isDesktopClient()` in `lib/pwaPlatform.ts`), the install card is not shown, the Home setup reminder is not shown, and the notifications card mirrors the menu bar's Settings → Chat Notifications row through the `ciaobotAppSettings` bridge (`lib/macAppSettings.ts`, the only reader of that handler): a switch drives the same row, or a button opens System Settings when macOS blocks it, and the card re-reads on the app's `ciaobot-app-settings-changed` event. A Mac app without the bridge keeps the static "Handled by the Mac app" text. The Updates card leads with a **Ciaobot for Mac** row (`components/settings/SettingsMacUpdates.vue`): the app's status, a switch for Install Updates Automatically and a Check for Updates… button, the same actions as the tray. When updates are unavailable the native reason is shown as text and both controls are disabled. A Mac app without the Updates block shows no such row and keeps the engine's own text.
+browser tab cannot know whether the app is installed on the device. Inside Ciaobot for Mac, which sets `window.__CIAOBOT_DESKTOP__` (`isDesktopClient()` in `lib/pwaPlatform.ts`), the install card is not shown, the Home setup reminder is not shown, and the notifications card controls native Chat Notifications through the `ciaobotAppSettings` bridge (`lib/macAppSettings.ts`, the only reader of that handler): a switch drives the same row, or a button opens System Settings when macOS blocks it, and the card re-reads on the app's `ciaobot-app-settings-changed` event. A Mac app without the bridge keeps the static "Handled by the Mac app" text. The Updates card leads with a **Ciaobot for Mac** row (`components/settings/SettingsMacUpdates.vue`): the app's status, a switch for Install Updates Automatically and a Check for Updates… button. When updates are unavailable the native reason is shown as text and both controls are disabled. A Mac app without the Updates block shows no such row and keeps the engine's own text.
+
+**Quick entry (`/quick`).** Ciaobot for Mac's New Chat panel hosts `/quick`, a top-level route with no `requiresAuth` whose component is `components/QuickEntryView.vue`, not `ChatLayout.vue`: no sidebar, header, global shortcuts or chat sockets, and no login form. Nothing in the app links to it. The page probes `/api/auth/check` with a raw `fetch` (4 s), runs the store's composer-only `bootstrapQuickEntry()` (saved active workspace, `/api/workspaces`, `/api/projects`; 10 s), and then renders `HomeIntake` with `variant="quick"`. The page leads with a small header holding the shared `Wordmark` (`size="sm"`, theme-matched artwork, `alt="Ciaobot"` as its one accessible name, no focus stop) in every state, so the floating panel reads as Ciaobot; `HomeIntake` itself has no header, so Home's composer is unchanged. The quick variant is Home's composer alone: Send needs text (the engine refuses an empty first prompt), so staged files without text show *Add a message to send the attachments.*; Attach, drop and paste stage files as on Home; the chat is created with `deferOpen`, each staged item is uploaded on its own without staging (`uploadImagesUnstaged`, `uploadChatAttachments`, `importDesktopDrop`), and the first message is delivered over HTTP with `submitPrompt` (`POST /api/chats/{id}/prompt`), so `created` is reported only once the engine accepted it and the route never changes. A refused send shows one inline `role="alert"` line and keeps the text and attachments; the created chat and the items already uploaded into it are kept for a retry, which starts one fresh chat if that chat was deleted or archived. An abandoned retry chat (project or model changed, the failure dismissed with Escape, the composer cleared) is deleted with `DELETE /api/chats/{id}?only_if_empty=1`. In the Mac app the page shares `localStorage` with a live main window, so it is read-only there: it never calls `fetchAll` or a persisting store writer, writes no `ciao-*` key and posts no `sync-unread` map to the service worker. `lib/quickPanelBridge.ts` is the only reader of the `ciaobotQuickPanel` script message handler. Its one-way messages are `hello` (with the page state `checking`, `ready`, `unreachable`, `loadFailed` or `signIn`, posted on mount and after every state change and settled check, in every state, so the panel can tell an older server that redirects `/quick` to Home), `resize` (the content height, or 460 px while a picker, sheet or dialog is open), `close` (a bare Escape nothing inside owns, never during a send), `sending`, `sendFailed`, `created {chatId}` (with `voice: true` when Start voice mode created the chat; see *Native chat voice*) and `needsSignIn`. The native side dispatches `ciaobot-quick-show` each time it shows the panel; the page refocuses and re-checks without unmounting the composer, and never while a send is in flight. A 401 from any `api.*` request on `/quick` makes `toLogin()` in `lib/api.ts` dispatch `ciao:quick-sign-in-required` instead of navigating; uploads watch their own status for the same signal. Without the bridge (a browser opening `/quick`) a created chat opens at `/chat/<id>`, a refused session goes to `/login?returnTo=/quick`, and Escape does nothing. `App.vue` shows no startup, restart or offline curtain on `/quick`, never reconnects sockets after an outage there and never writes `ciao-workspace-color`.
 
 The one-time *Your Ciaobot* card on Home (`components/HomeWelcomeCard.vue`,
 state in `composables/useWelcome.ts`) shows the workspace folder, the generated
@@ -477,7 +544,7 @@ the scrim's colour when the menu opens.
 - All of this lives in `lib/viewport.ts` (`installViewportPlumbing()`, called once from `main.ts`, idempotent) and is pinned by `lib/viewport.test.ts`. Add a test there for any change to the measurement rules. The module also exports `viewportHeight()` / `viewportWidth()` (the size a `position: fixed` element should measure against) and `onViewportChange()`, wrapped for components by `composables/useViewportHeight.ts`.
 - Viewport meta in `index.html` carries `interactive-widget=resizes-content` on purpose. With that flag, when the iOS keyboard opens the layout viewport shrinks alongside the visual viewport. The keyboard-open detection relies on this: it tracks the tallest viewport height seen per orientation and toggles `html.keyboard-open` when the current `visualViewport.height` drops below ~85% of that max.
 - `--app-h` is set to `window.visualViewport.height` (falling back to `innerHeight`) only while the keyboard is open, so the chat layout snaps instantly when it opens. When it closes the property is removed and the layout falls back to `100dvh`, the full screen in an installed PWA; a pixel height left behind there is the dead band under the composer. Plain `100dvh` alone is not enough while the keyboard is up on iOS Safari; it does not update until the user interacts with the page.
-- Fixed phone sheets that must remain reachable above the keyboard use `--app-h` (falling back to `100dvh`) for their available height, rather than assuming the full screen is visible.
+- Fixed phone sheets that must remain reachable above the keyboard use `--app-h` (falling back to `100dvh`) for their available height, rather than assuming the full screen is visible. The phone sidebar drawer is one of them: its height follows `--app-h`, and the inline project-rename editor scrolls its row into the shrunken context scroller whenever the viewport resizes.
 - `visualViewport` `scroll` events are intentionally NOT listened to. iOS fires them while the page shifts to keep the caret visible during multi-line typing, and re-reading `vv.height` there can latch a stale/smaller value, collapsing the messages area.
 - The viewport is re-measured on `visibilitychange` (visible) and `pageshow`, each time as a short burst (0/50/200/500ms) rather than a single read. iOS suspends JS while the PWA is backgrounded, and if the keyboard was open it gets dismissed during the suspension with no `resize` ever reaching the page, so the keyboard-open state (and the `--app-h` pinning the layout to the shrunken viewport) stays latched and the layout keeps a dead zone under the input bar. The burst exists because `vv.height` still reports the stale value at the instant of resume. The resume path deliberately does NOT reset the tallest-seen height: if the keyboard is genuinely still up at resume, that would record the shrunken height as the maximum and keyboard-open would never be detected again.
 - When the keyboard closes while a text field still holds focus (the user swiped it away), the field is blurred and the viewport re-measured. iOS otherwise keeps the page shifted for the focused field, leaving a status-bar-high gap above the pane header until focus moves.
@@ -491,7 +558,7 @@ Browser pinch zoom remains enabled for accessibility in both Safari tabs and
 standalone PWA mode. Do not add `user-scalable=no`, `maximum-scale=1`, or
 WebKit gesture-event blockers. Individual controls may use
 `touch-action: manipulation` to avoid delayed/double activation without
-disabling page zoom. The in-app font scale under Settings > General > Appearance is an
+disabling page zoom. The in-app font scale under Settings > Appearance is an
 additional convenience, not a replacement for browser zoom.
 
 iOS Safari auto-zooms the viewport when an input/textarea/select gets focus
@@ -508,9 +575,68 @@ falling under 16px. The desktop tightening override is gated on
 (iPad portrait/landscape) never get the smaller typography. Do not weaken
 either rule.
 
+### Chat images
+
+Assistant transcript images use viewer links. The sanitized Markdown and HTML
+pass replaces inline images before insertion, including on streaming updates
+and restored messages. Workspace links use the chat's file resolver; uploaded
+images open by URL. External images remain ordinary web links. User attachment
+chips and Markdown document previews keep their existing rendering.
+
+### HTML preview size
+
+Ordinary HTML previews render through 10 MiB. The pinned panel and modal
+check `HEAD /api/workspace-html` alongside the sandboxed frame. On a 413,
+the parent viewer offers **Download Anyway** using the exact resolved path.
+The frame has no download permission. Code editing and snapshots retain
+their separate 2 MiB limit.
+
 ### HTML artifact highlights
 
+`ArtifactLink` handles links in file, pinned and library detail previews.
+The injected bridge cancels non-fragment anchor navigation. A plain click
+or Enter offers a destination; Alt+click, selections and highlights retain
+their comment behaviour. The host checks the focused sandbox window, transient
+activation and URL. A frame can forge messages during any gesture, so the
+destination stays fixed until the reader opens or cancels it. Only a trusted
+click in the host follows it: `appLinks.ts` handles supported app routes and
+an isolated new tab handles external HTTP(S) through the usual shell policy.
+Thumbnail responses omit the bridge.
+
+Home’s **Pinned** shows a compact list using the library’s workspace index and saved flag. It never loads thumbnail frames. Opening an artifact follows the revision-checked chat and pin flow. **Add** loads a searchable picker on demand. Completed tasks and archived artifacts stay out of Pinned and the Add picker; their stored keys remain so a reopened task or unarchived artifact returns. Chat and task membership and mixed order are browser preferences keyed by workspace. Only typed IDs are stored in the order. Missing IDs survive a partial read, and each item must resolve against its current workspace before display. The library keeps its independent grid/list preference.
+
+The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets the row or pane’s chat in the selected workspace. `useHomePinOrderStore` synchronizes those actions with Home’s mixed pin order. Pinning appends the chat after saved artifacts that have no local position yet. The store uses Home’s mounted artifact index when available; a direct chat reads the index on pin and rechecks the workspace and chat before writing. Unpinning removes only the chat’s typed ID. Neither action navigates or changes the draft.
+
+When the pane is 940px or less, the single Home sidebar moves below the chats in one column and At a glance starts collapsed behind its chevron, like the phone sidebar; expanding it shows the review rows, Workspace care, Memory and Today. Pinned stays visible, and pinned chats stay out of ordinary recents. On phones (767px and less) hide the separate Pinned section and show pinned chats in ordinary recents instead. Each pin’s ⋯ menu offers available moves and **Remove from Home** alongside drag ordering. Crossing the stacking breakpoint closes the menu and returns focus to the same trigger when visible. The Add picker stays open across the resize. Reordering keeps focus on the moved pin. Removal focuses the next pin, the previous one at the end, or **Add** when empty.
+
+With no visible pins, show **＋ Pin something** while loading and when empty. Announce loading to screen readers and keep errors and retries visible. A single hairline above At a glance separates it from Pinned, even with the Add dialog between them in the DOM. Hide that line with Pinned on phones.
+
+Home reuses each workspace’s in-memory artifact index for one minute (including empty lists) and Today counts for two minutes. On return, stale results stay visible during refresh. Artifact edits update and invalidate the index. Today counts expire at local midnight.
+
+**Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home offers an explicit answer for a connected, simple native question or an open structured input request. Other decisions open the owning chat. A choice alone never sends a message.
+
+Home shows the entire question. A native answer requires an open chat socket at submission and is attempted once. If sending throws, the socket drops or acknowledgement times out, check the chat before trying again. Ordinary chat answers retain their reconnect queue. While an answer for the same request is queued, Home offers **Open chat** and the store blocks a competing Home response. The Add picker reports loading and errors by source, so an artifact refresh leaves chat and task results available.
+
+Creating an artifact from an HTML file in a chat keeps the current conversation open. The viewer saves a copy, resolves the artifact discussion and replaces the original pin with the managed entry page using the acknowledged pin revision. A newer pin wins. The source file remains available separately. The managed header uses the title from the existing revision check, including after a rename. Library-created artifacts can still have dedicated chats.
+
 Comment highlights inside an HTML artifact are painted with the CSS Custom Highlight API, which Safari only has from 17.2. Older iOS Safari and desktop-shell webviews still open artifacts, so the bridge (`ciao/web/artifact_bridge.py`) keeps a `<mark>` fallback for them. The fallback changes the document's DOM, and so it never wraps whitespace-only text or text that is a direct child of table structure. Keep the fallback until 17.2 is the floor.
+
+### Conversation protocol
+
+`src/lib/agUi.ts` reduces AG-UI events for both `/ws/chat/:id` and
+`/api/chats/:id/messages`. Socket instances own partial tool arguments.
+History reads use isolated buffers and never trigger live effects such as
+permission prompts, notifications or send acknowledgements. Each paginated
+slot holds either one snapshot message or one run. A run can produce many
+rendered rows; `i` identifies its slot and `run_row` identifies a row within
+it. `messages/part` expands pruned snapshot rows only.
+
+Composer sends use `RunAgentInput` with one user message. The same send ID
+survives retries as `runId` and the message ID. Queue options, image references,
+retry origin and voice corrections travel in `forwardedProps.ciao`. The
+engine's additional event fields live in `ciao`; application controls arrive
+as `CUSTOM` events named `ciao.*`. Client control commands and the separate
+`/ws/events` awareness socket retain their existing protocols.
 
 ### WebSocket suspension
 
@@ -520,11 +646,108 @@ For chats, replace the events socket without waiting for the old socket to close
 
 ### Model chips and the workspace default
 
-Model chips (chat composer, Home, task hand-over) read `<provider> · <model>` with the registry's `short_label` (`Claude Code`, `Codex`, `OpenCode`) and the model's readable name. `lib/modelSections.ts` matches Claude Code's `default` entry to the one concrete row it runs (`modelAliases` then maps a stored `default` to that row in every `ModelSelector`; ambiguous or unreadable descriptions keep a "Claude Code's pick" row) and names it by its `description` in `provider_catalog_evidence` (the concrete model it runs) and shows the provider alone until that is known; provider defaults are no longer badged. `lib/newChatModel.ts` resolves the workspace default for Home and task hand-overs (the workspace's model override for its provider, else the catalog's provider default): the list highlights it, picking it while following the default stores nothing, and after a pin a *Use workspace default (…)* row clears the pin. Home reads the model catalog when it mounts and after every workspace switch (the switch clears the store's catalog), so the chip names the model before the picker opens and keeps its width; on a cold engine each read starts each provider's catalog probe once (up to 25 s, cached afterwards), which is the accepted cost. Task hand-overs resolve the default against the active workspace, the only catalog the task store holds; the hand-over sheet closes on a switch. The chat composer picker offers **Refresh**, which forces `/api/models?refresh=1`; provider catalogs are cached for one hour and stale entries are refreshed in the background hourly. `ModelSelector` ignores outside presses that come from a footer menu marked `data-model-picker-menu`. `model-chip-stable.spec.ts` checks the chip's box is identical open and closed and the popover's width at 1280×800, 1280×900 and 390px.
+Chat, Home and quick entry show a provider logo beside the model, falling back to provider text for an unknown logo or unnamed model. Their tooltips, accessible names and the task hand-over chip read `<provider> · <model>` with the registry's `short_label` (`Claude Code`, `Codex`, `OpenCode`, `Antigravity`) and the model's readable name. `lib/modelSections.ts` matches Claude Code's `default` entry to the one concrete row it runs (`modelAliases` then maps a stored `default` to that row in every `ModelSelector`; ambiguous or unreadable descriptions keep a "Claude Code's pick" row) and names it by its `description` in `provider_catalog_evidence` (the concrete model it runs) and shows the provider alone until that is known; provider defaults are no longer badged. `lib/newChatModel.ts` resolves the workspace default for Home and task hand-overs (the workspace's model override for its provider, else the catalog's provider default): the list highlights it, picking it while following the default stores nothing, and after a pin a *Use workspace default (…)* row clears the pin. Home reads the model catalog when it mounts and after every workspace switch (the switch clears the store's catalog), so the chip names the model before the picker opens and keeps its width; on a cold engine each read starts each provider's catalog probe once (up to 25 s, cached afterwards), which is the accepted cost. Task hand-overs resolve the default against the active workspace, the only catalog the task store holds; the hand-over sheet closes on a switch. Home and the chat composer use the same `ComposerModelPicker.vue` chip and `ModelSelector` picker; both offer **Refresh**, which forces `/api/models?refresh=1` in a chat and `/api/models?workspace=<name>&refresh=1` on Home; provider catalogs are cached for one hour and stale entries are refreshed in the background hourly. `ModelSelector` ignores outside presses that come from a footer menu marked `data-model-picker-menu`. `model-chip-stable.spec.ts` checks the chip's box is identical open and closed and the popover's width at 1280×800, 1280×900 and 390px.
 
-In a narrow chat split, the composer hides the send shortcut hint to make
-room for its controls. The provider label can ellipsise if space is still
-tight; the model button retains its full accessible name and tooltip.
+The chat toolbar responds to `chat-composer` and `chat-pane` widths. It drops
+the send hint, then shrinks and reduces Model and an active Loop to icons as
+space runs out; both keep their full accessible names and tooltips. When a
+Loop, running-work count and Dictate are all present with the model, Attach and
+voice/Send, the six controls stay on one row down to a 320px phone viewport
+with 44px touch targets. When the pane is narrower than the six icon buttons
+(phones below 300px and splits below 350px), active dictation and voice modes
+wrap their controls, while the normal toolbar switches to the compact bar
+described next. Chat imports `ChatVoiceButtons` eagerly so native quick actions
+have recording controls mounted as soon as the empty composer advertises
+readiness.
+`composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
+
+When the full chat composer row still cannot fit on one line after those
+shrink rules, and no dictation or voice mode is active, the chat bar collapses
+to its primary action (Send, Stop generation or Start voice mode) and a gear
+button. Active dictation and conversational voice keep their full wrapping
+controls so recording stays reachable.
+The collapse is measured from the live controls on mount, pane resize and
+control-state changes — not a fixed breakpoint — and the normal full bar stays
+unchanged whenever it fits, with the gear hidden and the model chip in place.
+The gear accepts clicks immediately. Chat loads `ComposerOptionsMenu.vue` only
+when the bar becomes compact. It opens upward and holds Model (with the current model
+and thinking detail), Attach (the native host's **Attach a copy** and **Use in
+place** choices), the chat's own Loop and **Stop loop** when it has one, a
+**Running work** status row when agents or shells run, and the voice actions
+below a divider. Opening the model picker from the gear suppresses the menu's
+focus return so the picker's search field keeps focus; closing the picker by
+Escape returns focus to the gear and never closes the chat. The hidden model
+chip stays `inert` until it is chosen, so keyboard focus cannot land on an
+invisible control. `composer-overflow.spec.ts` covers the compact bar, its
+menu, model picker focus and restoring the full bar at a wider width;
+`ComposerOptionsMenu.test.ts` covers its rows, conditional loop/work/voice
+states and emitted actions.
+
+### Native chat voice
+
+When the Mac bridge advertises `window.ciaoManualVoice`, **Start voice mode** defaults to manual turns. It adds `manual: true` to `listen`, using the same local Apple or Fluid engine as Dictate. Wait for **Listening**, speak, then press Enter or Space to send. Pauses never submit and the dock shows no live words. The next press starts another recording, even during work or narration; press again to send through the normal queue. Starting capture stops speech. Manual playback omits `monitor` and never opens the microphone. Focused controls keep their keys. After switching away, use **Resume**.
+
+**Voice settings → Hands-free mode for future conversations** stores `ciao.voice.handsFree` for the next session so changing modes preserves the current recording. iOS and older Mac bridges keep the existing hands-free behavior. Live captions, silence deadlines, transcript editing and spoken interruption below apply to hands-free conversations only.
+
+Speech is transcribed on device. Each recording sends `{ op: 'listen', id, language }` to the native bridge, adding `continuous: true` for standalone dictation. **Voice settings → Language** defaults to **Auto (device language)** and remembers the selection in `ciao.voice.language`. Standalone dictation on Auto names the interface language when Fluid Speech Pro lacks it (`lib/voiceLanguages.ts`, today Turkish), so Apple takes it.
+
+On supported Macs, iPhones and iPads, **Settings → Voice → Dictation** selects Apple Dictation or Fluid Speech Pro. The native `ciaobotDictationModel` handler accepts `{op}` only on `/settings/advanced#voice-models`. `status` reads device state, progress and the selected `engine`. Only offer `apple` and `fluid` when the bridge reports that field. Like `download`, `cancel` and `remove`, these operations need a matching trusted button click. Download and removal also need native confirmation. Downloading selects Fluid after verification. Selecting Apple keeps the installation. A single installation serves all connections on the device. Apple handles unsupported languages and dictation without an installed model.
+
+Standalone dictation may send `preparing` while verifying or loading the model. Show **Preparing dictation…** with Cancel available until the matching `recording` event. Bridges that omit these events retain immediate capture. During recording, microphone levels drive the meter and the inline waveform beside the elapsed timer in Chat, Home, Quick Entry, comments and shared writing fields. The timer lives in the text mirror and never enters the draft. Stop and Send request `finish` once and wait for the matching `final` or `error` without a web timeout. Send can also be pressed while Stop is pending. Editing after Send keeps the result as a draft. A final received during IME composition waits for the committed edit and returns to the draft. Cancel keeps manual edits and ignores late results. Fluid Speech Pro returns text only when the recording ends. Hands-free voice uses Apple’s live recognition.
+
+Standalone dictation inserts the completed transcript once at the original caret or in place of a selection. Partial recognition never changes the draft. A waveform marks where speech goes, even when you move the keyboard cursor. Type anywhere without stopping capture. Space types and Enter always inserts a newline during Dictate; Command/Ctrl+Enter sends. Tap the microphone again to stop. Only sending the matching message can forward up to eight single-word spelling pairs to Workspace Care. They stay out of chat text, local history and retry storage. An abandoned or recovered draft carries no corrections.
+
+In voice mode, settings and the close X sit beside the status. Settings includes microphone mute and, once live words exist, **Edit transcript**. Editing requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
+
+Conversational voice shares the chat composer surface instead of replacing it. Upload progress and staged attachments stay above the live caption or transcript editor, and the model picker and Attach button stay the same mounted DOM controls across text, dictation and voice mode; only the bottom-right voice/dictate/send controls swap to the voice controls. `.voice-dock` is on that shared composer only while conversational voice is active, with `.controls` and `.transcript .status` inside the same ancestor. Staged attachments survive voice mode and send with the spoken message through the normal attachment lifecycle. Only typed text (`inputText.trim()`) blocks voice mode as an unsent draft; Quick Actions still require `hasComposerContent` false. A paperclip upload in flight does not end voice mode; **Send** during it returns the spoken words to the editable draft instead of sending. On narrow phone widths the composer bar wraps the voice controls onto a new row so every control keeps its 44px target without horizontal overflow.
+
+The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the conversation dock on the shared composer and pauses for questions and approvals.
+
+For widget actions the shell creates a chat. On a warm main window it awaits
+`window.__ciaobotOpenQuickChat(chatId)` to open `/chat/<id>` in place, keeping
+Home drafts and staged files alive. A `true` result confirms the route only.
+The active, empty native composer publishes `window.__ciaobotQuickActionsReady
+=== true` only after a successful empty history read. The shell checks that
+navigation and dispatches a single
+`ciaobot-quick-action` window event with `detail.action` set to `chat`, `voice`
+or `dictate`. The composer withdraws readiness before focusing or starting
+capture. The native bridge owns microphone authorization; a URL cannot request it.
+
+Staged comments already contain a written reply, so the chat toolbar shows Send and Dictate. Files alone keep Start voice mode available as a secondary action. Child tool calls update their subagent card without splitting the foreground reply or reopening a finished turn.
+
+The **Voice** picker lists the selected installed Phonon model’s speakers. A single voice stays visible with selection disabled. Mac Preview uses the saved choice. Show this control only when `supportsVoicePicker` is true. The trusted change on `select#voice-speaker-picker` uses the selected option’s `data-model` and optional `data-voice` to authorize the same `choose` request.
+
+The Fluid dictation card sends `download` when missing and `fluid` when installed. Its `data-dictation-op` must match the request at click time. `TransferFill` shares the attachment animation and reduced-motion behavior. Progress comes from native status replies.
+
+On Mac and iOS with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the Mac app accesses Hugging Face credentials. A new choice clears the previous chat output override. Other clients retain **Voice settings → Output**. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+
+The iOS app sets `window.ciaobotSingleVoiceModel` and reports `macSource: true` on the library and dictation status. Enable a transfer only with `available: true` on the selected model or dictation status. Install missing models in **Settings → Voice** on the connected Mac, then **Recheck** on iOS. The Mac supplies files only. Playback and transcription run locally even after disconnecting. Keep `select#voice-model-picker`, `button[data-voice-op][data-model]` and `button[data-dictation-op]` for trusted native gestures. Older iOS dictation handlers without `macSource` must never receive `download`, including on retry. Keep removal available and ask the user to update.
+
+The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
+
+While **Thinking**, the paused microphone offers **Dictate follow-up**. Each tap starts one recording. In hands-free mode, silence submits through the normal composer queue unless you choose **Edit** or **Use text**. If the agent finishes during capture, sending starts a new turn. The microphone returns to its previous mute setting. The running task is never interrupted.
+
+During generation, speak complete sentences from the main agent’s visible text as they arrive. ACP does not generally label text phases, so a sentence spoken before a tool call can become a progress note. Explicit commentary uses the cue path. Never narrate reasoning, tool output or child deltas. At completion, continue with the unread tail. A spoken interruption before completion uses the normal message queue. For **Listen**, the message is already complete; native Phonon streams the audio without waiting for the whole message to render.
+
+For a hands-free reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
+
+Standalone **Dictate** sends `continuous: true` on `listen`. Pauses and typing leave the microphone open until you finish. During hands-free conversations, including follow-ups, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). On Mac and iOS, the 3.35-second pause starts with 350 ms of quiet before the waveform switches to a three-second countdown. Speak again or activate **Keep talking** to renew the pause. The countdown is visual. Outside review, only a native final can trigger hands-free sending.
+
+`CommentComposePopover` loads the same native microphone in dictation-only mode for chat, file and artifact comments. Add comment waits for the final transcript; Cancel discards capture.
+
+`DictationField` wraps an explicitly selected text input or textarea. It renders its slot alone in a browser. In the native apps it adds a microphone and the same `DictationWave` and live ink used by the composers. Ctrl+Alt+V toggles dictation in the focused field. Stop leaves editable text. On Mac the field offers Cancel while waiting for transcription, including when a bridge stops responding. The `recording` event lets a form hold its save action during recognition; Delegate awaits `finish()` before starting the task. A pending recording requires a matching final with recognized speech. If IME composition overlaps `finish()`, the merged instructions stay editable until the user clicks Delegate again. Cancellation, visibility loss and errors block submission until the user edits the field or completes a new take. Keep credentials, paths, command lines, structured values and terminal input outside this wrapper.
+
+Home's and `/quick`'s composer (`HomeIntake`) offer the same **Dictate** and **Start voice mode**. `HomeIntakeVoice.vue` holds them and is fetched only when the bridge is present, so Home in a browser never downloads dictation code. The chat composer and Home share `composables/useComposerDictation.ts` (inline dictation into the textarea, caret and selection tracking, IME merging, spelling corrections, the leave guards); `HomeIntake` keys its session `composer:home` or `composer:quick`, sends a dictation's **Send** through its normal Send and forwards the corrections with Home's first message (the `/quick` HTTP prompt carries none). Home has no chat to talk to, so **Start voice mode** (and Control–Option–V there) creates the chat as Send does on an empty composer and arms it with `armVoiceMode(chatId)` (`lib/voiceHandoff.ts`); the chat's `useChatVoice` claims the arm once, when it mounts or once its history has loaded, and opens voice mode without replaying the latest reply. An unclaimed arm expires after a minute. On `/quick` the chat is created with `deferOpen` and no first message, and the page posts `created {chatId, voice: true}`; the Mac app then opens the chat in the main window and dispatches `ciaobot-voice-start` `{chatId}` on its `window`, which `main.ts` listens for from page load. Without the panel bridge, `/quick` arms the chat in the same document and routes to it. The native gesture rule still holds: if the chat opens after the click's one-second activation window (or in another window), voice mode opens paused on *Select Resume to keep talking*.
+
+`{op: 'conversation', active: boolean}` tells iOS when the voice session spans multiple requests, including the wait for an answer. Leaving the session releases its screen-awake request.
+
+Only explicit **Listen** playback changes the message action to **Stop**. Automatic narration uses **Skip** in the voice dock, including after streamed speech becomes a saved reply.
+
+Standalone playback also keeps **Stop** above the reply field. When `window.ciaoVoicePause` is true, **Pause** and **Play** send `{op: 'pause' | 'resume', id}` to the same native player. Keep the current highlight and defer any subsequent request until Play. Older apps retain Stop alone.
+
+On clients with playback markers and CSS highlights, **Listen** derives its text and ranges in one pass over rendered Markdown. Each paragraph, heading, list item or table cell starts a new passage. Pack complete sentences within Phonon's 320-byte UTF-8 prompt limit and group passages into requests of up to 2,000 UTF-16 units. Marker indices restart with each request. `chat-listen.spec.ts` checks both inline formatting and repeated table cells.
+
+For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
 
 ### Chat permission mode picker
 
@@ -541,9 +764,20 @@ navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
 Keep composing/IME input out of both paths.
 
+Desktop `chat-pane` widths under 386px keep Close and show a two-line title
+beside the same ⋯ menu phones use for Chat details and Archive. Open the title
+to read the full name and project above recent chats.
+
+Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
+chat's title, also from the composer. The recents popover is the only open
+layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
+that chord. Browsers keep Command/Ctrl+R as reload.
+
 In chat, Cmd/Ctrl+Enter sends, and bare Enter inserts a newline unless
-Enter-to-send is enabled and the keyboard is not a touch keyboard. Shift+Enter
-inserts a newline. Give the mention and slash pickers their navigation and
+Enter-to-send is enabled and the keyboard is not a touch keyboard. One exception:
+in an empty chat textarea with no attachments or blocking cards, Enter or
+Cmd/Ctrl+Enter sends the first queued row now, stopping any foreground reply.
+Shift+Enter inserts a newline. Give the mention and slash pickers their navigation and
 selection keys before applying the send rule. Do not let a pane-wide send
 chord take over another editor or a focused dialog control. Home uses
 Cmd/Ctrl+Enter to start the chat; bare Enter remains a newline outside the
@@ -604,22 +838,23 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
 - **One slot, two occupants.** The right-hand slot is the file panel's tile
   (`.chat-split-side`): the same inset, radius, border and shadow, behind the
   same `chat-split-resizer` divider, and the same remembered ratio
-  (`ciao:chat-split-ratio`). A pinned file owns the slot. A terminal takes it
-  when no file has and the pane is wide enough for both columns, and falls
-  back to the full-screen drawer over the pane when it cannot — a phone, a
-  pane too narrow, or a file that has the slot. The tile keeps the terminal
+  (`ciao:chat-split-ratio`). On a desktop with room for both columns, the
+  terminal temporarily hides a pinned file in place. Closing the terminal
+  restores the same viewer and any unsaved edits. Phones and narrow panes
+  use the full-screen drawer. The tile keeps the terminal
   mounted behind it, so the shell survives a hide; the drawer is the same
   overlay the phone has always had.
 - **The shape comes from the room, not from the window.** The terminal's
-  slot needs 360px for the chat column, 360px for the tile and its 24px of
-  inset and grip, so a pane narrower than 744px cannot hold both and gets
+  slot needs 360px for the chat column, 320px for the tile and its 24px of
+  inset and grip, so a pane narrower than 704px cannot hold both and gets
   the drawer instead.
   `ChatLayout` measures the pane with a `ResizeObserver` and tells the pane
   which shape it is in; the pane draws the shape it is told. The phone rule
   still wins over both, so a phone-sized pane is always a drawer. The
   divider's drag clamps belong to the occupant: a file keeps the widths it
   has always had, and the terminal holds the chat column at 360px and the
-  tile at 360px.
+  tile at 320px. On an explicit open, wait for xterm’s input to mount before
+  moving focus from Close. Respect a focus change during loading.
 - `stores/terminal.ts` owns the wire — the HTTP actions, the socket, the
   bounded renderer backpressure and the replay offsets. It also owns the
   grant: it asks for one with an empty body when the browser holds none,
@@ -671,7 +906,10 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   `store.bracketedPasteMode()` is true, sends a single line raw otherwise, and
   copies a multi-line command when the shell has no bracketed paste. It never
   appends `\r`, so the user presses Enter. The engine only hears
-  `{step: 'typed'|'ran'}`.
+  `{step: 'typed'|'ran'}` from the start route. **I ran it** records `ran` and
+  calls Continue in one click. When Continue is accepted, the card clears and
+  the suggestion's terminal pane hides if its session is on screen. If the run
+  was recorded but Continue failed, the completed card offers a retry.
 
 ### Side-by-side chats
 
@@ -695,9 +933,16 @@ file use. The tile has one occupant; the newest takes it.
   Esc in the second pane closes only that pane.
 - **File viewer:** `stores/fileViewer.ts` docks a file only into the chat that
   owns the tile. A file opened from the second pane opens the viewer.
-  Folders dock the same way (`dockFolderInstead`), pinned as `<abs>/`, the folder-pin identity (D1). Re-docking the pinned folder bumps `folderRedock`, and the tile remounts its browser. `PinnedFilePanel` renders `FolderBrowser` for a folder pin and docks only `isPinnableFilePath` files from it (mirror of `_WORKSPACE_FILE_EXTS`; keep the two in step).
+  Folders dock the same way (`dockFolderInstead`), pinned as `<abs>/`, the folder-pin identity (D1). Re-docking the pinned folder bumps `folderRedock`, and the tile remounts its browser. `PinnedFilePanel` renders `FolderBrowser` for a folder pin and docks only `isPinnableFilePath` files from it (mirror of `_WORKSPACE_PINNABLE_EXTS`: text, workspace images and MP4). Image pins use the same image endpoint as the standalone viewer.
 
 ### Folder browser
+
+The local Mac app exposes `ciaobotFolderPicker` for vault setup,
+Shared brains, repository linking and workspace moves. A selection fills a
+draft or opens the normal server review. Cancellation keeps the previous
+value. Remote windows and browsers use the host's directory listings or path
+fields. Never upload a directory to infer its location. The browser fixture
+in `native-folder.spec.ts` simulates the bridge reply.
 
 `FolderBrowser.vue` is a read-only folder view on VueFinder 4.8.0, pinned exact.
 It sits behind the file viewer, which loads it with `defineAsyncComponent`.
@@ -721,7 +966,11 @@ slot. Their h2 stays in the accessibility tree using visually hidden CSS,
 never `display:none` or an `aria-hidden` ancestor. Actionless headers have no
 layout footprint; an actions slot retains a compact trailing toolbar with the
 page inset (Tasks' New task), including 44px coarse-pointer targets. Closing
-the sidebar restores the full desktop header. Widths ≤768px keep the existing
+the sidebar restores the full desktop header. Home stays compact with either
+sidebar state except in the iOS app, where the native server picker occupies
+the center of the bar. `ciaobotNative.serverLabel()` supplies the saved name;
+`ciaobot-native-server` refreshes it after a rename. The hidden sidebar slot
+absorbs the button injected by older shells. Widths ≤768px keep the existing
 mobile grid/lead/Back, with the bell still limited to ≤767px; item titles,
 detail actions and automation forms are unchanged. Wrap the entire
 ancestor/root/descendant selector in `:global(...)` inside scoped CSS: partial
@@ -747,7 +996,7 @@ archive, Needs you and closure logic continue to use delegation alone.
 Run `npm run storybook` from `web/` for live token and component examples.
 A story demonstrates its fixture; application tests cover connected behavior.
 
-- **Brand mark and wordmark**: `BrandMark.vue` renders the Ciaobot C as inline SVG at 27×27px: the C follows `currentColor` and its two dots use the selected `--accent`. `CiaoMark.vue` shares that vector mark in Settings (static there) and takes an optional `progress` prop (0 resting C, 1 closed ring; geometry in `lib/ciaoRing.ts`, shared with the website header). `BrandMark` is a button: hover or focus closes the C into a ring at a slow follow rate and leaving reverses it from wherever it is, reduced motion keeps the static C, and a click hard-refreshes (service workers updated, caches cleared, reload with `_r`). Only the expanded sidebar owns the navigation mark. `PaneHeader.vue` has no mark or `brand` prop; it retains page tags, title/actions slots and mobile controls. A collapsed sidebar or closed phone drawer needs no logo: its toggle or hamburger still opens navigation. `Wordmark.vue` renders the supplied wordmark image (`web/public/brand/`): ink on light themes, off-white on dark ones, switched by the `theme-light` class. It is used by StartupView, UpdateProgressView, LoginView and RestartNotice.
+- **Brand mark and wordmark**: `BrandMark.vue` renders the Ciaobot C as inline SVG at 27×27px: the C follows `currentColor` and its two dots use the selected `--accent`. `CiaoMark.vue` shares that vector mark in Settings (static there) and takes an optional `progress` prop (0 resting C, 1 closed ring; geometry in `lib/ciaoRing.ts` also used by the website's home hero). `BrandMark` is a button: hover or focus closes the C into a ring at a slow follow rate and leaving reverses it from wherever it is, reduced motion keeps the static C, and a click hard-refreshes (service workers updated, caches cleared, reload with `_r`). Only the expanded sidebar owns the navigation mark. `PaneHeader.vue` has no mark or `brand` prop; it retains page tags, title/actions slots and mobile controls. A collapsed sidebar or closed phone drawer needs no logo: its toggle or hamburger still opens navigation. `Wordmark.vue` renders the supplied wordmark image (`web/public/brand/`): ink on light themes, off-white on dark ones, switched by the `theme-light` class. It is used by StartupView, UpdateProgressView, LoginView, RestartNotice and QuickEntryView (the `/quick` header).
 
 Shared utility classes (defined globally in `src/styles/app.css`): `.btn-primary`, `.btn-small`, `.btn-icon`, `.btn-chip`, `.badge` (with `--accent|--accent2|--muted|--success|--warn|--error|--dot`), `.page`, `.card`, `.form-grid`, `.form-group`, `.form-actions`, `.hint`, `.checkbox-pill`, `.modal-backdrop`, `.modal-sheet`, `.sr-only`. Modal-like surfaces use `composables/useModalFocus.ts` for initial focus, Tab containment, Escape capture, inert background content, and opener restoration; do not add a second window-level Enter shortcut that can confirm while Cancel is focused.
 
@@ -759,11 +1008,16 @@ Mirror the loaded page on first load. Match its top-level blocks (cards,
 panels, table rows and rail), containers, padding, header and row heights,
 gutters and rail width so the layout stays put when the data arrives.
 
+- Every page needs a layout-matched skeleton from route selection through
+  first data. Cover the lazy import and data request separately. Hold each
+  response in browser tests and compare desktop and phone with loaded content.
+  `ArtifactSkeleton` shares `artifactLayout.css` with the gallery, including
+  its grid breakpoints and saved list preference.
 - Use one `SkeletonLoader` per loading region, with a `role="status"` named
   for what's loading. The shapes are `aria-hidden`; keep the loader's slow
   pulse under reduced motion. Skip the second “Loading…” line or spinner
-  for the same read. If the shape is unknown, use a plain status instead
-  of inventing a tile. On refresh, keep the data already on screen.
+  for the same read. When content varies, reserve the known page structure.
+  On refresh, keep the data already on screen.
 - Declare `variant` explicitly: use `rows`, `cards`, `board` or `graph`
   when the generic layout matches. Otherwise pass the page shape to the
   default slot with `variant="custom"`. Reuse the actual layout classes
@@ -787,13 +1041,18 @@ heading bars and project indentation as the loaded sidebar.
 
 ## Conventions
 
+- **Assistant links to local deliverables** such as `[Preview](file:///tmp/shot.png)` use the same `a.file-link` and `data-file-path` as relative file links when `renderMarkdown` receives a `chatId`. Only the label appears in chat. The authenticated viewer handles the decoded absolute path on both desktop and phone. No `file:` URL reaches browser navigation. Network authorities and unsupported paths retain the refused-link behavior below.
+
 - **Headless primitives migration.** `ConfirmDialog.vue`, `PromptDialog.vue`, `NewChatPicker.vue`, and `FileViewerModal.vue` use `reka-ui`'s unstyled Dialog primitives for modal semantics, focus trapping, Escape/outside dismissal, and focus restoration while keeping token-based markup, themes, and 44px controls. `CommentComposePopover.vue` keeps its app-specific Teleport, dismissal, and visual-viewport placement, but uses a Reka focus scope so it composes safely inside the file-viewer dialog. `ModelSelector.vue` uses a non-modal Reka Popover (with its searchable listbox kept inside the popover) and delegates fixed collision placement to Reka's Popper, including the triggerless mobile sheet. `ProjectSidebar.vue` uses Reka DropdownMenu roots, items, and submenus: the visible action buttons provide keyboard/touch entry points, while a right-click supplies a virtual pointer reference. The hover-preview read surfaces in `ChatCommentPopover.vue` and `PinnedFilePanel.vue` deliberately use a non-trapping, app-specific `FocusScope` plus measured positioning instead of Popover because hover must not steal focus and a click can pin the surface. The file viewer's internal read-comment popup uses a trapped nested `FocusScope` because it is a dialog-in-dialog with its own Escape and focus-return boundary. These bridges keep hover/pin state, local dismissal, focus return, and visual-viewport clamping; do not replace them with a focus-stealing modal primitive without changing that contract. Use `@vueuse/core` for small browser-state helpers when it removes custom lifecycle code; keep iOS visual-viewport measurement and clamping in `lib/viewport.ts` and `composables/useViewportHeight.ts`. Prefer Reka for new accessible overlays, retain hand-rolled code for app-specific layout or measurement, and do not add Tailwind or a themed UI kit. **A modal drawn inside a pane must put its `DialogOverlay` in a `DialogPortal`**: `.chat-main` declares `container-type: inline-size`, which makes it the containing block for `position: fixed`, so an in-place overlay dims and clips to the pane and leaves the sidebar live under a "modal" (`WebhookTriggers.vue` does this; `PromptDialog`/`ConfirmDialog` get it by living at the app root). Reka unmounts a closed dialog's content, so tests read a portalled dialog through `document`, never through `wrapper`.
 - One Vue SFC per pane. Keep `<script setup lang="ts">`, template, scoped `<style>`.
 - **Webhook triggers live in Automations**, not in a top-level inbox (#1034). `stores/webhooks.ts` owns one workspace's triggers through the same B4 load contract as `taskBoard` (`loadedWorkspace`, `loading`, `loadError`, `error`, a `requestSeq` read ticket and a `writeSeq` write ticket), and every write presents the `revision` the row was read at — a stale write is the server's 409 with the rows intact. **`mode`, `project_id` and `input_policy` are create-only**; `PATCH` accepts `name`, `instructions` and `enabled` and nothing else. **The store never holds a secret**: `create` and `rotate` return the one-time secret to their caller and no field keeps it, because `WebhookTriggers.vue` is the only surface allowed to show it, once. The receiver recipe (`lib/webhooks.ts`) carries the trigger's real id and a `<secret>` placeholder, never a credential — a recipe that outlived the copy button is not a place to keep one. The section is the Automations *Webhooks* page (`/automations/webhooks`), drawn without waiting on the automation list. The row, heading and section classes come from `components/overviewSections.css`, which the Automations pages and the section pull in with `<style scoped src>`.
 - Load states are separate states. A list that fetches (the Memory Map, the task board) must distinguish first-load in flight, first-load failure (inline error + Retry, never an empty-state claim), a failed refresh over existing rows (keep the rows, mark them stale, offer Retry), a filter hiding a non-empty set (offer to clear filters), and a genuinely empty set. Never derive "there is nothing here" from a filtered array alone — a failed or pending GET would then read as a cleared queue. Load errors live in their own store slot (`loadError`), apart from action errors (`error`), so a list refresh cannot clear an unread accept/dismiss failure. `useTaskStore` exposes the same contract for schedules through `scheduleLoading`, `scheduleLoadError`, and `schedulesLoaded`; Home, Project, and Automations consume that shared truth rather than maintaining competing local interpretations. The workspace task board's store is `taskBoard`, deliberately not a second half of `tasks`: schedules are automations the engine runs, task records are the user's own, and every write in the board presents the `revision` it read so a stale edit is the server's 409 with the rows intact rather than a lost update. Its pure half — column bucketing, ordering, the filters, and the `/api/tasks*` error envelope — is in `lib/taskBoard.ts`.
 - Store reads are computed state, not setup-store functions: Pinia exposes returned functions as actions, and invoking one activates that store's Pinia. A scroll or render path that only reads state must use a computed value (for example, per-chat pagination maps), while operations that mutate state or perform I/O remain actions.
-- The core work model is **request → run → output → durable knowledge**. `HomeIntake.vue` starts an ordinary project chat and preserves unsent text per workspace; `HomeReviewSummary.vue` uses active-workspace counts and labels checking/current/stale/empty/failed state explicitly and, on Home, is one docked window in the `.home-workbench` side rail beside the request column (stacking below it under a 940px pane), with `HomeMemoryGlance.vue`'s two Memory link rows (waiting skill suggestions and the Changes feed's dated counts, under the queues) and `HomeTodayStats.vue`'s Today counts from `GET /api/stats` under them; `ChatPanel.vue` keeps the transcript dominant and opens a conditional, keyboard-operable Context / Activity / Output inspector. New UI should reinforce those relationships rather than introduce another top-level inbox or artifact silo.
-- **A memory pass is not a chat row.** It is an app-owned chat in a hidden project, and it used to be listed twice for one archived conversation: once in Home's tiers under its own internal title (`Memory pass · …`), once as the conversation it works on. It is now one row, in the `memory insights` section `HomeRecentChats.vue` renders below the tiers, and the store filters a declared pass out of `activeChatsAll`, `projectChats`, `totalUnread`, the sidebar and every schedule target. Put the whole derivation — one row per archived conversation, the archive pipeline and the pass joined, every phase and its wording — in `lib/memoryInsights.ts`, not in the component; only the signals come from the store (`memoryInsightRows`). `ChatPanel.vue` names the source conversation above the transcript (and at the top of the Chat details rail, which shows it instead) and links the archived transcript, so an opened pass says what it is. `lib/memoryPass.ts` stays the only reader of the `memory_pass` helper kind, with the Memory project kind as the fallback for a helper that failed closed. The fallback is deliberately visible in `activeChatsAll` and `projectChats`: it has no memory-insight row, so its ordinary chat row is the only way back to its pending question. It is silent on every notification surface — toasts, the notification inbox, the bell and OS badge, the menu bar, `projectNeedsInput` and unread — even when blocked. The project kind is the app's own signal, so the engine keeps it to passes only: the Memory project holds the engine's own passes and nothing else, the create route refuses a client-supplied `memory_pass` helper, and the schedule and webhook pickers do not offer it as a target. A routine bound to it (or to a pass) is refused with a message that names the reason, and an existing one can still be paused or retargeted.
+- `HomeIntake.vue` preserves unsent text per workspace above notices and chat attention. Above 940px of pane width, Pinned and At a glance share one Home sidebar card. On desktop neither section collapses; the preview switch changes the pin layout and Add stays available. `HomeReviewSummary.vue` keeps Workspace care, review, Memory and Today’s usage together below Pinned. At 940px or less the single sidebar stacks below chats. On phones Pinned is hidden and pinned chats return to ordinary recents, while the remaining At a glance sidebar keeps a collapse chevron and starts collapsed by default.
+- **Today.** Home and Usage share the `/api/stats` request and Today row normalization in `lib/usageToday.ts`. Home requests the 30-day range for averages. Keep historical breakdowns and charts in `lib/usageStats.ts` so they load with Usage.
+- **Home archive progress.** The review footer counts local archive requests through Memory Queue capture. The `chat_archived` event confirms the transcript before capture finishes. A successful response refreshes captured activity and leaves a four-second confirmation in the workspace, even if Home mounts after the response.
+- **A memory pass is not a chat row.** `lib/memoryInsights.ts` joins each archive and its legacy pass once in `memoryInsightRows`. Active passes share the archive count. Only passes needing attention appear individually in `HomeRecentChats.vue` under `memory insights`, where the owner can open the pass and answer. `ChatPanel.vue` names the source conversation and links the archived transcript. The store filters declared passes out of `activeChatsAll`, `projectChats`, `totalUnread`, the sidebar and every schedule target.
+  - `lib/memoryPass.ts` stays the only reader of the `memory_pass` helper kind, with the Memory project kind as the fallback for a helper that failed closed. The fallback is deliberately visible in `activeChatsAll` and `projectChats`: it has no memory-insight row, so its ordinary chat row is the only way back to its pending question. It is silent on every notification surface — toasts, the notification inbox, the bell and OS badge, the menu bar, `projectNeedsInput` and unread — even when blocked. The project kind is the app's own signal, so the engine keeps it to passes only: the Memory project holds the engine's own passes and nothing else, the create route refuses a client-supplied `memory_pass` helper, and the schedule and webhook pickers do not offer it as a target. A routine bound to it (or to a pass) is refused with a message that names the reason, and an existing one can still be paused or retargeted.
 - **Code mode is the project's mark.** `CodeMark.vue` draws the decorative `›_` after a project's name (sidebar tree, project page title and `TitleRail` item via `RailItem.codeTitle`, Home's project chip and the project line of a Home chat row) when `inCodeMode(project.repo)` holds; `projectCodeTitle` (*Linked to a repository: <name>*) is the accessible text each owner adds, in its name, label or tooltip. Chat rows carry no mark; `chatCodeFacts` (branch and worktree) rides the sidebar row's title only.
 - Project, Memory, and file rows are native buttons or links whenever they perform work. Context menus use `role="menu"` / `role="menuitem"`, open focus on the first action, support Arrow/Home/End/Escape, and restore the trigger. Pointer-only rows and right-click-only actions are not acceptable.
 - **Loop wake cards.** `lib/injectedPrompt.ts` draws a chat-owned loop's wake (origin `loop`) from the header `ciao/loop_wake.py` writes; a header it does not recognise is a plain bubble, never a throw. The card links the Automations *Loops* page rather than one entry, because a loop is not stamped onto its chat.
@@ -801,12 +1060,13 @@ heading bars and project indentation as the loaded sidebar.
 - **After sanitization an anchor has a target or it is not an anchor.** The sanitizer drops a `file:`, `javascript:` or `data:` href, and the anchor used to survive it: still painted with the accent colour and an underline, still swallowing the click, pointing nowhere. `lib/safeMarkdown.ts` now renders such a link as inert text — a `<span class="markdown-dead-link">`, never an `<a>` — with the label and its inline formatting intact, and a file path kept visible as copyable text (a network path keeps its authority: `file://server/share` reads `//server/share`). The sanitizer's own URI policy decides (`DOMPurify.isValidAttribute`), so the two cannot drift apart, and the policy is not widened. One exception to the inert text: a local file path, in a surface that opted in and on the engine's own machine. A pane opts in by passing `{ openLocal: true }` to `renderMarkdown`/`renderUserMarkdown` (the chat bubbles in `ChatPanel`) or `renderVaultMarkdown(..., true)` (the file viewer and the pinned-file panel), and it may only ever opt in if its click chain acts on the button — the delegated `handleOpenLocalFileClick` handler. There the dead link becomes a real `<button class="markdown-dead-link--openable" data-local-path="...">` (the label and the visible, copyable path), and the handler asks the engine to open that path with the OS default application through `POST /api/workspace-open` (`lib/openWorkspaceFile.ts`). Every other markdown surface (`TaskNoteFeed`, `TaskWorkspaceSurface`, …) renders the dead local link as inert copyable text, because a clickable-looking control whose click goes nowhere is the very defect this bullet fixes. Off the engine's own machine — a phone or another computer on the LAN — the button is not rendered either, and the link stays inert text, because `/api/workspace-open` is loopback-gated on the TCP peer. `file://` navigation still never happens: there is no anchor left, and the engine request carries only the path. The neutralising pass runs last, after `linkifyHtml`, because that pass skips the content of an anchor and a dead link's label must not be turned into a workspace file link; it walks anchors only, so the openable button is left alone. This holds for `renderMarkdown`, `renderUserMarkdown` and `renderFileMarkdown` alike.
 - **A link into the app navigates in place.** `lib/appLinks.ts` is the one allowlist: `/`, `/tasks`, `/schedules`, `/automations`, `/automations/loops`, `/automations/webhooks`, `/memory` and its map/categories/unsure/skills/changes sections, `/settings`, `/settings/home` and the tabs in `SETTINGS_NAV`, the documented anchors (`#install-app`, `/settings/providers#chat-providers`, `/settings/workspace#new-workspace`), one task record by its full 32-hex id, and one conversation by its own id (`/chat/chat-0123abcd`, the shape the engine mints). Renderers leave those anchors without `target="_blank"`, and the delegated handlers (`ChatPanel`, `PinnedFilePanel`, `FileViewerModal`) push the route in the same window, so Back and an unsent draft survive. A plain click on a task address (`/tasks/<id>`) from a chat, a pinned file, the file viewer or the delegated-chat note opens that task's full editor over the current view through `ItemPeekHost.vue` and `stores/itemPeek.ts`, with no URL change and one history entry at the same address (`useOverlayBackEntry`), so Back closes it through the same save; on `/tasks` routes, and for a task already open on the board, it pushes as before. The overlay is the board's own editor: a close, a route change or a workspace switch awaits `requestClose()`, so a blank title, a refused or incomplete save, or a busy nested sheet cancels the action and leaves the draft on screen. `parseTaskHref` and `isPlainLeftClick` in `lib/appLinks.ts` are the shared parse and modifier check. Modified clicks and the middle button stay the browser's (new tab/window), and a dirty dialog's refused close cancels the navigation. Every other href — an unknown path, an extra query, a different hash, `/api`, `/ws`, a protocol-relative or external URL — stays an ordinary link in a new tab. File links are separate: opening a file still goes through `data-file-path` to the viewer, not through a page address.
 - **Memory → Queue keeps the review sources distinct.** Unsure reads and acts on the active workspace's `Workspace/Unsure.md` through `/api/memory/unsure`; unticked lines are waiting and ticked lines remain **Approved, not saved yet** until Care applies them. A durable unresolved conflict can be discussion-only, without an Approve action. Proposals lists the four supported open proposal-file kinds through `/api/memory/proposals`, withholding credentials and warning when reads are incomplete. Approval opens an attended chat with an unsent draft. Reject and Undo use `/api/memory/proposal-decision` with the exact file revision and identity; Undo requires the bounded process-local receipt. Engine decisions take a lock, but external writers do not, so the final check and rename are not an atomic compare-and-swap. The sidebar count covers the file-backed lists, scoped to the workspace. Captured activity has its own review controls and uses `/api/memory/managed-queue`. `/memory/unsure`, `/memory/skills` and `/proposals` redirect to Queue with their query and fragment. Exact `/memory/review` links to original 1.10 records are read-only; bookmarks without a proposal key go to Queue.
-- **Workspace care is a read of one file.** `stores/careReport.ts` reads `GET /api/care-report?workspace=` (the engine's parse of `Workspace/Care-Report.md`; `running` is the care schedule's own `last_status`). Home's *At a glance* (`HomeReviewSummary.vue`) carries one line at every pane width and opens `MemoryCarePanel.vue` at `/memory/care`. `MemoryCareRail.vue` holds the run's dates and actions. Both Home and the report page use `reviewReport`: if the active workspace's Unsure read confirms zero waiting, the old Unsure reminder drops out of the open items while the stored report and its run results stay intact. A positive live count appears on **Open Unsure**; an unknown or failed read cannot resolve the reminder. `openNeeds` also drops proposals reported as `applied` or `rejected`.
+- **Workspace care is a read of one file.** `stores/careReport.ts` reads `GET /api/care-report?workspace=` (the engine's parse of `Workspace/Care-Report.md`; `running` is the care schedule's own `last_status`). At a glance (`HomeReviewSummary.vue`) carries one line at every pane width and opens `MemoryCarePanel.vue` at `/memory/care`. `MemoryCareRail.vue` holds the run's dates and actions. Both Home and the report page use `reviewReport`: if the active workspace's Unsure read confirms zero waiting, the old Unsure reminder drops out of the open items while the stored report and its run results stay intact. A positive live count appears on **Open Unsure**; an unknown or failed read cannot resolve the reminder. `openNeeds` also drops proposals reported as `applied` or `rejected`.
   - While a run is in progress, `careReportIsFromThisRun` compares `modified_at` to `running.since`. An older report, or one without a readable timestamp, shows only the running header, a dashed progress bar, *Care is starting…* and `careLastRunWords` (*Previous run: …*); Home says *Care is running*. The report is re-read when the care schedule row changes and every 15 seconds while a run is active and a surface is mounted. The running arc in `CareGlyph.vue` respects reduced motion and is tested in Chromium and WebKit.
-  - **Run care again** uses `POST /api/schedule-run/<schedule.id>`. **Fix with a chat** opens an unsent `startFileDiscussion` draft with the report pinned; **Decide in a chat** pins the named note and uses `careNeedSeed`, fencing the item as data. `startFileDiscussion` resolves viewer paths through `GET /api/workspace-file-path` before pinning; unsupported file types open unpinned. `careNeedChatTitle` uses the step name or the first six plain words, capped at 60 characters. **See details** opens the viewer at the item’s report section and `FileViewerModal` marks and scrolls to the matching heading (`lib/markdownHeadings.ts`).
+  - **Run care again** uses `POST /api/schedule-run/<schedule.id>`. **Decide in a chat** pins the named note, **Fix with a chat** pins the report for an item or step, and **Optimize** pins the guide. `startFileDiscussion` resolves viewer paths through `GET /api/workspace-file-path` before pinning; unsupported file types open unpinned. `careNeedChatTitle` uses the step name or the first six plain words, capped at 60 characters. **See details** opens the viewer at the item’s report section and `FileViewerModal` marks and scrolls to the matching heading (`lib/markdownHeadings.ts`).
+  - Care actions pass the row’s `care_key` to `POST /api/projects/<id>/chats` in the workspace’s General project with manual approval. Only the creator sends the first question, quoting report text as data and excluding staged comments and attachments. Other file discussions still start as drafts. A `chat_id` replaces the action with **Open chat**. A failed pin or navigation leaves the unsent question as an editable draft on this device. Reopening preserves the pin and never sends again. The panel refreshes after creation or a conflict (409), on return, when chats are archived or removed, and when `schedules_changed` replaces the schedule list, including rechecks that leave daily timestamps unchanged.
   - `needAction` routes an exact `Workspace/Proposals/<slug>.md` to **Review proposal**, `Workspace/Unsure.md` to **Open Unsure**, `AGENTS.md` to **Optimize**, and other vault notes to **Open note**. The report itself uses **See details**. Queue can also read an exact settled proposal through its confined reader. Steps and Notes use native `<details>`; Steps opens by default during a run or when a run stopped and nothing needs a decision. The browser session saves the user's choices as `ciao.care.stepsOpen` and `ciao.care.notesOpen`.
 - **Changes is a read, and its Undo is a chat.** `stores/changes.ts` reads `GET /api/memory/changes?workspace=` (`ciao/changes_feed.py`: the undo log `Workspace/Memory-Consolidations.md`, the last care report's finished steps, `skill-edit` proposals and the memory passes that finished) for the active workspace; `MemoryChangesPanel.vue` at `/memory/changes` shows it grouped by the last care run and by day, newest first, with an All / Memory / Notes / Tasks / Skills filter (buttons with `aria-pressed`), and `MemoryChangesRail.vue` is its *This week* window in the shared `DockedWindow.vue`. All wording is in `lib/changesFeed.ts` (pure, tested against `lib/changesFeedFixture.ts`, which the stories and `e2e/specs/memory-changes.spec.ts` reuse): an undo-log entry reads *Replaced or removed “…” in <note or region>* (the log does not say which, so the sentence does not guess; *Merged …* when its reason says so), with who did it (*Workspace care · <step>*, *Memory pass for “<archived chat>”*, *A chat, with you*) and the reason as its source line; a care step is its own evidence line; a skill suggestion still waiting has **Review** (`canReviewSuggestion` in `lib/changesFeed` requires a `draft`/`ready` status and an `isProposalPath` path from `lib/careReport`, so an applied, rejected or path-less one has no button), which opens that proposal in Queue (`/memory/queue?section=skills&proposal=<path>`). The Queue can read one exact proposal outside the list cap, without substituting another row. Old Care proposal links redirect there with their query and fragment; a processed chat reads *Read the archived chat “…” for memory*. Source strings are rendered as text. **Undo** shows only where the log holds the original text and writes nothing: it is `startFileDiscussion` with the note pinned (the workspace guide from `fetchWorkspaceGuide` for a region line, the undo log itself when the entry names no note that is there now, and the draft then asks to find where the text belongs first) and `undoSeed` as the unsent draft; the button's accessible name is clipped to 80 characters by `clipLabel`, the entry fenced as quoted data, asking to see the change first and to log what the restore replaces. User-confirmed Queue notes appear from committed receipts, separately from automatic Care or memory-pass activity. These receipts are not undoable and do not cover other additions or historical activity; matching current bytes do not prove file identity. The care card's line under its summary (`careRunWords`, *Changed 2 lines · 1 skill suggestion*, or *No lines replaced or removed*, with **See changes →**) shows only when the feed's `care_run.at` equals the report's `modified_at` and the report is this run's. Reject, Undo and a care-schedule completion force a new read instead of joining the pre-write one. An unreadable or tail-only undo log is named rather than shown as a confirmed zero.
-- **Home links to Memory Queue and Changes in At a glance.** The Queue row counts items waiting in Unsure and links to all Queue sections. The Changes row uses the same feed's `today`, with the engine's own date. `HomeMemoryGlance.vue` refreshes both sources on mount and workspace changes, joining same-workspace reads already in flight. The rows distinguish checking, failed first reads and failed refreshes and each has its own visually hidden `role="status"` region.
+- **At a glance links to Memory Queue and Changes.** `HomeMemoryGlance.vue` shows waiting Unsure items, open questions and actionable proposals. Unreviewed captures stay in Memory → Queue → Captured activity, even when paginated. They add no count, row or divider on Home. The link opens Unsure for waiting items or questions, then Proposals for proposal files, then Captured activity for managed proposals. `homeQueue.ts` requests `summary=1` and follows empty receipt batches until a proposal or the end, marking lower bounds with `+`. Questions and older engines’ full-detail responses retain the three-page limit. Questions already counted in Unsure are excluded. Changes uses the feed's `today` and engine date. Both rows refresh on mount and workspace changes, keep independent live regions, show read failures and disappear when empty.
 - Chat Markdown tables use the renderer's `.markdown-table-scroll` region so compact tables shrink-wrap and wide tables scroll independently at narrow widths. Keep the region keyboard focusable and preserve readable key columns.
 - DOM manipulation that needs to bypass Vue's scoped attribute (e.g. inline highlight spans inserted into rendered markdown) uses `:deep(...)` in the scoped stylesheet.
 - **`ChatPanel.vue` ownership boundary.** The panel is being split in
@@ -821,13 +1081,20 @@ heading bars and project indentation as the loaded sidebar.
   component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
-  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. `ChatTurnActivity.vue` owns the rendering of one completed turn's
+  anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. Image batches transfer concurrently and stage in selection order per chat. `imageChips` keeps each selection's key through confirmation, independent of its `Image N` label and server reference. File and image chips fill from left to right in chat, Home and Quick Entry. Each thumbnail shows its batch's measured progress. Queued and unconfirmed rows split the composed text back into those same chips (`lib/queuedMessage.ts`): image pills with round thumbnails, chat and file comment chips, file chips and the typed text, never square thumbnails or raw comment/attachment markup. `ChatTurnActivity.vue` owns the rendering of one completed turn's
   `Activity` disclosure and owns no state — open/closed, the thinking
   preference and the markdown renderer are props, and every action is an emit.
   `ChatPanel` keeps the send path, the @-mention picker, the trace
   open/closed map, the memoised markdown cache, scroll anchoring and
   the live streaming trace. The slash-command list is shared with Home:
-  `composables/useSlashCommands.ts` owns its state and text surgery,
+  `composables/useSlashCommands.ts` owns its state and text surgery.
+  Chat scopes `/api/commands` by pane chat ID; Home and quick entry use the
+  selected linked project ID. Reload on provider, workspace, project or link
+  changes, clearing old matches immediately and ignoring late responses.
+  Selection inserts `/name` at the caret and preserves following punctuation.
+  Chat, Home and quick entry scroll the highlighted option inside the picker
+  when arrow keys wrap. The engine reads the linked skill on send, skipping
+  quoted references and code.
   `SlashCommandPicker.vue` renders it, and `components/slashCommands.css`
   (scoped `src`, because the @-mention picker also uses those classes) styles
   it. Trace CSS lives in `components/chatTrace.css` and
@@ -849,10 +1116,11 @@ heading bars and project indentation as the loaded sidebar.
   follows the chat's permission mode; use the specific secrets-folder notice
   for known credential folders.
   Home and chat render the same composer surface, attachment menu, file chips
-  and drop zones. Home adds the project selector and holds copies until the
-  first Send has a chat to attach them to. If an attachment
-  fails, Home opens the chat with
-  the text still unsent.
+  and drop zones. On Home and Quick Entry, attaching a copy creates a chat
+  without opening it and starts uploading immediately. The workspace draft
+  keeps the references by item id. Send waits for pending uploads and reuses
+  them. Changing project or model requires a new chat and new references.
+  If an attachment fails, Home opens the chat with the text still unsent.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
   work rather than timing it: `knownPathRulesBuildCount()` says how often the
@@ -903,6 +1171,8 @@ heading bars and project indentation as the loaded sidebar.
   **Needs-you actions are engine-owned and transient** (`ChatInfo.actions`, `chat_actions_changed`, the snapshot's `chat_actions`, kept in `stores/projects.ts`'s `chatActions` under the same read-start watermark and clock as the chat reads; `startChatAction`/`dismissChatAction`/`continueChatAction`; a 409 adopts the engine's list). ChatPanel renders every action in the bounded keyed `NeedsYouStack.vue`, and any held action counts as attention along with failed turns, questions, permission and task blockers. When a card appears or changes state the stack scrolls itself (never the page, never the focus) to that card's `data-needs-you-primary` element, else its `.needs-you-btn--primary`; the device code carries the marker. `NeedsYouCard.vue` owns Not now and Continue, a per-kind body in `components/needs-you/` owns the primary control, and `lib/chatActions.ts` owns the copy (`actionCopy` returns null for a kind with no UI yet, and such actions are not shown).
 
   **Running background shells are engine-owned too** (`chat_shells` and the snapshot's sparse, complete `running_shells` map, kept in `stores/projects.ts`'s `runningShells`, read with `chatRunningShells`). It is the one per-chat source: `ChatSignals.vue` draws the run glyph from it, a collapsed project in the sidebar adds the run glyph when one of its chats runs shells, Home's Working tier uses `chatIsRunning` (streaming, shells or tracked subagents), and the lazy chat composer's `composerRunningWork` drops shell rows when it is 0. Attention (`chatFailed`, needs-you, notification counts) and the title rails still read `chatIsWorking`, which is streaming only.
+
+  **Silent turns are engine-owned** (`chat_stalled` and the snapshot's sparse, complete `stalled` map, kept in `stalledTurns`, read with `chatStalled`, which also requires a live stream). They count as needs-you and not as working in project rollups. `lib/continueStalledChat.ts` (loaded with the cards) posts the stop, then the prompt, so it also works for chats that are not open.
 
   **Native subagents use live-session counts** for activity: `chat_agents` and the sparse complete `running_agents` snapshot populate `runningAgents`. Home and the sidebar show the owning chat while the provider tracks children. The composer keeps named calls from the current foreground trace and uses anonymous rows for the remaining count; it never substitutes names from history. A provider settle or disconnect clears tracked activity. An idle foreground with tracked work gets a quiet background line; Send, Queue, Stop and attention still follow the foreground stream.
 
@@ -958,13 +1228,15 @@ heading bars and project indentation as the loaded sidebar.
   opener's own ×; Back only leaves it.
 - **Workspace (`/settings/workspace`).** The first item of the
   workspace rail group is the page for `projectStore.activeWorkspace`:
-  `SettingsWorkspaceOverview.vue` draws the Workspace and Chats and models cards (one editor, one Save changes /
-  Discard row, in the last form card, Chats and models), then Shared brains, Update
-  task history and, for an archivable workspace, Archive this workspace. The
+  `SettingsWorkspaceOverview.vue` draws General (name, accent and archive),
+  Chats & models (`#settings-chats-and-models`) or Shared brains
+  (`#settings-shared-brains`). One Save changes / Discard row follows the
+  active page for pending workspace edits. Shared brain actions keep their
+  own confirmation and persistence. The
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards, Providers trim card and the All workspaces card share one load. `SettingsAllWorkspaces.vue` renders the saved registry after the Overview cards on `/settings/workspace`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
+  it, so the Overview cards, Providers trim card and the All workspaces card share one load. `SettingsAllWorkspaces.vue` renders the saved registry on `/settings/workspace#settings-all-workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.
   `SettingsWorkspaceModels.vue` (Chats and models) edits the same form: the
@@ -979,42 +1251,54 @@ heading bars and project indentation as the loaded sidebar.
   `JSON.stringify(form)` stays a stable dirty check;
   `effectiveWorkspaceDefaultModel` feeds the schedule forms' "Inherit" label.
 - **`SettingsView.vue` ownership boundary.** Settings is being split the same
-  way, one tab at a time, into `components/settings/`. General begins with the Updates section (compact to a title
-  and an "Up to date" status when nothing is in progress), then the
-  capability-help section linking to the public feature guide, then Use Ciaobot
-  as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
-  by default), Start at sign-in, Appearance (`#appearance`) and Open source.
-  On Ciaobot for Mac, This Mac offers Start at sign-in and Show in Menu Bar.
+  way, one section at a time, into `components/settings/`. Keep device-specific
+  entries consistent between the navigation and the rendered controls.
+  In Ciaobot for Mac, the connected menu bar’s **Settings…** opens
+  `/settings/advanced#settings-this-mac`. `ChatLayout` registers `ciaobot-open-mac-settings`
+  and sends `{op: 'settingsNavigation', on: true}` through `ciaobotAppSettings`
+  while mounted (`false` on teardown). Vue Router handles the event so unsaved
+  edits retain their normal navigation guards. **This Mac** offers Start at sign-in, Show in
+  menu bar and optional device preferences. **Keyboard shortcuts** opens
+  with **New chat from anywhere** when the native `newChatShortcut` block
+  is present. A trusted button click sends `setNewChatShortcut` with the
+  native choice ID. In-app bindings and reset still use the shared keyboard
+  preferences. Each optional boolean in the
+  `ciaobotAppSettings` snapshot adds its own switch: `keepAwake` (`setKeepAwake`)
+  prevents idle sleep while the app runs, including on battery, without changing
+  display sleep, lid or manual sleep behavior. `hideDockIcon` (`setHideDockIcon`)
+  hides the Dock icon only with the window closed and the menu bar icon visible.
+  Missing or malformed values hide only the corresponding row.
+  **Widget workspace** uses the native `widgetWorkspace.choices` when nonempty.
+  A trusted click sends `{op: 'setWidgetWorkspace', name}` with the exact name
+  or `null` for **Follow Ciaobot**. A saved selection missing from the list
+  shows as unavailable until the user picks another workspace or follows the app.
   On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
-  not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
+  not iPad), Settings hides Keyboard shortcuts and Start at sign-in, and the
   Devices pairing card shows the address to add instead of its QR code.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
-  `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
+  `settings/SettingsAppearance.vue` (Colour theme with `settings/ThemeEditorDialog.vue` for a person's own themes, which also hold the body font and text contrast; `lib/colorThemes.ts` is the catalogue of named palettes, each with a dark and a light side and one ink per kind of information, it turns a person's theme into a full readable palette, and its test holds every palette to AA text; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
   it through `lib/appearance.ts`, and keeps `ciao-theme`, `ciao-font-scale` and
   `ciao-appearance` as paint caches only. Devices holds phone pairing
   (`#other-devices`) and the Password card (`#password`); there is no
   bind-address card, because the engine always listens on every interface.
-  Advanced holds This host, the Ciaobot folder, and Developer (source checkout).
-  Workspace holds the shared health report and memory backup.
-  The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
-  Ciaobot (General, Devices, Providers, Advanced) and the active workspace
-  (Workspace, Extensions), headed by its name and tinted initial tile. Help & resources follows both groups. The
-  workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: Settings → Workspace reorders it with
+  Server retains `/settings/advanced` for bookmarks. It holds host startup,
+  restart, the Ciaobot folder and Developer (source checkout and, on editable
+  installations, sync or snapshot). System also holds Workspace health and Backup.
+  The workspace switcher menu ends with Workspace settings and New workspace. The workspace
+  order is the server registry's list order: Settings → Manage workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
-  provider connections and the active workspace's Claude context trimming.
-  The "On this page" navigation is built from the rendered sections in DOM order,
-  so it follows that order. The MCP tab is one button per installed agent
+  provider connections and the active workspace's context trimming in Claude Code’s collapsed Advanced menu.
+  Connections (MCP) shows one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"
   and starts that agent's CLI (`mcp_command`) in the in-app terminal via
   `composables/useRunInTerminal.ts`, then types `mcp_slash` (`/mcp`, or `/mcps` for OpenCode) once the CLI
   has drawn and gone quiet; the follow-up is never sent before the first output,
   and it is abandoned when the session ends or the wait reaches 8 s with no output.
   It falls back to a copy of the launch command when the terminal is not ready. *Ask Ciao to add one* still starts a chat titled "Add an MCP server".
-  Changes apply to new chats; a running chat loads them after `chat_reload`.
+  Changes apply to new chats; a running chat loads them after `chat {action:'reload'}`.
   The page does not read MCP servers or turn them on or off. The Providers tab
   instead shows generic sign-in commands for the user to copy or type
   manually, and opens the selected workspace's browser terminal without
@@ -1040,7 +1324,7 @@ heading bars and project indentation as the loaded sidebar.
 - New PWA actions (state-changing routes) must be documented in `../PWA_API.md` → Agent recipes, or whitelisted in `../tests/test_pwa_api_docs.py`.
 - **The embedded terminal screen** (`lib/terminalRenderer.ts`) is a Vue-free primitive that owns one physical xterm bound to one session. The rules it keeps, and why: the session id is fixed at construction and there is no way to rebind it, because a screen that showed two sessions would be two histories at once; xterm's options object never leaves the module, so input is switched only by `setInputEnabled(boolean)` and starts off — a screen nobody has claimed sends nothing; a write is acknowledged only from xterm's own write callback, and the number it carries is the absolute end offset of the bytes just parsed, so a resume can use it and nothing else; a write that is still queued or in flight when the screen is disposed is **rejected, never resolved**, so a disposal never advances an acknowledged offset and the bytes come back on the next replay; the theme is read from the app's own tokens and resolved to the `rgb()`/`rgba()` values xterm can parse, and a `color-mix()` token is refused rather than passed on; one ResizeObserver, owned by the renderer, measures the screen and is disconnected on dispose. A link in the output (an OSC 8 hyperlink, or a plain `http(s)://` URL found by `@xterm/addon-web-links`) opens in a new tab with `noopener,noreferrer`, in the browser the user is on. Every other scheme is refused, and hovering a link names its host in the screen's tooltip (`Open <host>`). xterm and its fit and web-links addons are imported dynamically, so none of them enters the bundle of a page that shows no terminal — Home's payload is unchanged by the primitive existing. The pane that shows a screen is not in this repository yet.
 
-- **Chat loops are a view of one chat's own automations.** A loop is an interval schedule with `owner_chat_id` (set only by the engine's loop creator); `lib/loops.ts` is the pure helper set (`isOwnedLoop`, `loopsForChat`, `loopRunsLeft`, `loopEndsLabel`, `loopSummary`) and tolerates a row from an engine without the loop fields. `lib/scheduleList.ts` gives loops their own group, listed on the Automations **Loops** page (`/automations/loops`) and last on the title rail, and keeps them out of the sidebar's Next up; the detail page hides Edit on When, Where it runs and Model (lifetime and target are fixed at creation), hides Run now, the pause toggle and the ⋯ menu, and offers one **Stop loop** (confirmed). `components/ChatLoopChip.vue` is the composer-bar chip for the chat's own loops: its menu opens each loop in Automations or stops it. Stop is the existing `DELETE /api/schedules/{id}` through `taskStore.deleteSchedule`, with no confirm (the menu is already the second tap); a 404 means the loop already ended and counts as stopped, any other failure reads inline and keeps the menu open. Times are absolute (`ends 14:30`, with the date when it is not today), there is no countdown or timer, and loops are never paused. A loop that fails is kept in the inbox like any automation.
+- **Chat loops are a view of one chat's own automations.** A loop is an interval schedule with `owner_chat_id` (set only by the engine's loop creator); `lib/loops.ts` is the pure helper set (`isOwnedLoop`, `loopsForChat`, `loopRunsLeft`, `loopEndsLabel`, `loopSummary`) and tolerates a row from an engine without the loop fields. `lib/scheduleList.ts` gives loops their own group, listed on the Automations **Loops** page (`/automations/loops`) and last on the title rail, and keeps them out of the sidebar's Next up; the detail page hides Edit on When, Where it runs and Model (lifetime and target are fixed at creation), hides Run now, the pause toggle and the ⋯ menu, and offers one **Stop loop** (confirmed). `components/ChatLoopChip.vue` is the composer-bar chip for the chat's own loops: its menu opens each loop in Automations or stops it. Stop is the existing `DELETE /api/schedules/{id}` through `taskStore.deleteSchedule`, with no confirm (the menu is already the second tap); a 404 means the loop already ended and counts as stopped, any other failure reads inline and keeps the menu open. Times are absolute (`ends 14:30`, with the date when it is not today), there is no countdown or timer, and loops are never paused. After a later successful turn in the owner chat, `/api/schedules` sets `loop_error_superseded` and leaves `last_status: "error"` intact. The warning drops out of the inbox and the detail page still shows the failed run.
 - **The notification inbox is a derived view, not a source of truth.** The inbox, opened from the bell in `components/NotificationBell.vue` (body in `components/NotificationInboxList.vue`), projects three sources, keyed `chats`, `operator` and `automations`. `chats` is the `projects` chat predicates plus `taskSignals` board review, and carries board-result rows; a memory pass never contributes a row, blocked or not, because its lifecycle stays on Home's memory-insight rows; `operator` is `housekeeping.actions`, package and provider updates included, with `github-star` excluded; `automations` is `tasks.schedules` through `scheduleInWorkspace` and `scheduleNeedsAttention`. `stores/notificationInbox.ts` only adapts those owners and tracks health, and `lib/notificationInbox.ts` is the pure projection. The count is distinct rows, not messages: a chat that needs the user and is unread is one *Needs you* row with an unread marker, a board result owns its review row, and an automation incident suppresses its linked failed chat. `99+` is visual only; the accessible name carries the full number. Reading is not resolving: opening the inbox marks nothing read, opening a chat clears unread through the existing `chat_read` lifecycle, and a pending question or permission stays a row. There is no dismiss, snooze or mark-all-read; resolve at the source. Exact links go to `/chat/<id>`, `/tasks/<id>`, `/schedules/<id>`, `/settings` or `/settings/providers`, and to `/?notice=<key>` for other operator notices. A chat, task or automation whose target has gone re-reads, shows *That item is no longer available* and navigates nowhere. Freshness is per source (`checking`, `ready`, `stale`, `unavailable`); the worst one is the overall status, and an empty list is all clear only when every source is `ready`. Retry calls the owners' read methods only. `init()` runs from `ChatLayout` after bootstrap and `dispose()` on unmount; it installs one focus/visibility listener with a 5-second throttle and a scoped set of watchers, has no timer, and rejects late work with a generation token after a workspace switch. A new source gets a key in `INBOX_SOURCES` and a builder in the store's snapshot table, is seeded in every all-clear test fixture, and never gets a mutation path.
 
 ## Testing
@@ -1063,11 +1347,12 @@ establish:
 
 | Spec | What only a real browser can decide |
 | --- | --- |
+| `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
-| `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
-| `settings-rail.spec.ts` | Every Settings tab and Schedule detail use the shared grid at desktop and reflow at 200% zoom. Settings' section index underlines the current section, moves focus from the keyboard and hides when the pane narrows. The provider link hands focus to its card after the read settles. Workspace-tool and schedule-result links still work from stacked touch layouts. |
+| `shared-brain-settings.spec.ts` | Shared brains on Settings › Shared brains: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
+| `settings-rail.spec.ts` | Settings navigation, reflow and deep links, plus the separate Schedule detail layout. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
 | `managed-memory-queue.spec.ts` | At 390px, approval and cancel do not publish a note; a separate confirmation submits the displayed revision and body, and an uncertain publication can be checked with the same request. |
@@ -1076,22 +1361,31 @@ establish:
 | `narrow-viewport.spec.ts` | Layout at 390px. jsdom has no layout engine: every rect is 0x0 and `scrollWidth` is always 0, so neither the unbreakable-flex-child trap nor a tap target under `--touch: 44px` is visible from a mount. The memory-insight journey also measures the row that carries a second control (the retry beside the open control), which is the one place a row can grow past the pane. Selecting a reply measures the opposite case: the action footer is not in the layout until the message is selected, and selection must leave the transcript's `scrollTop` alone; the fixture's opt-in `comment` shape then measures that the selected card's accent outline does not bleed across the turn gap onto the comment-reference card below it. Structured question cases measure the always-visible, hit-testable answer footer and usable scroll region at portrait, landscape and enlarged text, and check composer/keyboard focus. |
 | `phone-chat-fit.spec.ts` | At 430px and 390px with a status-bar inset: the chat column (transcript, turn footer, composer) holds nothing wider than itself and refuses a sideways scroll offset, with long inline code, an unbroken string, a wide table and a code block in the transcript, while the table and the code block scroll in their own box; the header is one row (menu button, one-line body-size title with its project beneath, ⋯) in a browser tab, in the iOS app and in an older iOS app that still publishes the in-page server chip; and the ⋯ menu stays 8px inside the screen and truncates a long Back label. |
 | `browser-zoom.spec.ts` | Reflow under page zoom and at the largest in-app font scale, and that the viewport meta never disables pinch zoom. |
+| `artifact-library.spec.ts` | Home shows update times and a project link only for linked artifacts. Desktop and phone check lazy Add, cancellation, retry, focus return and type filters and the all-saved state. Keyboard and touch open the dedicated chat with a pinned chart. Checks the desktop split, native viewer at 200% zoom and 360px, sideways overflow, 44px phone targets and weekly setup from artifact management. |
+| `home-artifact-picker.spec.ts` | Chromium and WebKit check independent keyboard folding, pin ordering, phone review links and draft focus. Only the pin controls move across the pane breakpoint: the native Add dialog stays modal with its search focused. Escape returns focus to Add, and a workspace change resets the search. A late save updates the gallery without closing a reopened picker, moving focus or reporting an earlier error in it. |
+| `artifact-actions.spec.ts` | Desktop pins and phone previews: edit or cancel a request, send in this chat or a new project chat, submit a live question, restore selections and refresh data without losing inputs. |
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |
 | `task-card-alignment.spec.ts` | That every text block under a task card's title (meta line, agent note, archived caption, the band's state word) starts at the title's text column, and the band's dot centres under the Done ring, at 1280px and under iPhone touch emulation where the checkbox box is 44px instead of 28px. The hanging indent leans on both netting 20px, which only layout can confirm. |
 | `webhook-actions.spec.ts` | Every trigger control and its delete menu stays within the viewport and passes corner hit-tests at desktop, 390px touch width and 200% page-zoom reflow, with History closed and open. Ancestor clipping can hide controls without causing document overflow. |
-| `appearance-settings.spec.ts` | Settings › General › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
+| `appearance-settings.spec.ts` | Settings › Appearance is engine-wide. A theme's body font swaps the prose face while code stays monospace, and its Soft contrast dims `--fg` in dark and light, a colour theme repaints `--bg` and `--fg` in both modes and comes back from the engine after a reload, a theme of your own starts from the selected one, refuses unreadable text, is worn on save, survives a reload and can be deleted, the theme and its font survive a reload with the local caches cleared (only the engine can restore them), a theme without inks keeps the accent on links and an untouched side stock, and under Pixel 5 touch emulation every control in the card and in the theme editor is at least 44×44px with no sideways scroll at 390px. |
 | `touch-targets.spec.ts` | Home, chat, tasks, automations, every Memory section, the project, schedule and task detail pages and every Settings tab under iPhone touch emulation: every control at least 44×44px. It also clicks each menu, popover and dialog trigger and measures what opens (model pickers, the workspace form, chat details), and checks `.field-info` panels stay inside the viewport and beside their glyph. Measures buttons, links, ARIA widgets, inputs (checkboxes and radios through their label), `summary` and opened `<details>`; inline prose links and visually hidden keyboard controls are exempt. jsdom applies no CSS, so only a real engine under `(pointer: coarse)` can measure it. |
 | `events-reconnect.spec.ts` | That the *browser* notices a severed `/ws/events` socket, re-dials, and applies the snapshot the new socket carries. A vitest fake can only close itself. |
+| `chat-stalled.spec.ts` | That a silent turn swaps Working for Not responding, offers one decision (disabled while the disk is full), clears itself when the agent speaks, sends its prompt only after the stop, and that Home restarts several silent chats one after another. |
 | `chat-shells-mark.spec.ts` | That a chat that is not open shows its running background shells on its sidebar row and its Home row (run glyph, *N shells running*, Home's Working tier) from `chat_shells` frames, and that a reconnect snapshot without the chat (an engine restart) clears both. |
 | `archived-chat.spec.ts` | That an archived chat opens read-only from a deep link: no composer, and no chat socket opened for a session the provider has already reclaimed. And that a project's archived list opens the transcript in the file viewer, with its "Continue this chat", instead of the chat's pinned side tile: the split view exists only in a real layout, so jsdom cannot see the tile the project route must not have. |
-| `workbench-layout.spec.ts` | That Home's review rail sits beside the command surface, that the expanded sidebar stacks workspace scope, New chat and the destinations without overlap, and that every boundary between Home's sections is the same gap token at desktop and at 390px (a per-section `margin-top` under a shared `gap` reads as a doubled gap, which no unit test can see). |
-| `home-collapsed-sidebar.spec.ts` | On Home, the collapsed desktop rail measures 48px and the accessible heading has no visible header; the phone drawer opens and closes. |
+| `workbench-layout.spec.ts` | That Home’s Pinned list sits beside the command surface, that the expanded sidebar stacks workspace scope, New chat and the destinations without overlap, and that every boundary between Home's sections is the same gap token at desktop and at 390px (a per-section `margin-top` under a shared `gap` reads as a doubled gap, which no unit test can see). |
+| `chat-composer-chips.spec.ts` | The chat composer bar at 320px and 360px under touch emulation with the native voice bridge stubbed, so Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, the model chip keeps its content inside its border, every bar button is a 44px target fully in view, and nothing scrolls sideways. |
+| `composer-overflow.spec.ts` | At 240px the chat composer bar measures that its full row does not fit and keeps only the primary action and the options gear, with the hidden model chip inert; the upward menu lists Model, Attach and Dictate (or Start voice mode on an empty composer), attaches from the menu, opens the model picker with its search focused, closes it on Escape without leaving the chat, returns focus to the gear, and restores the untouched full bar at 430px. |
+| `home-composer-chips.spec.ts` | Home's composer bar at 320px, 360px and 390px under touch emulation: the project and model chips shrink by ellipsising their labels, so each keeps its icon, label and dropdown arrow inside its border and stays 44px tall, while Attach and Send stay in view and nothing scrolls sideways. A label's minimum width that the bar cannot afford pushes the chip's content past its border, which only a real layout shows. At 320px and 360px with the native voice bridge stubbed, Dictate and (on an empty composer) Start voice mode join the bar: with and without a draft, both chips stay contained with some label showing, every bar button is a 44px target in view, and nothing scrolls sideways. |
+| `home-collapsed-sidebar.spec.ts` | On Home, the collapsed desktop rail measures 48px and the accessible heading has no visible header; the phone drawer opens and closes. iOS centers the saved server name in Home and opens the picker in one tap, with no visible sidebar shortcut. |
+| `archive-suggestion.spec.ts` | A suggestion arriving over the events socket leaves the phone composer focused. A refreshed dismissal hides it, and renewed activity removes a selected chat from the weekly review. |
 | `chat-loading-layout.spec.ts` | That the held history-loading skeleton has separated rows within the chat pane at desktop and phone widths. |
 | `chat-open-fresh.spec.ts` | That reopening a chat whose turn finished elsewhere shows the loading skeleton, not the old tail, until the fresh history arrives, and that the reply then shows at once even while the events socket still claims the turn runs. |
 | `vault-graph-on-demand.spec.ts` | That a cold chat load issues no `/api/vault/graph` read and opening Memory issues exactly one, which also feeds the sidebar's Map count. Absence of a request across a whole boot is only observable from the page's real network log. |
 | `reply-not-folded.spec.ts` | That a short closing reply followed by a reasoning-only step renders as a bubble after a phase-less history replay (OpenCode shape) instead of being folded into the collapsed Activity trace (#630). The fold is a render heuristic, so only a real render shows it. |
 | `terminal-renderer.spec.ts` | That the terminal screen really draws. The bytes are written to a real xterm, a keystroke reaches the shell only while input is enabled, a resize changes the window, and a disposed screen leaves nothing behind — no DOM, no listener, no console output. jsdom has no xterm, no layout and no font metrics, so the screen itself can only be judged in a browser. The spec drives the real renderer through a test-only page (`e2e/fixture/harness/`), built into its own tree by `npm run build:harness` and served by the fixture under `/__fixture__/harness/`; the production build writes to a different directory, so the PWA that ships can never carry it. |
 | `notification-inbox.spec.ts` | What a real browser decides for the inbox: the bell opens the inbox popover and Escape closes it without leaving the page; a second device's server-side `chat_read` converges over a real socket, and opening the inbox writes nothing; partial failure and stale rows are never all clear; a request still in flight across an A, B, A workspace round trip is rejected; an exact Home notice is revealed without running; a removed target shows *That item is no longer available* and stays; the collapsed-rail bell shows its count and partial ring; at 390px the pane-header bell opens the sheet and following a row closes it; and at 640px with a long hostile title nothing scrolls sideways, every link and button stays in the viewport, and reduced motion stops the inbox's animations. |
+| `quick-entry.spec.ts` | The `/quick` page at the Mac panel's 680px width: only the wordmark header and the composer render and it posts `hello` and a real content height; with a file and text, in light and dark at 680px and 320px, the header shows the theme's wordmark above the composer with no focus stop, the text field keeps its width, Send stays in view and nothing scrolls sideways, at 680px, 360px and 320px both chips keep their content (dropdown arrow included) inside their border; Send stays disabled without text; the first message goes over HTTP and `created` is posted without leaving `/quick`; with the native voice bridge stubbed, Dictate and (on an empty composer) Start voice mode fit beside the chips at 680px, 360px and 320px with and without a draft, and Start voice mode creates the chat with no prompt request and posts `created` with `voice: true`; a refused send keeps the text with the inline error in view; the model sheet fits the grown 460px panel; Escape closes the sheet before the bar; and a quick send with an image leaves every seeded `ciao-*` key byte-identical and writes none, the workspace colour included. |
 
 The fixture serves an empty chat history by default. A spec that needs real
 turns to select opts in per session with `POST /__fixture__/transcript`, so the
@@ -1156,7 +1450,9 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explai
 
 ### Onboarding stages
 
-The bootstrap login setup offers an optional separate existing notes folder (**Keep my notes in a separate existing folder**). It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
+The bootstrap form and onboarding header share the Settings interface language selector. Auto follows the device. LoginView owns setup restart feedback and slow-start recovery while App keeps monitoring in the background. The local Mac window uses the animated connecting mark and Retry for a lost engine connection; command-line recovery is for browser users running a local service.
+
+The bootstrap form asks for one **Vault folder**. The user can browse to an existing notes directory or create an empty one. The wizard sends the inspected directory as `notes_folder`, with its resolved path and identity, and uses `~/Ciaobot` for `workspace`. It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 Access configures the approval mode. Bypass is full user access, Claude
 Auto is no safety guarantee, and model instructions are not enforced
@@ -1178,12 +1474,12 @@ A stage reports readiness; the shell, never the stage, writes progress through t
 Values the installer already set (folder, workspace name, runtime and model) are shown as set with a
 Change control rather than asked again.
 
-The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
+The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the vault path comes from `vault_root` and the workspace name is asked only after Change. The operational directory move stays in Settings. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
 The onboarding finish stage lists only the summary rows that need attention (built from observed values), keeps the tools and video behind a Tips disclosure, and offers an optional
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.
 
-`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It offers every runtime `/api/settings/providers` reports (Claude Code, Codex and opencode; a disabled one is hidden) as cards, each with its install and sign-in state in the Settings → Providers wording (`providerStateView`: Ready, Installed, not signed in, Installed, needs setup, Not installed, or Setting up while an adapter installs). With no saved choice it starts on the first ready runtime. It reads model provenance from
+`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It offers every runtime `/api/settings/providers` reports (Claude Code, OpenCode, Codex and Antigravity; a disabled one is hidden) as cards, each with its install and sign-in state in the Settings → Providers wording (`providerStateView`: Ready, Installed, not signed in, Installed, needs setup, Not installed, or Setting up while an adapter installs). With no saved choice it starts on the first ready runtime. It reads model provenance from
 `/api/models`: runtime-reported models and configured aliases are rendered in separate groups, both labelled Model, the configured one with the hint that the tool couldn't list its models,
 and an unobserved runtime is never described as available. Its copy is user language ("Choose your AI and model"), not runtime or CLI terms.
 

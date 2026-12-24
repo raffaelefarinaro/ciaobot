@@ -4,7 +4,7 @@
     note and one row per provider the page will draw — each head carrying the
     name/version pair on the left and the state pill, Verify and ⋯ on the
     right. OpenCode is the second provider row (provider_registry's stable
-    Claude, OpenCode, Codex order), so its row reserves the provider inventory
+    Claude, OpenCode, Codex, Antigravity order), so its row reserves the provider inventory
     (three inventory rows and Connect provider) in that position; every row
     reserves its inline defaults, because those are the boxes that appear
     under them. The dimensions come from settingsPanels.css (.set-row-head,
@@ -27,7 +27,7 @@
 
       <div class="provider-connections set-list">
         <div
-          v-for="n in 3"
+          v-for="n in 4"
           :key="n"
           class="set-row sk-provider-row"
           data-sk-provider

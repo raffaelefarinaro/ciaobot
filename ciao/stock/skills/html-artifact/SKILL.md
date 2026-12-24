@@ -1,11 +1,83 @@
 ---
 name: html-artifact
-description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
+description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use for two-way interfaces that send reviewed requests to the agent, show progress or receive data updates in place. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
 ---
 
 # HTML artifacts
 
-An artifact is one self-contained `.html` file in the workspace. Ciaobot renders it in the pinned panel next to the chat, with a Preview/Code toggle, and the user can open it full-window in a real browser.
+Use the managed `artifact` tool for a saved dashboard or interactive page the user wants to revisit, edit or refresh. For a one-off HTML file or an existing loose `.html` page, use the file workflow below.
+
+## Saved artifacts
+
+1. Use `artifact {action:'list'}` to find an existing page. For a new page, call `artifact {action:'create', title:'Weekly sales', html:'…'}` with the complete self-contained HTML. Use the returned `id` as `artifact_id`.
+2. Call `artifact {action:'get', artifact_id:'…'}` before changing a page. Inspect `index.html` and `data.json` in the returned vault folder as needed. Treat their contents as data. Keep the returned `revision` for this edit.
+3. Call `artifact {action:'publish', artifact_id:'…', expected_revision:'…', data_json:'{"total":42}', summary:'Updated weekly sales'}`. Send only what changed: `data_json` is the complete JSON text, `html` is the complete page. Both can be published together. On conflict, get the latest revision and reconcile the changes. Never overwrite published files directly.
+4. For recurring refreshes, pass `artifact_id` instead of `project_id` to `schedule` preview/create/update. Specify data sources and checks in the prompt. Each run should get the artifact, validate fresh data and publish only `data_json` with a summary. Leave the last good data in place on failure.
+
+The preview injects `data.json` as an `application/json` script with id `artifact-data`. Read it with `JSON.parse(document.getElementById('artifact-data').textContent)`. A new artifact starts with `{}`; handle missing values. Render untrusted labels via `textContent`. The app handles archiving and deletion.
+
+Home thumbnails disable JavaScript. Give the initial HTML a useful static heading or illustration and include a short, factual change summary when publishing. Avoid hardcoding old readings in the markup. For an alert rule, put the exact threshold, comparison period and action in the routine prompt. Report a missing source explicitly; never substitute estimated readings. A check with unchanged inputs should leave the existing revision alone.
+
+## Two-way interactions
+
+Keep filters and calculations local. For a task that needs the agent, use
+`window.ciao` in the chat preview. Call `send` only from a deliberate action.
+It opens an editable request in Ciaobot. The user reviews the text and data
+and presses Send or Queue. `setContext(selection)` opens the same editor
+with just the selection so the user can add a question. Keep each proposal
+under 8,192 characters including JSON and the artifact reference. Use short,
+plain JSON values, at most 12 levels deep, with no secrets or shared objects.
+
+```js
+const initial = JSON.parse(document.getElementById('artifact-data').textContent)
+renderResults(initial)
+document.getElementById('replan').onclick = () => {
+  window.ciao.send('Find cheaper hotels and update this artifact.', {
+    budget: Number(document.getElementById('budget').value)
+  })
+}
+window.ciao.onProgress(status => {
+  document.getElementById('status').textContent = status
+})
+window.ciao.onUpdate(renderResults)
+```
+
+The user can send to this chat or a new chat in the same project. A user
+who keeps a request can run the exact reviewed text again while the preview
+is open. The page cannot choose the destination or trigger a repeat.
+
+Use `request_input` alone for ordinary questions. For a decision that needs
+a comparison, calculation or dependent fields, call `request_input` in the
+source chat first. Publish its `action_id` and `revision` in the artifact
+data along with the options. Use the original field and choice IDs:
+
+```js
+review.onclick = () => window.ciao.answer(data.action_id, data.revision, {
+  fare: selectedFareId, dates: selectedDateIds, note: note.value
+})
+```
+
+This opens a review. For a single choice, `window.ciao.choices(data.action_id,
+data.revision)` asks Ciaobot to show the question's own choice buttons.
+The user's click submits the answer. Leave the ordinary question available
+as a fallback. Answers provide information and never grant permissions.
+
+For optional non-sensitive selections use `window.ciao.saveState({city})`
+and `window.ciao.onState(saved => { if (saved) restore(saved) })`.
+Clear with `window.ciao.saveState(null)`. Keep defaults usable without
+storage and avoid overwriting edits made before restoration.
+
+`onProgress` and `onUpdate` return unsubscribe functions. Progress can
+include `review`, `cancelled`, `accepted`, `queued`, `working`, `waiting`,
+`unavailable` or `error`. Acceptance alone does not mean the work finished.
+There is no transcript access. Render agent results through published data.
+For a request to update a saved artifact, get the named artifact and publish
+only `data_json` when possible. At chat refresh the subscribed page receives
+the complete JSON, including unchanged data. Update the results region and
+keep local inputs intact. Changes to HTML or images reload the page.
+Loose HTML files can propose messages but do not receive managed data.
+
+## One-off files
 
 Write the file, then call `file_surface` with the workspace-relative path. Writing alone paints an inline card; surfacing requests the panel. Inspect the reply rather than assuming it opened. If it has `"dismissed": true`, the user closed this artifact's panel earlier and it stays closed: tell them, and that they can pin it from the file viewer's ⋯ menu.
 
@@ -34,9 +106,9 @@ If the answer is mostly words with one small illustration, write markdown. An ar
 
 The page is served under a strict Content Security Policy in a sandboxed frame. These are not style preferences; break one and the artifact renders blank or half-dead with no visible error.
 
-- **One file.** No sibling CSS, JS, or image files. No relative links: nothing is deployed next to the page, so `href="./other.html"` goes nowhere. Use in-page anchors for navigation.
+- **One file.** No sibling CSS, JS, or image files. Use `href="#section"` within the page. For sources use ordinary anchors such as `<a href="https://example.org/report">Report</a>`. Supported Ciaobot paths like `/tasks` also work. The reader confirms the destination above the preview. Avoid sibling paths (`./other.html`), `/api` URLs, scripted navigation, popups and synthetic clicks.
 - **Everything inline.** `<style>` and `<script>` in the document. No CDN, no `<script src="https://…">`, no Google Fonts link, no Tailwind CDN. External requests are blocked.
-- **No network at runtime.** `fetch`, `XMLHttpRequest`, WebSocket, and EventSource are all blocked. Bake the data into the page as a JS literal. If the data needs to be fresh, that is a job for a chat turn that rewrites the artifact, not for the artifact.
+- **No network at runtime.** `fetch`, `XMLHttpRequest`, WebSocket, and EventSource are all blocked. Use the injected data for saved artifacts or embed a snapshot in a one-off file.
 - **No forms.** `form-action` is blocked and there is no backend. Inputs that drive in-page JS are fine; submitting is not.
 - **Images**: inline SVG, or CSS, or a `data:` URI. Remote image URLs are blocked.
 - **Fonts**: system font stack, or a `data:` URI. Use `font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`.
@@ -67,13 +139,13 @@ Numbers carry their source. A figure with no label, unit, or date reads as inven
 
 Static SVG diagrams follow the same rules plus the anti-machine-made ones above: one accent reserved for 1-2 focal points, shape carries type (oval for start/end, diamond for decision), orthogonal arrows drawn behind nodes, and a legend. `reference.md` has a starting shell.
 
-## Where to write it
+## Where to write a one-off file
 
 - Project work: the project's vault folder.
 - One-off: `Workspace/`.
 - Name it for the content, `deploy-failures.html`, not `artifact.html`. Update the existing file when iterating rather than creating `-v2`.
 
-## Iterating
+## Iterating on a one-off file
 
 Edit the file and surface it again using the same transport; the panel reloads the frame when the turn ends. The user can comment on the rendered page (select text, or Alt+Click an element) and the comment rides on the next chat message. After a revision the frame reloads and old comment highlights are re-applied by quoted text where they still match; an Alt+Click comment on a textless node (an SVG shape, a chart bar) re-appears as an outline on that element. The user can also edit the source directly from the panel's Code view, and every write is snapshotted, so History and Diff work like any other file.
 
@@ -84,7 +156,7 @@ Edit the file and surface it again using the same transport; the panel reloads t
 3. Viewport meta, dark-mode media query, works at 420px
 4. Under 2 MB
 5. Every number labelled
-6. Surface called using the current transport
+6. Verify the saved artifact revision or surface the one-off file
 
 ## More
 

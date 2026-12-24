@@ -1,8 +1,9 @@
 # Adding a provider
 
 A runtime provider is an agent CLI that speaks the Agent Client Protocol (ACP).
-Three ship today: `claude` (Claude Code through `claude-agent-acp`), `opencode`
-(`opencode acp`) and `codex`. Each is one `AgentSpec`, one `AcpProvider`
+The providers are `claude` (Claude Code through `claude-agent-acp`), `opencode`
+(`opencode acp`), `codex` (`codex-acp`) and `agy` (Antigravity CLI through
+`agy acp`). Each is one `AgentSpec`, one `AcpProvider`
 subclass and one descriptor. No turn loop is written by hand.
 
 A model backend behind OpenCode (Ollama, OpenRouter, an OpenAI-compatible
@@ -11,8 +12,8 @@ lists whatever OpenCode reports.
 
 ## What to write
 
-1. **An `AgentSpec`** in `ciao/providers/acp/agents.py` (the three existing
-   specs are `CLAUDE`, `CODEX` and `OPENCODE`; the class is in
+1. **An `AgentSpec`** in `ciao/providers/acp/agents.py` (the existing
+   specs are `CLAUDE`, `CODEX`, `OPENCODE` and `AGY`; the class is in
    `ciao/providers/acp/spec.py`). It names the binary and argv, the fixed
    environment, `client_meta` opt-ins, the config option each Ciaobot mode maps
    to (`modes`), `model_config_id` and `thought_config_id`, the quiet period and
@@ -108,10 +109,13 @@ is written back onto the chat only for an ACP provider (its descriptor sets
 
 ## Assets and per-CLI files
 
-Skill and MCP projection is `ciao/sync_skills.py`. Before you add a projection,
+Skill projection is in `ciao/sync_skills.py`. Before you add a projection,
 check whether the new CLI already reads `AGENTS.md` and a skills directory. If it
-does, project only what it does not discover (commands, subagents, MCP), as
-OpenCode does for `.opencode/agents/`, `.opencode/commands/` and `opencode.json`.
+does, project only what it does not discover. OpenCode needs `.opencode/agents/`
+and `.opencode/commands/`. Antigravity reads `AGENTS.md` and `.agents/skills/`
+natively; a workspace `.agents/skills.json` points at `.claude/skills/`.
+Check for `mcpCapabilities.http` and verify discovery of the scoped `ciaobot`
+server passed in ACP `mcpServers`. Keep credentials out of CLI config files.
 The slash-command directory per agent is `_provider_command_dir` in
 `ciao/web/commands.py`. `system_skills_path` feeds Settings and the slash picker,
 so it must be cheap or cached. `/api/commands` calls it.
@@ -125,8 +129,8 @@ equivalent in its own permission language.
 - **Conversation import.** The `import-conversations` stock skill names where each
   CLI keeps its stored sessions. A new CLI's session location is one more row in
   that skill. Chat works without it.
-- **Quota.** Claude reports a rate-limit snapshot. OpenCode reports none. A new
-  provider reports none unless its CLI exposes one.
+- **Quota.** Ciaobot does not show remaining account allowance for ACP agents.
+  Handle quota errors separately from per-turn token usage.
 
 ## Docs, site, and the weekly probe
 
@@ -135,8 +139,9 @@ These name the providers in user-facing text and need the new id:
 - `INTEGRATIONS.md` (install and login).
 - `docs/LINUX.md` (adapter installs) and the agent list on `site/models.html`.
 - The stock `ciao-capabilities` skill (`ciao/stock/skills/ciao-capabilities`).
-- `.github/workflows/discover-agents.yml`, the weekly probe. It installs and runs
-  a real turn for `claude` and `opencode` only. `codex` is not in it yet.
+- `.github/workflows/discover-agents.yml`, the weekly probe. It runs real turns
+  for `claude` and `opencode` and a credential-free ACP handshake for `agy`.
+  `codex` is not in it yet.
 
 ## Order of work
 

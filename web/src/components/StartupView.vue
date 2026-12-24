@@ -2,12 +2,12 @@
   <div class="startup-overlay">
     <div class="startup-content" role="status" aria-live="polite">
       <Wordmark size="md" />
-      <h1>{{ overallReady ? 'Connected to Ciaobot' : 'Connecting to Ciaobot' }}</h1>
+      <h1>{{ overallReady ? t('Connected to Ciaobot') : t('Connecting to Ciaobot') }}</h1>
       <p class="startup-description">
-        {{ phases.length ? 'Getting your workspace ready.' : overallReady ? '' : 'Checking the connection to your workspace.' }}
+        {{ phases.length ? t('Getting your workspace ready.') : overallReady ? '' : t('Checking the connection to your workspace.') }}
       </p>
 
-      <ul v-if="phases.length" class="startup-phases" aria-label="Connection progress">
+      <ul v-if="phases.length" class="startup-phases" :aria-label="t('Connection progress')">
         <li v-for="phase in phases" :key="phase.name" class="startup-phase" :class="'is-' + phase.status">
           <span class="startup-phase-name">{{ phaseLabel(phase.name) }}</span>
           <span class="startup-phase-status">{{ statusLabel(phase.status) }}</span>
@@ -17,13 +17,14 @@
       <div v-else class="startup-wait" aria-hidden="true"><span></span></div>
 
       <button v-if="!overallReady" class="startup-continue" type="button" @click="$emit('skip')">
-        Continue to app
+        {{ t('Continue to app') }}
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
 import Wordmark from './Wordmark.vue'
 
 interface Phase {
@@ -45,23 +46,24 @@ defineEmits<{
 
 function phaseLabel(name: string): string {
   const labels: Record<string, string> = {
-    connect_claude_code: 'Connecting to Claude Code',
-    connect_codex: 'Connecting to Codex',
-    connect_opencode: 'Connecting to OpenCode',
-    refresh_vault_index: 'Preparing your notes',
-    update_skills: 'Preparing skills',
-    server_starting: 'Starting Ciaobot',
+    connect_claude_code: t('Connecting to Claude Code'),
+    connect_codex: t('Connecting to Codex'),
+    connect_agy: t('Connecting to Antigravity'),
+    connect_opencode: t('Connecting to OpenCode'),
+    refresh_vault_index: t('Preparing your notes'),
+    update_skills: t('Preparing skills'),
+    server_starting: t('Starting Ciaobot'),
   }
   return labels[name] || name.replaceAll('_', ' ')
 }
 
 function statusLabel(status: string): string {
-  if (status === 'done') return 'Ready'
-  if (status === 'failed') return 'Needs attention'
-  if (status === 'in_progress') return 'In progress'
+  if (status === 'done') return t('Ready')
+  if (status === 'failed') return t('Needs attention')
+  if (status === 'in_progress') return t('In progress')
   // Not a fault: a CLI the user never installed. Its message says so.
-  if (status === 'skipped') return 'Skipped'
-  return 'Waiting'
+  if (status === 'skipped') return t('Skipped')
+  return t('Waiting')
 }
 </script>
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+import './chatDetails.css'
 /**
  * The chat's and the project's way into the browser terminal.
  *
@@ -37,15 +39,15 @@ async function open(): Promise<void> {
 </script>
 
 <template>
-  <button v-if="variant === 'row'" type="button" class="cd-row cd-row--link terminal-row" aria-label="Open terminal" @click="open">
+  <button v-if="variant === 'row'" type="button" class="cd-row cd-row--link terminal-row" :aria-label="t('Open terminal')" @click="open">
     <AppIcon class="cd-icon" name="terminal" />
     <span class="cd-main">
-      <span class="cd-primary">Terminal</span>
-      <span class="cd-detail">Shell on the engine's computer</span>
+      <span class="cd-primary">{{ t('Terminal') }}</span>
+      <span class="cd-detail">{{ t("Shell on the engine's computer") }}</span>
     </span>
     <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
   </button>
-  <button v-else type="button" class="terminal-button" @click="open">Open in Terminal</button>
+  <button v-else type="button" class="terminal-button" @click="open">{{ t('Open in Terminal') }}</button>
 </template>
 
 <style scoped>
@@ -69,4 +71,3 @@ async function open(): Promise<void> {
   .terminal-button { min-height: var(--touch); min-width: var(--touch); }
 }
 </style>
-<style scoped src="./chatDetails.css"></style>

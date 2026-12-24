@@ -4,7 +4,7 @@ import LoginView from '../components/LoginView.vue'
 import {
   LOGIN_PASSWORD,
   LOGIN_SETUP_DONE_PATH,
-  LOGIN_WORKSPACE,
+  LOGIN_VAULT,
   bootstrapStatus,
   held,
   inspectAnswer,
@@ -54,13 +54,20 @@ const tokenInput = (canvasElement: HTMLElement) => canvasElement.querySelector('
 const loginSubmit = (canvasElement: HTMLElement) => canvasElement.querySelector('.login-submit') as HTMLButtonElement
 const setupPassword = (canvasElement: HTMLElement) => canvasElement.querySelector('#setup-password') as HTMLInputElement
 const setupPasswordConfirm = (canvasElement: HTMLElement) => canvasElement.querySelector('#setup-password-confirm') as HTMLInputElement
-const setupWorkspace = (canvasElement: HTMLElement) => canvasElement.querySelector('#setup-workspace') as HTMLInputElement
+const setupVault = (canvasElement: HTMLElement) => canvasElement.querySelector('#setup-vault') as HTMLInputElement
 const finishButton = (canvasElement: HTMLElement) =>
   [...canvasElement.querySelectorAll('button')].find((button) => button.classList.contains('prompt-submit')) as HTMLButtonElement
 
 async function wizardReady(canvasElement: HTMLElement): Promise<void> {
   await waitFor(() => expect(canvasElement.querySelector('.setup-wizard')).toBeTruthy())
   await settled(canvasElement)
+}
+
+/** Types the synthetic vault and leaves the field, which inspects it. */
+async function chooseVault(canvasElement: HTMLElement, eve: { type(el: Element, text: string): Promise<void>; tab(): Promise<void> }): Promise<void> {
+  expect(setupVault(canvasElement).value).toBe('')
+  await eve.type(setupVault(canvasElement), LOGIN_VAULT)
+  await eve.tab()
 }
 
 /** Fills and confirms the synthetic password the wizard asks for. */
@@ -219,24 +226,23 @@ export const Narrow: Story = {
 }
 
 export const BootstrapSetup: Story = {
-  // The first-run wizard: run note, tour, workspace field with its probe,
-  // workspace name, password, and a blocked Finish until the form is done.
+  // The first-run wizard: run note, tour, empty vault field with its
+  // inspection, workspace name, password, and a blocked Finish until the form is done.
   parameters: {
     fixture: {
-      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer({ macos_access_note: 'macOS may ask to confirm access to this folder before Ciaobot reads it.' })),
+      routes: wizardRoutes(LOGIN_VAULT, () => inspectAnswer({ macos_access_note: 'macOS may ask to confirm access to this folder before Ciaobot reads it.' })),
     },
   },
   render: () => renderLoginState({ label: 'first-run setup wizard' }),
-  play: async ({ canvasElement }) => {
+  play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
     expectPlainBoxWithWordmark(canvasElement)
     expect(canvasElement.querySelector('.setup-run-note')).toBeTruthy()
     expect(canvasElement.querySelector('.setup-tour')).toBeTruthy()
-    expect(setupWorkspace(canvasElement).value).toBe(LOGIN_WORKSPACE)
-    expect(canvasElement.querySelectorAll('.workspace-chip')).toHaveLength(0)
+    await chooseVault(canvasElement, userEvent)
     expect((canvasElement.querySelector('#setup-workspace-name') as HTMLInputElement).value).toBe('personal')
-    // The mount probe's note renders under the field.
-    expect(canvasElement.querySelector('#setup-workspace-macos-access-note')?.textContent).toContain('confirm access to this folder')
+    // The inspection's note renders under the field.
+    await waitFor(() => expect(canvasElement.querySelector('#setup-workspace-macos-access-note')?.textContent).toContain('confirm access to this folder'))
     // No provider choice, port or Python path: the guided onboarding after
     // setup owns the runtime and model, and the engine keeps its port.
     expect(canvasElement.querySelector('input[type="radio"]')).toBeNull()
@@ -250,10 +256,10 @@ export const BootstrapSetup: Story = {
 
 export const BootstrapMacDesktop: Story = {
   // The Ciaobot for Mac window: the app owns its engine, so setup has no
-  // terminal note and no product tour, and the folder starts at ~/Ciaobot.
+  // terminal note and no product tour, and the vault starts unset.
   parameters: {
     fixture: {
-      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
+      routes: wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
     },
   },
   render: () => renderLoginState({ label: 'Mac app setup', desktop: true }),
@@ -263,50 +269,45 @@ export const BootstrapMacDesktop: Story = {
     expect(canvasElement.querySelector('.setup-tour')).toBeNull()
     expect(canvasElement.textContent).not.toContain('Keep the terminal')
     expect(canvasElement.textContent).toContain('// local setup')
-    expect(setupWorkspace(canvasElement).value).toBe(LOGIN_WORKSPACE)
+    expect(setupVault(canvasElement).value).toBe('')
   },
 }
 
-export const BootstrapDetectedWorkspaces: Story = {
-  // The probe found existing workspaces: chips replace the name field, and
-  // the fixture's cloud warning renders its warn note.
+export const BootstrapCloudWarning: Story = {
+  // The chosen vault sits in a cloud drive: the inspection's warning renders.
   parameters: {
     fixture: {
-      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer({
-        existing_workspaces: ['storybook-personal', 'story-work'],
+      routes: wizardRoutes(LOGIN_VAULT, () => inspectAnswer({
         cloud_sync_warning: 'Live-syncing this folder with a cloud drive is not supported.',
       })),
     },
   },
-  render: () => renderLoginState({ label: 'setup with detected workspaces' }),
-  play: async ({ canvasElement }) => {
+  render: () => renderLoginState({ label: 'setup with a cloud-synced vault' }),
+  play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
-    const chips = [...canvasElement.querySelectorAll('.workspace-chip')]
-    expect(chips.some((chip) => chip.textContent === 'storybook-personal')).toBe(true)
-    expect(chips.some((chip) => chip.textContent === 'story-work')).toBe(true)
-    expect(canvasElement.textContent).toContain('Workspaces found')
-    expect(canvasElement.querySelector('#setup-workspace-name')).toBeNull()
-    expect(canvasElement.textContent).toContain('Live-syncing this folder with a cloud drive is not supported.')
+    await chooseVault(canvasElement, userEvent)
+    await waitFor(() => expect(canvasElement.querySelector('#setup-workspace-cloud-warning')?.textContent).toContain('Live-syncing this folder with a cloud drive is not supported.'))
   },
 }
 
 export const BootstrapFolderInspecting: Story = {
-  // The probe is held: the checking hint stands in for both the chips and the
-  // name field, with no skeleton. See the row's loading detail.
+  // The inspection is held: the checking hint shows, and a complete password
+  // cannot finish setup with an unverified vault.
   parameters: {
     fixture: {
       routes: [
         statusRoute(() => json(bootstrapStatus())),
-        inspectRoute(LOGIN_WORKSPACE, () => held()),
+        inspectRoute(LOGIN_VAULT, () => held()),
       ],
     },
   },
   render: () => renderLoginState({ label: 'held folder inspection' }),
-  play: async ({ canvasElement }) => {
-    await waitFor(() => expect(canvasElement.textContent).toContain('Checking the folder for existing workspaces…'))
-    expect(canvasElement.querySelectorAll('.workspace-chip')).toHaveLength(0)
-    expect(canvasElement.querySelector('#setup-workspace-name')).toBeNull()
-    await settled(canvasElement)
+  play: async ({ canvasElement, userEvent }) => {
+    await wizardReady(canvasElement)
+    await chooseVault(canvasElement, userEvent)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Checking folder…'))
+    await fillPasswordFields(canvasElement, userEvent)
+    expect(finishButton(canvasElement).disabled).toBe(true)
   },
 }
 
@@ -314,12 +315,13 @@ export const BootstrapPasswordHint: Story = {
   // passwordProblem: too short, then mismatched, then matching unblocks.
   parameters: {
     fixture: {
-      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
+      routes: wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
     },
   },
   render: () => renderLoginState({ label: 'password validation hints' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
+    await chooseVault(canvasElement, userEvent)
     await userEvent.type(setupPassword(canvasElement), 'ab')
     await waitFor(() => expect(canvasElement.textContent).toContain('Use at least 4 characters.'))
     await userEvent.type(setupPasswordConfirm(canvasElement), 'abcde')
@@ -343,19 +345,20 @@ export const WorkspacePicker: Story = {
   parameters: {
     fixture: {
       routes: [
-        ...wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
-        listDirsRoute(LOGIN_WORKSPACE, () => json(listing(LOGIN_WORKSPACE, [{ name: 'storybook-alpha', path: '~/storybook-alpha' }]))),
+        ...wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
+        listDirsRoute(LOGIN_VAULT, () => json(listing(LOGIN_VAULT, [{ name: 'storybook-alpha', path: '~/storybook-alpha' }]))),
         listDirsRoute('~/storybook-alpha', () => json(listing('~/storybook-alpha'))),
-        inspectRoute('~/storybook-alpha', () => inspectAnswer()),
+        inspectRoute('~/storybook-alpha', () => inspectAnswer({}, '~/storybook-alpha')),
       ],
     },
   },
   render: () => renderLoginState({ label: 'workspace folder picker' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
-    await userEvent.click(canvasElement.querySelector('#setup-workspace-browse') as HTMLButtonElement)
+    await chooseVault(canvasElement, userEvent)
+    await userEvent.click(canvasElement.querySelector('#setup-vault-browse') as HTMLButtonElement)
     await waitFor(() => expect(canvasElement.querySelector('.picker-modal')).toBeTruthy())
-    expect((canvasElement.querySelector('.picker-path') as HTMLElement).textContent).toBe(LOGIN_WORKSPACE)
+    expect((canvasElement.querySelector('.picker-path') as HTMLElement).textContent).toBe(LOGIN_VAULT)
     const up = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent === '↑ Up') as HTMLButtonElement
     expect(up.disabled).toBe(true)
     await waitFor(() => expect(canvasElement.querySelector('.picker-dir')).toBeTruthy())
@@ -366,7 +369,7 @@ export const WorkspacePicker: Story = {
     expect(select.disabled).toBe(false)
     await userEvent.click(select)
     await waitFor(() => expect(canvasElement.querySelector('.picker-modal')).toBeNull())
-    expect(setupWorkspace(canvasElement).value).toBe('~/storybook-alpha')
+    expect(setupVault(canvasElement).value).toBe('~/storybook-alpha')
   },
 }
 
@@ -376,8 +379,8 @@ export const WorkspacePickerCreate: Story = {
   parameters: {
     fixture: {
       routes: [
-        ...wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
-        listDirsRoute(LOGIN_WORKSPACE, () => json(listing(LOGIN_WORKSPACE, [{ name: 'storybook-alpha', path: '~/storybook-alpha' }]))),
+        ...wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
+        listDirsRoute(LOGIN_VAULT, () => json(listing(LOGIN_VAULT, [{ name: 'storybook-alpha', path: '~/storybook-alpha' }]))),
         listDirsRoute('~/storybook-alpha', () => json(listing('~/storybook-alpha'))),
         route('POST', '/api/setup/mkdir', () => json(listing('~/storybook-alpha', [{ name: 'storybook-beta', path: '~/storybook-alpha/storybook-beta' }], '~/storybook-alpha'))),
         listDirsRoute('~/storybook-alpha/storybook-beta', () => json(listing('~/storybook-alpha/storybook-beta'))),
@@ -387,8 +390,9 @@ export const WorkspacePickerCreate: Story = {
   render: () => renderLoginState({ label: 'picker create folder' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
-    await userEvent.click(canvasElement.querySelector('#setup-workspace-browse') as HTMLButtonElement)
-    await waitFor(() => expect((canvasElement.querySelector('.picker-path') as HTMLElement).textContent).toBe(LOGIN_WORKSPACE))
+    await chooseVault(canvasElement, userEvent)
+    await userEvent.click(canvasElement.querySelector('#setup-vault-browse') as HTMLButtonElement)
+    await waitFor(() => expect((canvasElement.querySelector('.picker-path') as HTMLElement).textContent).toBe(LOGIN_VAULT))
     await userEvent.click(canvasElement.querySelector('.picker-dir') as HTMLButtonElement)
     await waitFor(() => expect(canvasElement.textContent).toContain('No subfolders here — create one below'))
     await userEvent.type(canvasElement.querySelector('.picker-new input') as HTMLInputElement, 'storybook-beta')
@@ -397,11 +401,11 @@ export const WorkspacePickerCreate: Story = {
     await userEvent.click(create)
     await waitFor(() => expect((canvasElement.querySelector('.picker-path') as HTMLElement).textContent).toBe('~/storybook-alpha/storybook-beta'))
     // Creating never selects: the typed folder stays in the field.
-    expect(setupWorkspace(canvasElement).value).toBe(LOGIN_WORKSPACE)
+    expect(setupVault(canvasElement).value).toBe(LOGIN_VAULT)
     const cancel = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent === 'Cancel') as HTMLButtonElement
     await userEvent.click(cancel)
     await waitFor(() => expect(canvasElement.querySelector('.picker-modal')).toBeNull())
-    expect(setupWorkspace(canvasElement).value).toBe(LOGIN_WORKSPACE)
+    expect(setupVault(canvasElement).value).toBe(LOGIN_VAULT)
   },
 }
 
@@ -411,8 +415,8 @@ export const PickerError: Story = {
   parameters: {
     fixture: {
       routes: [
-        ...wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
-        listDirsRoute(LOGIN_WORKSPACE, () => json({ error: 'storybook listing failed' }, 500)),
+        ...wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
+        listDirsRoute(LOGIN_VAULT, () => json({ error: 'storybook listing failed' }, 500)),
         listDirsRoute(undefined, () => json({ error: 'storybook listing failed' }, 500)),
       ],
     },
@@ -420,7 +424,8 @@ export const PickerError: Story = {
   render: () => renderLoginState({ label: 'picker listing failure' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
-    await userEvent.click(canvasElement.querySelector('#setup-workspace-browse') as HTMLButtonElement)
+    await chooseVault(canvasElement, userEvent)
+    await userEvent.click(canvasElement.querySelector('#setup-vault-browse') as HTMLButtonElement)
     await waitFor(() => expect(canvasElement.querySelector('.picker-modal .line--error')?.textContent).toContain('storybook listing failed'))
     const select = canvasElement.querySelector('.picker-select') as HTMLButtonElement
     expect(select.disabled).toBe(true)
@@ -436,7 +441,7 @@ export const Restarting: Story = {
   parameters: {
     fixture: {
       routes: [
-        ...wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
+        ...wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
         route('POST', LOGIN_SETUP_DONE_PATH, () => json({ ok: true })),
       ],
     },
@@ -444,6 +449,7 @@ export const Restarting: Story = {
   render: () => renderLoginState({ label: 'restarting after setup' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
+    await chooseVault(canvasElement, userEvent)
     await fillPasswordFields(canvasElement, userEvent)
     expect(finishButton(canvasElement).disabled).toBe(false)
     await userEvent.click(finishButton(canvasElement))
@@ -454,7 +460,7 @@ export const Restarting: Story = {
     expect(canvasElement.textContent).toContain('finishing setup and moving to the background service.')
     expect(canvasElement.textContent).toContain('When it comes back, log in with the password you just set.')
     expect(canvasElement.textContent).toContain('A short guided setup then helps you choose your assistant and model.')
-    expect(canvasElement.querySelector('.spinner-container .caret')).toBeTruthy()
+    expect(canvasElement.querySelector('.restarting-body .ciao-mark')).toBeTruthy()
     expect(canvasElement.querySelector('.setup-wizard')).toBeNull()
     expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
   },
@@ -466,7 +472,7 @@ export const FinishError: Story = {
   parameters: {
     fixture: {
       routes: [
-        ...wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
+        ...wizardRoutes(LOGIN_VAULT, () => inspectAnswer()),
         route('POST', LOGIN_SETUP_DONE_PATH, () => json({ error: 'setup finish failed' }, 500)),
       ],
     },
@@ -474,6 +480,7 @@ export const FinishError: Story = {
   render: () => renderLoginState({ label: 'failed setup finish' }),
   play: async ({ canvasElement, userEvent }) => {
     await wizardReady(canvasElement)
+    await chooseVault(canvasElement, userEvent)
     await fillPasswordFields(canvasElement, userEvent)
     await userEvent.click(finishButton(canvasElement))
     await waitFor(() => expect(canvasElement.textContent).toContain('setup finish failed'))

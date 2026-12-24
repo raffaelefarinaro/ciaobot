@@ -154,7 +154,7 @@ def _registry_entry(config: Any, workspace: WorkspaceConfig) -> dict[str, Any]:
         "claude_trim": workspace.claude_trim,
         "color": workspace.color,
         "shared_brains": [
-            shared_brain_row(replace(link, directory_identity=None, sync_approval=None))
+            shared_brain_row(replace(link, directory_identity=None, sync_approval=None, git_push=False))
             for link in workspace.shared_brains
         ],
     }
@@ -561,7 +561,7 @@ def restored_settings(config: Any, metadata: dict[str, Any]) -> dict[str, Any]:
     from ciao.shared_brain import overlaps_protected  # noqa: PLC0415
 
     shared_brains = [
-        replace(link, directory_identity=None, sync_approval=None)
+        replace(link, directory_identity=None, sync_approval=None, git_push=False)
         for link in shared_brains_from_rows(entry.get("shared_brains"))
         if not overlaps_protected(config, link.path)
     ]
@@ -717,14 +717,25 @@ def _restore_blocker(config: Any, metadata: dict[str, Any], folder: Path) -> str
     destination = _restore_destination(config, metadata)
     if content_dir and (destination.exists() or destination.is_symlink()):
         return f"a folder already exists at {_display(config, destination)}"
-    from ciao.shared_brain import conflicts_with_link_kind
-    for link in restored_settings(config, metadata)["shared_brains"]:
-        if conflicts_with_link_kind(config, name, link.path, link.kind):
-            return "a shared brain path is already linked with a different storage kind"
+    if conflict := _restored_brain_conflict(config, metadata):
+        return conflict
     try:
         _restored_vault_root(config, metadata, folder)
     except ValueError as exc:
         return str(exc)
+    return ""
+
+
+def _restored_brain_conflict(config: Any, metadata: dict[str, Any]) -> str:
+    from ciao.shared_brain import conflicts_with_link_kind, nested_brain_paths, nested_brain_problem
+
+    paths: list[str] = []
+    for link in restored_settings(config, metadata)["shared_brains"]:
+        if conflicts_with_link_kind(config, metadata["name"], link.path, link.kind):
+            return "a shared brain path is already linked with a different storage kind"
+        if nested_brain_problem(config, link) or nested_brain_paths(link.path, paths):
+            return "shared brain folders cannot be nested"
+        paths.append(link.path)
     return ""
 
 
@@ -740,6 +751,8 @@ def _registration_conflict(config: Any, metadata: dict[str, Any], folder: Path) 
     taken = _taken_name(config, name)
     if taken is not None:
         return f"a workspace named '{taken}' was created while restoring"
+    if conflict := _restored_brain_conflict(config, metadata):
+        return conflict
     try:
         _restored_vault_root(config, metadata, folder)
     except ValueError as exc:

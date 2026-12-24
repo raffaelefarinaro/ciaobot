@@ -227,18 +227,35 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
-  it('offers Search chats as a destination-style row that opens the dialog', async () => {
+  it('groups chat search, new project and archive as labelled icons beside Projects', async () => {
     const wrapper = await mountSidebar()
-    const row = wrapper.get('button.sidebar-search-item')
-    expect(row.classes()).toContain('nav-item')
-    expect(row.find('.nav-item-icon svg').exists()).toBe(true)
-    expect(row.get('.nav-item-label').text()).toBe('Search chats')
-    expect(wrapper.find('.sidebar-search-button').exists()).toBe(false)
+    const heading = wrapper.get('.project-list-heading')
+    expect(heading.text()).toBe('Projects')
+    const buttons = heading.findAll('button')
+    expect(buttons.map(button => button.attributes('aria-label'))).toEqual([
+      'Search chats', 'New project', 'Completed projects',
+    ])
+    for (const button of buttons) {
+      expect(button.attributes('title')).toBe(button.attributes('aria-label'))
+      expect(button.get('svg').attributes('aria-hidden')).toBe('true')
+    }
+    expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
-    await row.trigger('click')
+    await buttons[0]!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps one search shortcut when the Projects heading collapses', async () => {
+    const wrapper = await mountSidebar()
+    await wrapper.setProps({ collapsed: true })
+    expect(wrapper.find('.project-list-heading').exists()).toBe(false)
+    expect(wrapper.findAll('button[aria-label="Search chats"]')).toHaveLength(1)
+    await wrapper.get('button[aria-label="Search chats"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true))
     wrapper.unmount()
   })
 
@@ -947,6 +964,7 @@ describe('ProjectSidebar global new chat', () => {
     ] as never
     board.loadedWorkspace = 'personal'
     const wrapper = await mountSidebar('tasks')
+    await vi.dynamicImportSettled()
     const list = wrapper.get('.task-sidebar-list')
     expect(list.findAll('.schedule-group-header').map(h => h.text())).toEqual(['To do', 'In progress', 'In review'])
     const rows = list.findAll('.task-sidebar-item')
@@ -973,6 +991,7 @@ describe('ProjectSidebar global new chat', () => {
   it('loads the task list in the sidebar row shape, and offers Retry when the first read fails', async () => {
     const wrapper = await mountSidebar('tasks')
     expect(wrapper.get('.task-sidebar-list .sidebar-skeleton').text()).toBe('Loading tasks…')
+    await vi.dynamicImportSettled()
 
     const { useTaskBoardStore } = await import('../../stores/taskBoard')
     const board = useTaskBoardStore()
@@ -1012,6 +1031,7 @@ describe('ProjectSidebar global new chat', () => {
       delegatedTask({ id: 'task-b', title: 'Second task', status: 'backlog' }),
     ]
     await wrapper.setProps({ mode: 'tasks' })
+    await vi.dynamicImportSettled()
     expect(wrapper.get('.sidebar-context').element).toBe(context)
     expect(wrapper.findAll('.schedule-item')).toHaveLength(0)
     const tasks = wrapper.findAll<HTMLElement>('.task-sidebar-item')
@@ -1034,6 +1054,7 @@ describe('ProjectSidebar global new chat', () => {
     }] as never
     board.loadedWorkspace = 'personal'
     const wrapper = await mountSidebar('tasks')
+    await vi.dynamicImportSettled()
     const done = wrapper.get('.task-sidebar-item')
     expect(done.find('.schedule-mark').exists()).toBe(false)
     wrapper.unmount()
@@ -1056,7 +1077,7 @@ describe('ProjectSidebar global new chat', () => {
   it.each(['chat', 'schedules', 'tasks', 'memory'] as const)('keeps the same destination order in %s', async (mode) => {
     const wrapper = await mountSidebar(mode)
     const links = wrapper.findAll('.nav-links a')
-    expect(links.map(link => link.attributes('href'))).toEqual(['/', '/schedules', '/memory', '/tasks', '/stats', '/settings'])
+    expect(links.map(link => link.attributes('href'))).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
     expect(links.every(link => link.classes().includes('nav-item'))).toBe(true)
     wrapper.unmount()
   })
@@ -1091,7 +1112,7 @@ describe('ProjectSidebar global new chat', () => {
     const wrapper = await mountSidebar('chat')
     const row = wrapper.get('.sidebar-label-row')
     expect(row.text()).toContain('Projects')
-    expect(row.get('button[aria-label="New project"]').text()).toBe('New')
+    expect(row.get('button[aria-label="New project"]').text()).toBe('')
     expect(row.find('button[aria-label="Completed projects"]').exists()).toBe(true)
     expect(wrapper.find('.sidebar-footer').exists()).toBe(false)
     wrapper.unmount()
@@ -1149,7 +1170,7 @@ describe('ProjectSidebar global new chat', () => {
     const links = wrapper.findAll('.automations-subnav a')
     expect(links.map(l => l.attributes('href'))).toEqual(['/schedules', '/automations/loops', '/automations/webhooks'])
     expect(links.every(l => l.classes().includes('nav-item'))).toBe(true)
-    expect(links.map(l => l.attributes('data-count'))).toEqual(['2', '1', '3'])
+    await vi.waitFor(() => expect(links.map(l => l.attributes('data-count'))).toEqual(['2', '1', '3']))
     expect(links.map(l => l.attributes('aria-current') ?? '')).toEqual(['', 'page', ''])
     expect(links[1].classes()).toContain('nav-item--active')
     expect(links[0].attributes('aria-label')).toBe('Schedules, 2')
@@ -1279,10 +1300,10 @@ describe('ProjectSidebar global new chat', () => {
     wrapper.unmount()
   })
 
-  it('lists Usage between Tasks and Settings in the main nav', async () => {
+  it('lists Artifacts and Usage between Tasks and Settings in the main nav', async () => {
     const wrapper = await mountSidebar('chat')
     const labels = wrapper.findAll('.nav-links .nav-item-label').map(l => l.text())
-    expect(labels.slice(-3)).toEqual(['Tasks', 'Usage', 'Settings'])
+    expect(labels.slice(-4)).toEqual(['Tasks', 'Artifacts', 'Usage', 'Settings'])
     const usage = wrapper.get('.nav-links a[href="/stats"]')
     expect(usage.attributes('aria-label')).toBe('usage')
     expect(usage.classes()).not.toContain('nav-item--active')
@@ -1503,23 +1524,28 @@ describe('ProjectSidebar accessible context menus', () => {
 
   it('opens a right-click chat menu at the pointer and dismisses outside', async () => {
     const wrapper = await mountSidebar()
-    const row = wrapper.get('.chat-item')
-    const event = new MouseEvent('contextmenu', {
-      bubbles: true, cancelable: true, clientX: 140, clientY: 90, button: 2,
-    })
-    row.element.dispatchEvent(event)
-    await flushPromises()
+    try {
+      const row = wrapper.get('.chat-item')
+      const event = new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: 140, clientY: 90, button: 2,
+      })
+      row.element.dispatchEvent(event)
+      await flushPromises()
 
-    const menu = document.body.querySelector<HTMLElement>('[data-reka-menu-content]')
-    expect(menu).not.toBeNull()
-    expect(['right', 'left']).toContain(menu?.getAttribute('data-side'))
-    expect(menu?.textContent).toContain('Copy chat ID')
-    expect(event.defaultPrevented).toBe(true)
+      const menu = document.body.querySelector<HTMLElement>('[data-reka-menu-content]')
+      expect(menu).not.toBeNull()
+      expect(['right', 'left']).toContain(menu?.getAttribute('data-side'))
+      expect(menu?.textContent).toContain('Copy chat ID')
+      expect(event.defaultPrevented).toBe(true)
 
-    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
-    await flushPromises()
-    expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull()
-    wrapper.unmount()
+      // Reka defers the outside listener by one timer turn so the opening
+      // event cannot dismiss the menu. flushPromises alone can run first.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      await vi.waitFor(() => expect(document.body.querySelector('[data-reka-menu-content]')).toBeNull())
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('exposes the same menu through the 44px keyboard/touch action trigger', async () => {
@@ -1536,6 +1562,78 @@ describe('ProjectSidebar accessible context menus', () => {
     expect(trigger.element.tagName).toBe('BUTTON')
     expect(trigger.classes()).toContain('chat-actions-btn')
     wrapper.unmount()
+  })
+
+  it('waits for the final project name on Enter and blur, saving once', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const store = useProjectStore()
+    const save = vi.spyOn(store, 'updateProject').mockResolvedValue({ ...store.projects[0], name: 'New project' })
+    const wrapper = await mountSidebar()
+    try {
+      await wrapper.get('[aria-label="Project actions"]').trigger('click')
+      await flushPromises()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
+        .find(button => button.textContent?.trim() === 'Rename')!.click()
+      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      const input = wrapper.get<HTMLInputElement>('.edit-input')
+      input.element.focus()
+      input.element.select()
+      await wrapper.get('.edit-input ~ .field-mic button').trigger('click')
+      const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+      const speech = (type: string, text: string) =>
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+      speech('partial', 'New')
+      await flushPromises()
+      await input.trigger('keyup', { key: 'Enter' })
+      await input.trigger('blur')
+      expect(save).not.toHaveBeenCalled()
+      await input.trigger('focusout')
+      speech('final', 'New project')
+      await flushPromises()
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save).toHaveBeenCalledWith(expect.any(String), { name: 'New project' })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('reveals the inline project rename row when the keyboard shrinks the drawer', async () => {
+    const viewport = new EventTarget() as VisualViewport
+    vi.stubGlobal('visualViewport', viewport)
+    const removeViewportListener = vi.spyOn(viewport, 'removeEventListener')
+    const wrapper = await mountSidebar()
+    try {
+      await wrapper.get('[aria-label="Project actions"]').trigger('click')
+      await flushPromises()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
+        .find(button => button.textContent?.trim() === 'Rename')!.click()
+      await vi.waitFor(() => expect(wrapper.find('.edit-input').exists()).toBe(true))
+      await flushPromises()
+
+      const scroller = wrapper.get('.sidebar-context').element as HTMLElement
+      const row = wrapper.get('.edit-input').element.closest<HTMLElement>('.project-header')!
+      scroller.scrollTop = 0
+      scroller.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400)
+      row.getBoundingClientRect = () => new DOMRect(0, 470, 200, 60)
+      viewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      // View bottom is 500: keep the row above it with the 12px margin.
+      expect(scroller.scrollTop).toBe(42)
+
+      row.getBoundingClientRect = () => new DOMRect(0, 80, 200, 60)
+      viewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(scroller.scrollTop).toBe(10)
+
+      await wrapper.get('.edit-input').trigger('keyup', { key: 'Escape' })
+      await flushPromises()
+      expect(removeViewportListener).toHaveBeenCalledWith('resize', expect.any(Function))
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps project actions keyboard-reachable while retaining pointer context placement', async () => {

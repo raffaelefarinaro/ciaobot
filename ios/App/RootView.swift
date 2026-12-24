@@ -30,8 +30,9 @@ struct RootView: View {
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if !model.sidebarServers.contains(server.id) {
+                    if model.pageState[server.id] == .ready && !model.serversWithHomeSwitcher.contains(server.id) {
                         HStack {
+                            Spacer(minLength: 0)
                             Button { model.showingServers = true } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "square.stack.3d.up")
@@ -46,18 +47,25 @@ struct RootView: View {
                                 .contentShape(Rectangle())
                             }
                             .accessibilityLabel("Servers, current server: \(server.label)")
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
-                        .background(Color("CanvasColor"))
+                        .background(canvas(of: server))
                     }
                 }
                 .animation(.easeOut(duration: 0.35), value: model.pageState[server.id])
-                .background(Color("CanvasColor").ignoresSafeArea())
+                .background(canvas(of: server).ignoresSafeArea())
+                // Status-bar text follows a page fixed to light or dark; nil
+                // keeps the device setting, which a System page follows itself.
+                .preferredColorScheme(model.pageAppearance[server.id]?.scheme)
             } else {
                 WelcomeView()
             }
         }
+    }
+
+    private func canvas(of server: Server) -> Color {
+        model.pageAppearance[server.id].map { Color(uiColor: $0.canvas) } ?? Color("CanvasColor")
     }
 }
 

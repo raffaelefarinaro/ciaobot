@@ -1,9 +1,9 @@
 <template>
   <section class="mc" aria-labelledby="mc-title">
-    <h2 id="mc-title" class="mc-title" tabindex="-1">Workspace care</h2>
-    <p class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
+    <h2 id="mc-title" class="mc-title" tabindex="-1">{{ t('Workspace care') }}</h2>
+    <p class="mc-lede">{{ t('What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.') }}</p>
 
-    <SkeletonLoader v-if="!report && !care.error" label="Loading workspace care" variant="custom">
+    <SkeletonLoader v-if="!report && !care.error" :label="t('Loading workspace care')" variant="custom">
       <div class="mc-card">
         <div class="mc-summary">
           <h3 class="mc-summary-title">
@@ -25,8 +25,8 @@
               <div class="mc-need-body">
                 <p class="mc-need-title"><span class="sk-line" style="width: 46%"></span></p>
                 <p class="mc-need-detail"><span class="sk-line sk-line--sub" style="width: 68%"></span></p>
-                <div class="mc-need-actions"><span class="sk-btn"></span></div>
               </div>
+              <div class="mc-need-actions"><span class="mc-action sk-btn"></span></div>
             </li>
           </ol>
         </section>
@@ -38,7 +38,7 @@
         </details>
       </div>
     </SkeletonLoader>
-    <p v-else-if="!report" class="mc-note mc-note--error" role="alert">Could not read the care report: {{ care.error }}</p>
+    <p v-else-if="!report" class="mc-note mc-note--error" role="alert">{{ t('Could not read the care report:') }} {{ care.error }}</p>
 
     <div v-else class="mc-card">
       <div class="mc-summary">
@@ -62,57 +62,65 @@
       <!-- What the run changed, counted from the undo log and the skill suggestions of its day. -->
       <p v-if="runChanges !== null" class="mc-changes" data-care-changes>
         <span>{{ runChanges }}</span>
-        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">See changes <span aria-hidden="true">→</span></RouterLink>
+        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">{{ t('See changes') }} <span aria-hidden="true">→</span></RouterLink>
       </p>
 
       <p class="mc-status" role="status">{{ status }}</p>
       <!-- The run replaces the report in its first step: until it has, the file is the previous run's and none of it is shown as current. -->
       <p v-if="stale && lastRun" class="mc-note mc-last-run">{{ lastRun }}</p>
-      <p v-if="care.error" class="mc-note">Could not refresh the report. Showing the last one read.</p>
+      <p v-if="care.error" class="mc-note">{{ t('Could not refresh the report. Showing the last one read.') }}</p>
 
       <section v-if="needs.length" class="mc-section" aria-labelledby="mc-needs-title">
-        <h3 id="mc-needs-title" class="rail-title">What needs you</h3>
+        <h3 id="mc-needs-title" class="rail-title">{{ t('What needs you') }}</h3>
         <ol class="mc-needs">
           <li v-for="(item, i) in needs" :key="`${i}:${item.path}`" class="mc-need">
             <span class="mc-need-n" aria-hidden="true">{{ i + 1 }}</span>
             <div class="mc-need-body">
               <p class="mc-need-title">{{ item.title }}</p>
               <p v-if="item.detail" class="mc-need-detail">{{ item.detail }}</p>
-              <div class="mc-need-actions">
-                <!-- A proposal, Unsure and the guide each have one destination that resolves the item. -->
-                <button
-                  v-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
-                  type="button"
-                  class="btn-small mc-action"
-                  :class="{ 'btn-primary': needAction(item) === 'proposal' }"
-                  :aria-label="`${actionLabel(item)}: ${item.title}`"
-                  :data-path="item.path"
-                  @click="act(item)"
-                >{{ actionLabel(item) }}</button>
-                <!-- Any other item is talked through: with its note pinned when it names one. -->
-                <button
-                  v-else-if="needChat(item) !== 'none'"
-                  type="button"
-                  class="btn-small mc-action mc-chat"
-                  :class="{ 'btn-primary': needChat(item) === 'decide' }"
-                  :disabled="fixing !== ''"
-                  :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
-                  @click="chatNeed(item, i)"
-                >{{ fixing === `need:${i}` ? 'Opening…' : needChatLabel(needChat(item)) }}</button>
+            </div>
+            <div class="mc-need-actions">
+              <RouterLink
+                v-if="item.chat_id && fixing !== `need:${i}`"
+                class="mc-link mc-action"
+                :to="`/chat/${encodeURIComponent(item.chat_id)}`"
+                :aria-label="`${t('Open chat')}: ${item.title}`"
+              >{{ t('Open chat') }}</RouterLink>
+              <button
+                v-else-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
+                type="button"
+                class="btn-small mc-action"
+                :class="{ 'btn-primary': needAction(item) === 'proposal' }"
+                :aria-label="`${actionLabel(item)}: ${item.title}`"
+                :data-path="item.path"
+                :disabled="needAction(item) === 'optimize' && !!fixing"
+                @click="needAction(item) === 'optimize' ? discuss(item, `need:${i}`) : act(item)"
+              >{{ fixing === `need:${i}` ? t('Opening…') : actionLabel(item) }}</button>
+              <!-- Any other item is talked through: with its note pinned when it names one. -->
+              <button
+                v-else-if="needChat(item) !== 'none'"
+                type="button"
+                class="btn-small mc-action mc-chat"
+                :class="{ 'btn-primary': needChat(item) === 'decide' }"
+                :disabled="fixing !== ''"
+                :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
+                @click="discuss(item, `need:${i}`)"
+              >{{ fixing === `need:${i}` ? t('Opening…') : needChatLabel(needChat(item)) }}</button>
+              <div v-if="needChat(item) === 'decide' || needHasDetails(item)" class="mc-need-links">
                 <button
                   v-if="needChat(item) === 'decide'"
                   type="button"
                   class="mc-link mc-link--quiet mc-open"
-                  :aria-label="`Open note: ${item.title}`"
+                  :aria-label="`${t('Open note')}: ${item.title}`"
                   @click="act(item)"
-                >Open note</button>
+                >{{ t('Open note') }}</button>
                 <button
                   v-if="needHasDetails(item)"
                   type="button"
                   class="mc-link mc-link--quiet mc-details"
-                  :aria-label="`See details: ${item.title}`"
+                  :aria-label="`${t('See details')}: ${item.title}`"
                   @click="seeDetails(item)"
-                >See details</button>
+                >{{ t('See details') }}</button>
               </div>
             </div>
           </li>
@@ -128,7 +136,7 @@
       >
         <summary class="mc-disclosure-summary">
           <AppIcon name="chevron" class="mc-chevron" :size="14" />
-          <span class="mc-disclosure-label">Steps</span>
+          <span class="mc-disclosure-label">{{ t('Steps') }}</span>
           <span class="mc-disclosure-count">{{ stepsCount }}</span>
         </summary>
         <ul class="mc-steps">
@@ -137,24 +145,30 @@
             <div class="mc-step-body">
               <p class="mc-step-name">{{ stepName(step.id) }}</p>
               <p class="mc-step-line">{{ stepLine(step) }}</p>
-              <p v-if="step.verify" class="mc-step-evidence">verify: {{ step.verify }}</p>
-              <button
-                v-if="stepCanFix(step)"
-                type="button"
-                class="btn-small mc-action"
-                :disabled="fixing !== ''"
-                :aria-label="`Fix ${stepName(step.id)} with a chat`"
-                @click="fix(step)"
-              >{{ fixing === step.id ? 'Opening…' : 'Fix with a chat' }}</button>
+              <p v-if="step.verify" class="mc-step-evidence">{{ t('verify:') }} {{ step.verify }}</p>
             </div>
             <span class="mc-step-state">{{ stepWord(step, report.running) }}</span>
+            <RouterLink
+              v-if="step.chat_id && fixing !== step.id"
+              class="mc-link mc-action"
+              :to="`/chat/${encodeURIComponent(step.chat_id)}`"
+              :aria-label="`${t('Open chat')}: ${stepName(step.id)}`"
+            >{{ t('Open chat') }}</RouterLink>
+            <button
+              v-else-if="stepCanFix(step)"
+              type="button"
+              class="btn-small mc-action"
+              :disabled="fixing !== ''"
+              :aria-label="t('Fix {step} with a chat').split('{step}').join(stepName(step.id))"
+              @click="discuss(step, step.id)"
+            >{{ fixing === step.id ? t('Opening…') : t('Fix with a chat') }}</button>
           </li>
         </ul>
         <p v-if="report.interrupted_ids.length" class="mc-note">
-          The previous run stopped before finishing {{ report.interrupted_ids.map(stepName).join(', ') }}.
+          {{ t('The previous run stopped before finishing') }} {{ report.interrupted_ids.map(stepName).join(', ') }}.
         </p>
         <p v-if="report.weekly_retry.length" class="mc-note">
-          Retried on each run until it works, for up to 3 runs: {{ retryWords }}.
+          {{ t('Retried on each run until it works, for up to 3 runs:') }} {{ retryWords }}.
         </p>
       </details>
 
@@ -166,7 +180,7 @@
       >
         <summary class="mc-disclosure-summary">
           <AppIcon name="chevron" class="mc-chevron" :size="14" />
-          <span class="mc-disclosure-label">Notes</span>
+          <span class="mc-disclosure-label">{{ t('Notes') }}</span>
           <span class="mc-disclosure-count">{{ report.notes.length }}</span>
         </summary>
         <ul class="mc-notes">
@@ -178,16 +192,20 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import {
-  careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
-  needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,
-  stepWord, type CareNeed, type CareStep,
+  careGlyph, careReportIsStale, careState, needAction, openNeeds, stepName, type CareNeed, type CareStep,
 } from '../lib/careReport'
+import {
+  careFixSeed, careLastRunWords, careNeedChatTitle, careNeedSeed, careSummaryMeta, careSummaryTitle,
+  needActionLabel, needChat, needChatLabel, needHasDetails, stepCanFix, stepGlyph, stepLine,
+  stepsCountWords, stepsOpenByDefault, stepWord,
+} from '../lib/careReportDetail'
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { startMemoryOptimizeChat } from '../lib/memoryOptimize'
 import { careRunWords } from '../lib/changesFeed'
@@ -201,9 +219,6 @@ import { useUnsureStore } from '../stores/unsure'
 /**
  * Memory → Workspace care: the last care run as the report file states it.
  * What needs the person leads; the steps and the run's notes fold away below.
- * Every button goes somewhere that already exists — the file viewer, a new chat
- * with a draft that is never sent, the care schedule's own run-now — or to the
- * the exact proposal in Queue.
  */
 const store = useProjectStore()
 const care = useCareReportStore()
@@ -216,8 +231,6 @@ watch(() => store.activeWorkspace, ws => { care.show(ws); unsure.show(ws); chang
 let release: () => void = () => {}
 onMounted(() => {
   release = care.attach()
-  // Opening the page re-reads it: the run may have moved since Home read it.
-  void care.refresh()
   void unsure.refresh()
   void changes.refresh()
 })
@@ -244,14 +257,14 @@ function actionLabel(item: CareNeed): string {
 const calmWords = computed(() => {
   if (report.value && careState(report.value) === 'failed') {
     return stale.value
-      ? 'This attempt failed before it wrote a new report. The previous report is still available.'
-      : 'This attempt failed. The steps below show the progress it recorded.'
+      ? t('This attempt failed before it wrote a new report. The previous report is still available.')
+      : t('This attempt failed. The steps below show the progress it recorded.')
   }
-  if (stale.value) return 'Care is starting. Results appear here as steps finish.'
+  if (stale.value) return t('Care is starting. Results appear here as steps finish.')
   switch (report.value ? careState(report.value) : 'never') {
-    case 'complete': return 'Nothing needs you.'
-    case 'blocked': return 'Nothing needs your decision. Some steps did not finish; they are below.'
-    case 'interrupted': return 'Nothing needs your decision. The run stopped early; the steps below show where.'
+    case 'complete': return t('Nothing needs you.')
+    case 'blocked': return t('Nothing needs your decision. Some steps did not finish; they are below.')
+    case 'interrupted': return t('Nothing needs your decision. The run stopped early; the steps below show where.')
     default: return ''
   }
 })
@@ -264,7 +277,7 @@ const runChanges = computed(() => {
   const feed = changes.feed && changes.feed.workspace === store.activeWorkspace ? changes.feed : null
   const run = feed?.care_run
   if (!r || stale.value || !run || run.at !== r.modified_at) return null
-  return careRunWords(run) || 'No lines replaced or removed'
+  return careRunWords(run) || t('No lines replaced or removed')
 })
 const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
 
@@ -315,10 +328,10 @@ async function openChecked(path: string, heading = ''): Promise<void> {
       return
     }
     status.value = resp.status === 404
-      ? 'That file is not there any more. The next care run updates this list.'
-      : 'That file cannot be opened here.'
+      ? t('That file is not there any more. The next care run updates this list.')
+      : t('That file cannot be opened here.')
   } catch {
-    status.value = 'That file cannot be opened right now.'
+    status.value = t('That file cannot be opened right now.')
   }
 }
 
@@ -338,12 +351,6 @@ async function act(item: CareNeed): Promise<void> {
     void router.push({ path: memorySectionPath('queue'), query: { section: 'unsure' } })
     return
   }
-  // The guide's regions are nearly full: the same trim chat as Memory's Always
-  // loaded window (a draft with the guide pinned; nothing changes unasked).
-  if (action === 'optimize') {
-    await startMemoryOptimizeChat(store, { workspace: current.workspace })
-    return
-  }
   if (item.open_path) await openChecked(item.open_path)
 }
 
@@ -353,38 +360,30 @@ async function seeDetails(item: CareNeed): Promise<void> {
   if (current) await openChecked(current.report_path, item.section)
 }
 
-/**
- * Decide in a chat pins the item's note and asks what to do; Fix with a chat
- * has no note, so it pins the report the item came from.
- */
-async function chatNeed(item: CareNeed, index: number): Promise<void> {
+async function discuss(item: CareNeed | CareStep, busyId: string): Promise<void> {
   const current = report.value
   if (!current || fixing.value) return
-  fixing.value = `need:${index}`
-  try {
-    await startFileDiscussion(store, {
-      path: item.open_path || current.report_path,
-      seed: careNeedSeed(current, item),
-      title: careNeedChatTitle(item),
-      workspace: current.workspace,
-    })
-  } finally {
-    fixing.value = ''
+  fixing.value = busyId
+  const route = router.currentRoute.value
+  const options = {
+    workspace: current.workspace, careKey: item.care_key,
+    stillCurrent: () => store.activeWorkspace === current.workspace && router.currentRoute.value === route,
   }
-}
-
-async function fix(step: CareStep): Promise<void> {
-  const current = report.value
-  if (!current || fixing.value) return
-  fixing.value = step.id
   try {
+    const step = 'id' in item
+    if (!step && needAction(item) === 'optimize') {
+      await startMemoryOptimizeChat(store, options)
+      return
+    }
     await startFileDiscussion(store, {
-      path: current.report_path,
-      seed: careFixSeed(current, step),
-      title: `Care: ${stepName(step.id)}`,
-      workspace: current.workspace,
+      ...options,
+      path: step ? current.report_path : item.open_path || current.report_path,
+      seed: step ? careFixSeed(current, item) : careNeedSeed(current, item),
+      title: step ? `Care: ${stepName(item.id)}` : careNeedChatTitle(item),
     })
   } finally {
+    // A concurrent creator gets the first turn. Its link also arrives on a 409.
+    if (care.workspace === current.workspace) await care.refresh()
     fixing.value = ''
   }
 }
@@ -511,20 +510,35 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--border);
 }
-.mc-need { grid-template-columns: 1.5rem minmax(0, 1fr); }
+/* Settings' row: the text leads and its action trails, centred beside it. An
+   item's quieter links stay under its text. Narrow, the actions stack below. */
+.mc-need { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+.mc-needs .mc-need:last-child { border-bottom: 0; }
 .mc-need-n { color: var(--fg2); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
 .mc-need-body, .mc-step-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
 .mc-need-title, .mc-step-name { margin: 0; font-size: var(--text-base); font-weight: 650; line-height: 1.4; }
 .mc-need-detail, .mc-step-line { margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
-.mc-action { margin-top: var(--space-1); min-height: var(--touch); }
-.mc-need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
-.mc-open, .mc-details { margin-top: var(--space-1); }
+/* The loading lines are sized in percent, so their paragraphs need the full width. */
+[data-sk-need-row] .mc-need-body > p { align-self: stretch; }
+.mc-need-actions { display: contents; }
+.mc-action { grid-row: 1; grid-column: -2 / -1; align-self: center; min-height: var(--touch); margin-left: var(--space-1); }
+.mc-need-links { grid-row: 2; grid-column: 2; display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+@container (max-width: 520px) {
+  .mc-need { grid-template-columns: 1.5rem minmax(0, 1fr); }
+  .mc-need-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin-top: var(--space-1); }
+  .mc-action { margin-left: 0; }
+}
 /* Straight after the summary there is already a rule: no second one. */
 .mc-status:empty + .mc-disclosure { border-top: 0; margin-top: 0; }
 .mc-steps { border-top: 1px solid var(--border); }
 .mc-steps .mc-step:last-child { border-bottom: 0; }
 
 .mc-step { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+.mc-step:has(> .mc-action) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+@container (max-width: 520px) {
+  .mc-step:has(> .mc-action) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .mc-step > .mc-action { grid-row: 2; grid-column: 2; justify-self: start; margin-top: var(--space-1); }
+}
 .mc-step-glyph { margin-top: 2px; }
 .mc-step-evidence {
   margin: 0;
@@ -537,6 +551,8 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
 .mc-step-state { color: var(--fg3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.9; }
 
 .mc-link {
+  display: inline-flex;
+  align-items: center;
   min-height: var(--touch);
   padding: 0;
   border: 0;

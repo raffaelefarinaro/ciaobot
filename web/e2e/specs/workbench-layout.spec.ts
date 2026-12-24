@@ -174,7 +174,7 @@ test.describe('sidebar shell navigation', () => {
       const trigger = page.locator('.workspace-scope-trigger')
       for (const [path, ready] of [
         ['/', '.project-header'],
-        ['/settings/general', '.settings-nav-list'],
+        ...(viewport.width >= 768 ? [['/settings', '.settings-nav-list']] : []),
         ['/memory/map', '.mm-sidebar-scroll .mm-chip'],
       ]) {
         if (path !== '/') {
@@ -197,7 +197,7 @@ test.describe('sidebar shell navigation', () => {
         if (path.includes('settings')) {
           // Help and resources follow the workspace links in the Settings index.
           await expect(context.locator('.settings-nav-list a').last()).toBeInViewport()
-          const last = context.locator('.settings-nav-item').last()
+          const last = context.locator('.settings-nav-item[href^="/settings"]').last()
           await last.scrollIntoViewIfNeeded()
           await expect(last).toBeInViewport()
           const href = await last.getAttribute('href')
@@ -423,7 +423,7 @@ test.describe('workbench layout', () => {
     await isolate(page, `workbench-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
-  test('the review rail sits beside the command surface', async ({ page }) => {
+  test('the pinned rail sits beside the command surface', async ({ page }) => {
     // One automation that failed gives the rail the one row it can show here.
     await seedInbox(page, { schedules: { 'alpha-daily-brief': { last_status: 'error' } } })
     await boot(page)
@@ -449,11 +449,8 @@ test.describe('workbench layout', () => {
       expect(box!.width).toBeGreaterThan(list!.width - 2)
     }
 
-    // Today sits under the queues: five rows, averages on the first two.
-    const today = page.locator('.home-rail .home-today .rail-kv')
-    await expect(today).toHaveCount(5)
-    await expect(today.first()).toContainText('14')
-    await expect(today.first()).toContainText('avg 10')
+    await expect(page.locator('.home-rail .home-pins')).toBeVisible()
+    await expect(page.locator('.home-rail .home-today')).toBeVisible()
   })
 
   test('the sidebar keeps navigation above the context and workspace footer', async ({ page }) => {
@@ -563,23 +560,26 @@ test.describe('workbench layout', () => {
       }
     }, selector)
     const main = await measure('.home-main')
-    const rail = await measure('.home-rail')
 
-    // "Needs you" is in the request column above the composer at every width;
-    // the rail holds At a glance and nothing else.
+    // "Needs you" is in the request column below the composer at every width.
     expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
-    expect(main.names.indexOf('needs-you')).toBeLessThan(main.names.indexOf('home-intake'))
-    // At a glance is the shared docked window (DockedWindow.vue).
-    expect(rail.names).toEqual(['docked-window'])
-    // Every boundary is the one token, not just the two ends being equal, which
-    // a leftover section margin in the middle would still pass.
-    for (const column of [main, rail]) {
-      expect(column.gaps).toHaveLength(column.names.length - 1)
-      for (const [i, gap] of column.gaps.entries()) {
-        expect(gap, `${column.names[i]} → ${column.names[i + 1]}`).toBeCloseTo(column.rowGap, 0)
-      }
+    expect(main.names.indexOf('needs-you')).toBeGreaterThan(main.names.indexOf('home-intake'))
+    // Every main-column boundary is the one token, not just the two ends being
+    // equal, which a leftover section margin in the middle would still pass.
+    expect(main.gaps).toHaveLength(main.names.length - 1)
+    for (const [i, gap] of main.gaps.entries()) {
+      expect(gap, `${main.names[i]} → ${main.names[i + 1]}`).toBeCloseTo(main.rowGap, 0)
     }
+    // Pinned and At a glance live in one Home sidebar card, without collapse arrows.
+    const rail = page.locator('.home-rail')
+    await expect(rail).toHaveCount(1)
+    await expect(rail).toHaveClass(/\bdocked-window\b/)
+    await expect(rail.locator(':scope > .home-pins')).toBeVisible()
+    await expect(rail.locator(':scope > .home-review-summary')).toBeVisible()
+    await expect(rail.locator('.dock-toggle')).toHaveCount(0)
+    await expect(rail.getByRole('button', { name: 'Pinned', exact: true })).toHaveCount(0)
+    await expect(rail.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
   })
 
   test('a Home section root keeps the column it is laid out in', async ({ page }) => {
@@ -600,15 +600,21 @@ test.describe('workbench layout', () => {
     await expect(page.locator('.home-setup')).toBeVisible()
 
     const report = await page.evaluate(() => {
-      const main = document.querySelector('.home-main')!.getBoundingClientRect()
-      const read = (selector: string, column: DOMRect) => {
+      const el = document.querySelector('.home-main')!
+      const rect = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      const column = {
+        left: rect.left + parseFloat(style.paddingLeft),
+        width: rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      }
+      const read = (selector: string, area: { left: number, width: number }) => {
         const r = document.querySelector(selector)!.getBoundingClientRect()
-        return { offset: Math.round(r.left - column.left), width: Math.round(r.width) }
+        return { offset: Math.round(r.left - area.left), width: Math.round(r.width) }
       }
       return {
-        column: Math.round(main.width),
-        chip: read('.home-main .home-notice-reopen', main),
-        setup: read('.home-setup', main),
+        column: Math.round(column.width),
+        chip: read('.home-main .home-notice-reopen', column),
+        setup: read('.home-setup', column),
       }
     })
     expect(report.chip.offset, 'the chip sits on the column edge, not in its middle').toBe(0)
@@ -640,7 +646,7 @@ test.describe('workbench layout', () => {
     }
   })
 
-  test('"Needs you" sits above the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
+  test('"Needs you" sits below the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
     await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
@@ -648,9 +654,13 @@ test.describe('workbench layout', () => {
 
     const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
-    const main = (await page.locator('.home-main').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
-    expect(group.width).toBeGreaterThan(main.width - 2)
+    const columnWidth = await page.locator('.home-main').evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      return rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })
+    expect(group.y).toBeGreaterThanOrEqual(form.y + form.height)
+    expect(group.width).toBeGreaterThan(columnWidth - 2)
 
     const overflow = await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
@@ -674,14 +684,14 @@ test.describe('workbench layout', () => {
     expect(new Set(report.map(r => r.lead)).size).toBe(1)
   })
 
-  test('"Needs you" stays above the composer when the pane narrows past 940px', async ({ page }) => {
+  test('"Needs you" stays below the composer when the pane narrows past 940px', async ({ page }) => {
     await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await page.setViewportSize({ width: 900, height: 900 })
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
     const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
+    expect(group.y).toBeGreaterThanOrEqual(form.y + form.height)
   })
 
   test('Home is top-aligned and the composer is stable once the first load has settled', async ({ page }) => {
@@ -766,13 +776,13 @@ test.describe('home section gaps on a phone', () => {
     }
     expect(report.rowGap).toBeGreaterThan(0)
 
-    // On a phone too the list leads the column: above the composer, which is
+    // On a phone the list follows the composer and sits
     // above the chat list, so the 44px controls inside it never overflow.
     await expect(page.locator('.home-rail .needs-you')).toHaveCount(0)
     const intake = (await page.locator('.home-intake').boundingBox())!
     const group = (await page.locator('.needs-you').boundingBox())!
     const recent = (await page.locator('.home-recent').boundingBox())!
-    expect(group.y + group.height).toBeLessThanOrEqual(intake.y)
+    expect(group.y).toBeGreaterThanOrEqual(intake.y + intake.height)
     expect(intake.y).toBeLessThan(recent.y)
     expect(await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)).toBeLessThanOrEqual(0)
   })
@@ -832,7 +842,7 @@ test.describe('expanded-sidebar page chrome', () => {
   const taskId = '8'.repeat(32)
   const pages = [
     { path: '/', ready: '.home-intake-form', name: 'Home' },
-    { path: '/settings', ready: '.settings-main', name: 'General' },
+    { path: '/settings', ready: '.settings-main', name: 'Settings › Preferences' },
     { path: '/stats', ready: '.usage-view', name: 'Usage' },
     { path: '/memory/categories', ready: '.memory-map', name: 'Memory · Categories' },
     { path: '/schedules', ready: '.overview-body .ov-item', name: 'Automations' },
@@ -840,7 +850,7 @@ test.describe('expanded-sidebar page chrome', () => {
   ]
 
   test.beforeEach(async ({ page }, ti) => {
-    await isolate(page, `page-chrome-${ti.workerIndex}-${ti.title}`)
+    await isolate(page, `page-chrome-${ti.workerIndex}-${ti.testId}`)
     await seedInbox(page, { tasks: { alpha: [{
       id: taskId, title: 'Prepare the offsite', status: 'backlog', project_id: '',
       due: '', assignee: 'user', chat_id: '', attempt_id: '', linked_chats: [],

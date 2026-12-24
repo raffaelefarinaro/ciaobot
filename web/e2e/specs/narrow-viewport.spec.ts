@@ -1,3 +1,4 @@
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, openChatDetails, seedInbox, settled, TOUCH_FLOOR } from '../support/app'
 
@@ -29,7 +30,7 @@ async function seedQuestion(page: import('@playwright/test').Page, question = QU
 async function injectQuestion(page: import('@playwright/test').Page, question = QUESTION) {
   const response = await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: 'alpha-chat-1',
-    frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'question-2601', session_id: 'session-2601', tool_input: JSON.stringify(question) }],
+    frames: [...toolCall('AskUserQuestion', JSON.stringify(question), undefined, { request_id: 'question-2601', session_id: 'session-2601' })],
   } })
   expect(response.ok()).toBe(true)
 }
@@ -161,6 +162,16 @@ async function expectKeyboardQuestionReachable(page: import('@playwright/test').
   await page.evaluate(() => { delete (window.visualViewport as unknown as { height?: number }).height; window.visualViewport!.dispatchEvent(new Event('resize')) })
 }
 
+async function mockKeyboardHeight(page: import('@playwright/test').Page, height = 280): Promise<void> {
+  await page.evaluate((value) => {
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, 'height', { configurable: true, value })
+    viewport.dispatchEvent(new Event('resize'))
+  }, height)
+  await expect.poll(() => page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--app-h').trim())).toBe(`${height}px`)
+  await page.waitForTimeout(600)
+}
+
 test.describe('narrow viewport', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `narrow-${testInfo.workerIndex}`)
@@ -228,6 +239,59 @@ test.describe('narrow viewport', () => {
       // The visible 30px face ends on the row's edge, where the cards below end.
       expect(toggle.x + toggle.width - 7).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1)
     }).toPass({ timeout: 5_000 })
+  })
+
+  test('a project rename near the bottom of the drawer stays above the phone keyboard', async ({ page }, info) => {
+    // This test replaces its session's project list; a fresh session keeps the
+    // worker's shared narrow-viewport fixture untouched for the later tests.
+    await isolate(page, `narrow-project-rename-${info.workerIndex}`)
+    const projects = [
+      { project_id: 'alpha-general', name: 'General', workspace: 'alpha', context: '', order: 0, is_auto: true },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        project_id: `lower-project-${i}`, name: `Lower project ${i}`, workspace: 'alpha', context: '', order: i + 1,
+      })),
+    ]
+    const target = projects[projects.length - 1]
+    const response = await page.request.post('/__fixture__/projects', { data: { projects } })
+    expect(response.ok()).toBe(true)
+    await page.route(`**/api/projects/${target.project_id}`, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      const body = route.request().postDataJSON() as { name: string }
+      await route.fulfill({ json: { ...target, name: body.name } })
+    })
+    await boot(page)
+    const open = page.getByRole('button', { name: /open sidebar|menu/i }).first()
+    if (await open.isVisible().catch(() => false)) await open.click()
+    await expect(page.locator('.project-header')).toHaveCount(projects.length)
+
+    const scroller = page.locator('.sidebar-context')
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const lastRow = page.locator('.project-header').last()
+    await lastRow.getByRole('button', { name: 'Project actions' }).tap()
+    await page.getByRole('menuitem', { name: 'Rename' }).tap()
+    const input = page.locator('.edit-input')
+    await expect(input).toBeFocused()
+
+    await mockKeyboardHeight(page, 380)
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    const box = await input.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.y).toBeGreaterThanOrEqual(0)
+    expect(box!.y + box!.height).toBeLessThanOrEqual(380 + 1)
+    expect(await input.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return hit === el || el.contains(hit)
+    })).toBe(true)
+    await expect(page.locator('.sidebar')).toHaveJSProperty('clientHeight', 380)
+    const footer = page.locator('.workspace-scope-trigger')
+    expect((await footer.boundingBox())!.y + (await footer.boundingBox())!.height).toBeLessThanOrEqual(380 + 1)
+    await page.screenshot({ path: info.outputPath('sidebar-project-rename-keyboard-editing.png') })
+
+    await input.fill('Renamed project')
+    await input.press('Enter')
+    await expect(page.locator('.project-header').last()).toContainText('Renamed project')
+    await page.screenshot({ path: info.outputPath('sidebar-project-rename-keyboard.png') })
   })
 
   test('an open chat does not scroll sideways at 390px', async ({ page }) => {
@@ -338,7 +402,7 @@ test.describe('narrow viewport', () => {
     const composer = page.locator('textarea')
     await composer.focus()
     await composer.fill('Draft remains')
-    await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'question-2601', session_id: 'session-2601', tool_input: JSON.stringify(QUESTION) }] } })
+    await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [...toolCall('AskUserQuestion', JSON.stringify(QUESTION), undefined, { request_id: 'question-2601', session_id: 'session-2601' })] } })
     await expect(page.locator('.question-form-card')).toBeVisible()
     await expect(composer).toBeFocused()
     await expect(composer).toHaveValue('Draft remains')
@@ -378,6 +442,8 @@ test.describe('narrow viewport', () => {
     await expect(rail).toBeVisible()
     const sideways = await rail.evaluate((el) => el.scrollWidth - el.clientWidth)
     expect(sideways, 'Chat details scrolls sideways').toBe(0)
+    await rail.getByRole('button', { name: 'Context', exact: true }).click()
+    await rail.locator('.agent-context-summary').click()
     const row = page.locator('.agent-context-repo')
     await expect(row).toContainText('alpha-app/AGENTS.md')
     await expect(row).toContainText('tokens')
@@ -386,6 +452,36 @@ test.describe('narrow viewport', () => {
       overflow,
       `document scrolls ${overflow}px past the viewport; widest unclipped: ${JSON.stringify(culprits)}`,
     ).toBeLessThanOrEqual(0)
+  })
+
+  test('only the last comment before new message text has a divider', async ({ page }, info) => {
+    const comment = (source: string, quote: string, note: string) => [
+      '<user-comment-reference>',
+      `<reference-source>${source}</reference-source>`,
+      `<quoted-text>${quote}</quoted-text>`,
+      `<user-comment>${note}</user-comment>`,
+      '</user-comment-reference>',
+    ].join('\n')
+    const chat = comment('Assistant message, paragraph 1', 'Should I add this to the existing notes?', 'Yes, append it.')
+    const doc = comment('Brief.md (line 12)', 'The team will review the draft on Tuesday.', 'Change Tuesday to Friday.')
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: doc, turn_index: 0 },
+      { role: 'assistant', content: 'Updated.', turn_index: 0 },
+      { role: 'user', content: [chat, doc, 'Please send me the revised draft.'].join('\n\n'), turn_index: 1 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const cards = page.locator('.message.user user-comment-reference')
+    await expect(cards).toHaveCount(3)
+    for (const [width, theme] of [[390, 'light'], [1440, 'dark']] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.emulateMedia({ colorScheme: theme })
+      await expect(cards.nth(0)).toHaveCSS('border-bottom-width', '0px')
+      await expect(cards.nth(1)).toHaveCSS('border-bottom-width', '0px')
+      await expect(cards.nth(2)).toHaveCSS('border-bottom-width', '1px')
+      const bubble = page.locator('.message.user').last()
+      await expect(bubble).toContainText('Please send me the revised draft.')
+      await bubble.screenshot({ path: info.outputPath(`comment-divider-${width}.png`) })
+    }
   })
 
   test('a reply shows its actions on a phone and keeps them inside its turn', async ({ page }) => {
@@ -548,12 +644,10 @@ test.describe('narrow viewport', () => {
     await boot(page, undefined, '.home-insights')
 
     const rows = page.locator('.home-insight-row')
-    await expect(rows).toHaveCount(2)
-    // Newest conversation first, and named for the conversation — never for the
-    // pass's own internal title.
-    await expect(rows.nth(0).locator('.home-chat-title'))
-      .toHaveText('alpha conversation with a running memory pass')
-    await expect(rows.nth(1).locator('.home-chat-title'))
+    await expect(rows).toHaveCount(1)
+    await expect(page.locator('.home-archiving')).toHaveText('Archiving 1 chat')
+    await expect(page.getByText('alpha conversation with a running memory pass', { exact: true })).toHaveCount(0)
+    await expect(rows.locator('.home-chat-title'))
       .toHaveText('alpha conversation waiting on the pass')
     await expect(page.locator('.home-tier--working, .home-tier--unread')).toHaveCount(0)
     await expect(page.getByText('Memory pass · conversation with a running memory pass')).toHaveCount(0)
@@ -568,9 +662,9 @@ test.describe('narrow viewport', () => {
     expect(overflow).toBeLessThanOrEqual(0)
 
     const open = rows.nth(0).locator('.home-chat-item')
-    await expect(open).toHaveAttribute('title', 'Open the memory insight for alpha conversation with a running memory pass')
+    await expect(open).toHaveAttribute('title', 'Open the memory insight for alpha conversation waiting on the pass')
     await open.click()
-    await expect(page).toHaveURL(/\/chat\/alpha-chat-5$/)
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-7$/)
   })
 
   test('a selected memory note opens an actionable sheet on a phone', async ({ page }) => {
@@ -645,20 +739,10 @@ const TALL_OPTION_QUESTION = { questions: [{
 }] }
 
 
-async function mockKeyboardHeight(page: import('@playwright/test').Page): Promise<void> {
-  await page.evaluate(() => {
-    const viewport = window.visualViewport!
-    Object.defineProperty(viewport, 'height', { configurable: true, value: 280 })
-    viewport.dispatchEvent(new Event('resize'))
-  })
-  await expect.poll(() => page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--app-h').trim())).toBe('280px')
-  await page.waitForTimeout(600)
-}
-
 async function injectQuestion(page: import('@playwright/test').Page, question = QUESTION): Promise<void> {
   const response = await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: CHAT_ID,
-    frames: [{ type: 'tool_use', tool_name: 'AskUserQuestion', request_id: 'prototype-question', session_id: 'prototype-session', tool_input: JSON.stringify(question) }],
+    frames: [...toolCall('AskUserQuestion', JSON.stringify(question), undefined, { request_id: 'prototype-question', session_id: 'prototype-session' })],
   } })
   expect(response.ok()).toBe(true)
 }
@@ -1140,7 +1224,7 @@ test('focused fixed-size composer stays visible when a dock arrives', async ({ p
       const before = await page.evaluate(() => ({ panel: document.querySelector('.chat-panel')!.getBoundingClientRect().height, input: document.querySelector('textarea.chat-input')!.getBoundingClientRect().height }))
     if (kind === 'question') await injectQuestion(page)
     else {
-      const response = await page.request.post('/__fixture__/chat-frame', { data: { chat_id: CHAT_ID, frames: [{ type: 'permission_request', tool_name: 'Bash', request_id: 'arrival-permission', message: 'Run the build?', tool_input: 'npm run build' }] } })
+      const response = await page.request.post('/__fixture__/chat-frame', { data: { chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.permission_request', value: { tool_name: 'Bash', request_id: 'arrival-permission', message: 'Run the build?', tool_input: 'npm run build' } }] } })
       expect(response.ok()).toBe(true)
     }
     await expect(page.locator(kind === 'question' ? '.question-form-card' : '.permission-card').first()).toBeVisible()

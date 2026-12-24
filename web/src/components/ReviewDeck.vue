@@ -15,14 +15,15 @@
       @pointercancel="onCancel"
       @click.capture="onClickCapture"
     >
-      <span class="rvd-stamp rvd-stamp--approve" :style="{ opacity: Math.max(0, progress) }" aria-hidden="true">{{ approveStamp }}</span>
-      <span class="rvd-stamp rvd-stamp--dismiss" :style="{ opacity: Math.max(0, -progress) }" aria-hidden="true">{{ dismissStamp }}</span>
+      <span class="rvd-stamp rvd-stamp--approve" :style="{ opacity: Math.max(0, progress) }" aria-hidden="true">{{ t(approveStamp) }}</span>
+      <span class="rvd-stamp rvd-stamp--dismiss" :style="{ opacity: Math.max(0, -progress) }" aria-hidden="true">{{ t(dismissStamp) }}</span>
       <slot />
     </article>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref, watch } from 'vue'
 import { swipeAxis, swipeOutcome, swipeProgress, swipeTransform, type SwipeOutcome } from '../lib/unsureSwipe'
 

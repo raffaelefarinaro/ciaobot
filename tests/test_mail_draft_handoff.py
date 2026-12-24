@@ -6,6 +6,7 @@ import pytest
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
 
 from ciao.chat_actions import ChatActionError
 from ciao.control_plane import AgentPrincipal, ControlPlaneError
@@ -74,7 +75,7 @@ async def test_dismiss_and_stale_scope_never_wake(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(tmp_path, monkeypatch):
+async def test_mail_draft_is_neither_discoverable_nor_callable(tmp_path, monkeypatch):
     from ciao.web.app import create_app
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
@@ -99,27 +100,13 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                    assert "propose_mail_draft" in tools
-                    denied = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
-                    assert denied["error"]["code"] == "execution_unverified"
-                    assert service.registry.begin_execution(token, unattended=False)
-                    result = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
-                    assert result["ok"] is True
-                    assert set(result["data"]) == {"status", "action_id", "revision"}
-                    assert "private" not in str(result)
-                    with pytest.raises(Exception) as exc:
-                        await session.call_tool("propose_mail_draft", {"draft": {**DRAFT, "to": ["SECRET", 42]}})
-                    assert "SECRET" not in str(exc.value)
-                    with pytest.raises(Exception) as exc:
-                        await session.call_tool("propose_mail_draft", {"draft": {**DRAFT, "send": "SECRET"}})
-                    assert "SECRET" not in str(exc.value)
-                    service.registry.end_execution(token)
-                    denied = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
-                    assert denied["error"]["code"] == "execution_unverified"
-    assert manager.chat_action_payloads(chat.chat_id)[0]["id"] == result["data"]["action_id"]
+                    assert "propose_mail_draft" not in tools
+                    with pytest.raises(McpError, match="Unknown tool"):
+                        await session.call_tool("propose_mail_draft", {"draft": DRAFT})
+    assert not manager.chat_action_payloads(chat.chat_id)
 
 
-def test_unattended_and_legacy_action_refuse_mail(tmp_path):
+def test_legacy_action_refuses_mail(tmp_path):
     from ciao.mcp_server import OPERATIONS_BY_NAME
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
@@ -131,10 +118,7 @@ def test_unattended_and_legacy_action_refuse_mail(tmp_path):
     with pytest.raises(ControlPlaneError) as exc:
         cp.chat_needs_action(principal, "mail_draft_handoff", {})
     assert exc.value.code == "invalid_action_kind"
-    chat.user_turn_unattended["0"] = True
-    with pytest.raises(ControlPlaneError):
-        cp.propose_mail_draft(principal, DRAFT)
-    assert "propose_mail_draft" in OPERATIONS_BY_NAME
+    assert "propose_mail_draft" not in OPERATIONS_BY_NAME
 
 
 @pytest.mark.asyncio
@@ -172,25 +156,3 @@ async def test_retired_grant_retains_only_successful_mail(tmp_path, monkeypatch,
         with pytest.raises(ChatActionConflictError):
             await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
         assert sent == []
-
-
-@pytest.mark.asyncio
-async def test_unattended_execution_can_propose_an_unsent_mail_draft(tmp_path):
-    from ciao.agent_surface import AgentDispatcher
-    service, manager, _ = _offer_service(tmp_path)
-    project, chat = _offer_chat(manager)
-    manager._mcp_service = service
-    chat.user_turn_count = 1
-    chat.user_turn_ids["0"] = "turn"
-    chat.user_turn_origin["0"] = "schedule"
-    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
-    stream = ChatStream(prompt_text="Offer draft")
-    stream.admitted_turn = chat.turn_reference(0)
-    manager._broker.register(chat.chat_id, stream)
-    token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="personal", provider="claude")
-    assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=True)
-    status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT})
-    assert status == 200 and result["data"]["status"] == "pending"
-    assert manager.chat_action_payloads(chat.chat_id)[0]["kind"] == "mail_draft_handoff"

@@ -42,7 +42,16 @@ export default defineConfig(({ mode }) => {
       // TUI sends threw a ReferenceError mid-parse and wedged the screen.
       // `src/lib/__tests__/terminalBundle.test.ts` replays that transform.
       target: 'es2022',
-      rollupOptions: e2e ? { input: { harness: resolve(root, 'index.html') } } : {},
+      rollupOptions: e2e ? { input: { harness: resolve(root, 'index.html') } } : {
+        output: {
+          // Direct chat imports these controls synchronously. Compress them
+          // together while keeping the chunk lazy on Home.
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            if (/\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay|UploadProgress)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/.test(id)) return 'composer-tools'
+          },
+        },
+      },
     },
     test: {
       // `e2e/` holds Playwright specs. They share vitest's default `*.spec.ts`

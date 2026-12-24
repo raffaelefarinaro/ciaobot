@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { effectScope, nextTick } from 'vue'
+import { useCommentDraftAnchor } from '../../composables/useCommentDraftAnchor'
 import CommentComposePopover from '../CommentComposePopover.vue'
 import { useProjectStore } from '../../stores/projects'
 import type { WorkspaceInfo } from '../../lib/types'
@@ -68,6 +69,67 @@ describe('CommentComposePopover', () => {
     vi.unstubAllGlobals()
   })
 
+  it('follows the last painted line after the selection reflows', () => {
+    const scope = effectScope()
+    const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!
+    const pane = document.body.appendChild(document.createElement('div'))
+    try {
+      pane.textContent = 'selected'
+      const range = document.createRange()
+      range.selectNodeContents(pane)
+      followSelection({ top: 140, left: 60 }, range, pane)
+      pane.innerHTML = '<span class="comment-highlight" data-comment-id="__draft__">selected</span>'
+      Object.defineProperty(pane.firstChild, 'getClientRects', {
+        value: () => [new DOMRect(10, 150, 90, 20), new DOMRect(10, 170, 40, 20)],
+      })
+      pane.scrollTop = 25
+      pane.dispatchEvent(new Event('scroll'))
+      expect(draftAnchor.value).toEqual({ top: 192, left: 56 })
+    } finally {
+      scope.stop()
+      pane.remove()
+    }
+  })
+
+  it('follows nested scrolling after highlighting, clamps and returns without moving the caret', async () => {
+    const scope = effectScope()
+    const { draftAnchor, followSelection } = scope.run(useCommentDraftAnchor)!
+    const pane = document.body.appendChild(document.createElement('div'))
+    try {
+      const code = pane.appendChild(document.createElement('pre'))
+      code.textContent = 'selected'
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      followSelection({ top: 180, left: 60 }, range)
+      code.innerHTML = '<mark>selected</mark>'
+      mountCompose({ anchor: draftAnchor.value, modelValue: 'keep this' })
+      await nextTick()
+      const field = composeEl()!.querySelector('textarea')!
+      field.setSelectionRange(2, 4)
+      pane.scrollTop = 300
+      pane.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(composeTop()).toBe(8)
+      code.scrollLeft = 20
+      code.dispatchEvent(new Event('scroll'))
+      pane.scrollTop = 40
+      pane.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(composeTop()).toBe(140)
+      expect(composeEl()!.style.left).toBe('40px')
+      expect(document.activeElement).toBe(field)
+      expect(field.value).toBe('keep this')
+      expect([field.selectionStart, field.selectionEnd]).toEqual([2, 4])
+      scope.stop()
+      pane.scrollTop = 0
+      pane.dispatchEvent(new Event('scroll'))
+      expect(draftAnchor.value?.top).toBe(140)
+    } finally {
+      scope.stop()
+      pane.remove()
+    }
+  })
+
   it('renders without a selection quote', async () => {
     const wrapper = mountCompose({ modelValue: 'I did, close' })
     await nextTick()
@@ -76,7 +138,91 @@ describe('CommentComposePopover', () => {
     expect(document.body.textContent).toContain('Cancel')
     expect(document.body.textContent).not.toMatch(/^"/)
     expect(document.body.querySelector('.compose-input')).not.toBeNull()
+    expect(document.querySelector('.compose .dictate')).toBeNull()
     wrapper.unmount()
+  })
+
+  it('dictates into the selected text and waits for final speech before adding a comment', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const wrapper = mountCompose({ modelValue: 'Explain this', images: ['shot.png'] })
+    await vi.waitFor(() => expect(composeEl()?.querySelector('[aria-label="Dictate"]')).toBeTruthy())
+    const input = composeEl()!.querySelector('textarea')!
+    input.setSelectionRange(8, 12)
+    composeEl()!.querySelector<HTMLButtonElement>('[aria-label="Dictate"]')!.click()
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    const speech = (type: string, text: string) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+    speech('preparing', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.dictation-preparing')?.textContent).toBe('Preparing dictation…')
+    expect(composeEl()!.querySelector<HTMLButtonElement>('.primary')!.disabled).toBe(true)
+    expect(composeEl()!.querySelector('.waves, .speech-caret')).toBeNull()
+    speech('recording', '')
+    speech('partial', 'why')
+    await nextTick()
+    expect(input.value).toBe('Explain this')
+    expect(document.activeElement).toBe(input)
+    expect(composeEl()!.querySelector('.compose-thumb')).toBeTruthy()
+    expect(composeEl()!.querySelector('.live-ink')?.textContent).toBe(input.value)
+    expect(composeEl()!.querySelector('.live-ink > span')?.textContent).toBe('Explain this')
+    expect(composeEl()!.querySelector('.speech-caret')).toBeTruthy()
+    expect(composeEl()!.querySelector('[title="Cancel dictation"]')).toBeTruthy()
+    const wave = () => composeEl()!.querySelector('.waves .mic')?.getAttribute('d')
+    const quiet = wave()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: 1 } }))
+    await nextTick()
+    expect(wave()).not.toBe(quiet)
+    expect(composeEl()!.querySelector('.voice-start')).toBeNull()
+    composeEl()!.querySelector<HTMLButtonElement>('.primary')!.click()
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'finish', id })
+    speech('final', 'why please')
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['Explain why please'])
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(composeEl()!.querySelector('.live-ink, .waves')).toBeNull()
+  })
+
+  it('keeps the textarea and allows Ctrl+Enter while Stop awaits the final result', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const wrapper = mountCompose({ inline: true })
+    await vi.waitFor(() => expect(wrapper.find('.dictate').exists()).toBe(true))
+    const input = wrapper.get('textarea')
+    await input.trigger('keydown', { code: 'KeyV', ctrlKey: true, altKey: true })
+    expect(input.attributes('placeholder')).toBe('Dictating…')
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+    expect(wrapper.emitted('save')).toBeUndefined()
+    await input.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(postMessage.mock.calls.filter(([m]) => m.op === 'finish')).toHaveLength(1)
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'New note' } }))
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['New note'])
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(document.activeElement).toBe(input.element)
+  })
+
+  it('discards only the recording and ignores a late final', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const wrapper = mountCompose({ inline: true, modelValue: 'Original', images: ['shot.png'] })
+    await vi.waitFor(() => expect(wrapper.find('.dictate').exists()).toBe(true))
+    await wrapper.get('.dictate').trigger('click')
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    const speak = (type: string) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text: 'words' } }))
+    speak('partial')
+    await nextTick()
+    await wrapper.get('[title="Cancel dictation"]').trigger('click')
+    await nextTick()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'cancel', id })
+    speak('final')
+    await nextTick()
+    expect(wrapper.get('textarea').element.value).toBe('Original')
+    expect(wrapper.find('.compose-thumb').exists()).toBe(true)
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    expect(wrapper.emitted('save')).toBeUndefined()
   })
 
   it('exposes dialog semantics and keeps keyboard focus in the composer', async () => {

@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What’s new · Ciaobot</title>
+  <meta name="description" content="Short demos and release highlights for Ciaobot, from the Mac New Chat shortcut to iPhone widgets.">
+  <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/releases.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ciaobot">
+  <meta property="og:title" content="What’s new · Ciaobot">
+  <meta property="og:description" content="Short demos and release highlights for Ciaobot, from the Mac New Chat shortcut to iPhone widgets.">
+  <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/releases.html">
+  <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="What’s new · Ciaobot">
+  <meta name="twitter:description" content="Short demos and release highlights for Ciaobot, from the Mac New Chat shortcut to iPhone widgets.">
+  <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <link rel="icon" href="assets/img/favicon.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
+        <a href="memory.html">Memory</a>
+        <a href="features.html">Features</a>
+        <a href="releases.html" aria-current="page">What’s new</a>
+        <a href="ios.html">iPhone app</a>
+        <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
+      </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+    </div>
+  </header>
+
+  <main class="releases">
+    <header class="doc-intro release-heading">
+      <h1>What’s new in Ciaobot</h1>
+      <select aria-label="Choose a release" hidden></select>
+    </header>
+
+    <section id="v2-3-0" data-release="v2.3.0">
+      <p class="eyebrow">v2.3.0 · 24 December 2026</p>
+      <h2>Start a chat from any Mac app and talk to Ciaobot</h2>
+      <p><strong>Still on 1.x on Mac?</strong> Supported installations can <a href="migrate.html#mac">upgrade directly in the new app</a>. Ciaobot verifies a backup, moves your chats including transcripts ignored by Git, and checks that the new engine starts. If the upgrade fails, it tries to restore the previous installation.</p>
+      <p>The shortcut, dictation and voice demos use Ciaobot for Mac 2.3.0. On iPhone and iPad, voice and the Quick Actions widget are in preview in TestFlight 1.2.0.</p>
+      <ul class="toc" aria-label="In this release">
+        <li><a href="#artifact-chat">Artifacts in chat</a></li>
+        <li><a href="#artifact-home">Pin to Home</a></li>
+        <li><a href="#antigravity">Antigravity CLI</a></li>
+        <li><a href="#shortcut">New Chat shortcut</a></li>
+        <li><a href="#dictation">Dictation</a></li>
+        <li><a href="#voice">Voice mode</a></li>
+        <li><a href="#mobile-voice">Voice on iPhone and iPad</a></li>
+      </ul>
+      <article id="artifact-chat" class="demo">
+        <div id="artifacts">
+          <h3>Keep working on a dashboard in the same chat</h3>
+          <p>Turn a pinned HTML page into an artifact. The preview switches to the saved copy, and you can ask for changes right there. Your original file stays intact.</p>
+          <p>Open <strong>Artifacts</strong> to schedule a refresh or restore an earlier version.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Save an HTML dashboard as an artifact in the original chat" src="assets/demos/artifact-chat.mp4" poster="assets/demos/artifact-chat.jpg"></video>
+      </article>
+      <article id="artifact-home" class="demo">
+        <div>
+          <h3>Pin an artifact alongside chats and tasks</h3>
+          <p>On Home, choose <strong>+ Add</strong> next to <strong>Pinned</strong>. Search this workspace or filter by <strong>Artifact</strong>, <strong>Chat</strong> or <strong>Task</strong>. Select an item to pin it without leaving your draft.</p>
+          <p>In wide windows, <strong>Pinned</strong> and <strong>At a glance</strong> share the right sidebar. In a single column, expand <strong>At a glance</strong> below your chats. On phones, pinned chats appear in <strong>Recent chats</strong>.</p>
+          <p>Completed tasks disappear from Pinned and the picker. Reopen a pinned task to bring it back.</p>
+          <p>Saved artifacts follow the workspace across devices. Each browser or app keeps its own pinned chats, pinned tasks and display order.</p>
+          <p>Drag pins to reorder them, or open a pin’s <strong>…</strong> menu to move it or choose <strong>Remove from Home</strong>. Removing a pin keeps the original item.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Pin the Lisbon budget beside a chat and a task on Home while keeping a hotel search draft" src="assets/demos/artifact-home.mp4" poster="assets/demos/artifact-home.jpg"></video>
+      </article>
+      <article id="antigravity">
+        <h3>Use Gemini through Antigravity CLI</h3>
+        <p>Choose Gemini for chats and automations alongside Claude Code, Codex and OpenCode. Your projects, notes and memory stay in the same workspace.</p>
+        <p>Install <strong>Antigravity CLI 1.6.0 or later</strong> on the computer running Ciaobot and sign in there. Then choose <strong>Antigravity</strong> in <strong>Settings → Providers</strong>.</p>
+      </article>
+      <article id="shortcut" class="demo">
+        <div>
+          <h3>One shortcut in every app</h3>
+          <p>Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>K</kbd> (Option–Command–K) from any app, even in full screen. The New Chat panel opens over your work. Ciaobot just needs to be running in the background.</p>
+          <p>Press it again to hide the panel and keep your draft. In the Mac app, open <strong>Settings → Keyboard shortcuts</strong> to change the global shortcut separately from the one you use inside Ciaobot.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Open the New Chat panel with Option–Command–K" src="assets/demos/shortcut.mp4" poster="assets/demos/shortcut.jpg"></video>
+      </article>
+      <article id="dictation" class="demo">
+        <div>
+          <h3>Dictate a message instead of typing</h3>
+          <p>Click the microphone in New Chat. When the waveform appears, start talking. Choose <strong>Stop dictation</strong> to insert your words at the waveform. Review the message, then choose <strong>Send</strong>.</p>
+          <p>Apple handles dictation by default. On supported Macs, open <strong>Settings → Voice</strong> to download Fluid Speech Pro (about 652 MB) or remove it later. It runs on your device for supported languages.</p>
+          <p>You can pause or type elsewhere in the draft while recording. Your Mac transcribes the recording on device.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Use the microphone to dictate a lunch request, then stop and send it" src="assets/demos/dictation.mp4" poster="assets/demos/dictation.jpg"></video>
+      </article>
+      <article id="voice" class="demo">
+        <div>
+          <h3>Have a conversation out loud</h3>
+          <p>With the New Chat message box empty, choose <strong>Start voice mode</strong>. Speak, then press <kbd>Enter</kbd> or <kbd>Space</kbd> to send. Ciaobot reads the answer aloud.</p>
+          <p>Press the key again to ask a follow-up. To talk without keys, turn on <strong>Hands-free mode for future conversations</strong> in the voice settings.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Start voice mode, press Enter to send a question about a train and hear the answer" src="assets/demos/voice.mp4" poster="assets/demos/voice.jpg"></video>
+      </article>
+      <article id="mobile-voice" class="demo">
+        <div>
+          <h3>Choose how your iPhone transcribes and reads aloud</h3>
+          <p>Preview for iPhone and iPad 1.2.0 build 11 or later. Open <strong>Settings → Voice</strong> to choose a dictation engine and a voice for replies. Apple dictation is built in and selected by default. It requires microphone and speech recognition permissions and a language available on your device.</p>
+          <p>For more choices, install optional models on your Mac running 2.3.0. Connect over HTTPS and copy them to your device. Speech runs locally, and you can remove the copies independently.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Choose a dictation engine and playback voice on iPhone" src="assets/demos/mobile-voice.mp4" poster="assets/demos/mobile-voice.jpg"></video>
+      </article>
+      <h3>Improvements and fixes</h3>
+      <p>After a reply, you may see <strong>Archive chat</strong>. Choose <strong>Keep chatting</strong> to stop future suggestions for that chat across devices. On Home, review chats quiet for at least 30 days or select <strong>Next week</strong>. Archiving keeps the transcript and removes chat images.</p>
+      <p>When the reply controls don’t fit on one row, open the gear for model, attachment and voice options. Queued messages show attachments and comments above your text.</p>
+      <p>On Mac, the connecting screen shows the server name and address while the first page loads. You can switch servers in the title bar while you wait. The buttons turn into a menu when space is tight. The current server stays selected until Ciaobot verifies the new connection. Choose the <strong>Manage servers</strong> gear to add or rename a server.</p>
+      <p>Home keeps recent results when you return. Memory Queue highlights items that need attention. You can still see captured activity in Memory.</p>
+      <p>Image thumbnails show <strong>Image 1</strong>, <strong>Image 2</strong> and so on in the order you selected them. Upload progress fills from left to right. A checkmark means the attachment is ready. If Ciaobot asks you to check the numbers, reattach any missing images and choose <strong>Confirm</strong> before sending.</p>
+      <p>Open a workspace image in the viewer and pin it beside your chat. On a phone, tap the pin to reopen the image. Preview HTML up to 10 MB or choose <strong>Download Anyway</strong> for larger files.</p>
+      <p>On Home, select a <strong>Needs you</strong> row marked <strong>Review command</strong> to read the suggestion in chat. <strong>Type it in a terminal</strong> opens the terminal beside the conversation on wide screens. Press <strong>Enter</strong> to run the command. Close the terminal to return to your pinned file.</p>
+      <p>When two chats share a window, narrow panes give the title two lines and keep the reply controls on one row. Open the <strong>…</strong> menu for chat details or to archive the chat. For chats available in Home’s picker, this menu and the sidebar chat menu also offer <strong>Pin to Home</strong> or <strong>Unpin from Home</strong>.</p>
+      <p>If a task needs your input halfway through, the agent should show the command card in the same reply. For example, if inbox access expires while checking a message, the card should ask only for permission to read the inbox.</p>
+      <p>A thin line separates comments from your new message. While you dictate, the timer and microphone level mark where your words will go. You can keep editing elsewhere.</p>
+      <p>Reopening a long conversation takes you to the latest messages. Expand <strong>Activity</strong> to load the detailed steps behind a reply. Claude’s progress updates stay there, and queued background notices resume when the chat is ready.</p>
+      <p>In Chat details, choose <strong>Context ⓘ</strong> to see what loads each turn and how summaries work. <strong>Compact</strong> asks for a summary now. The meter labels earlier readings and clears after compaction until new usage arrives.</p>
+      <p>Find deliverables under <strong>Outputs</strong> for one reply or <strong>Files</strong> across loaded replies. When you open an artifact, <strong>Manage</strong> keeps the preview visible while you review files, activity and scheduled updates.</p>
+      <p>Queued messages go out by themselves after the next reply, even after an error or a question. If you press <strong>Stop</strong>, they wait until your next message. From three messages, the queue folds so the conversation stays in view.</p>
+      <p>In <strong>Settings → Shared brains</strong>, link a team folder to selected projects or the whole workspace. In <strong>Appearance &amp; language</strong>, pick one of 14 colour themes or choose <strong>New theme…</strong> to make your own.</p>
+      <p>If a reply goes silent, the chat shows <strong>Not responding</strong>. Choose <strong>Stop and continue</strong> or <strong>Stop</strong>. You can also ask a chat to watch a GitHub pull request, and it wakes when something changes.</p>
+      <p>Search Settings for a control to jump straight to it. Choose your interface language under <strong>Appearance &amp; language</strong>. When you connect to another computer, <strong>This Mac</strong> controls the local app and <strong>Server</strong> controls the connected engine.</p>
+      <p>Enable <strong>Keep this Mac awake</strong> to keep your Mac available for remote chats and scheduled work. If a provider reports an error after finishing a reply, expand <strong>Reply kept</strong> to see the details.</p>
+      <p><a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.3.0">Full v2.3.0 release notes and upgrade instructions →</a></p>
+    </section>
+
+    <section id="v2-2-0" data-release="v2.2.0">
+      <p class="eyebrow">v2.2.0 · 10 December 2026</p>
+      <h2>Pick up where you left off</h2>
+      <article id="recent-chats" class="demo">
+        <div>
+          <h3>Jump back to a recent chat</h3>
+          <p>Click or tap the title of your current chat to see the last five chats you opened in that workspace. Pick one to switch to it.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Select a recent chat from the chat title" src="assets/demos/recent-chats.mp4" poster="assets/demos/recent-chats.jpg"></video>
+      </article>
+      <h3>Link a repository from chat</h3>
+      <p>Ask Ciaobot to link a repository to your project. Review the suggestion in chat before you confirm.</p>
+      <h3>Improvements and fixes</h3>
+      <p>Send a message while a background task runs. Queued messages now show their status immediately, and reopening a chat brings back the latest reply.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.2.0">Full v2.2.0 notes →</a>
+    </section>
+
+    <section id="v2-1-0" data-release="v2.1.0">
+      <p class="eyebrow">v2.1.0 · 9 December 2026</p>
+      <h2>Keep chats and tasks in sight on Mac and iPhone</h2>
+      <article id="widgets" class="demo">
+        <div>
+          <h3>Two widgets for macOS and iOS</h3>
+          <p>Use <strong>Ciaobot Chats</strong> to follow conversations or <strong>Ciaobot Tasks</strong> to see what needs review. Tasks now remembers the server and workspace you choose.</p>
+          <p><strong>Mac:</strong> Control-click the desktop and choose <strong>Edit Widgets</strong>. Search for Ciaobot.</p>
+          <p><strong>iPhone:</strong> Press and hold the Home Screen, choose <strong>Edit → Add Widget</strong> and search for Ciaobot. Tap a task to open it.</p>
+          <a href="ios.html#start">Set up the iPhone app →</a>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Open a task for review from the iPhone Home Screen widget" src="assets/demos/widgets.mp4" poster="assets/demos/widgets.jpg"></video>
+      </article>
+      <h3>Send something to Ciaobot from another Mac app</h3>
+      <p>Choose Ciaobot in the Share menu to start a chat with a link, text, an image or a file. Choose the server and project before sending.</p>
+      <h3>See what’s running</h3>
+      <p>Chat shows the latest progress under the Working line. When you ask for a recurring task, a card in the chat shows the schedule and lets you pause it.</p>
+      <h3>Getting started and staying up to date</h3>
+      <p>A guided setup walks you through your first workspace. You can update your agent’s command-line tools from Home or Settings and open a discussion from a Workspace Care finding.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.1.0">Full v2.1.0 notes →</a>
+    </section>
+
+    <section id="v2-0-0" data-release="v2.0.0">
+      <p class="eyebrow">v2.0.0 · 6 December 2026</p>
+      <h2>A second brain you can take with you</h2>
+      <ul class="toc" aria-label="In this release">
+        <li><a href="#second-brain">Your second brain</a></li>
+        <li><a href="#shared-brains">Shared brains</a></li>
+        <li><a href="#conversation-import">Import chats</a></li>
+        <li><a href="#more-in-2">More in 2.0</a></li>
+      </ul>
+      <article id="second-brain" class="demo">
+        <div>
+          <h3>Keep the decision, not just the chat</h3>
+          <p>Where did we decide to hold the fair? Once you save the decision as a note, you can ask in a new chat, even with a different model.</p>
+          <p>Open <strong>Memory → Queue → Captured activity</strong> to review excerpts from archived chats and completed work. Draft a note, approve the wording, then confirm before it’s written to your Markdown folder.</p>
+          <a href="memory.html#loop">How your second brain works →</a>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Review a decision, save it as a Markdown note and recall it in a new chat" src="assets/demos/second-brain.mp4" poster="assets/demos/second-brain.jpg"></video>
+      </article>
+      <article id="shared-brains" class="demo">
+        <div>
+          <h3>Ask questions about your team’s notes</h3>
+          <p>Link a team handbook in <strong>Settings → Workspace → Shared brains</strong>. Choose an existing notes folder or a local Git checkout. Ask about the holiday policy and Ciaobot can point you to the file it used.</p>
+          <p>Your private notes stay separate. You review each note before sharing it with the team.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Link the team handbook as a shared brain and get an answer citing its leave policy" src="assets/demos/shared-brains.mp4" poster="assets/demos/shared-brains.jpg"></video>
+      </article>
+      <article id="conversation-import" class="demo">
+        <div>
+          <h3>Bring earlier conversations with you</h3>
+          <p>Already planned a trip in Claude Code, Codex or OpenCode? Ask Ciaobot to import those conversations so you can review the dates, places and decisions together.</p>
+          <p>Try asking: “Look through my old Codex chats about Lisbon. Which hotels did we shortlist?”</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Review trip details from earlier Claude Code, Codex and OpenCode conversations" src="assets/demos/conversation-import.mp4" poster="assets/demos/conversation-import.jpg"></video>
+      </article>
+      <article id="more-in-2">
+        <h3>Keep your notes in a folder you own</h3>
+        <p>Choose a separate folder for notes, including one you already sync. In <strong>Memory</strong>, review Workspace Care’s proposed edits, discuss open questions and check <strong>Changes</strong> to see what changed.</p>
+        <h3>Choose where Ciaobot runs</h3>
+        <p>The Mac app includes the engine. Switch between This Mac and saved servers from the menu bar, or run the engine on a Linux server without a desktop. Use Claude Code, Codex or OpenCode with the same workspace.</p>
+        <h3>Keep work moving in chat</h3>
+        <p>Answer a question in a chat card, review an email draft or open provider settings when the agent needs you. Search active and archived chats, browse linked folders beside the conversation and inspect file changes.</p>
+        <h3>Moving from 1.x?</h3>
+        <p>Mac users install the 2.0 app manually once. Windows hosts stay on 1.10.0. Check the <a href="migrate.html">migration guide</a> for the upgrade path and changes to permissions and integrations.</p>
+      </article>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.0.0">Full v2.0.0 notes →</a>
+    </section>
+
+    <section id="v1-10-0" data-release="v1.10.0">
+      <p class="eyebrow">v1.10.0 · 6 November 2026</p>
+      <h2>Two chats stayed live side by side</h2>
+      <p>A keyboard shortcut opened a second chat on the right. Cards above the message box let you approve wider access or finish signing in when a chat needed you.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.10.0">Full v1.10.0 notes →</a>
+    </section>
+
+    <section id="v1-9-0" data-release="v1.9.0">
+      <p class="eyebrow">v1.9.0 · 2 November 2026</p>
+      <h2>Mac users could repair a broken installation</h2>
+      <p>Repair restored missing tools and service settings. On Macs set up with the native 1.8 installer, it also restored updates from Settings.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.9.0">Full v1.9.0 notes →</a>
+    </section>
+
+    <section id="v1-8-1" data-release="v1.8.1">
+      <p class="eyebrow">v1.8.1 · 2 November 2026</p>
+      <h2>Fresh Mac installs got past two setup failures</h2>
+      <p>The native installer handled a missing prebuilt package and waited for the setup wizard to free its port before starting the engine.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.8.1">Full v1.8.1 notes →</a>
+    </section>
+
+    <section id="v1-8-0" data-release="v1.8.0">
+      <p class="eyebrow">v1.8.0 · 2 November 2026</p>
+      <h2>The Mac app gained a guided installation path</h2>
+      <p>A new installer mode reported progress to the Mac app, checked that the engine started and handed setup over to the browser.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.8.0">Full v1.8.0 notes →</a>
+    </section>
+
+    <section id="v1-7-0" data-release="v1.7.0">
+      <p class="eyebrow">v1.7.0 · 26 October 2026</p>
+      <h2>Theme and text size followed you across devices</h2>
+      <p>One choice applied to every browser, so you no longer had to set up each screen separately.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.7.0">Full v1.7.0 notes →</a>
+    </section>
+
+    <section id="v1-6-1" data-release="v1.6.1">
+      <p class="eyebrow">v1.6.1 · 21 October 2026</p>
+      <h2>A forgotten password no longer locked you out locally</h2>
+      <p>You could sign in directly on the computer running Ciaobot and set a new dashboard password without entering the old one.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.6.1">Full v1.6.1 notes →</a>
+    </section>
+
+    <section id="v1-6-0" data-release="v1.6.0">
+      <p class="eyebrow">v1.6.0 · 20 October 2026</p>
+      <h2>Project chats picked up your Git branch and local changes</h2>
+      <p>Linking a repository gave chats access to its instructions and working state. Code mode let the agent use the repository’s skills and edit files.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.6.0">Full v1.6.0 notes →</a>
+    </section>
+
+    <section id="v1-5-0" data-release="v1.5.0">
+      <p class="eyebrow">v1.5.0 · 12 October 2026</p>
+      <h2>You could make room in a long chat</h2>
+      <p>A Compact button beside the context meter let you shorten the conversation history before the chat filled up.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.5.0">Full v1.5.0 notes →</a>
+    </section>
+
+    <section id="v1-4-0" data-release="v1.4.0">
+      <p class="eyebrow">v1.4.0 · 10 October 2026</p>
+      <h2>Quiet scheduled checks used no model time</h2>
+      <p>A schedule could run a command first and open a chat only if the command printed something or failed.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.4.0">Full v1.4.0 notes →</a>
+    </section>
+
+    <section id="v1-3-0" data-release="v1.3.0">
+      <p class="eyebrow">v1.3.0 · 9 October 2026</p>
+      <h2>Workspace files became the default access boundary</h2>
+      <p>On macOS and Linux, agents started with access limited to the workspace folder. You could grant wider access in Settings.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.3.0">Full v1.3.0 notes →</a>
+    </section>
+
+    <section id="v1-2-1" data-release="v1.2.1">
+      <p class="eyebrow">v1.2.1 · 8 October 2026</p>
+      <h2>Mac users could rerun the installer again</h2>
+      <p>The installer stopped mistaking an existing 1.2.0 setup for one managed by the Mac app, so updates and repairs could proceed.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.2.1">Full v1.2.1 notes →</a>
+    </section>
+
+    <section id="v1-2-0" data-release="v1.2.0">
+      <p class="eyebrow">v1.2.0 · 7 October 2026</p>
+      <h2>A task board tracked delegated work through review</h2>
+      <p>Each workspace got a board where you could hand a task to an agent, follow its chat and review the result before marking it done.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.2.0">Full v1.2.0 notes →</a>
+    </section>
+
+    <section id="v1-1-0" data-release="v1.1.0">
+      <p class="eyebrow">v1.1.0 · 3 October 2026</p>
+      <h2>Nightly checks caught outdated notes</h2>
+      <p>Ciaobot checked older notes against evidence, corrected facts it could verify and left uncertain edits for you to preview.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.1.0">Full v1.1.0 notes →</a>
+    </section>
+
+    <section id="v1-0-1" data-release="v1.0.1">
+      <p class="eyebrow">v1.0.1 · 28 September 2026</p>
+      <h2>Vault backups could run every five minutes</h2>
+      <p>Once you connected a Git repository, Ciaobot backed up your vault and workspace data while it ran. Settings let you pause backups or start one immediately.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.0.1">Full v1.0.1 notes →</a>
+    </section>
+
+    <section id="v1-0-0" data-release="v1.0.0">
+      <p class="eyebrow">v1.0.0 · 28 September 2026</p>
+      <h2>The browser became the home for Ciaobot</h2>
+      <p>One terminal-installed engine served projects, chats and memory to your browser. You could update it in the app and reach it from your phone over Tailscale or through a VPS.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.0.0">Full v1.0.0 notes →</a>
+    </section>
+
+    <section id="v0-18-1" data-release="v0.18.1">
+      <p class="eyebrow">v0.18.1 · 23 September 2026</p>
+      <h2>Chat footers showed which model did the work</h2>
+      <p>You could see which model handled each turn. Completed projects also stopped appearing in the vault review queue.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.18.1">Full v0.18.1 notes →</a>
+    </section>
+
+    <section id="v0-18-0" data-release="v0.18.0">
+      <p class="eyebrow">v0.18.0 · 22 September 2026</p>
+      <h2>Memory edits came with an exact preview</h2>
+      <p>You could inspect the proposed change before accepting it and undo it from History even if you edited it first.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.18.0">Full v0.18.0 notes →</a>
+    </section>
+
+    <section id="v0-17-0" data-release="v0.17.0">
+      <p class="eyebrow">v0.17.0 · 18 September 2026</p>
+      <h2>You could discuss a note before retiring it</h2>
+      <p>The review screen put the decision first and let you talk through whether a flagged note was still worth keeping.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.17.0">Full v0.17.0 notes →</a>
+    </section>
+
+    <section id="v0-16-1" data-release="v0.16.1">
+      <p class="eyebrow">v0.16.1 · 5 September 2026</p>
+      <h2>Reviewing one note took fewer vault scans</h2>
+      <p>A single review decision no longer triggered three scans of the vault, cutting repeated work as you moved through the queue.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.16.1">Full v0.16.1 notes →</a>
+    </section>
+
+    <section id="v0-16-0" data-release="v0.16.0">
+      <p class="eyebrow">v0.16.0 · 5 September 2026</p>
+      <h2>You could decide which stale notes to retire</h2>
+      <p>A new review screen brought potentially outdated vault notes to you for a decision.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.16.0">Full v0.16.0 notes →</a>
+    </section>
+
+    <section id="v0-15-0" data-release="v0.15.0">
+      <p class="eyebrow">v0.15.0 · 3 September 2026</p>
+      <h2>Built-in routines got individual model choices</h2>
+      <p>You could choose a provider and model for each system routine and decide whether its chats were archived automatically.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.15.0">Full v0.15.0 notes →</a>
+    </section>
+
+    <section id="v0-14-0" data-release="v0.14.0">
+      <p class="eyebrow">v0.14.0 · 31 August 2026</p>
+      <h2>Keyboard shortcuts opened chats across workspaces</h2>
+      <p>The new chat picker started with your current projects. Number keys previewed other workspaces, and the arrow keys and Enter selected a project.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.14.0">Full v0.14.0 notes →</a>
+    </section>
+
+    <section id="v0-13-0" data-release="v0.13.0">
+      <p class="eyebrow">v0.13.0 · 30 August 2026</p>
+      <h2>Document attachments turned into Markdown</h2>
+      <p>Ciaobot converted attached documents to Markdown so you could work with their text in chat.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.13.0">Full v0.13.0 notes →</a>
+    </section>
+
+    <section id="v0-12-0" data-release="v0.12.0">
+      <p class="eyebrow">v0.12.0 · 29 August 2026</p>
+      <h2>You could read a subagent’s conversation</h2>
+      <p>Read-only chats let you follow a subagent’s work without sending messages into its conversation.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.12.0">Full v0.12.0 notes →</a>
+    </section>
+
+    <section id="v0-11-0" data-release="v0.11.0">
+      <p class="eyebrow">v0.11.0 · 27 August 2026</p>
+      <h2>Settings showed how often you kept memory suggestions</h2>
+      <p>A tally under Automation showed how many proposals you had accepted or dismissed.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.11.0">Full v0.11.0 notes →</a>
+    </section>
+
+    <section id="v0-10-0" data-release="v0.10.0">
+      <p class="eyebrow">v0.10.0 · 24 August 2026</p>
+      <h2>The memory map let you explore nearby notes</h2>
+      <p>You could center the map on a note, narrow the view to its neighborhood and click its path to open it.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.10.0">Full v0.10.0 notes →</a>
+    </section>
+
+    <section id="v0-9-1" data-release="v0.9.1">
+      <p class="eyebrow">v0.9.1 · 18 August 2026</p>
+      <h2>Failed memory extraction could be retried from Home</h2>
+      <p>Home identified chats where Ciaobot failed to extract insights and let you retry just the affected conversation.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.9.1">Full v0.9.1 notes →</a>
+    </section>
+
+    <section id="v0-9-0" data-release="v0.9.0">
+      <p class="eyebrow">v0.9.0 · 17 August 2026</p>
+      <h2>OpenCode became a third way to run chats</h2>
+      <p>You could choose OpenCode as your chat provider. The web app also gained a copy button for code blocks.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.9.0">Full v0.9.0 notes →</a>
+    </section>
+
+    <section id="v0-8-0" data-release="v0.8.0">
+      <p class="eyebrow">v0.8.0 · 13 August 2026</p>
+      <h2>Interactive charts opened beside the chat</h2>
+      <p>The pinned panel rendered self-contained HTML dashboards and charts. You could switch between the preview and code, edit the file and revisit earlier versions.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.8.0">Full v0.8.0 notes →</a>
+    </section>
+
+    <section id="v0-7-1" data-release="v0.7.1">
+      <p class="eyebrow">v0.7.1 · 4 August 2026</p>
+      <h2>Mac dictation could tell when microphone access was denied</h2>
+      <p>Native permission checks distinguished a denied request from one macOS had yet to show. Settings also named the cloud transcription model.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.7.1">Full v0.7.1 notes →</a>
+    </section>
+
+    <section id="v0-7-0" data-release="v0.7.0">
+      <p class="eyebrow">v0.7.0 · 2 August 2026</p>
+      <h2>You could adjust thinking effort from chat</h2>
+      <p>The model menu gained a thinking-level picker, so you could change how much reasoning the model used without leaving the conversation.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.7.0">Full v0.7.0 notes →</a>
+    </section>
+
+    <section id="v0-6-5" data-release="v0.6.5">
+      <p class="eyebrow">v0.6.5 · 30 July 2026</p>
+      <h2>Remote settings made clear which computer you were changing</h2>
+      <p>Connected devices displayed the host’s version of the app and named the host on its settings cards. Local controls moved to This device.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.5">Full v0.6.5 notes →</a>
+    </section>
+
+    <section id="v0-6-4" data-release="v0.6.4">
+      <p class="eyebrow">v0.6.4 · 29 July 2026</p>
+      <h2>Mac launch checks started with a workspace ready</h2>
+      <p>The installation check set up its test workspace before opening the app.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.4">Full v0.6.4 notes →</a>
+    </section>
+
+    <section id="v0-6-3" data-release="v0.6.3">
+      <p class="eyebrow">v0.6.3 · 29 July 2026</p>
+      <h2>Mac installation checks could continue with the app open</h2>
+      <p>The check started the app in a separate process so it could move on without waiting for the window to close.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.3">Full v0.6.3 notes →</a>
+    </section>
+
+    <section id="v0-6-2" data-release="v0.6.2">
+      <p class="eyebrow">v0.6.2 · 29 July 2026</p>
+      <h2>Mac installation checks opened the installed app directly</h2>
+      <p>The launch check ran the copy of Ciaobot placed on the Mac by the installer.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.2">Full v0.6.2 notes →</a>
+    </section>
+
+    <section id="v0-6-1" data-release="v0.6.1">
+      <p class="eyebrow">v0.6.1 · 29 July 2026</p>
+      <h2>Switching workspaces took you straight to Home</h2>
+      <p>Ciaobot stopped opening an arbitrary chat when you switched workspaces. Starting a new chat no longer had to wait for that transcript to load.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.1">Full v0.6.1 notes →</a>
+    </section>
+
+    <section id="v0-6-0" data-release="v0.6.0">
+      <p class="eyebrow">v0.6.0 · 29 July 2026</p>
+      <h2>Ciaobot got a native Mac app</h2>
+      <p>Homebrew installed the app alongside the engine. You could drag files from Finder, receive native notifications and update the app and engine together.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.6.0">Full v0.6.0 notes →</a>
+    </section>
+
+    <section id="v0-5-3" data-release="v0.5.3">
+      <p class="eyebrow">v0.5.3 · 23 July 2026</p>
+      <h2>Backlinks showed which notes pointed to a page</h2>
+      <p>You could trace references back through the vault. A new command palette also put actions in one place.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.5.3">Full v0.5.3 notes →</a>
+    </section>
+
+    <section id="v0-5-2" data-release="v0.5.2">
+      <p class="eyebrow">v0.5.2 · 21 July 2026</p>
+      <h2>New Markdown and CSV files appeared beside the chat</h2>
+      <p>The pinned panel automatically showed files the agent had just written. You could also drag a file or folder into the message box to insert its path.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.5.2">Full v0.5.2 notes →</a>
+    </section>
+
+    <section id="v0-5-1" data-release="v0.5.1">
+      <p class="eyebrow">v0.5.1 · 19 July 2026</p>
+      <h2>You could edit and comment on individual CSV cells</h2>
+      <p>The file viewer displayed CSVs as tables and tied each comment to a row and column so the agent knew which value you meant.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.5.1">Full v0.5.1 notes →</a>
+    </section>
+
+    <section id="v0-5-0" data-release="v0.5.0">
+      <p class="eyebrow">v0.5.0 · 16 July 2026</p>
+      <h2>Text and Markdown files became editable in the sidebar</h2>
+      <p>You could revise a file alongside the conversation without switching to another editor.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.5.0">Full v0.5.0 notes →</a>
+    </section>
+
+    <section id="v0-4-29" data-release="v0.4.29">
+      <p class="eyebrow">v0.4.29 · 16 July 2026</p>
+      <h2>Chats could branch for a second opinion</h2>
+      <p>You could fork a conversation to explore another direction or consult a different provider in a side chat.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.29">Full v0.4.29 notes →</a>
+    </section>
+
+    <section id="v0-4-28" data-release="v0.4.28">
+      <p class="eyebrow">v0.4.28 · 15 July 2026</p>
+      <h2>Chat activity linked to edited files</h2>
+      <p>Clickable filenames beneath each reasoning trace made it easier to inspect the files the assistant changed.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.28">Full v0.4.28 notes →</a>
+    </section>
+
+    <section id="v0-4-27" data-release="v0.4.27">
+      <p class="eyebrow">v0.4.27 · 15 July 2026</p>
+      <h2>Vault checks raised fewer false alarms</h2>
+      <p>The checker stopped flagging examples in code, escaped brackets and templates as broken links.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.27">Full v0.4.27 notes →</a>
+    </section>
+
+    <section id="v0-4-26" data-release="v0.4.26">
+      <p class="eyebrow">v0.4.26 · 15 July 2026</p>
+      <h2>Built-in routines explained what they did</h2>
+      <p>Descriptions made it easier to decide which automations to use. Setup also rejected folders that macOS restricted.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.26">Full v0.4.26 notes →</a>
+    </section>
+
+    <section id="v0-4-25" data-release="v0.4.25">
+      <p class="eyebrow">v0.4.25 · 15 July 2026</p>
+      <h2>Transcripts offered a way back into chat</h2>
+      <p>You could choose “Continue this chat” directly from a transcript preview. Ciaobot also recovered chats left partly archived.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.25">Full v0.4.25 notes →</a>
+    </section>
+
+    <section id="v0-4-24" data-release="v0.4.24">
+      <p class="eyebrow">v0.4.24 · 14 July 2026</p>
+      <h2>Active chats reconnected after a drop</h2>
+      <p>Ciaobot automatically tried to restore the connection when an open chat unexpectedly went offline.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.24">Full v0.4.24 notes →</a>
+    </section>
+
+    <section id="v0-4-23" data-release="v0.4.23">
+      <p class="eyebrow">v0.4.23 · 14 July 2026</p>
+      <h2>The Mac menu bar reused the app window</h2>
+      <p>Opening Ciaobot from the menu bar brought the installed web app to the front instead of opening another window.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.23">Full v0.4.23 notes →</a>
+    </section>
+
+    <section id="v0-4-22" data-release="v0.4.22">
+      <p class="eyebrow">v0.4.22 · 14 July 2026</p>
+      <h2>Auto-archived chats finished quietly</h2>
+      <p>Chats that archived themselves on completion stopped sending a push notification.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.22">Full v0.4.22 notes →</a>
+    </section>
+
+    <section id="v0-4-21" data-release="v0.4.21">
+      <p class="eyebrow">v0.4.21 · 14 July 2026</p>
+      <h2>Archived chats stayed out of the active list</h2>
+      <p>Starting a new session no longer brought archived conversations back. Chat scrolling also worked again.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.21">Full v0.4.21 notes →</a>
+    </section>
+
+    <section id="v0-4-20" data-release="v0.4.20">
+      <p class="eyebrow">v0.4.20 · 14 July 2026</p>
+      <h2>Mac users could get browser notifications</h2>
+      <p>Ciaobot opened in the browser on macOS and supported web push. You could also listen to your own messages.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.20">Full v0.4.20 notes →</a>
+    </section>
+
+    <section id="v0-4-19" data-release="v0.4.19">
+      <p class="eyebrow">v0.4.19 · 14 July 2026</p>
+      <h2>App startup became more reliable</h2>
+      <p>Additional launch checks helped the app window open consistently.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.19">Full v0.4.19 notes →</a>
+    </section>
+
+    <section id="v0-4-18" data-release="v0.4.18">
+      <p class="eyebrow">v0.4.18 · 14 July 2026</p>
+      <h2>The Mac window opened with the right Python</h2>
+      <p>Ciaobot launched the window using its own Python environment, avoiding a broken shortcut inside the app.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.18">Full v0.4.18 notes →</a>
+    </section>
+
+    <section id="v0-4-17" data-release="v0.4.17">
+      <p class="eyebrow">v0.4.17 · 14 July 2026</p>
+      <h2>The welcome tour stopped repeating on Mac</h2>
+      <p>The Mac window remembered that you had seen the tour. The server could also recover after a Homebrew upgrade.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.17">Full v0.4.17 notes →</a>
+    </section>
+
+    <section id="v0-4-16" data-release="v0.4.16">
+      <p class="eyebrow">v0.4.16 · 13 July 2026</p>
+      <h2>Chats waiting for an answer stood out</h2>
+      <p>The sidebar, notification bell and Mac menu bar all flagged conversations that needed your input.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.16">Full v0.4.16 notes →</a>
+    </section>
+
+    <section id="v0-4-15" data-release="v0.4.15">
+      <p class="eyebrow">v0.4.15 · 13 July 2026</p>
+      <h2>Startup errors got a troubleshooting chat</h2>
+      <p>Ciaobot reviewed runtime errors at startup and gathered issues into a chat for investigation.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.15">Full v0.4.15 notes →</a>
+    </section>
+
+    <section id="v0-4-14" data-release="v0.4.14">
+      <p class="eyebrow">v0.4.14 · 13 July 2026</p>
+      <h2>Recurring work could run inside a chat</h2>
+      <p>You could set up a loop in a conversation and manage it alongside schedules in Automations.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.14">Full v0.4.14 notes →</a>
+    </section>
+
+    <section id="v0-4-13" data-release="v0.4.13">
+      <p class="eyebrow">v0.4.13 · 9 July 2026</p>
+      <h2>File paths in chat opened in your usual apps</h2>
+      <p>Clicking a file path in a message opened the file in the default app on your computer.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.13">Full v0.4.13 notes →</a>
+    </section>
+
+    <section id="v0-4-12" data-release="v0.4.12">
+      <p class="eyebrow">v0.4.12 · 9 July 2026</p>
+      <h2>Interrupted replies got a Retry button</h2>
+      <p>You could retry when a provider error interrupted a reply. A separate panel showed what background agents were doing.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.12">Full v0.4.12 notes →</a>
+    </section>
+
+    <section id="v0-4-11" data-release="v0.4.11">
+      <p class="eyebrow">v0.4.11 · 8 July 2026</p>
+      <h2>Menu bar links opened in the installed web app</h2>
+      <p>The Mac menu bar sent links to the Ciaobot web app when it was installed. Updates that left the version unchanged stopped reporting success.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.11">Full v0.4.11 notes →</a>
+    </section>
+
+    <section id="v0-4-10" data-release="v0.4.10">
+      <p class="eyebrow">v0.4.10 · 8 July 2026</p>
+      <h2>Workspace problems got one-click repairs</h2>
+      <p>Settings offered a Fix button for workspace health issues. Setup also let you name your first workspace and detected whether the folder already held files.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.10">Full v0.4.10 notes →</a>
+    </section>
+
+    <section id="v0-4-9" data-release="v0.4.9">
+      <p class="eyebrow">v0.4.9 · 8 July 2026</p>
+      <h2>Mac background services kept working across Homebrew upgrades</h2>
+      <p>The services used a stable Python path so they could still start after Homebrew replaced an older installation.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.9">Full v0.4.9 notes →</a>
+    </section>
+
+    <section id="v0-4-8" data-release="v0.4.8">
+      <p class="eyebrow">v0.4.8 · 8 July 2026</p>
+      <h2>Setup opened automatically and adopted one folder</h2>
+      <p>The wizard opened on launch and accepted a single folder without asking for a separate notes location.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.8">Full v0.4.8 notes →</a>
+    </section>
+
+    <section id="v0-4-7" data-release="v0.4.7">
+      <p class="eyebrow">v0.4.7 · 8 July 2026</p>
+      <h2>Homebrew installs included the required packages</h2>
+      <p>Homebrew pulled in missing dependencies, and the server kept the workspace and port you chose when it restarted after setup.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.7">Full v0.4.7 notes →</a>
+    </section>
+
+    <section id="v0-4-6" data-release="v0.4.6">
+      <p class="eyebrow">v0.4.6 · 8 July 2026</p>
+      <h2>Messages could be read aloud locally or online</h2>
+      <p>You could listen to messages using Kokoro on your device or OpenAI in the cloud.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.6">Full v0.4.6 notes →</a>
+    </section>
+
+    <section id="v0-4-5" data-release="v0.4.5">
+      <p class="eyebrow">v0.4.5 · 8 July 2026</p>
+      <h2>Unread counts reached the Mac menu bar</h2>
+      <p>A badge counted unread chats, and dots marked individual conversations. Workspace labels helped distinguish chats with similar names.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.5">Full v0.4.5 notes →</a>
+    </section>
+
+    <section id="v0-4-4" data-release="v0.4.4">
+      <p class="eyebrow">v0.4.4 · 7 July 2026</p>
+      <h2>The menu bar listed the same unread chats as the bell</h2>
+      <p>The Notifications submenu matched the unread list in the web app. Setup also printed the login link.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.4">Full v0.4.4 notes →</a>
+    </section>
+
+    <section id="v0-4-3" data-release="v0.4.3">
+      <p class="eyebrow">v0.4.3 · 7 July 2026</p>
+      <h2>Google Workspace setup got an Install button</h2>
+      <p>Ciaobot detected the Google Workspace command-line tool in your shell and offered a button to install it if needed.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.3">Full v0.4.3 notes →</a>
+    </section>
+
+    <section id="v0-4-2" data-release="v0.4.2">
+      <p class="eyebrow">v0.4.2 · 7 July 2026</p>
+      <h2>Startup showed the installed version</h2>
+      <p>The opening screen displayed the actual Ciaobot version, and startup skipped rebuilding the web app.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.2">Full v0.4.2 notes →</a>
+    </section>
+
+    <section id="v0-4-1" data-release="v0.4.1">
+      <p class="eyebrow">v0.4.1 · 7 July 2026</p>
+      <h2>Opening the Mac app started the server</h2>
+      <p>The app launcher started the server for you, and macOS identified the background services as Ciaobot.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.1">Full v0.4.1 notes →</a>
+    </section>
+
+    <section id="v0-4-0" data-release="v0.4.0">
+      <p class="eyebrow">v0.4.0 · 7 July 2026</p>
+      <h2>Ciaobot could relaunch itself</h2>
+      <p>The local server could restart itself without another terminal command. Setup centered on a single workspace folder.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.4.0">Full v0.4.0 notes →</a>
+    </section>
+
+    <section id="v0-3-0" data-release="v0.3.0">
+      <p class="eyebrow">v0.3.0 · 7 July 2026</p>
+      <h2>Ciaobot became available on PyPI</h2>
+      <p>You could install the ciaobot package from PyPI. On Mac, the menu bar companion was enabled by default.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.3.0">Full v0.3.0 notes →</a>
+    </section>
+
+    <section id="v0-2-3" data-release="v0.2.3">
+      <p class="eyebrow">v0.2.3 · 7 July 2026</p>
+      <h2>A folder picker simplified first setup</h2>
+      <p>You could browse for a single workspace folder in the setup wizard instead of typing a path.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.2.3">Full v0.2.3 notes →</a>
+    </section>
+
+    <section id="v0-2-2" data-release="v0.2.2">
+      <p class="eyebrow">v0.2.2 · 7 July 2026</p>
+      <h2>Ciaobot could update itself from GitHub</h2>
+      <p>The app could fetch updates from GitHub releases. Setup also initialized Git in selected folders without creating or switching workspace branches.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.2.2">Full v0.2.2 notes →</a>
+    </section>
+
+    <section id="v0-2-1" data-release="v0.2.1">
+      <p class="eyebrow">v0.2.1 · 7 July 2026</p>
+      <h2>The Mac menu bar put chats within reach</h2>
+      <p>You could check server status, open chats and mute notification banners from the menu bar.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.2.1">Full v0.2.1 notes →</a>
+    </section>
+
+    <section id="v0-2-0" data-release="v0.2.0">
+      <p class="eyebrow">v0.2.0 · 6 July 2026</p>
+      <h2>The first public app brought chats and project files together</h2>
+      <p>You could work with Claude Code in a local web app, schedule routines and archive conversations as Markdown. Suggested memories waited for your review.</p>
+      <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v0.2.0">Full v0.2.0 notes →</a>
+    </section>
+    <nav class="next-page release-nav" aria-label="Browse releases" hidden>
+      <a class="btn" data-older></a>
+      <a class="btn" data-newer></a>
+    </nav>
+  </main>
+
+  <footer class="site-footer">
+    <div class="inner">
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">All releases on GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+    </div>
+  </footer>
+  <script src="assets/site.js" defer></script>
+  <script src="assets/releases.js" defer></script>
+</body>
+</html>

@@ -20,11 +20,31 @@ final class AppSettingsBridge {
     private var systemSettings: SystemSettingsOpening?
     private var updates: ClientUpdateControlling?
     private weak var deviceSettings: MenuBarController?
+    private weak var widgetFeed: WidgetFeed?
+    private var widgetBinding: AnyCancellable?
     private var deviceSettingsBinding: AnyCancellable?
     private let changeSubject = PassthroughSubject<Void, Never>()
     private var bindings: [AnyCancellable] = []
 
     init() {}
+
+    func bindWidgetFeed(_ feed: WidgetFeed?) {
+        widgetFeed = feed
+        widgetBinding = feed?.workspaceChanges.sink { [changeSubject] in changeSubject.send() }
+    }
+
+    private func widgetSnapshot(for origin: Origin?) -> Any {
+        guard let origin, let widgetFeed, widgetFeed.providesWorkspaces(for: origin) else { return NSNull() }
+        return ["choices": widgetFeed.workspaceChoices,
+                "selected": widgetFeed.selectedWorkspace as Any? ?? NSNull()] as [String: Any]
+    }
+
+    func setWidgetWorkspace(_ name: String?, for origin: Origin) -> Bool {
+        guard let widgetFeed, widgetFeed.providesWorkspaces(for: origin) else { return false }
+        if let name, !widgetFeed.workspaceChoices.contains(name) { return false }
+        widgetFeed.selectWorkspace(name)
+        return true
+    }
 
     func bindDeviceSettings(_ deviceSettings: MenuBarController) {
         self.deviceSettings = deviceSettings
@@ -59,9 +79,12 @@ final class AppSettingsBridge {
         notifications?.refreshAuthorization()
     }
 
-    /// The v1 contract. Every string is native-authored. `updates` was added
-    /// without a version bump: a page that predates it reads the key as absent.
-    func snapshot() -> [String: Any] {
+    /// The v1 contract. Every string is native-authored. `updates` and
+    /// `newChatShortcut` were added without a version bump: a page that
+    /// predates them reads the keys as absent. `newChatShortcut` is null when
+    /// unbound or when the tray has no shortcut controller (an addressed test
+    /// launch).
+    func snapshot(for origin: Origin? = nil) -> [String: Any] {
         var notificationsValue: Any = NSNull()
         if let notifications {
             let state = notifications.state
@@ -87,6 +110,10 @@ final class AppSettingsBridge {
             "v": 1, "notifications": notificationsValue, "updates": updatesValue,
             "startAtSignIn": loginSnapshot(),
             "showInMenuBar": deviceSettings?.showInMenuBar as Any? ?? NSNull(),
+            "hideDockIcon": deviceSettings?.hideDockIcon as Any? ?? NSNull(),
+            "keepAwake": deviceSettings?.keepAwakeEnabled as Any? ?? NSNull(),
+            "widgetWorkspace": widgetSnapshot(for: origin),
+            "newChatShortcut": deviceSettings?.newChatShortcutSnapshot as Any? ?? NSNull(),
         ]
     }
 
@@ -109,8 +136,16 @@ final class AppSettingsBridge {
         switch op {
         case "setStartAtSignIn": return deviceSettings?.setStartAtSignIn(on) ?? false
         case "setShowInMenuBar": return deviceSettings?.setShowInMenuBar(on) ?? false
+        case "setHideDockIcon": return deviceSettings?.setHideDockIcon(on) ?? false
+        case "setKeepAwake": return deviceSettings?.setKeepAwake(on) ?? false
         default: return false
         }
+    }
+
+    /// The tray's New Chat Shortcut rows. False for an unknown id or an
+    /// unbound bridge.
+    func setNewChatShortcut(_ id: String) -> Bool {
+        deviceSettings?.setNewChatShortcut(id) ?? false
     }
 
     /// Runs one gesture-gated op. Returns false for an unknown op, an unbound

@@ -77,7 +77,7 @@ def test_system_prompt_keeps_diagnostic_entrypoint_compact() -> None:
     assert ".runtime/job_runs.jsonl" not in append
     assert ".runtime/ciao.stderr.log" not in append
     assert "Public GitHub issues" in append
-    assert "start with `context_logs`" in append
+    assert "start with `context {action:'logs'}`" in append
 
 
 def test_system_prompt_includes_project_canonical_doc_notes() -> None:
@@ -95,7 +95,7 @@ def test_system_prompt_includes_native_memory_and_vault_routing() -> None:
     assert "`AGENTS.md` is the authoritative native workspace guide and bounded-memory source" in append
     assert "Do not duplicate its memory" in append
     assert "competing `CLAUDE.md`" in append
-    assert "call `vault_search`" in append
+    assert "call `vault {action:'search'}`" in append
     assert "private working evidence" in append
     assert "internal sentinels" in append
     assert "references/memory-operations/guide.md" in append
@@ -116,10 +116,12 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
     assert "agent CLI" not in append and "ciao help" not in append
 
 
-def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
+def test_managed_mcp_guides_attended_task_edits_and_signed_delegation(tmp_path):
     """Task rules live once: policy in the core, the per-verb procedure in each tool description."""
     from ciao.core_prompt import managed_mcp_core
-    from ciao.web.routes_mcp_agent import _MCP_DESCRIPTIONS
+    from types import SimpleNamespace
+    from ciao.mcp_domains import domain_tools
+    from ciao.mcp_server import CiaoMcpService
 
     guidance = managed_mcp_core()
     assert "Only the user marks a task done" in guidance
@@ -128,17 +130,50 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
     assert "/tasks/{id}" not in managed_mcp_core()
     # The procedures the core no longer repeats are stated by the tools themselves.
-    assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
-    assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
-    assert "Linked or delegated tasks require board approval" in _MCP_DESCRIPTIONS["task_action"]
-    assert "does not delete the task" in _MCP_DESCRIPTIONS["task_delete"]
-    # Delegation works through MCP now, so its description is the tool's own.
-    assert "task_delegate" not in _MCP_DESCRIPTIONS
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state"))
+    task = next(tool for tool in domain_tools(service) if tool.name == "task")
+    assert {"complete", "delete", "delegate", "report"} <= set(task.inputSchema["properties"]["action"]["enum"])
+    assert "only when the user clearly said it is done" in task.description
+    assert "the user approves those" in task.description
+    assert "does not delete the task" in task.description
+    assert "Delete task <id>" in task.description
+    assert "permanent" in task.inputSchema["properties"]
+    assert "`task {action:'report'}`" in guidance
 
 
 def test_conversational_scope_rule_is_in_the_core() -> None:
     """The chat-first rule lives in the always-loaded core (#1599)."""
     assert "stay in the chat" in mi.managed_mcp_core()
+
+
+def test_attended_offers_stop_at_consent_and_review() -> None:
+    core = mi.managed_mcp_core()
+    offers = core.split("<ciaobot_offers>", 1)[1].split("</ciaobot_offers>", 1)[0]
+    for rule in (
+        "at most one unsolicited offer per chat", "scheduled, webhook, loop, Care, delegated and background",
+        "concrete evidence", "duplicates", "decision feedback", "pending follow-up",
+        "paused routines", "future time and zone", "required access", "stop condition",
+        "leave activation to the person", "exact lesson and destination", "Only with explicit consent",
+        "Permission to propose never authorizes applying",
+    ):
+        assert rule in offers
+    assert offers.index("schedule {action:'list'}") < offers.index("After explicit consent") < offers.index("schedule {action:'draft'}")
+    assert "action:'create'" not in offers
+
+
+def test_capabilities_separate_activity_capture_proposal_and_application() -> None:
+    root = resources.files("ciao.stock").joinpath("skills/ciao-capabilities/references")
+    tasks = root.joinpath("tasks.md").read_text(encoding="utf-8")
+    assert "Captured activity" in tasks
+    assert "memory pass" not in tasks
+    assert "creates no memory note or skill proposal" in tasks
+    memory = root.joinpath("memory.md").read_text(encoding="utf-8")
+    assert "A correction alone authorizes no write" in memory
+    assert "ciao proposal-check" in memory
+    routines = root.joinpath("automations.md").read_text(encoding="utf-8")
+    assert "ciao learning-digest" in memory and "ciao learning-digest" in routines
+    assert "Wait for permission to draft" in routines
+    assert "Only **Create**" in routines
 
 
 def test_core_sections_are_tag_delimited() -> None:
@@ -148,6 +183,7 @@ def test_core_sections_are_tag_delimited() -> None:
         "ciaobot_core",
         "ciaobot_operating_contract",
         "ciaobot_retrieval",
+        "ciaobot_offers",
         "ciaobot_deliverables",
         "ciaobot_response_quality",
         "ciaobot_managed_tools",
@@ -227,7 +263,7 @@ def test_disclosed_memory_procedures_remain_available() -> None:
     for instruction in (
         "Separate entries with `§`",
         "[expires: YYYY-MM-DD]",
-        "`README.md` first, then `<folder-name>.md`",
+        "`<folder-name>.md` first, then `README.md`",
         "relative Markdown links",
         "preserve its frontmatter",
         "`file_surface`",
@@ -235,7 +271,25 @@ def test_disclosed_memory_procedures_remain_available() -> None:
         assert instruction in procedures, instruction
 
 
+def test_managed_mcp_is_not_a_user_configured_connector() -> None:
+    text = mi.managed_mcp_core()
+    assert "search for deferred `ciaobot` tools" in text
+    assert "never ask the user to reconnect it" in text
+    assert "external MCP server sign-in" in text
+
+
 def test_system_prompt_raises_user_steps_as_needs_action_cards() -> None:
     text = mi.managed_mcp_core()
-    for fact in ("`chat_needs_action`", "`request_provider_settings`", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
+    assert "request_action {action:'command', params:{command:'…', note:'why'}}" in text
+    assert "in the same turn" in text
+    assert "only the access the task needs" in text
+    for fact in ("`request_action`", "action:'provider_settings', destination:'cli_mcp'", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
         assert fact in text
+
+
+def test_core_says_chat_started_work_ends_with_the_session() -> None:
+    """A chat's agent process takes its whole process tree down when it closes, so nohup and
+    background subagents do not survive it; long jobs need a schedule or an OS service."""
+    core = mi.managed_mcp_core()
+    assert "ends when its agent session closes" in core
+    assert "OS service (launchd, systemd)" in core

@@ -11,18 +11,17 @@
           @click="developerOpen = !developerOpen"
         >
           <svg class="developer-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          <span>Developer</span>
+          <span>{{ t('Developer') }}</span>
         </button>
       </h2>
       <p class="hint">
-        For working on Ciaobot itself. On a macOS source checkout, Restart deploys from the
-        checkout set here.
+        {{ t('For working on Ciaobot itself. On a macOS source checkout, Restart deploys from the checkout set here.') }}
       </p>
     </div>
     <div v-if="developerOpen" id="developer-panel" class="developer-panel">
       <div class="checkout-row">
         <label class="settings-field checkout-field">
-          <span class="ws-label">Source checkout</span>
+          <span class="ws-label">{{ t('Source checkout') }}</span>
           <input
             v-model="appRepoDraft"
             type="text"
@@ -39,13 +38,15 @@
           type="button"
           :disabled="!routines || routinesSaving || appRepoDraft.trim() === (routines?.app_repo || '')"
           @click="saveAppRepo"
-        >Save</button>
+        >{{ t('Save') }}</button>
       </div>
+      <slot />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { ref, watch } from 'vue'
 import type { RoutineSettings } from '../../lib/types'
 

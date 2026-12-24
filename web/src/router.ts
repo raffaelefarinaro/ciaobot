@@ -33,7 +33,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'login',
-    component: () => import('./components/LoginView.vue'),
+    component: () => import('./components/LoginRoute.vue'),
   },
   {
     path: '/',
@@ -115,6 +115,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/artifacts/:artifactId?',
+    name: 'artifacts',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     // The Usage page: a read-only look back; reached from the sidebar's Usage entry and Home's At a glance.
     path: '/stats',
     name: 'stats',
@@ -153,8 +159,7 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/providers', query: to.query, hash: to.hash }),
   },
   {
-    // Settings went from eleven pages to six. Old links and bookmarks land on
-    // the page, and the section, that holds what they used to show.
+    // Preserve bookmarks to the original per-section pages.
     path: '/settings/appearance',
     redirect: to => ({ path: '/settings', query: to.query, hash: '#appearance' }),
   },
@@ -164,7 +169,7 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/settings/workspaces',
-    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash }),
+    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash || '#settings-all-workspaces' }),
   },
   {
     path: '/settings/:section(skills|subagents|commands|mcp)',
@@ -179,6 +184,13 @@ export const routes: RouteRecordRaw[] = [
     name: 'settings-tab',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
+  },
+  {
+    // Ciaobot for Mac's New Chat panel. No requiresAuth: the page checks the
+    // session itself and never shows a login form inside the panel.
+    path: '/quick',
+    name: 'quick',
+    component: () => import('./components/QuickEntryView.vue'),
   },
   {
     // An address no view owns (an old link, a typo such as /usage) lands on

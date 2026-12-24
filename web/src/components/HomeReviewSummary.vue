@@ -1,5 +1,15 @@
 <template>
-  <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
+  <section class="home-review-summary" :class="{ 'home-review-summary--closed': closed }" aria-labelledby="home-review-title">
+    <div class="home-review-head">
+      <h2 id="home-review-title" class="rail-title">
+        <button v-if="collapsible" type="button" class="home-sidebar-toggle"
+          :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
+          <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
+        </button>
+        <template v-else>{{ t('At a glance') }}</template>
+      </h2>
+    </div>
+    <div id="home-review-body" class="home-review-body" :hidden="closed">
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -39,10 +49,19 @@
     </div>
     <HomeMemoryGlance />
     <HomeTodayStats />
-  </DockedWindow>
+    <div role="status" aria-atomic="true">
+      <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
+        <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
+        <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
+      </div>
+    </div>
+    </div>
+  </section>
 </template>
 
 <script setup lang="ts">
+import { t } from '@/i18n'
+import AppIcon from './AppIcon.vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
@@ -54,10 +73,16 @@ import HomeTodayStats from './HomeTodayStats.vue'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
-import DockedWindow from './DockedWindow.vue'
+import ActivityGlyph from './ActivityGlyph.vue'
+import { activeInsightSummary } from '../lib/memoryInsights'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
+
+const props = defineProps<{ collapsible?: boolean }>()
+const collapsed = ref(props.collapsible === true)
+const closed = computed(() => props.collapsible === true && collapsed.value)
+watch(() => props.collapsible, isCollapsible => { if (isCollapsible) collapsed.value = true })
 
 const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
 const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
@@ -112,9 +137,9 @@ function automationName(s: Schedule): string {
 }
 
 function automationProblem(s: Schedule): string {
-  if (s.last_status === 'missing-chat') return 'its chat was deleted, so it is turned off.'
-  if (s.last_status === 'error') return 'the last run failed.'
-  return 'it did not run when expected.'
+  if (s.last_status === 'missing-chat') return t('its chat was deleted, so it is turned off.')
+  if (s.last_status === 'error') return t('the last run failed.')
+  return t('it did not run when expected.')
 }
 
 const items = computed<ReviewItem[]>(() => {
@@ -122,29 +147,29 @@ const items = computed<ReviewItem[]>(() => {
   const failing = failingAutomations.value
   const n = failing.length
   let automationState: ReviewState = 'ready'
-  let automationDetail = 'Up to date. No automation in this workspace needs a look.'
+  let automationDetail = t('Up to date. No automation in this workspace needs a look.')
   if (n === 1) {
     automationDetail = `${automationName(failing[0])} · ${automationProblem(failing[0])}`
   } else if (n > 1) {
-    automationDetail = 'Some automations failed or did not run. Open Automations to check them.'
+    automationDetail = t('Some automations failed or did not run. Open Automations to check them.')
   }
   if (!tasks.schedulesLoaded && !tasks.scheduleLoadError) {
     automationState = 'loading'
-    automationDetail = 'Checking automations.'
+    automationDetail = t('Checking automations.')
   } else if (tasks.scheduleLoadError) {
     automationState = tasks.schedules.length ? 'stale' : 'error'
     automationDetail = tasks.schedules.length
-      ? `Showing the last successful load. ${tasks.scheduleLoadError}`
+      ? `${t('Showing the last successful load.')} ${tasks.scheduleLoadError}`
       : tasks.scheduleLoadError
   }
 
   return [
     {
       key: 'tasks',
-      title: plural(inReview.length, 'task in review', 'tasks in review'),
+      title: plural(inReview.length, t('task in review'), t('tasks in review')),
       detail: inReview.length === 1
-        ? `${inReview[0].title} · the agent says it is done.`
-        : 'The agent says these are done. Approve or send them back.',
+        ? `${inReview[0].title} · ${t('the agent says it is done.')}`
+        : t('The agent says these are done. Approve or send them back.'),
       count: inReview.length,
       state: 'ready',
       attention: false,
@@ -152,8 +177,8 @@ const items = computed<ReviewItem[]>(() => {
     {
       key: 'automations',
       title: n && automationState !== 'loading'
-        ? plural(n, 'automation needs a look', 'automations need a look')
-        : 'Automations',
+        ? plural(n, t('automation needs a look'), t('automations need a look'))
+        : t('Automations'),
       detail: automationDetail,
       count: n,
       state: automationState,
@@ -176,9 +201,9 @@ const careLine = computed(() => {
     if (!care.error) return null
     return {
       glyph: 'blocked' as const,
-      title: 'Workspace care',
-      detail: 'Could not read the care report.',
-      label: 'Workspace care. Could not read the care report. Open the care report.',
+      title: t('Workspace care'),
+      detail: t('Could not read the care report.'),
+      label: `${t('Workspace care')}. ${t('Could not read the care report.')} ${t('Open the care report.')}`,
       running: false,
       tone: 'error' as const,
     }
@@ -205,10 +230,10 @@ const visibleItems = computed(() => items.value.filter(
   item => item.state !== 'ready' || item.count > 0,
 ))
 
-// The pass itself is no longer linked from here: it is a chat, and Home lists
-// every open pass as one row under *memory insights* (HomeRecentChats), which
-// is the entry that opens it. A single "open the newest pass" shortcut on top
-// of that was a second way into one row out of many.
+// Home's insight rows already join an in-flight archive and its memory pass.
+const archiveStatus = computed(() => activeInsightSummary(projects.memoryInsightRows.filter(row =>
+  row.active && projects.projectFor(row.passChatId || row.sourceChatId)?.workspace === projects.activeWorkspace,
+).length, t))
 
 function openItem(key: ReviewItem['key']) {
   if (key === 'tasks') {
@@ -223,7 +248,36 @@ function openItem(key: ReviewItem['key']) {
 </script>
 
 <style scoped>
-/* The window and its rows are DockedWindow's; only Home's own registers here. */
+/* The sidebar card and its docked rows belong to HomeSurface; only Home's own registers here. */
+.home-review-head { display: flex; align-items: center; min-height: 44px; margin-bottom: 6px; }
+.home-review-summary--closed .home-review-head { margin-bottom: 0; }
+.home-review-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
+.home-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.home-sidebar-toggle:hover { color: var(--accent); }
+.home-sidebar-toggle[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
+.home-review-body:not([hidden]) { display: contents; }
+.home-archiving {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  font-weight: 650;
+}
+
 .home-review-item--stale .home-review-detail {
   color: var(--fg);
 }

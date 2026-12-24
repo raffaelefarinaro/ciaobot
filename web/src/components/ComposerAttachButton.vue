@@ -6,8 +6,8 @@
         type="button"
         class="composer-attach-btn"
         :disabled="disabled"
-        :aria-label="inPlaceAvailable ? 'Attach' : 'Attach files'"
-        :title="inPlaceAvailable ? 'Attach a copy, or use a file or folder in place' : 'Attach files'"
+        :aria-label="inPlaceAvailable ? t('Attach') : t('Attach files')"
+        :title="inPlaceAvailable ? t('Attach a copy, or use a file or folder in place') : t('Attach files')"
         @click="!inPlaceAvailable && emit('copy')"
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.19 9.19a2 2 0 0 1-2.83-2.83l8.48-8.48"/></svg>
@@ -17,6 +17,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { defineAsyncComponent } from 'vue'
 
 // Only the desktop host can request a path. A browser needs the paperclip

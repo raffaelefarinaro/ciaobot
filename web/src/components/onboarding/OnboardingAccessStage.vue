@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../../lib/api'
 import { apiErrorMessage } from '../../lib/errorMessage'
@@ -26,7 +27,10 @@ const savedApproval = ref('')
 // as an explicit choice.
 const engineApproval = ref('')
 const pending = ref(false)
-const error = ref('')
+const failure = ref<{ message: string; detail: string } | null>(null)
+const error = computed(() => failure.value
+  ? `${t(failure.value.message)} ${t(failure.value.detail)}`
+  : '')
 
 // Every choice is written when it is made, so nothing stays dirty: an unsaved
 // choice is one whose save failed, and that blocks Continue through `error`.
@@ -51,7 +55,7 @@ onMounted(async () => {
     approval.value = savedApproval.value = stored
     engineApproval.value = routines.provider_default_modes?.[provider.value] || ''
   } catch (e) {
-    error.value = `Could not load access settings: ${apiErrorMessage(e, 'The request failed.')}`
+    failure.value = { message: 'Could not load access settings:', detail: apiErrorMessage(e, 'The request failed.') }
   }
   report()
 })
@@ -61,7 +65,7 @@ async function save(next: { approval?: string }): Promise<void> {
   const body: Record<string, unknown> = {}
   if (next.approval !== undefined) body.provider_overrides = setOverride(overrides.value, provider.value, 'permission_mode', next.approval)
   pending.value = true
-  error.value = ''
+  failure.value = null
   report()
   try {
     await api.patch(`/api/workspaces/${encodeURIComponent(props.context.workspace)}`, body)
@@ -72,7 +76,7 @@ async function save(next: { approval?: string }): Promise<void> {
     }
   } catch (e) {
     approval.value = savedApproval.value
-    error.value = `Settings could not be saved: ${apiErrorMessage(e, 'The request failed.')}`
+    failure.value = { message: 'Settings could not be saved:', detail: apiErrorMessage(e, 'The request failed.') }
   } finally {
     pending.value = false
     report()
@@ -81,7 +85,7 @@ async function save(next: { approval?: string }): Promise<void> {
 
 function chooseApproval(value: string): void {
   if (pending.value) return
-  if (value === savedApproval.value) { error.value = ''; return }
+  if (value === savedApproval.value) { failure.value = null; return }
   approval.value = value
   void save({ approval: value })
 }
@@ -89,23 +93,23 @@ function chooseApproval(value: string): void {
 
 <template>
   <OnboardingStack as="section" gap="xl" class="access-stage" aria-labelledby="access-title">
-    <h2 id="access-title">Choose when Ciaobot asks before acting</h2>
+    <h2 id="access-title">{{ t('Choose when Ciaobot asks before acting') }}</h2>
 
-    <OnboardingChoiceGroup label="Approval mode" name="approval" layout="segmented" :model-value="approval" :disabled="!provider" @update:model-value="chooseApproval">
-      <OnboardingChoice value="">Default{{ engineApproval ? ` (${engineApproval})` : ' (unknown)' }}</OnboardingChoice>
-      <OnboardingChoice value="auto">Auto</OnboardingChoice>
-      <OnboardingChoice value="manual">Manual approvals</OnboardingChoice>
-      <OnboardingChoice value="bypass">Bypass permissions</OnboardingChoice>
+    <OnboardingChoiceGroup :label="t('Approval mode')" name="approval" layout="segmented" :model-value="approval" :disabled="!provider" @update:model-value="chooseApproval">
+      <OnboardingChoice value="">{{ t('Default') }}{{ engineApproval ? ` (${engineApproval})` : ` (${t('unknown')})` }}</OnboardingChoice>
+      <OnboardingChoice value="auto">{{ t('Auto') }}</OnboardingChoice>
+      <OnboardingChoice value="manual">{{ t('Manual approvals') }}</OnboardingChoice>
+      <OnboardingChoice value="bypass">{{ t('Bypass permissions') }}</OnboardingChoice>
       <template #after>
-        <p v-if="!provider" class="hint">Choose an AI first; approvals depend on it.</p>
-        <p v-else-if="provider === 'claude'" class="hint">Recommended: Claude Auto. A classifier decides what is routine and what needs an approval card. This is not a safety guarantee.</p>
-        <p v-else-if="provider === 'opencode'" class="hint">OpenCode manual approvals use configurable rules. Bypass relies on instructions to the model; those instructions are not enforced safeguards.</p>
-        <p v-else class="hint">No extra guidance for this AI tool.</p>
+        <p v-if="!provider" class="hint">{{ t('Choose an AI first; approvals depend on it.') }}</p>
+        <p v-else-if="provider === 'claude'" class="hint">{{ t('Recommended: Claude Auto. A classifier decides what is routine and what needs an approval card. This is not a safety guarantee.') }}</p>
+        <p v-else-if="provider === 'opencode'" class="hint">{{ t('OpenCode manual approvals use configurable rules. Bypass relies on instructions to the model; those instructions are not enforced safeguards.') }}</p>
+        <p v-else-if="provider !== 'agy'" class="hint">{{ t('No extra guidance for this AI tool.') }}</p>
       </template>
     </OnboardingChoiceGroup>
     <p class="hint" data-testid="bypass-note">
-      {{ BYPASS_NOTE }}
-      <a v-if="permissionDocs" :href="permissionDocs.href" target="_blank" rel="noopener">{{ permissionDocs.label }}</a>
+      {{ t(BYPASS_NOTE) }}
+      <a v-if="permissionDocs" :href="permissionDocs.href" target="_blank" rel="noopener">{{ t(permissionDocs.label) }}</a>
     </p>
 
     <p v-if="error" class="error" role="alert" aria-live="assertive">{{ error }}</p>

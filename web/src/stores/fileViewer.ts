@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { isPinnableFilePath } from '../lib/pinnableFile'
 export { isPinnableFilePath }
@@ -44,6 +44,14 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   // '' = a workspace-path image (the existing `<path>` mode); a served chat
   // attachment opens by URL, which `/api/workspace-image` cannot resolve.
   const imageUrl = ref('')
+  // Local previews belong to the viewer, independently of the thumbnail.
+  // Its chip can confirm, renumber or disappear while the preview is open.
+  let localPreview = ''
+  function releasePreview() {
+    if (localPreview) URL.revokeObjectURL(localPreview)
+    localPreview = ''
+  }
+  onScopeDispose(releasePreview)
   const line = ref<number | null>(null)
   // A heading the open lands on in a Markdown file ('' for none): the viewer
   // scrolls to it once and marks it briefly.
@@ -196,6 +204,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   const sourceLoaded = ref(false)
 
   function _reset(): void {
+    releasePreview()
     kind.value = 'text'
     downloadPath.value = ''
     imageUrl.value = ''
@@ -442,6 +451,12 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     loadToken.value++
   }
 
+  function openImageFile(file: File, name: string, chat = ''): void {
+    const preview = URL.createObjectURL(file)
+    openImageUrl(preview, name, chat)
+    localPreview = preview
+  }
+
   async function openImage(filePath: string, chat: string = ''): Promise<boolean> {
     if (!filePath || !await canReplaceOpenFile(filePath)) return false
     if (await dockInstead(filePath, chat)) return true
@@ -665,6 +680,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     displayAnyway,
     openImage,
     openImageUrl,
+    openImageFile,
     openLink,
     openFolder,
     openProjectFolder,

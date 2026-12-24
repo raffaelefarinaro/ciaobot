@@ -14,9 +14,11 @@ import difflib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -60,6 +62,7 @@ from ciao.model_tiers import is_tier
 from ciao.note_paths import canonical_vault, resolve_note_path
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
+from ciao.pr_watch import normalize_pr_url
 from ciao.provider_service import supported_providers
 from ciao.schedules import (
     DEFAULT_INTERVAL_MINUTES,
@@ -198,6 +201,9 @@ class AgentPrincipal:
     # role has to change the issuing path to type-check, instead of adding a
     # check that silently never runs.
     role: Literal["chat"] = "chat"
+    # An unattended native reply may have no recorded turn after rollback.
+    # This restriction supplements, and never overrides, stored provenance.
+    native_unattended: bool = False
 
     def to_claims(self) -> dict[str, Any]:
         return asdict(self)
@@ -217,6 +223,7 @@ class AgentPrincipal:
             project_id=str(claims.get("project_id") or ""),
             workspace=str(claims.get("workspace") or ""),
             provider=str(claims.get("provider") or ""),
+            native_unattended=claims.get("native_unattended") is True,
         )
 
 
@@ -268,7 +275,12 @@ def _bounded(title: str | None = None, prompt: str | None = None) -> None:
 def _project_name(name: str) -> str:
     """The trimmed project name, or ``invalid_name`` when it names no vault folder."""
     try:
-        return check_project_name(name)
+        clean = check_project_name(name)
+        # Startup identifies the pinned project and two retired migrations
+        # by name. User projects must never be mistaken for those records.
+        if clean in {"General", "Automations", "Claude Code CLI"}:
+            raise ValueError("This project name is reserved by Ciaobot.")
+        return clean
     except ValueError as exc:
         raise ControlPlaneError("invalid_name", str(exc)) from None
 
@@ -403,6 +415,7 @@ _TASK_ERROR_CODES: dict[str, tuple[str, bool]] = {
     "unsafe_path": ("task_invalid", False),
     "unsupported_schema": ("task_unsupported_schema", False),
     "completion_requires_user": ("task_completion_requires_user", False),
+    "title_not_unique": ("task_title_not_unique", False),
     "read_failed": ("task_read_failed", True),
     # The order version moved: re-read the order and place again.
     "order_conflict": ("task_order_conflict", True),
@@ -673,6 +686,39 @@ def _completed_summary(completions: list[Completion]) -> dict[str, Any]:
     }
 
 
+def _delete_title(prompt: str, task_id: str) -> str | None:
+    """Parse the entire original message. None means the ID was explicit."""
+    refused = ControlPlaneError("task_delete_requires_user", "Name one task explicitly.")
+    match = re.fullmatch(r"(?ai:(?:please )?delete (?:the )?task )(.+)", prompt.strip())
+    if not match or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+        raise refused
+    target = match[1]
+    if target.lower() == task_id or target == f"/tasks/{task_id}":
+        return None
+
+    # Quotes delimit one literal title. Bare titles use a narrower grammar
+    # so a list, a command suffix or a pasted block cannot extend the request.
+    if target.startswith(("“", '"')):
+        end = "”" if target.startswith("“") else '"'
+        if not target.endswith(end):
+            raise refused
+        title = target[1:-1]
+    else:
+        if (not re.fullmatch(r"[\w-]+(?: [\w-]+)*", target)
+                or re.search(r"(?ai:\b(?:and|or|then|except|unless|if|all|both|these|this|it)\b)", target)):
+            raise refused
+        title = target
+    # ID and link syntax is reserved even inside quotes. Never fall back to
+    # a similarly named task when the supplied ID points somewhere else.
+    if (
+        not title or len(title) > 200 or title != title.strip() or not title.isprintable()
+        or any(c in title for c in '“”"/\\:<>[]')
+        or re.fullmatch(r"[0-9a-fA-F]{32}", title)
+    ):
+        raise refused
+    return title
+
+
 def _clean_reason(value: object) -> str:
     """An optional decision reason, or the refusal a caller answers with."""
     try:
@@ -755,17 +801,15 @@ class CiaoControlPlane:
         schedule_manager: Any,
         app_settings: Any | None = None,
         startup_tracker: Any | None = None,
-        connection_tracker: Any | None = None,
     ) -> None:
         self.config = config
         self.pcm = project_chat_manager
         self.schedules = schedule_manager
         self.app_settings = app_settings
         self.startup_tracker = startup_tracker
+        from ciao.brain_review import Reviews
+        self.brain_reviews = Reviews()
         self._deferred_actions: dict[str, dict[str, Any]] = {}
-        # Optional: the app-wide ConnectionTracker, used by file_surface to
-        # report real connected clients instead of a per-turn stream proxy.
-        self.connection_tracker = connection_tracker
         #: The turn watchers this process is waiting on, held strongly.
         #: See :meth:`_schedule_watch` — the loop keeps only a weak reference, and
         #: a collected watcher would never settle its attempt.
@@ -807,6 +851,8 @@ class CiaoControlPlane:
         operation: Callable[[], Any],
         *,
         waiting: Callable[[], bool] | None = None,
+        cancelled: Callable[[], bool] | None = None,
+        on_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Return before applying a mutation that would tear down its own tool caller."""
         action_id = f"action-{uuid.uuid4().hex[:8]}"
@@ -826,7 +872,12 @@ class CiaoControlPlane:
 
         async def _run() -> None:
             try:
-                while should_wait():
+                while True:
+                    if cancelled is not None and cancelled():
+                        record["status"] = "cancelled"
+                        return
+                    if not should_wait():
+                        break
                     await asyncio.sleep(0.25)
                 if self.pcm._stop_count(principal.chat_id) != stops:
                     # The user pressed Stop on the turn that asked for this.
@@ -845,6 +896,8 @@ class CiaoControlPlane:
                 record["error"] = str(exc)
             finally:
                 record["completed_at"] = datetime.now(UTC).isoformat()
+                if on_finish is not None:
+                    on_finish()
 
         asyncio.create_task(_run(), name=action_id)
         return _ok({
@@ -1118,6 +1171,8 @@ class CiaoControlPlane:
 
     def _unattended_turn(self, principal: AgentPrincipal) -> bool:
         """Read the automation flag for provenance and run limits (any carried turn's counts)."""
+        if getattr(principal, "native_unattended", False):
+            return True
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return False
@@ -1132,6 +1187,8 @@ class CiaoControlPlane:
 
     def _person_typed_turn(self, principal: AgentPrincipal) -> bool:
         """Classify the current turn's author for attribution and run limits."""
+        if getattr(principal, "native_unattended", False):
+            return False
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return True
@@ -1440,6 +1497,137 @@ class CiaoControlPlane:
         reported: dict[str, Any] = await run_read(f"note_related:{root}:{path}:{limit}", _run)
         return _ok(reported)
 
+    async def artifact(
+        self,
+        principal: AgentPrincipal,
+        action: Literal["list", "get", "create", "publish"],
+        *,
+        artifact_id: str = "",
+        title: str = "",
+        html: str | None = None,
+        data_json: str | None = None,
+        summary: str = "",
+        expected_revision: str = "",
+        effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve the caller's vault before queueing I/O. Only the host supplies provenance."""
+        from ciao.artifacts import ArtifactStore
+
+        workspace = self._workspace(principal)
+        root = Path(self.config.workspace_vault_root(workspace))
+        if action in {"create", "publish"}:
+            chat = self.pcm.get_chat(principal.chat_id)
+            target = getattr(chat, "schedule_artifact_id", "")
+            if target and (action != "publish" or artifact_id != target):
+                raise ControlPlaneError("artifact_target_mismatch", "This refresh can only update its target.")
+            if self.chat_mode(principal) == "plan":
+                raise ControlPlaneError("plan_mode_read_only", "Artifact edits require write access.")
+            if effect_guard is None:
+                raise ControlPlaneError("execution_unverified", "Artifact edits require an active turn.")
+        if action == "publish" and (not expected_revision.strip() or (html is None and data_json is None)):
+            raise ControlPlaneError("invalid_request", "Publish requires a revision and HTML or JSON.")
+
+        def run(before_write: Callable[[], None] | None) -> dict[str, Any]:
+            store = ArtifactStore(root)
+            if action == "list":
+                return _ok(store.list())
+            if action == "get":
+                return _ok(store.get(artifact_id))
+            data = None
+            if data_json is not None:
+                try:
+                    data = json.loads(data_json)
+                    if data is None:
+                        raise ValueError
+                    json.dumps(data, allow_nan=False)
+                except (ValueError, RecursionError) as exc:
+                    raise ControlPlaneError("invalid_artifact_data", "Invalid JSON data.") from exc
+            if before_write is not None:
+                before_write()
+            if action == "create":
+                return _ok(store.create(
+                    title, html or "", project_id=principal.project_id, origin_chat_id=principal.chat_id,
+                ))
+            return _ok(store.publish(
+                artifact_id, expected_revision=expected_revision, html=html, data=data, summary=summary,
+            ))
+
+        def effect() -> dict[str, Any]:
+            return effect_guard(run) if effect_guard is not None else run(None)
+
+        try:
+            return await run_read(f"artifact:{action}:{root}:{artifact_id}", effect, coalesce=False)
+        except ControlPlaneError:
+            raise
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("artifact_not_found", "Unknown artifact.") from exc
+        except ValueError as exc:
+            if str(exc) == "Restore the artifact before publishing":
+                raise ControlPlaneError("artifact_archived", "Artifact is archived.") from exc
+            if str(exc) == "Artifact revision conflict":
+                raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
+            raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
+
+    def _attended_brain_workspace(self, principal: AgentPrincipal):
+        workspace = self.config.workspace(self._workspace(principal))
+        if (workspace is None or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+                or self.chat_mode(principal) == "plan"):
+            raise ControlPlaneError("managed_write_forbidden", "An attended turn is required.")
+        return workspace
+
+    def attended_brain(self, principal: AgentPrincipal, brain: str):
+        """Scope shared writes to the current project and a person's live turn."""
+        from ciao.brain_management import select_link
+
+        workspace = self._attended_brain_workspace(principal)
+        try:
+            return workspace, select_link(workspace, principal.project_id, brain)
+        except ValueError as exc:
+            raise ControlPlaneError("brain_unavailable", "No matching brain in this project.") from exc
+
+    def brain_review(
+        self, principal: AgentPrincipal, action: str, brain: str,
+        scope: str = "selected", project_ids: list[str] | None = None, path: str = "",
+    ) -> dict[str, Any]:
+        """Describe a proposed change; only signed-in Settings can apply it."""
+        from ciao.config import SHARED_BRAIN_NAME_PATTERN, brain_settings_changes
+
+        if action in {"brain_scope", "brain_unlink"}:
+            workspace, link = self.attended_brain(principal, brain)
+            path = link.path
+        else:
+            workspace = self._attended_brain_workspace(principal)
+            # Do not probe for a hidden registration or touch any prospective path.
+            if action not in {"brain_create", "brain_link"} or not re.fullmatch(SHARED_BRAIN_NAME_PATTERN, brain):
+                raise ControlPlaneError("invalid_request", "Invalid brain request.")
+            if (not path.startswith("/") or path.startswith("//") or path == "/" or len(path) > 4096
+                    or path != str(Path(path)) or ".." in Path(path).parts or not path.isprintable()):
+                raise ControlPlaneError("invalid_request", "Provide an exact absolute path.")
+        review: dict[str, Any] = {
+            "state": "review_required", "action": action, "workspace": principal.workspace,
+            "brain": brain,
+        }
+        if action == "brain_unlink":
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
+            return _ok(review)
+        if action == "brain_scope" and scope == "disabled" and project_ids is None:
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
+            return _ok({**review, "scope": scope, "enabled": False})
+        if scope == "selected":
+            ids = [principal.project_id] if project_ids is None else project_ids
+            if not ids:
+                raise ControlPlaneError("invalid_request", "Select at least one project.")
+            brain_settings_changes({"project_ids": ids})
+            for pid in ids:
+                self._project(principal, pid)
+        elif scope in {"workspace", "disabled"} and project_ids is None:
+            # A proposed disabled link must never imply workspace access on re-enable.
+            ids = [] if scope == "workspace" else [principal.project_id]
+        else:
+            raise ControlPlaneError("invalid_request", "Inconsistent brain scope.")
+        review["href"] = self.brain_reviews.add(workspace, action, brain, path, scope != "disabled", tuple(ids))
+        return _ok({**review, "scope": scope, "project_ids": ids, "enabled": scope != "disabled"})
+
     async def note_create(
         self,
         principal: AgentPrincipal,
@@ -1448,6 +1636,8 @@ class CiaoControlPlane:
         title: str,
         description_file: str = "",
         tags: list[str] | None = None,
+        aliases: list[str] | None = None,
+        related: list[str] | None = None,
         body_file: str = "",
         path: str = "",
         effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
@@ -1499,6 +1689,8 @@ class CiaoControlPlane:
                     title=title,
                     description=description,
                     tags=tags,
+                    aliases=aliases,
+                    related=related,
                     body=body,
                     path=path,
                     today=today,
@@ -1716,6 +1908,8 @@ class CiaoControlPlane:
         repo_path: str | None = None,
     ) -> dict[str, Any]:
         project = self._resolve_project(principal, project_id)
+        if name is not None and (project.is_auto or project.is_system):
+            raise ControlPlaneError("managed_write_forbidden", "This project is managed by Ciaobot.")
         item = self.pcm.update_project(
             project.project_id,
             name=_project_name(name) if name is not None else None,
@@ -1771,7 +1965,14 @@ class CiaoControlPlane:
         """Prepare an app review without reading the proposed path or linking it."""
         project = self._resolve_project(principal, project_id)
         proposed = repo_path.strip()
-        if not proposed.startswith("/") or len(proposed) > 4096 or not proposed.isprintable():
+        # Allow Unicode spaces in filenames; controls are invalid and surrogates cannot be UTF-8 encoded.
+        # A trailing BOM survives Python's strip but the JavaScript picker would trim it.
+        if (
+            not proposed.startswith("/")
+            or len(proposed) > 4096
+            or proposed.endswith("\ufeff")
+            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in proposed)
+        ):
             raise ControlPlaneError("invalid_input", "Provide an absolute repository folder path.")
         return _ok({
             "state": "review_required",
@@ -1882,7 +2083,10 @@ class CiaoControlPlane:
     def _chat_state_fields(self, chat: Any) -> dict[str, Any]:
         """The state cleanup routines read: turn in flight, waiting on the user, last outcome."""
         get_active_stream = getattr(self.pcm, "get_active_stream", None)
+        stalled_turns = getattr(self.pcm, "stalled_turns_by_chat", None)
+        stalled = stalled_turns().get(chat.chat_id) if stalled_turns is not None else None
         return {
+            **({"stalled": stalled} if stalled else {}),
             "active_turn": (
                 get_active_stream(chat.chat_id) is not None
                 if get_active_stream is not None
@@ -2033,7 +2237,7 @@ class CiaoControlPlane:
         if chat_id == principal.chat_id:
             # A chat messaging itself re-wakes itself after every turn with no
             # end; a bounded follow-up in this chat is a loop (`loop_start`).
-            raise ControlPlaneError("self_send_forbidden", "Use loop_start to wake this chat again.")
+            raise ControlPlaneError("self_send_forbidden", "Use `loop` with action=start to wake this chat again.")
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot send to an archived chat.")
         text = prompt.strip()
@@ -2067,20 +2271,6 @@ class CiaoControlPlane:
             "title": chat.title,
             "href": f"/chat/{quote(str(chat.chat_id), safe='')}",
         })
-
-    def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
-        """Offer an unsent, transient draft to the calling chat."""
-        chat_id = principal.chat_id
-        if not chat_id or self.pcm.get_chat(chat_id) is None:
-            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
-        chat, _project = self._chat_scope(principal, chat_id)
-        if chat.archived:
-            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
-        try:
-            receipt = self.pcm.actions_runtime.propose_mail_draft(principal, draft)
-        except ChatActionError as exc:
-            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
-        return _ok({"status": "pending", **receipt})
 
     def request_input(self, principal: AgentPrincipal, question: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
         """Ask the signed-in user for information in the calling chat."""
@@ -2167,6 +2357,8 @@ class CiaoControlPlane:
         try:
             payload = self.pcm.raise_action(chat.chat_id, kind, validated, origin="agent")
         except ChatActionError as exc:
+            if exc.reason == "dismissed":
+                return _ok({"chat_id": chat.chat_id, "status": "dismissed"})
             raise ControlPlaneError(
                 "invalid_action", f"The request was refused ({exc.reason})."
             ) from None
@@ -2214,6 +2406,14 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
             if chat_id != principal.chat_id:
                 raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
+            loop_run = self.pcm.loop_run_before_network_retry(chat_id, prompt)
+            if loop_run is not None:
+                return _ok({
+                    "chat_id": chat_id,
+                    "status": "not_needed",
+                    "loop_next_run": loop_run.isoformat(),
+                    "note": "No retry was set: this chat's loop runs again first and repeats the check.",
+                })
             turn = self._agent_turn(principal)
             armed: str = self.pcm.arm_network_retry(
                 chat_id, prompt, provenance={"origin": "agent_send", "hops": turn.hops},
@@ -2335,27 +2535,103 @@ class CiaoControlPlane:
             raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
         return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
 
-    @staticmethod
-    def _archive_target(principal: AgentPrincipal, chat_id: str) -> str:
-        target = chat_id.strip()
-        return principal.chat_id if not target or target.lower() in {"this", "this chat", "current", "self"} else target
+    async def _commit_managed_archive(
+        self, chat: Any, project: Any, guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        with _lifecycle_conflicts():
+            outcome = await self.pcm.archive_chat(chat.chat_id, commit_guard=guard)
+        if outcome is None:
+            raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
+        await self.pcm.run_archive_postprocess(chat.chat_id, outcome, chat, project)
+        return {"chat_id": chat.chat_id, "archived_to": str(outcome.path)}
 
-    def request_managed_chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
+    def archive_sibling(
+        self, principal: AgentPrincipal, target_id: str,
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> Coroutine[Any, Any, dict[str, Any]]:
+        """Snapshot the idle target at admission, then recheck both chats at commit."""
+        chat, project = self._chat_scope(principal, target_id)
+
+        def snapshot() -> tuple[Any, ...]:
+            return (
+                chat.project_id, chat.provider, chat.session_id, chat.user_turn_count,
+                chat.archive_activity_generation, chat.archive_drain_generation, self.pcm._stop_count(target_id),
+            )
+
+        admitted = snapshot()
+
+        def require_idle_target() -> None:
+            self._require_mode_ceiling(principal, chat)
+            if (
+                self.pcm.get_chat(target_id) is not chat or chat.archived or snapshot() != admitted
+                or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
+                or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
+                or chat.archive_review is not None or chat.pending_queue or chat.pending_question or chat.pending_permission
+                or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+                or chat.retry_status == "pending"
+            ):
+                raise ControlPlaneError("chat_busy", "The target chat is busy or changed.", retryable=True)
+
+        @contextlib.contextmanager
+        def guard() -> Iterator[None]:
+            with workspace_guard():
+                if self.chat_mode(principal) == "plan":
+                    raise ControlPlaneError("plan_mode_read_only", "Cannot archive in plan mode.")
+                require_idle_target()
+                yield
+
+        async def archive() -> dict[str, Any]:
+            return _ok(await self._commit_managed_archive(chat, project, guard))
+
+        require_idle_target()
+        return archive()
+
+    def suggest_archive(
+        self, principal: AgentPrincipal, *, dismiss: bool = False, permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Stage an advisory on the verified execution only. No deferred archive."""
+        chat = self.pcm.get_chat(principal.chat_id)
+        stream = self.pcm._broker.get(principal.chat_id)
+        if (
+            chat is None or stream is None or stream.execution is None
+            or stream.background or stream.foreground_origin or stream.user_stopped
+            or stream.has_pending or not self._person_typed_turn(principal)
+            or self._unattended_turn(principal)
+        ):
+            raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
+        if chat.archive_suggestion_dismissed:
+            return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True,
+                        "suggestion_pending": False})
+        if dismiss:
+            if not permanent and (not stream.previous_archive_suggestion or stream.admitted_turn != stream.execution.turn):
+                raise ControlPlaneError("invalid_action", "No prior archive suggestion for this turn.")
+            self.pcm.dismiss_archive_suggestion(chat)
+            stream.archive_suggestion = None
+            return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True})
+        if not self.pcm.archive_candidate(chat, during_turn=True):
+            raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
+        stream.archive_suggestion = (stream.execution, chat.archive_activity_generation)
+        return _ok({"chat_id": principal.chat_id, "suggestion_pending": True})
+
+    def request_managed_chat_archive(
+        self, principal: AgentPrincipal, chat_id: str = "", *, after_background: bool = False,
+        follow_up: bool = False,
+    ) -> dict[str, Any]:
         """Capture the attached turn synchronously under the MCP admission guard."""
         from ciao.workspaces import (
             WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
         )
 
-        target_id = self._archive_target(principal, chat_id)
+        target_id = self._resolve_chat_id(principal, chat_id)
         if target_id != principal.chat_id:
-            raise ControlPlaneError("managed_write_forbidden", "Managed MCP can only archive its own chat.")
+            raise ControlPlaneError("invalid_action", "A deferred review must run in the calling chat.")
         chat = self.pcm.get_chat(target_id)
         project = self.pcm.get_project(principal.project_id)
         stream = self.pcm._broker.get(target_id)
         execution = stream.execution if stream is not None else None
         turn = execution.turn if execution is not None else None
         if (
-            chat is None or project is None or stream is None or stream.background
+            chat is None or project is None or stream is None
             or stream.managed_mcp is None or turn is None
             or turn != chat.turn_reference(chat.user_turn_count - 1)
         ):
@@ -2366,9 +2642,31 @@ class CiaoControlPlane:
         lifetime = stream.managed_mcp.workspace_lifetime
         stop_count = self.pcm._stop_count(target_id)
         activity_generation = chat.archive_activity_generation
+        drain_generation = chat.archive_drain_generation
+        expected_turn = turn
+
+        def changed() -> bool:
+            return bool(
+                self.pcm.get_chat(target_id) is not chat or chat.archived
+                or chat.project_id != principal.project_id or chat.provider != principal.provider
+                or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
+                or self.chat_mode(principal) == "plan"
+                or self.pcm._stop_count(target_id) != stop_count
+                or chat.archive_activity_generation != activity_generation
+                or chat.turn_reference(turn[0]) != turn
+                or chat.turn_reference(chat.user_turn_count - 1) != expected_turn
+                or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
+                or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+                or chat.retry_status == "pending"
+            )
+
+        def busy(*, delivering: bool = False) -> bool:
+            return self._chat_is_working(target_id) or self.pcm._background_followups_blocked(
+                target_id, delivering=delivering,
+            )
 
         @contextlib.contextmanager
-        def commit_guard() -> Iterator[None]:
+        def commit_guard(*, delivering: bool = False) -> Iterator[None]:
             try:
                 with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
                     ensure_registry_current(self.config)
@@ -2376,34 +2674,124 @@ class CiaoControlPlane:
                     if (
                         owner.current is None or workspace is None or not workspace._lifetime_persisted
                         or workspace.lifetime_id != lifetime
-                        or self.pcm.get_chat(target_id) is not chat or chat.archived
-                        or chat.project_id != principal.project_id or chat.provider != principal.provider
-                        or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
-                        or self.chat_mode(principal) == "plan"
-                        or self.pcm._stop_count(target_id) != stop_count
-                        or chat.archive_activity_generation != activity_generation
-                        or chat.turn_reference(chat.user_turn_count - 1) != turn
+                        or changed() or busy(delivering=delivering)
+                        or (not after_background and chat.archive_drain_generation != drain_generation)
                         or not stream.done or stream.completed_execution != execution
-                        or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
-                        or any(action.state in ("open", "working", "waiting") for action in chat.actions)
-                        or chat.retry_status == "pending"
-                        or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
                     ):
                         raise ControlPlaneError("chat_busy", "The chat changed or its turn did not finish successfully.")
                     yield
             except WorkspaceRegistryConflict as exc:
                 raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
-        async def archive() -> dict[str, Any]:
-            with _lifecycle_conflicts():
-                outcome = await self.pcm.archive_chat(target_id, commit_guard=commit_guard)
-            if outcome is None:
-                raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
-            await self.pcm.run_archive_postprocess(target_id, outcome, chat, project)
-            return {"chat_id": target_id, "archived_to": str(outcome.path)}
+        if follow_up and not after_background:
+            raise ControlPlaneError("invalid_action", "A follow-up requires a deferred review.")
+        if any(
+            record["token_id"] == principal.token_id and record["chat_id"] == target_id
+            and (record["action"] in {"chat_archive_check", "chat_follow_up"}
+                 or (after_background and record["action"] == "chat_archive"))
+            for record in self._deferred_actions.values()
+        ):
+            raise ControlPlaneError("chat_busy", "This turn already requested an archive or follow-up.")
+
+        if after_background:
+            from ciao.web import chat_service
+
+            scope = self.pcm._background_followup_scope(chat)
+            provider = self.pcm._providers.get(target_id)
+
+            def scope_changed() -> bool:
+                return bool(
+                    changed() or stream.user_stopped
+                    or self.pcm._shutting_down or self.pcm._restart_draining
+                    or provider is None or self.pcm._providers.get(target_id) is not provider
+                    or provider.current_session_id != chat.session_id
+                    or self.pcm._background_followup_scope(chat) != scope
+                )
+
+            if (
+                stream.background or stream.foreground_origin
+                or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+                or scope is None or scope.memory_draft is not None or scope.workspace_lifetime != lifetime
+                or scope_changed() or not self.pcm._follow_up_pending(target_id)
+            ):
+                raise ControlPlaneError("chat_busy", "A live user turn with tracked background work is required.")
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
+            review_prompt = (
+                "Background work has settled. Review the original user request and verify the "
+                "actual results. Complete only outstanding actions the user already requested, "
+                "subject to their conditions. This wake grants no new approval. Do not request "
+                "another follow-up."
+            ) if follow_up else (
+                "Background work has settled. Review the original user request and verify its "
+                "archive conditions against the actual outcome. Call chat(action='archive') only if "
+                "the user requested it and all conditions are satisfied. Otherwise leave the chat "
+                "open. Do not request another archive check."
+            )
+            delivered = False
+            previous = stream
+
+            def cancelled() -> bool:
+                if delivered:
+                    return False
+                if (
+                    loop.time() >= deadline or scope_changed()
+                    or (stream.done and stream.completed_execution != execution)
+                ):
+                    return True
+                if not previous.done:
+                    return self.pcm._broker.get(target_id) is not previous
+                return previous.completed_execution is None or previous.completed_execution.turn != expected_turn
+
+            def detach() -> None:
+                if chat.archive_review is deliver_with_notice:
+                    chat.archive_review = None
+
+            def deliver_with_notice(prompt: str, hops: int) -> bool:
+                """Only PCM's synchronous host wake may advance the review's turn fence."""
+                nonlocal delivered, previous, expected_turn, activity_generation
+                if delivered or cancelled() or not previous.done:
+                    return False
+                if busy(delivering=True):
+                    # An intermediate result gets its ordinary wake. Require that exact
+                    # admission and its success before considering another notice.
+                    previous = self.pcm.start_stream(target_id, prompt, origin="background_run", hops=hops)
+                    expected_turn = previous.admitted_turn
+                    activity_generation += 1
+                    return True
+                try:
+                    with commit_guard(delivering=True):
+                        self.pcm.start_stream(
+                            target_id, f"{prompt}\n\n{review_prompt}", origin="background_run", hops=hops,
+                        )
+                        delivered = True
+                        detach()
+                        return True
+                except ControlPlaneError:
+                    # Refusing a stale review must not swallow the ordinary notice.
+                    return False
+
+            def deliver_review() -> dict[str, Any]:
+                if delivered:
+                    return {"chat_id": target_id, "delivery": "started"}
+                with commit_guard():
+                    if cancelled():
+                        raise ControlPlaneError("chat_busy", "The follow-up is no longer current.")
+                    detach()
+                    delivery = self.pcm._deliver_wake(
+                        chat, review_prompt, count=1, origin="background_run", report=False,
+                    )
+                return {"chat_id": target_id, "delivery": delivery}
+
+            chat.archive_review = deliver_with_notice
+            return self._defer_until_chat_idle(
+                principal, "chat_follow_up" if follow_up else "chat_archive_check", deliver_review,
+                waiting=lambda: not delivered and busy(),
+                cancelled=cancelled, on_finish=detach,
+            )
 
         return self._defer_until_chat_idle(
-            principal, "chat_archive", archive,
+            principal, "chat_archive", lambda: self._commit_managed_archive(chat, project, commit_guard),
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
 
@@ -3412,21 +3800,19 @@ class CiaoControlPlane:
         expected_revision: str,
         reason: str | None = None,
         actor: Actor = "agent",
+        expected_unique_title: str | None = None,
     ) -> dict[str, Any]:
         """Remove one task record from one workspace, revision-checked.
 
-        Shared by the PWA's session route and the agent's own ``task_delete``
-        review, because the user may ask an agent to remove a task. It is
-        permanent and removes only that record, including the notes, history
+        Shared by the PWA's session route and an explicitly requested
+        managed deletion. It permanently removes only that record, including the notes, history
         and log stored inside its file: it does not delete or archive linked
         chats, stop a running turn, discard attempt history, or mark anything
         done. Removal is not completion.
 
         The decision is recorded in the workspace's decision log with the
         optional ``reason``; that row outlives the deleted file. An over-long or
-        non-string reason is refused before anything is deleted. The PWA's
-        own delete is the only caller; agents ask through
-        :meth:`task_delete_review` instead.
+        non-string reason is refused before anything is deleted.
         """
         clean = str(task_id or "").strip()
         note = _clean_reason(reason)
@@ -3434,7 +3820,8 @@ class CiaoControlPlane:
         self._task_call(
             workspace,
             lambda store: store.delete(
-                clean, expected_revision=str(expected_revision or "")
+                clean, expected_revision=str(expected_revision or ""),
+                expected_unique_title=expected_unique_title,
             ),
         )
         self._record_task_decision(
@@ -5010,18 +5397,22 @@ class CiaoControlPlane:
         *,
         completed_since: str | None = None,
         completed_before: str | None = None,
+        exact_title: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Every task in the calling chat's workspace, optionally by completion window.
+        """Workspace tasks, optionally by completion window and exact title.
 
         A list rather than an envelope on purpose: ``_invoke`` wraps a
         non-dict result as ``{"ok": true, "data": …}``, and a board is a list
         of rows.
         """
-        return self.workspace_task_list(
+        rows = self.workspace_task_list(
             self._workspace(principal),
             completed_since=completed_since,
             completed_before=completed_before,
         )
+        if exact_title is None:
+            return rows
+        return [row for row in rows if row.get("title") == exact_title]
 
     def task_get(self, principal: AgentPrincipal, task_id: str) -> dict[str, Any]:
         """One task in the calling chat's workspace."""
@@ -5116,6 +5507,30 @@ class CiaoControlPlane:
                 actor="agent",
             )
         )
+
+    def task_delete(
+        self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
+    ) -> dict[str, Any]:
+        """Only a direct instruction on the original live turn can authorize removal."""
+        from ciao.web.chat_broker import FIRST_EXECUTION, ExecutionIdentity
+
+        workspace = self._workspace(principal)
+        stream = self.pcm.get_active_stream(principal.chat_id)
+        if (
+            stream is None or stream.background or stream.foreground_origin
+            or stream.user_stopped or stream.has_pending or stream.admitted_turn is None
+            or stream.execution != ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+            or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+        ):
+            raise ControlPlaneError("task_delete_requires_user", "Explicit task deletion required.")
+        # ChatStream stores the app message before provider context, file
+        # expansion or skill instructions. Never strip a user-supplied fence.
+        title = _delete_title(stream.prompt_text, task_id)
+        # Record the verified instruction itself, never a model-authored rationale.
+        return _ok(self.workspace_task_delete(
+            workspace, task_id, expected_revision=expected_revision,
+            reason=stream.prompt_text.strip(), actor="agent", expected_unique_title=title,
+        ))
 
     def task_delete_review(
         self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
@@ -5547,9 +5962,10 @@ class CiaoControlPlane:
             raise ControlPlaneError(
                 "command_requires_operator",
                 "A schedule's command runs later with no permission prompt, so outside "
-                "bypass mode only the user can set it. Create the schedule without "
-                "--command and ask the user to add the command in Automations → this "
-                "schedule → Prompt → Edit → Command.",
+                "bypass mode only the user can set it. For a new schedule, propose it with "
+                "action=draft and command: the user reviews and approves it there. For an "
+                "existing one, ask the user to add it in Automations → this schedule → "
+                "Prompt → Edit → Command.",
             )
         return command
 
@@ -5571,8 +5987,8 @@ class CiaoControlPlane:
             raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
         self._require_schedule_operator(principal)
         try:
-            if "chat_id" in values or ("command" in values and not target_current_chat):
-                raise ValueError("a command proposal must target its source chat")
+            if "chat_id" in values:
+                raise ValueError("a proposal cannot name another chat")
             if target_current_chat:
                 if schedule_id is not None or "project_id" in values or not normalize_schedule_command(values.get("command")):
                     raise ValueError("a command proposal must name only its source chat")
@@ -5627,10 +6043,28 @@ class CiaoControlPlane:
             raise ControlPlaneError("schedule_store_unavailable", "The schedule store is unavailable.") from exc
         return _ok({"draft_id": record["draft_id"], "href": f"/automations/drafts/{record['draft_id']}"})
 
+    async def check_schedule_artifact(
+        self, principal: AgentPrincipal, artifact_id: str = "", *, resume_id: str = "",
+    ) -> None:
+        """Use the same workspace, archive and project checks as dispatch and the app."""
+        if resume_id:
+            artifact_id = self._schedule(principal, resume_id).artifact_id
+            if not artifact_id:
+                return
+        workspace = self._workspace(principal)
+        try:
+            await run_read(
+                f"schedule-artifact:{workspace}:{artifact_id}",
+                lambda: self.pcm.resolve_schedule_artifact(workspace, artifact_id),
+                coalesce=False,
+            )
+        except ValueError as exc:
+            raise ControlPlaneError("artifact_not_found", "Artifact unavailable in this workspace.") from exc
+
     def schedule_preview(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         """Validate schedule fields and resolve workspace/project targets.
 
-        ``project_id`` defaults to the caller's active project (same as
+        Unless an artifact is targeted, ``project_id`` defaults to the caller's active project (same as
         ``chat_create``) so MCP-created schedules land in the chat's
         workspace+project instead of an unscoped Personal fallback.
 
@@ -5643,7 +6077,7 @@ class CiaoControlPlane:
         operator approval. Giving a second workspace an automation is operator
         business, done from a chat scoped to it.
 
-        A schedule binds to a project (+ workspace), never to a chat: a
+        A schedule binds to a project or artifact in this workspace, never to a chat: a
         ``chat_id`` is refused outright (issue #407). ``mode`` is refused too: a
         schedule stores no permission mode, so a named one would be dropped.
         """
@@ -5674,7 +6108,10 @@ class CiaoControlPlane:
 
         # Inherit the active project when omitted — preferred for vault-aware
         # automation and keeps the schedule in the same workspace as this chat.
-        project = self._resolve_project(principal, project_ref)
+        artifact_id = str(values.get("artifact_id") or "")
+        if artifact_id and project_ref:
+            raise ControlPlaneError("invalid_fields", "Choose an artifact or a project.")
+        project = None if artifact_id else self._resolve_project(principal, project_ref)
 
         web_project_id: str | None = None
         if project is not None:
@@ -5709,6 +6146,7 @@ class CiaoControlPlane:
         now = datetime.now(UTC).isoformat(timespec="seconds")
         entry = ScheduleEntry(
             schedule_id="preview",
+            artifact_id=artifact_id,
             daily_time_utc=str(values.get("daily_time") or values.get("daily_time_utc") or "09:00"),
             prompt=str(values.get("prompt") or "preview"),
             chat_id=0,
@@ -5743,7 +6181,7 @@ class CiaoControlPlane:
 
     #: What a routine runs and when, decided later with nobody watching. Only a
     #: chat that may act can set these; the rest of a routine is plain metadata.
-    _SCHEDULE_RUN_FIELDS = ("prompt", "command", "provider", "enabled")
+    _SCHEDULE_RUN_FIELDS = ("prompt", "command", "provider", "enabled", "artifact_id")
 
     def _require_schedule_operator(self, principal: AgentPrincipal) -> None:
         """Refuse a plan-mode caller's routine edit: the webhook gate, for schedules.
@@ -5782,6 +6220,7 @@ class CiaoControlPlane:
             day_of_month=preview["day_of_month"],
             run_at_date=preview["run_at_date"],
             web_chat_id=preview["web_chat_id"],
+            artifact_id=preview["artifact_id"],
             web_project_id=preview["web_project_id"],
             web_project_name=preview["web_project_name"],
             workspace=preview["workspace"],
@@ -5843,7 +6282,7 @@ class CiaoControlPlane:
             raise ControlPlaneError(
                 "agent_interval_too_short",
                 f"A schedule an agent sets up runs at most every {AGENT_SCHEDULE_MIN_INTERVAL_MINUTES} "
-                "minutes; use loop_start for a faster, bounded check in this chat.",
+                "minutes; use `loop` with action=start for a faster, bounded check in this chat.",
             )
         if not count:
             return
@@ -5885,7 +6324,7 @@ class CiaoControlPlane:
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
             if changes.get("enabled") is not False or any(
-                changes.get(field) is not None for field in ("prompt", "command", "provider")
+                changes.get(field) is not None for field in ("prompt", "command", "provider", "artifact_id")
             ):
                 # Pausing is always allowed; anything that makes it run re-stamps its depth.
                 run_hops = self._automation_hops(principal)
@@ -5926,6 +6365,10 @@ class CiaoControlPlane:
                 "sidebar) — chat_id bindings fail silently once their target "
                 "chat is archived.",
             )
+        if changes.get("artifact_id") and changes.get("project_id"):
+            raise ControlPlaneError("invalid_fields", "Choose an artifact or a project.")
+        if entry.artifact_id and changes.get("artifact_id") == "" and not changes.get("project_id"):
+            changes["project_id"] = principal.project_id
         if changes.get("project_id"):
             # Resolve the reference inside the *destination* workspace, exactly
             # as ``schedule_preview`` does. Going through
@@ -5946,6 +6389,17 @@ class CiaoControlPlane:
             # (unlike `changes`, filtered above).
         aliases = {"daily_time": "daily_time_utc", "timezone": "timezone_name", "chat_id": "web_chat_id", "project_id": "web_project_id"}
         normalized = {aliases.get(key, key): value for key, value in changes.items() if value is not None}
+        if normalized.get("artifact_id"):
+            normalized.update(
+                web_chat_id=None, web_project_id=None, web_project_name="", chat_id=0, thread_id=None,
+                workspace=self._workspace(principal, target),
+            )
+            if normalized["artifact_id"] != entry.artifact_id:
+                normalized["artifact_paused"] = False
+        elif project is not None and entry.artifact_id:
+            normalized.update(artifact_id="", artifact_paused=False)
+        if entry.artifact_id and "enabled" in normalized:
+            normalized["artifact_paused"] = False
         if project is not None:
             # The recorded name is what survives per-instance project-id
             # regeneration (dispatch re-homes by it), so leaving the previous
@@ -6155,6 +6609,7 @@ class CiaoControlPlane:
             "next_run": next_run.isoformat() if next_run else None,
             "last_status": entry.last_status,
             "prompt_head": " ".join(entry.prompt.split())[:80],
+            **({"watch": entry.watch, "last_checked": entry.watch_checked_at or None} if entry.watch else {}),
         }
 
     def loop_start(
@@ -6165,8 +6620,12 @@ class CiaoControlPlane:
         prompt: str,
         until: str | None = None,
         max_runs: int | None = None,
+        watch: str | None = None,
     ) -> dict[str, Any]:
         """Wake this chat every ``every`` until ``until``, or for ``max_runs`` runs.
+
+        With ``watch``, a GitHub pull request URL, the engine checks it on that
+        cadence and wakes the chat only when it changed.
 
         The chat is the token's and nothing the caller passes can aim it.
         Plan chats are refused by the same gate as schedule creation.
@@ -6183,6 +6642,11 @@ class CiaoControlPlane:
             raise ControlPlaneError("loop_invalid", "a loop needs --until or --max-runs")
         if until is not None and max_runs is not None:
             raise ControlPlaneError("loop_invalid", "give --until or --max-runs, not both")
+        watched = normalize_pr_url(watch) if watch else ""
+        if watch and not watched:
+            raise ControlPlaneError(
+                "invalid_watch", "watch takes a pull request URL: https://github.com/OWNER/REPO/pull/NUMBER."
+            )
         runs: int | None = None
         if until is not None:
             duration = loop_until_minutes(until, now)
@@ -6195,7 +6659,11 @@ class CiaoControlPlane:
             if isinstance(max_runs, bool) or not isinstance(max_runs, int) or not 1 <= max_runs <= LOOP_MAX_RUNS:
                 raise ControlPlaneError("loop_invalid", f"max_runs must be from 1 to {LOOP_MAX_RUNS}")
             # The run cap is the bound; the expiry leaves one interval of slack past the last run.
-            duration = min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            # A watching loop spends a run only when it wakes, so it gets the full day instead.
+            duration = (
+                LOOP_MAX_DURATION_MINUTES if watched
+                else min(LOOP_MAX_DURATION_MINUTES, interval * max_runs + interval)
+            )
             runs = max_runs
         collapsed = " ".join(prompt.split())
         try:
@@ -6209,12 +6677,13 @@ class CiaoControlPlane:
                 workspace=principal.workspace,
                 now=now,
                 agent_hops=hops,
+                watch=watched,
             )
         except LoopRefused as exc:
             message = str(exc)
             if exc.code == "loop_limit_chat":
                 ids = ", ".join(loop.schedule_id for loop in self._own_loops(principal))
-                message = f"{message}. This chat's loops: {ids}. Stop one with `loop_stop`."
+                message = f"{message}. This chat's loops: {ids}. Stop one with `loop` and action=stop."
             raise ControlPlaneError(exc.code, message) from exc
         publish_automations_changed(self.pcm)
         return _ok(self._loop_payload(entry))
@@ -6317,15 +6786,6 @@ class CiaoControlPlane:
         call. A dismissal the user recorded for that exact path wins, and an
         unscoped principal mutates no chat at all.
 
-        ``viewers`` is how many `/ws/chat/{chat_id}` sockets are open for this
-        chat right now, from the connection tracker. It reflects real client
-        presence and is independent of whether a turn is streaming.
-
-        ``stream_state`` is ``"active"`` when a turn is currently streaming for
-        this chat, or ``"none"`` otherwise. Neither field proves anything about
-        the panel actually rendering: the pin is what the panel reads, and a
-        zero-viewer surface is still persisted.
-
         On a ``file_not_found`` miss the error carries ``error.suggestions`` —
         up to three nearest existing paths under the workspace root, ranked by
         basename similarity to the requested path — so the caller can offer a
@@ -6365,12 +6825,9 @@ class CiaoControlPlane:
             if isinstance(pin, dict):
                 pinned = pin.get("path") == canonical
                 dismissed = canonical in (pin.get("dismissed_paths") or [])
-        viewers, stream_state = self._file_surface_signal(principal.chat_id)
         return _ok(
             {
                 "path": target.relative_to(root).as_posix(),
-                "viewers": viewers,
-                "stream_state": stream_state,
                 "pinned": pinned,
                 "dismissed": dismissed,
             }
@@ -6407,48 +6864,4 @@ class CiaoControlPlane:
             logger.debug("file_surface suggestions: workspace walk failed", exc_info=True)
         candidates.sort(key=lambda item: (-item[0], len(item[1]), item[1]))
         return [path for _score, path in candidates[:3]]
-
-    def _file_surface_signal(self, chat_id: str) -> tuple[int, str]:
-        """Client-presence and stream-state signal for ``file_surface``.
-
-        ``viewers`` used to be ``ChatStream.subscriber_count``, a value
-        scoped to one turn, sampled once, to answer a question scoped to one
-        connection ("is a client attached to this chat"). That mismatch made
-        it flaky by construction, not just wrong on one code path:
-
-        - Every turn boundary has a real gap. `_attach_streams`
-          (ciao/web/routes_chat.py) polls the broker for a new stream every
-          `_ATTACH_POLL_SECONDS` (0.5s, routes_chat.py:57), so a healthy,
-          fully-attached client reads 0 subscribers on the new stream for up
-          to half a second after it is registered, before flipping to 1 with
-          no state change on the client's end. Observed in production: two
-          `file_surface` calls minutes apart on one unbroken connection
-          returned 0, 0, then a third returned 1 — consistent with sampling
-          landing in that gap twice, then past it.
-        - A worse, longer-lived version of the same mismatch: a client can be
-          stuck relaying a superseded `ChatStream` that was replaced in the
-          broker without `finish()` being called on it, because
-          `_attach_streams` only re-polls after its current stream forward
-          returns (see the orphaned-stream note on `ChatStreamBroker.register`,
-          ciao/web/chat_broker.py). That client shows 0 subscribers on the
-          new stream indefinitely, not just for one poll window.
-
-        Both are symptoms of the same design error: a per-turn object cannot
-        answer a per-connection question. Counting live `/ws/chat/{chat_id}`
-        sockets via the connection tracker fixes this structurally — the
-        socket's lifetime already matches the question being asked, so
-        neither turn boundaries nor broker replacement can make it flicker.
-        """
-        viewers = 0
-        if chat_id and self.connection_tracker is not None:
-            viewers = self.connection_tracker.chat_client_count(chat_id)
-        stream_state = "none"
-        if chat_id:
-            try:
-                stream = self.pcm.get_active_stream(chat_id)
-            except Exception:
-                stream = None
-            if stream is not None:
-                stream_state = "active"
-        return viewers, stream_state
 

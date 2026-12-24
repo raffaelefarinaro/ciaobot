@@ -11,6 +11,8 @@ vi.mock('../../lib/api', () => ({
   api: { get: (p: string) => mockApiGet(p), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
 vi.mock('../../lib/hostOrigin', () => ({ isHostOrigin: () => false }))
+const pickNativeFolder = vi.hoisted(() => vi.fn())
+vi.mock('../../lib/nativeFolder', () => ({ hasNativeFolderPicker: () => true, pickNativeFolder }))
 
 const Stub = defineComponent({ render: () => h('div') })
 
@@ -20,6 +22,22 @@ beforeEach(() => {
 })
 
 describe('LoginView away from the host', () => {
+  it('never asks a remote client for a local setup folder', async () => {
+    mockApiGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/setup/list-dirs')) throw new Error('Host only')
+      return { bootstrap: true, providers: {} }
+    })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Stub }] })
+    const mod = await import('../LoginView.vue')
+    const wrapper = mount(mod.default as never, { global: { plugins: [router], stubs: { Teleport: true } } })
+    await flushPromises()
+    await wrapper.get('#setup-vault-browse').trigger('click')
+    await flushPromises()
+    expect(pickNativeFolder).not.toHaveBeenCalled()
+    expect(wrapper.find('.picker-modal').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('does not offer sign-in on this computer', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Stub }] })
     const mod = await import('../LoginView.vue')

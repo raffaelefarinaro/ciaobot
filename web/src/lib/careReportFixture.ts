@@ -10,13 +10,13 @@ export const CARE_WORKSPACE = 'storybook-alpha'
 export const CARE_WRITTEN_AT = '2026-11-27T07:12:00Z'
 
 function step(id: string, state: CareStep['state'], what: string, evidence = '', verify = ''): CareStep {
-  return { id, state, what, evidence, verify, step_file: state === 'open' ? '' : `/stock/references/${id}.md` }
+  return { id, state, what, evidence, verify, care_key: `step:${id}`, step_file: state === 'open' ? '' : `/stock/references/${id}.md` }
 }
 
 /** A needs-you item as the route sends it: vault path, viewer path, proposal status, report section. */
 export function need(title: string, detail: string, path = '', proposalStatus = '', section = ''): CareNeed {
   const viewer = path && path !== 'AGENTS.md' ? `memory-vault/${CARE_WORKSPACE}/${path}` : ''
-  return { title, detail, path, open_path: viewer, section, proposal_status: proposalStatus }
+  return { title, detail, path, open_path: viewer, section, proposal_status: proposalStatus, care_key: `need:${path || title}` }
 }
 
 /** The proposal the needs-you fixture points at. */
@@ -97,7 +97,7 @@ export const careReports = {
       step('unsure', 'done', 'apply ticked Unsure lines', 'applied 1', '0 left'),
       step('regions', 'done', 'consolidate regions', 'memory 72%', 'pct 72'),
       step('learnings', 'open', 'promote learnings (3 at x3)'),
-      step('stale', 'open', 're-check stale notes (weekly due)'),
+      step('stale', 'open', 're-check stale notes (eligible today)'),
       step('hygiene', 'open', 'vault index (weekly due)'),
       step('guide-review', 'open', 'review the guide body (weekly due)'),
     ],
@@ -107,7 +107,7 @@ export const careReports = {
       step('unsure', 'done', 'apply ticked Unsure lines', 'applied 1', '0 left'),
       step('regions', 'done', 'consolidate regions', 'memory 72%', 'pct 72'),
       step('learnings', 'open', 'promote learnings (3 at x3)'),
-      step('stale', 'open', 're-check stale notes (weekly due)'),
+      step('stale', 'open', 're-check stale notes (eligible today)'),
       step('hygiene', 'open', 'vault index (weekly due)'),
       step('guide-review', 'open', 'review the guide body (weekly due)'),
     ],

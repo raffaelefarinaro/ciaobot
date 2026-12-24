@@ -64,7 +64,7 @@ describe('memoryInsights', () => {
       chat_id: 'src', title: 'Original title', created_at: '2026-07-01',
       last_activity_at: '2026-07-02', archive_path: 'chats/src.md',
     } })])
-    expect(row).toMatchObject({ title: 'Original title', timestamp: '2026-07-02', archivePath: 'chats/src.md', passChatId: 'pass-1' })
+    expect(row).toMatchObject({ title: 'Original title', timestamp: '2026-07-02', passChatId: 'pass-1' })
   })
 
   it('reports nothing for a settled conversation', () => {
@@ -81,7 +81,6 @@ describe('memoryInsights', () => {
     expect(row.title).toBe('Deck figures')
     expect(row.sourceChatId).toBe('src')
     expect(row.passChatId).toBe('pass-1')
-    expect(row.archivePath).toBe('chats/src.md')
     expect(row.phase).toBe('running')
     expect(row.label).toBe('extracting…')
     expect(row.active).toBe(true)
@@ -122,18 +121,10 @@ describe('memoryInsights', () => {
     })
   })
 
-  it('falls back to the transcript while there is no pass to open', () => {
-    const [row] = run([source()], { isArchiving: id => id === 'src' })
-    expect(row.passChatId).toBe('')
-    expect(row.archivePath).toBe('chats/src.md')
-  })
-
-  it('disables the row when there is nothing at all to open', () => {
-    // An archive with no file and no pass is a dead entry; the caller reads the
-    // empty pass id and the empty path and disables it.
+  it('counts an archive even before the transcript or pass exists', () => {
     const [row] = run([source({ archive_path: '' })], { isArchiving: id => id === 'src' })
     expect(row.passChatId).toBe('')
-    expect(row.archivePath).toBe('')
+    expect(row.active).toBe(true)
   })
 
   it('marks an archive POST in flight as archiving', () => {
@@ -158,8 +149,6 @@ describe('memoryInsights', () => {
     expect(row.sourceChatId).toBe('src')
     expect(row.title).toBe('Deck figures')
     expect(row.passChatId).toBe('pass-1')
-    // No source means no transcript, so the pass is the only target.
-    expect(row.archivePath).toBe('')
   })
 
   it('orders newest first, by the conversation rather than by the pass', () => {
@@ -191,13 +180,13 @@ describe('memoryInsights', () => {
   })
 })
 
-describe('memory insight lane fragments', () => {
+describe('At a glance archive status', () => {
   it('says nothing when there is nothing to say', () => {
     expect(activeInsightSummary(0)).toBe('')
   })
 
-  it('phrases the counts for a lane status sentence', () => {
-    expect(activeInsightSummary(1)).toBe('1 updating memory')
-    expect(activeInsightSummary(2)).toBe('2 updating memory')
+  it('phrases the active chat count', () => {
+    expect(activeInsightSummary(1)).toBe('Archiving 1 chat')
+    expect(activeInsightSummary(2)).toBe('Archiving 2 chats')
   })
 })

@@ -3,8 +3,7 @@ import { changesFeed, emptyChangesFeed } from '../lib/changesFeedFixture'
 import type { FixtureRoute } from './fixtureBoundary'
 import { held, json } from './homeWindowsFixture'
 
-/** The rendered Home memory-glance fixture states: waiting, clear, held loading, HTTP failure and partial reads. */
-export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed' | 'partial'
+export type GlanceState = 'waiting' | 'captured' | 'clear' | 'loading' | 'failed' | 'partial'
 
 /** Synthetic workspaces only: no real workspace names, paths or tokens. */
 export const glanceWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
@@ -21,17 +20,33 @@ function respondChanges(state: GlanceState, workspace: string): Response | Promi
   if (state === 'loading') return held()
   if (state === 'failed') return json({ error: 'Synthetic changes unavailable' }, 503)
   if (state === 'partial') return json({ ...emptyChangesFeed, workspace, undo_log: 'unreadable' })
-  const clear = state === 'clear' || workspace === glanceWorkspaces[1]
+  const clear = state === 'clear' || state === 'captured' || workspace === glanceWorkspaces[1]
   return json(clear ? { ...emptyChangesFeed, workspace } : { ...changesFeed, workspace })
 }
 
 /**
- * Exact declared reads: the Unsure list and Changes feed for each
+ * Exact declared reads: the Queue sections and Changes feed for each
  * synthetic workspace. The second workspace is empty, so the switcher shows a
  * real zero state without inventing a response.
  */
 export function glanceRoutes(state: GlanceState): FixtureRoute[] {
   return glanceWorkspaces.flatMap(workspace => [
+    {
+      method: 'GET' as const,
+      path: `/api/memory/proposals?workspace=${workspace}`,
+      respond: () => json({ workspace, found: true, counts: { waiting: state === 'waiting' && workspace === glanceWorkspaces[0] ? 1 : 0 } }),
+    },
+    {
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${workspace}&summary=1`,
+      respond: () => json({ workspace, actionable_proposals: 0, questions: [],
+        next_after: state === 'captured' && workspace === glanceWorkspaces[0] ? 'more' : null }),
+    },
+    {
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${workspace}&summary=1&after=more`,
+      respond: () => json({ workspace, actionable_proposals: 0, next_after: null, questions: [] }),
+    },
     {
       method: 'GET' as const,
       path: `/api/memory/unsure?workspace=${workspace}`,

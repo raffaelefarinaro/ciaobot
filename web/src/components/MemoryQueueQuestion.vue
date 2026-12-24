@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+import DictationField from './DictationField.vue'
 import { computed, ref, useId } from 'vue'
 
 interface Answer {
@@ -26,7 +28,8 @@ const sent = ref<Answer>()
 const openingChat = ref(false)
 const recorded = computed(() => props.answer ?? sent.value)
 const selectedLabel = computed(() => props.choices.find(option => option.id === recorded.value?.choiceId)?.label)
-const canSend = computed(() => !!(choice.value || comment.value.trim()))
+const recording = ref(false)
+const canSend = computed(() => !recording.value && !!(choice.value || comment.value.trim()))
 
 async function send() {
   if (busy.value || recorded.value || props.sourceChanged || !canSend.value) return
@@ -37,7 +40,7 @@ async function send() {
     await props.submit(answer)
     sent.value = answer
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Try again. Your answer is still here.'
+    error.value = cause instanceof Error ? cause.message : t('Try again. Your answer is still here.')
   } finally {
     busy.value = false
   }
@@ -50,7 +53,7 @@ async function openDiscussion() {
   try {
     await props.discuss()
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not open the chat draft.'
+    error.value = cause instanceof Error ? cause.message : t('Could not open the chat draft.')
   } finally {
     openingChat.value = false
   }
@@ -59,8 +62,8 @@ async function openDiscussion() {
 
 <template>
   <section class="queue-question" :aria-labelledby="titleId ?? `${id}-question`">
-    <div v-if="sources.length" class="queue-question__sources" role="group" aria-label="Sources">
-      <span>Sources</span>
+    <div v-if="sources.length" class="queue-question__sources" role="group" :aria-label="t('Sources')">
+      <span>{{ t('Sources') }}</span>
       <button
         v-for="source in sources"
         :key="source.path"
@@ -72,40 +75,42 @@ async function openDiscussion() {
     </div>
     <h4 :id="titleId ?? `${id}-question`" tabindex="-1">{{ question }}</h4>
     <div v-if="recorded" class="queue-question__receipt">
-      <strong role="status">Answer sent</strong>
+      <strong role="status">{{ t('Answer sent') }}</strong>
       <p v-if="selectedLabel">{{ selectedLabel }}</p>
       <p v-if="recorded.comment" class="queue-question__answer">{{ recorded.comment }}</p>
-      <p>No memory change was approved.</p>
+      <p>{{ t('No memory change was approved.') }}</p>
       <div v-if="discuss">
         <button type="button" class="rq-link queue-question__discuss" :disabled="openingChat" @click="openDiscussion">
-          {{ openingChat ? 'Opening draft…' : 'Discuss answer in chat' }}
+          {{ openingChat ? t('Opening draft…') : t('Discuss answer in chat') }}
         </button>
       </div>
       <p v-if="error" role="alert" class="queue-question__error">{{ error }}</p>
     </div>
-    <p v-else-if="sourceChanged" role="status">The original finding changed. This question no longer accepts an answer.</p>
+    <p v-else-if="sourceChanged" role="status">{{ t('The original finding changed. This question no longer accepts an answer.') }}</p>
     <form v-else class="queue-question__form" @submit.prevent="send">
       <fieldset v-if="choices.length" :disabled="busy">
-        <legend>Choose an answer</legend>
+        <legend>{{ t('Choose an answer') }}</legend>
         <label v-for="option in choices" :key="option.id" class="queue-question__choice">
           <input v-model="choice" type="radio" :name="`${id}-choice`" :value="option.id">
           <span>{{ option.label }}</span>
         </label>
         <label class="queue-question__choice">
           <input v-model="choice" type="radio" :name="`${id}-choice`" value="">
-          <span>Write my own answer</span>
+          <span>{{ t('Write my own answer') }}</span>
         </label>
       </fieldset>
       <div>
-        <label :for="`${id}-comment`">{{ choice ? 'Add context (optional)' : 'Your answer' }}</label>
-        <textarea :id="`${id}-comment`" v-model="comment" rows="3" maxlength="2000" :disabled="busy" />
+        <label :for="`${id}-comment`">{{ choice ? t('Add context (optional)') : t('Your answer') }}</label>
+        <DictationField @recording="recording = $event">
+          <textarea :id="`${id}-comment`" v-model="comment" rows="3" maxlength="2000" :disabled="busy" />
+        </DictationField>
       </div>
-      <p v-if="error" role="alert" class="queue-question__error">Could not send the answer. {{ error }}</p>
+      <p v-if="error" role="alert" class="queue-question__error">{{ t('Could not send the answer.') }} {{ error }}</p>
       <div class="queue-question__actions">
         <button type="submit" class="rq-btn rq-btn--primary" :disabled="busy || !canSend">
-          {{ busy ? 'Sending…' : 'Send answer' }}
+          {{ busy ? t('Sending…') : t('Send answer') }}
         </button>
-        <p>Answers give Ciaobot context. They don’t approve changes.</p>
+        <p>{{ t('Answers give Ciaobot context. They don’t approve changes.') }}</p>
       </div>
     </form>
   </section>

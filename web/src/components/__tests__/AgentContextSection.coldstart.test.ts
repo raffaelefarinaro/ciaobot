@@ -37,6 +37,9 @@ describe('AgentContextSection engine cold start', () => {
       props: { project: PROJECT, contextPct: null, compacting: false, compactDisabled: false },
       global: { stubs: { RouterLink: RouterLinkStub } },
     })
+    expect(fetchMock).not.toHaveBeenCalled()
+    await wrapper.get('.context-info').trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     return wrapper
   }

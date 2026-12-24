@@ -31,6 +31,14 @@ async function answerCare(page: Page, report: CareReport) {
   }
 }
 
+/** A stacked Home starts with At a glance folded, like the phone sidebar. */
+async function revealGlance(page: Page) {
+  const toggle = page.getByRole('button', { name: 'At a glance', exact: true })
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') {
+    await toggle.press('Enter')
+  }
+}
+
 test.describe('Workspace care', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `care-${testInfo.workerIndex}-${testInfo.title}`)
@@ -42,6 +50,10 @@ test.describe('Workspace care', () => {
     await boot(page)
     await expect(page.locator('.needs-you-row', { hasText: 'Care needs you' })).toHaveCount(0)
     const open = page.getByRole('region', { name: 'At a glance' }).getByRole('button', { name: /^Care needs you/ })
+    const toggle = page.getByRole('button', { name: 'At a glance', exact: true })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(open).toBeHidden()
+    await revealGlance(page)
     await expect(open).toBeVisible()
     expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
 
@@ -60,6 +72,7 @@ test.describe('Workspace care', () => {
     await answerCare(page, careReports.complete)
     await boot(page)
     await expect(page.locator('section.needs-you')).toHaveCount(0)
+    await revealGlance(page)
     await expect(page.locator('.home-review-item--care')).toContainText('Workspace care')
   })
 
@@ -72,6 +85,7 @@ test.describe('Workspace care', () => {
       json: unsureFixtureList('alpha', []),
     }))
     await boot(page)
+    await revealGlance(page)
     const line = page.locator('.home-review-item--care')
     await expect(line).toContainText('Workspace care')
     await expect(line).not.toContainText('needs you')
@@ -117,7 +131,7 @@ test.describe('Workspace care', () => {
     await page.screenshot({ path: 'test-results/workspace-care-rail-error.png' })
   })
 
-  test('the switch is at the pane edge: 940px is dropped, 941px and 960px are docked', async ({ page }) => {
+  test('the switch is at the pane edge: 940px folds the stacked rail, 941px and 960px are docked', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
     const pane = page.locator('.chat-main')
@@ -129,8 +143,17 @@ test.describe('Workspace care', () => {
     const offset = 1200 - (await paneAt(1200))
     const line = page.locator('.home-review-item--care')
     const row = page.locator('.needs-you-row', { hasText: 'Care did not finish' })
-    for (const width of [940, 941, 960]) {
+    const toggle = page.getByRole('button', { name: 'At a glance', exact: true })
+    expect(await paneAt(940 + offset)).toBe(940)
+    await expect(toggle).toBeVisible()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(line).toBeHidden()
+    await toggle.press('Enter')
+    await expect(line).toBeVisible()
+    await expect(row).toHaveCount(0)
+    for (const width of [941, 960]) {
       expect(await paneAt(width + offset)).toBe(width)
+      await expect(toggle).toHaveCount(0)
       await expect(line).toHaveCount(1)
       await expect(row).toHaveCount(0)
     }
@@ -146,7 +169,9 @@ test.describe('Workspace care', () => {
     await expect(row).toHaveCount(0)
     await page.setViewportSize(DROPPED)
     await expect(row).toHaveCount(0)
-    await expect(line).toHaveCount(1)
+    await expect(line).toBeHidden()
+    await revealGlance(page)
+    await expect(line).toBeVisible()
     await page.setViewportSize(DOCKED)
     await expect(line).toHaveCount(1)
     await expect(row).toHaveCount(0)
@@ -155,6 +180,7 @@ test.describe('Workspace care', () => {
   test('a run that did not finish reads as an error row and lists blocked steps', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
+    await revealGlance(page)
     const row = page.locator('.home-review-item--care')
     await expect(row).toHaveClass(/home-review-item--care-error/)
     await row.click()
@@ -197,6 +223,24 @@ test.describe('Workspace care', () => {
     await expect(need.getByRole('button', { name: /^Open Unsure/ })).toHaveText(`Open Unsure · ${waiting}`)
     // The same number as the Unsure row in the sidebar.
     await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText(String(waiting))
+  })
+
+  test('an action trails its item on a wide pane and sits under it on a phone', async ({ page }, info) => {
+    await answerCare(page, careReports.needsYou)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await boot(page, '/memory/care', '.mc-need')
+    const rows = page.locator('.mc-need')
+    const measure = () => rows.evaluateAll(els => els.map(el => {
+      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect()
+      const body = box('.mc-need-body'), action = box('.mc-action'), row = el.getBoundingClientRect()
+      return { beside: action.left >= body.right, under: action.top >= body.bottom, gapRight: Math.round(row.right - action.right) }
+    }))
+    for (const row of await measure()) expect(row).toEqual({ beside: true, under: false, gapRight: 0 })
+    await page.screenshot({ path: info.outputPath('care-wide.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(async () => (await measure()).every(row => row.under)).toBe(true)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: info.outputPath('care-phone.png') })
   })
 
   test('what needs you leads and the steps and notes fold below it', async ({ page }) => {
@@ -368,22 +412,44 @@ test.describe('Workspace care on a phone', () => {
     await isolate(page, `care-phone-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
-  test('the stacked rail keeps Workspace Care on a phone', async ({ page }) => {
+  test('the stacked rail keeps Workspace Care on a phone after expanding At a glance', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
     await expect(page.locator('.needs-you-row', { hasText: 'Care did not finish' })).toHaveCount(0)
+    const glance = page.getByRole('region', { name: 'At a glance' })
+    const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.home-review-item--care')).toBeHidden()
+    await toggle.press('Enter')
     await expect(page.locator('.home-review-item--care')).toBeVisible()
   })
 
   test('the Care row is touch-sized without horizontal overflow', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)
+    await page.getByRole('button', { name: 'At a glance', exact: true }).press('Enter')
     const row = page.locator('.home-review-item--care')
     await expect(row).toBeVisible()
     const open = await row.boundingBox()
     expect(open!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     const { overflow } = await horizontalOverflow(page)
     expect(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('the linked discussion stays touch-sized beside a note at larger text sizes', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await answerCare(page, { ...careReports.needsYou, needs_you: [
+      { ...careReports.needsYou.needs_you[3], chat_id: 'alpha-chat-2' },
+    ] })
+    await boot(page, '/memory/care', '.mc-need')
+    await page.evaluate(() => document.documentElement.style.setProperty('--font-scale', '1.5'))
+    const link = page.getByRole('link', { name: /^Open chat: Links/ })
+    await expect(link).toBeVisible()
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: 'test-results/workspace-care-linked-phone.png' })
+    await link.tap()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
   })
 
   test('the report page does not scroll sideways and keeps its controls 44px tall', async ({ page }) => {

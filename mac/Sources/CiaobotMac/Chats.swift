@@ -12,6 +12,8 @@ struct MenubarChat: Equatable, Decodable {
     let unread: Bool
     let needsInput: Bool
     var projectName: String?
+    /// Pending non-shell work, including subagents between foreground turns.
+    var working: Bool?
 
     enum CodingKeys: String, CodingKey {
         case chatID = "chat_id"
@@ -21,9 +23,10 @@ struct MenubarChat: Equatable, Decodable {
         case unread
         case needsInput = "needs_input"
         case projectName = "project_name"
+        case working
     }
 
-    var needsAttention: Bool { unread || needsInput }
+    var needsAttention: Bool { needsInput || (unread && working != true) }
 }
 
 struct WidgetWorkspaceFeed: Decodable, Equatable {

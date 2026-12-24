@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, boot, isolate, settled } from '../support/app'
 
 /**
  * The chat title rail needs real browser geometry; jsdom has no box layout.
@@ -51,6 +51,7 @@ for (const width of [390, 1280]) {
     await expect(recents).toBeHidden()
     await title.click()
     await expect(recents.getByRole('button', { name: /alpha first conversation/ })).toBeVisible()
+    await settled(recents)
     const menu = (await recents.boundingBox())!
     await page.mouse.click(menu.x + menu.width / 2, menu.y + menu.height + 16)
     await expect(recents).toBeHidden()
@@ -289,6 +290,40 @@ test.describe('chat title rail, desktop', () => {
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
     await expect(page.locator(COMPOSER)).toHaveValue('A draft to keep')
+  })
+
+  test('Option+R opens recently opened chats from the composer and the arrows and Enter work', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-2', COMPOSER)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+
+    const composer = page.locator(COMPOSER)
+    const title = page.locator('.title-rail-item[aria-current="page"]')
+    const recents = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    const row = recents.getByRole('button', { name: /alpha second conversation/ })
+    await composer.click()
+    const draft = await composer.inputValue()
+
+    await page.keyboard.press('Alt+KeyR')
+    await expect(recents).toBeVisible()
+    await expect(row).toBeFocused()
+    await expect(composer).toHaveValue(draft)
+
+    // One row: the arrows and the chord again wrap back onto it.
+    await page.keyboard.press('ArrowDown')
+    await expect(row).toBeFocused()
+    await page.keyboard.press('Alt+KeyR')
+    await expect(row).toBeFocused()
+    await expect(recents).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(recents).toBeHidden()
+    await expect(title).toBeFocused()
+
+    await page.keyboard.press('Alt+KeyR')
+    await expect(row).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(recents).toBeHidden()
   })
 })
 

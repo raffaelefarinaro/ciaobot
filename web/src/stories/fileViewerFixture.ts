@@ -62,6 +62,14 @@ const text = (body: string, status = 200) => new Response(body, {
 /** A declaration whose respond() never resolves: the request is held until teardown, as native loading would be. */
 const held = () => new Promise<never>(() => {})
 
+export function htmlPreviewHeadRoute(token: number): FixtureRoute {
+  return {
+    method: 'HEAD',
+    path: `/api/workspace-html?path=${encodeURIComponent(SB_HTML_PATH)}&t=${token}`,
+    respond: () => new Response(null, { status: 200 }),
+  }
+}
+
 export function workspaceFileRoute(path: string, body: string): FixtureRoute {
   return { method: 'GET', path: filePreviewPath(path), respond: () => text(body) }
 }

@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import CommandBody from '../components/needs-you/CommandBody.vue'
+import NeedsYouCard from '../components/NeedsYouCard.vue'
 import { CHAT_ID, chatAction, pendingWrite, renderBody } from './needsYouFixture'
 import { statusRoute } from './terminalFixtures'
-import type { FixtureConfig } from './fixtureBoundary'
+import { activeFixtureBoundary, type FixtureConfig } from './fixtureBoundary'
 
 const COMMAND = 'echo storybook-alpha'
 const props = (state: Parameters<typeof chatAction>[0]) => ({
@@ -44,14 +45,14 @@ export const Open: Story = {
 
 export const Working: Story = {
   parameters: { fixture: { routes: [pendingWrite('start')] } },
-  render: () => renderBody(CommandBody, props('working')),
+  render: () => renderBody(NeedsYouCard, props('working')),
   play: async ({ canvas, userEvent }) => {
     const ran = await canvas.findByRole('button', { name: 'I ran it' })
     expect(canvas.queryByRole('button', { name: 'Type it in a terminal' })).toBeNull()
     await userEvent.click(ran)
     // The marking request is held: the control is blocked, not just styled.
     await waitFor(() => expect(canvas.getByRole('button', { name: 'I ran it' })).toBeDisabled())
-    expect(canvas.getByRole('button', { name: 'Copy' })).toBeEnabled()
+    expect(canvas.getByRole('button', { name: 'Copy' })).toBeDisabled()
   },
 }
 
@@ -75,11 +76,10 @@ export const Failed: Story = {
 }
 
 export const Copied: Story = {
-  render: () => renderBody(CommandBody, props('open'), { clipboard: 'ok' }),
+  render: () => renderBody(CommandBody, props('open'), { clipboard: 'ok', showToasts: true }),
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Copy' }))
-    expect(await canvas.findByText('Copied.')).toBeTruthy()
-    expect(canvas.getByRole('status').textContent).toBe('Copied.')
+    expect(await canvas.findByRole('status')).toHaveTextContent('Command copied')
     expect(canvas.getByRole('button', { name: 'I ran it' })).toBeEnabled()
   },
 }
@@ -114,8 +114,11 @@ export const Typing: Story = {
   play: async ({ canvas, userEvent }) => {
     const type = await canvas.findByRole('button', { name: 'Type it in a terminal' })
     await userEvent.click(type)
-    // The terminal read is held, so the control is blocked while the command is being typed.
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Type it in a terminal' })).toBeDisabled())
+    // Keep focus until the pane is ready, but reject repeat clicks during the held read.
+    await waitFor(() => expect(type).toHaveAttribute('aria-disabled', 'true'))
+    expect(type).toHaveFocus()
+    await userEvent.click(type)
+    expect(activeFixtureBoundary()?.requests).toEqual(['/api/terminal/status'])
     expect(canvas.getByRole('button', { name: 'Copy' })).toBeEnabled()
   },
 }

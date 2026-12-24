@@ -107,9 +107,25 @@ def normal_provider_environment(base, provider, paths, *, codex_home=None,
 
 
 NORMAL_SMOKE_PROMPTS = {
-    "mcp": ("Call the managed Ciaobot MCP context_get tool exactly once. Do not run the ciao CLI "
+    "mcp": ("Call the managed Ciaobot MCP context tool with action=get exactly once. Do not run the ciao CLI "
             "or use any other tool. Reply with only the chat_id and provider returned, separated by a space."),
 }
+OPENCODE_DISCOVERY = 'return search({namespace:"ciaobot",query:"context"})'
+OPENCODE_GET = 'return await tools.ciaobot.context({action:"get"})'
+
+
+def normal_smoke_prompt(provider, surface):
+    if provider == "opencode" and surface == "mcp":
+        return (
+            "Use Code Mode. Copy each required line exactly into a separate execute call.\n"
+            "Only if discovery is needed, run this line once first:\n"
+            f"{OPENCODE_DISCOVERY}\n"
+            "Call the managed Ciaobot MCP context tool exactly once with this line:\n"
+            f"{OPENCODE_GET}\n"
+            "No filtering, serialization, variables, extra code, CLI or other tools. "
+            "Read the actual tool result and reply with only its chat_id and provider, separated by one space."
+        )
+    return NORMAL_SMOKE_PROMPTS[surface]
 
 
 NORMAL_SMOKE_STAGES = frozenset({"authentication reported", "credits or quota reported",
@@ -140,7 +156,225 @@ def validate_smoke_model(model):
         raise ValueError("invalid model selection")
 
 
-def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved, model=None):
+_CONTEXT_DISPLAYS = frozenset({
+    "context", "context_get", "ciaobot_context", "ciaobot/context",
+    "tool: ciaobot/context", "mcp__ciaobot__context", "ciaobot.context",
+})
+
+
+def unique_tool_arguments(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate tool argument")
+    return fields
+
+
+def normal_smoke_tool_display(name, args, provider=None):
+    """Reject conflicting display facts. Only engine telemetry proves the operation."""
+    if not isinstance(name, str) or not isinstance(args, str):
+        return None
+    name = name.strip().casefold()
+    try:
+        fields = json.loads(args, object_pairs_hook=unique_tool_arguments)
+    except (ValueError, RecursionError):
+        return None
+    if name not in _CONTEXT_DISPLAYS and name not in ("tool", "other", "execute"):
+        return None
+    # ACP can announce a placeholder, then send the action as a one-line
+    # summary (wrapped by Conversation._arguments) or a structured object.
+    if fields == {}:
+        return "placeholder"
+    if name == "execute" and provider == "opencode":
+        if fields == {"input": OPENCODE_DISCOVERY}:
+            return "discovery"
+        return "get" if fields == {"input": OPENCODE_GET} else None
+    if fields in ({"action": "get"}, {"input": "get"}):
+        return "get"
+    if name == "tool: ciaobot/context" and fields == {"input": "ciaobot"}:
+        return "get"
+    return None
+
+
+def smoke_argument_matches(summary, delta):
+    """Mirror conversation_events._arguments, allowing history's JSON reserialization."""
+    if not isinstance(summary, str) or not isinstance(delta, str):
+        return False
+    try:
+        parsed = json.loads(summary, object_pairs_hook=unique_tool_arguments)
+    except json.JSONDecodeError:
+        parsed = None
+    except (ValueError, RecursionError):
+        return False
+    if isinstance(parsed, dict):
+        return delta == summary or delta == json.dumps(parsed, ensure_ascii=False)
+    return delta == json.dumps({"input": summary} if summary else {}, ensure_ascii=False)
+
+
+def normal_smoke_exchange(events, chat, prompt, session, model, provider=None, tool_uses=None):
+    """Consume the broker's chronological AG-UI run, never migrated history or partial runs."""
+    def require(condition):
+        if not condition:
+            raise ValueError("invalid synthetic conversation evidence")
+
+    def identifier(value):
+        require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", value))
+        return value
+
+    validate_smoke_model(model)
+    require(isinstance(events, list) and len(events) >= 6 and all(isinstance(e, dict) for e in events))
+    pending = list(events)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            require(item.get("is_error", False) is False)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+    start, echo, *body, finish = events
+    run = identifier(start.get("runId"))
+    require(start.get("type") == "RUN_STARTED" and start.get("threadId") == chat
+            and start.get("protocolVersion") == "1.0")
+    require(finish.get("type") == "RUN_FINISHED" and finish.get("threadId") == chat
+            and finish.get("runId") == run and finish.get("outcome") == {"type": "success"})
+    value = echo.get("value")
+    require(echo.get("type") == "CUSTOM" and echo.get("name") == "ciao.user_echo"
+            and isinstance(value, dict) and value.get("text") == prompt
+            and type(value.get("turn_index")) is int and value["turn_index"] == 0)
+    result = finish.get("result")
+    require(isinstance(result, dict) and result.get("stopped", False) is False
+            and result.get("recovered_with_pending", False) is False
+            and result.get("session_id", "") in ("", session)
+            and type(result.get("turn_index", 0)) is int and result.get("turn_index", 0) == 0
+            and isinstance(result.get("text"), str))
+    usage = finish.get("usage", [])
+    require(isinstance(usage, list) and all(isinstance(u, dict) for u in usage))
+    reported = [result.get("effective_model"), *(u.get("model") for u in usage)]
+    require(all(m is None or isinstance(m, str) for m in reported))
+    if len({m for m in [model, *reported] if m}) > 1:
+        raise NormalSmokeBlocked("model verification failed")
+
+    # Usage can be published between deltas. No nested speaker, second run,
+    # denial, cancellation, snapshot or unknown control belongs to this case.
+    stream = []
+    for event in events:
+        kind = event.get("type")
+        meta = event.get("ciao", {})
+        require("subagentRunId" not in event and "parentRunId" not in event
+                and "parentSubagentRunId" not in event and "parentToolCallId" not in event
+                and ("role" not in event or kind in ("TEXT_MESSAGE_START", "REASONING_MESSAGE_START",
+                                                     "TOOL_CALL_RESULT"))
+                and ("result" not in event or event is finish)
+                and ("outcome" not in event or event is finish)
+                and event.get("threadId", chat) == chat and event.get("runId", run) == run
+                and isinstance(meta, dict)
+                and not meta.keys() & {"workflow_tool_use_id", "parent_tool_use_id", "subagent_status",
+                                       "file_touch", "file_touches", "shell_id", "shell_pid", "exit_code",
+                                       "output_tail", "output_path", "schedule"}
+                and all(meta.get(flag, False) is False for flag in ("shell", "shell_background", "background")))
+        if "tool_name" in meta and meta["tool_name"] != "":
+            require(normal_smoke_tool_display(meta["tool_name"], "{}"))
+    for event in body:
+        if event.get("type") == "CUSTOM":
+            require(event.get("name") == "ciao.token_usage" and isinstance(event.get("value"), dict))
+        else:
+            stream.append(event)
+
+    index = 0
+
+    def at(kind):
+        return index < len(stream) and stream[index].get("type") == kind
+
+    def take(kind, **fields):
+        nonlocal index
+        require(at(kind) and all(stream[index].get(k) == v for k, v in fields.items()))
+        index += 1
+        return stream[index - 1]
+
+    seen = set()
+
+    def new_message(event):
+        mid = identifier(event.get("messageId"))
+        require(mid not in seen)
+        seen.add(mid)
+        return mid
+
+    def deltas(kind, mid):
+        parts = []
+        while at(kind):
+            part = take(kind, messageId=mid).get("delta")
+            require(isinstance(part, str) and part)
+            parts.append(part)
+        require(parts)
+        return "".join(parts)
+
+    exhausted = object()
+    journal = iter(tool_uses) if tool_uses is not None else None
+
+    def take_display(call):
+        start = take("TOOL_CALL_START", toolCallId=call)
+        name = start.get("toolCallName")
+        args = take("TOOL_CALL_ARGS", toolCallId=call).get("delta")
+        take("TOOL_CALL_END", toolCallId=call)
+        require(isinstance(start.get("ciao"), dict))
+        meta = start["ciao"]
+        if journal is not None:
+            # The signed history projection removes tool_input. Match the
+            # original ACP facts one-for-one, including empty announcements.
+            source = next(journal, None)
+            require(isinstance(source, dict) and source.get("type") == "tool_use"
+                    and source.get("tool_use_id") == call and source.get("tool_name") == name
+                    and not source.get("shell") and not source.get("is_error"))
+            summary = source.get("tool_input", "")
+            require(meta.get("tool_input", summary) == summary)
+        else:
+            summary = meta.get("tool_input", "")
+        require(smoke_argument_matches(summary, args))
+        display = normal_smoke_tool_display(name, args, provider)
+        require(display is not None)
+        return name, display
+
+    # Tool display is optional; only the independent managed receipt proves dispatch.
+    discovery = None
+    get_seen = False
+    while at("REASONING_START") or at("TOOL_CALL_START"):
+        if at("REASONING_START"):
+            mid = new_message(take("REASONING_START"))
+            take("REASONING_MESSAGE_START", messageId=mid, role="reasoning")
+            deltas("REASONING_MESSAGE_CONTENT", mid)
+            take("REASONING_MESSAGE_END", messageId=mid)
+            take("REASONING_END", messageId=mid)
+        else:
+            require(not get_seen)
+            call = identifier(stream[index].get("toolCallId"))
+            require(call != discovery)
+            # A call may have one empty announcement followed by the
+            # concrete display under the same ID. Each has one result.
+            initial_name, display = take_display(call)
+            if display == "placeholder":
+                name, display = take_display(call)
+                require(initial_name in (name, "tool", "other"))
+            reply = take("TOOL_CALL_RESULT", toolCallId=call, role="tool")
+            new_message(reply)
+            require(isinstance(reply.get("content"), str))
+            if display == "discovery":
+                require(discovery is None and reply.get("ciao", {}).get("tool_name", "") in ("", "execute"))
+                discovery = call
+            else:
+                require(display == "get")
+                get_seen = True
+
+    require(discovery is None or get_seen)
+    require(journal is None or next(journal, exhausted) is exhausted)
+    mid = new_message(take("TEXT_MESSAGE_START", role="assistant"))
+    content = deltas("TEXT_MESSAGE_CONTENT", mid)
+    take("TEXT_MESSAGE_END", messageId=mid)
+    require(index == len(stream) and content.strip() == result["text"].strip())
+    return content.strip()
+
+
+def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved,
+                                   model=None, tool_uses=None):
     """Evaluate only the isolated fresh-chat, single-turn context_get smoke."""
     if provider not in ("claude", "codex", "opencode") or expected_surface != "mcp":
         raise ValueError("invalid smoke selection")
@@ -166,35 +400,13 @@ def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detai
             or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
             or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
         raise ValueError("smoke turn or session did not complete successfully")
-    def contains_error(value):
-        pending = [value]
-        while pending:
-            item = pending.pop()
-            if isinstance(item, dict):
-                if item.get("is_error"):
-                    return True
-                pending.extend(item.values())
-            elif isinstance(item, list):
-                pending.extend(item)
-        return False
-    if (not all(isinstance(row, dict) and not contains_error(row) for row in messages)
-            or len([row for row in messages if row.get("role") == "user"]) != 1
-            or len([row for row in messages if row.get("role") == "assistant"]) != 1):
-        raise ValueError("smoke transcript must contain one successful exchange")
-    user = next(row for row in messages if row.get("role") == "user")
-    assistant = next(row for row in messages if row.get("role") == "assistant")
-    content = assistant.get("content")
-    if (user.get("content") != NORMAL_SMOKE_PROMPTS[expected_surface] or not isinstance(content, str)
-            or not isinstance(saved.get("last_response"), str)
-            or content.strip() != f"{chat} {provider}"
-            or saved.get("last_response", "").strip() != content.strip()):
+    content = normal_smoke_exchange(messages, chat, normal_smoke_prompt(provider, expected_surface), session,
+                                    model, provider, tool_uses)
+    if (not isinstance(saved.get("last_response"), str) or content != f"{chat} {provider}"
+            or saved["last_response"].strip() != content):
         raise ValueError("smoke persisted response does not contain the expected chat and provider")
-    if model is not None:
-        validate_smoke_model(model)
-        effective = assistant.get("effective_model")
-        if (detail.get("model") != model or saved.get("model") != model
-                or (effective not in (None, "") and effective != model)):
-            raise NormalSmokeBlocked("model verification failed")
+    if model is not None and (detail.get("model") != model or saved.get("model") != model):
+        raise NormalSmokeBlocked("model verification failed")
 
 
 def candidate_bootstrap(home, user, listener_fd=None):
@@ -535,15 +747,43 @@ def normal_pointer(root):
     return state
 
 
+# The configured engine can automatically start a foreground Tailscale Serve
+# session. Apply these additional restrictions only to its process tree:
+# macOS can refuse the supervisor's setuid /bin/ps under sandbox-exec.
+NORMAL_ENGINE_PROFILE = r"""(version 1)
+(allow default)
+(deny process-exec
+    (regex #"/[Tt]ailscale([^/]*)$")
+    (subpath "/Applications/Tailscale.app"))
+(deny file-read-data
+    (regex #"/[Tt]ailscale([^/]*)$")
+    (subpath "/Applications/Tailscale.app"))
+"""
+
+
+def spawn_owned_group(argv, **kwargs):
+    """Only this supervisor may reap the session leader, after the last signal."""
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise RuntimeError("cannot reserve child process group")
+    child = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    child._ciao_owner = (os.getpid(), child.pid)
+    return child
+
+
 def launch_normal(root, engine, port, env):
+    if not group_has_live_members(os.getpgrp()):
+        raise RuntimeError("cannot verify supervisor process group")
     reader, writer = os.pipe()
     try:
         with (root / "engine.log").open("w", encoding="utf-8") as log:
-            child = subprocess.Popen(
-                [str(engine / "bin/ciao"), "run", "--app-engine",
+            # sandbox-exec replaces itself with the launcher. Keep the session
+            # leader PID and readiness fd; never retry without the profile.
+            child = spawn_owned_group(
+                ["/usr/bin/sandbox-exec", "-p", NORMAL_ENGINE_PROFILE,
+                 str(engine / "bin/ciao"), "run", "--app-engine",
                  "--app-engine-ready-fd", str(writer)],
                 cwd=root / "home", env=env, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True, pass_fds=(writer,))
+                pass_fds=(writer,))
     except BaseException:
         os.close(reader)
         raise
@@ -789,8 +1029,7 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
         if any(row.get("chat_id") == chat_id for row in before):
             raise ValueError("synthetic chat already has managed telemetry")
         messages = authenticated_request("GET", f"/api/chats/{chat_id}/messages")
-        if not isinstance(messages, list) or any(
-                isinstance(row, dict) and row.get("role") in ("user", "assistant") for row in messages):
+        if messages != []:
             raise ValueError("synthetic chat has earlier messages")
         initial = normal_saved_chat(runtime, chat_id)
         if (not isinstance(initial, dict) or initial.get("provider") != provider
@@ -801,8 +1040,9 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
         if model is not None and initial.get("model") != model:
             raise NormalSmokeBlocked("model verification failed")
         check_deadline()
+        prompt = normal_smoke_prompt(provider, smoke["expect_surface"])
         response = authenticated_request("POST", f"/api/chats/{chat_id}/prompt",
-                                         json.dumps({"prompt": NORMAL_SMOKE_PROMPTS[smoke["expect_surface"]]}).encode())
+                                         json.dumps({"prompt": prompt}).encode())
         if response != {"ok": True, "chat_id": chat_id}:
             raise ValueError("synthetic turn was not admitted")
         while time.monotonic() < deadline:
@@ -825,24 +1065,45 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=N
             raise NormalSmokeBlocked("operation evidence unavailable") from None
         if after[:len(before)] != before:
             raise NormalSmokeBlocked("operation evidence unavailable")
+
+        def read_tool_uses():
+            if isinstance(messages, list) and any(isinstance(e, dict) and e.get("type") == "TOOL_CALL_START"
+                                                   for e in messages):
+                return normal_smoke_tool_uses(runtime, provider, saved.get("session_id"))
+            return None
+
         try:
+            tool_uses = read_tool_uses()
             normal_provider_smoke_evidence(after[len(before):], provider, chat_id,
-                                           smoke["expect_surface"], detail, messages, saved, model=model)
+                                           smoke["expect_surface"], detail, messages, saved, model=model,
+                                           tool_uses=tool_uses)
         except NormalSmokeBlocked:
             raise
-        except ValueError:
+        except (OSError, ValueError):
             raise NormalSmokeBlocked("operation evidence unavailable") from None
         final = authenticated_request("GET", f"/api/chats/{chat_id}")
         if final != detail:
             raise ValueError("synthetic chat changed during evidence collection")
         if (normal_saved_chat(runtime, chat_id) != saved
-                or normal_smoke_telemetry(telemetry) != after):
+                or normal_smoke_telemetry(telemetry) != after or read_tool_uses() != tool_uses):
             raise ValueError("synthetic evidence changed during collection")
         def check_after_cleanup():
             if (normal_saved_chat(runtime, chat_id) != saved
-                    or normal_smoke_telemetry(telemetry) != after):
+                    or normal_smoke_telemetry(telemetry) != after or read_tool_uses() != tool_uses):
                 raise ValueError("synthetic evidence changed during shutdown")
         return check_after_cleanup
+
+
+def normal_smoke_tool_uses(runtime, provider, session):
+    """Only the disposable session's ACP journal (providers/acp/session.py:journal_file)."""
+    if provider not in ("opencode", "claude", "codex") or not isinstance(session, str) or not session:
+        raise ValueError("invalid scratch provider session")
+    directory = runtime / "acp-journal" / provider
+    if directory.resolve() != directory:
+        raise ValueError("invalid scratch journal directory")
+    digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+    rows = normal_smoke_telemetry(directory / f"{digest}.jsonl")
+    return [row for row in rows if row.get("type") == "tool_use"]
 
 
 def normal_smoke_telemetry(path, missing_ok=False):
@@ -993,18 +1254,47 @@ def group_has_live_members(pgid):
 
 def terminate_owned_group(child):
     """The unreaped session leader reserves the group ID throughout cleanup."""
-    if child.pid <= 1 or child.pid == os.getpgrp():
-        raise RuntimeError("invalid owned process group")
+    pgid = child.pid
+    last_signal = None
+
+    def require_owner():
+        if (pgid <= 1 or pgid in (os.getpid(), os.getpgrp()) or child.pid != pgid
+                or getattr(child, "_ciao_owner", None) != (os.getpid(), pgid)
+                or child.returncode is not None):
+            raise RuntimeError("invalid owned process group")
+
+    def send(sig):
+        nonlocal last_signal
+        require_owner()
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        last_signal = sig
+
+    def live():
+        require_owner()
+        try:
+            return group_has_live_members(pgid)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            # Inspection failed. Do not poll/wait between signals: on macOS
+            # even an exited leader must stay unreaped to pin the group ID.
+            # Never promote best-effort cleanup to verified shutdown.
+            if last_signal is None:
+                send(signal.SIGTERM)
+            if last_signal != signal.SIGKILL:
+                time.sleep(1)
+                send(signal.SIGKILL)
+            child.wait(timeout=5)
+            raise
+
     for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-        if group_has_live_members(child.pid):
-            try:
-                os.killpg(child.pid, sig)
-            except ProcessLookupError:
-                pass
+        if live():
+            send(sig)
         deadline = time.monotonic() + wait
-        while group_has_live_members(child.pid) and time.monotonic() < deadline:
+        while live() and time.monotonic() < deadline:
             time.sleep(0.1)
-        if not group_has_live_members(child.pid):
+        if not live():
             child.wait(timeout=5)
             return
     raise RuntimeError("owned process group still has live members")
@@ -1018,9 +1308,8 @@ def supervise(root, engine, port, lifetime, env, account=None, listener=None):
     cmd = [str(python), "-I", "-B", "-c",
            candidate_bootstrap(*(account or (None, None)), listener.fileno())]
     with (root / "engine.log").open("w", encoding="utf-8") as log:
-        child = subprocess.Popen(cmd, cwd=root / "workspace", env=env, stdout=log,
-                                 stderr=subprocess.STDOUT, start_new_session=True,
-                                 pass_fds=(listener.fileno(),))
+        child = spawn_owned_group(cmd, cwd=root / "workspace", env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, pass_fds=(listener.fileno(),))
         deadline = time.monotonic() + lifetime
         ready = False
         try:
@@ -1204,7 +1493,7 @@ def main():
             normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha,
                          authenticated=args.authenticated_check)
             return 0
-        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException,
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, http.client.HTTPException,
                 http.cookies.CookieError,
                 subprocess.SubprocessError):
             print("Normal packaged readiness blocked; inspect private scratch logs.", file=sys.stderr)

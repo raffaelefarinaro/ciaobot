@@ -212,6 +212,32 @@ def test_command_draft_requires_signed_approval_for_exact_command_and_chat(tmp_p
     assert entry.command_approval == entry.command_scope_key("project", "work-lifetime")
 
 
+def test_a_command_proposed_for_a_project_is_editable_but_never_runs_unapproved(tmp_path):
+    projects = {"project": SimpleNamespace(project_id="project", workspace="work", name="Work", kind="user")}
+    chat = SimpleNamespace(project_id="project", archived=False)
+    store = ScheduleStore(tmp_path)
+    app = Starlette(routes=[Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"])])
+    app.state.schedule_manager = ScheduleManager(store=store)
+    app.state.project_chat_manager = SimpleNamespace(
+        _config=SimpleNamespace(workspace_names=lambda: ["work"]),
+        get_chat=lambda key: chat if key == "source" else None, get_project=projects.get,
+    )
+    client = TestClient(app)
+
+    def commit(**extra):
+        draft = store.create_draft(source_chat_id="source", source_project_id="project", workspace="work",
+                                   fields={"command": "./day-off.sh"})
+        return client.post(f"/api/schedule-drafts/{draft['draft_id']}/create", json={
+            "workspace": "work", "web_project_id": "project", "frequency": "manual", "prompt": "Plan", **extra})
+
+    assert commit(command="./day-off.sh").status_code == 400
+    assert commit(command="./other.sh").status_code == 400
+    assert not store.list_entries()
+    assert commit(command="./other.sh", approve_command=True).status_code == 201
+    assert commit().status_code == 201
+    assert [(row.command, row.command_approval) for row in store.list_entries()] == [("./other.sh", ""), ("", "")]
+
+
 def test_source_move_queued_during_commit_happens_after_commit(tmp_path):
     projects = {key: SimpleNamespace(project_id=key, workspace="work", name=key, kind="user")
                 for key in ("one", "two")}

@@ -405,6 +405,123 @@ def _result_event(text: str, *, is_error: bool = False):
     return ResultEvent(type="result", result=text, is_error=is_error)
 
 
+@pytest.mark.parametrize("agents", [0, 2])
+async def test_foreground_and_drain_share_one_result_while_shell_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: int,
+) -> None:
+    from datetime import UTC, datetime
+    from itertools import count
+
+    # The send, progress and final answer all land within one second.
+    ticks = count(1)
+    clock = SimpleNamespace(now=lambda zone: datetime(2026, 12, 20, microsecond=next(ticks), tzinfo=UTC))
+    monkeypatch.setattr("ciao.web.chat_service.datetime", clock)
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "delivery")
+    cid = chat.chat_id
+    provider = _FakeProvider([])
+    provider.running_agents = agents
+    provider.running_shells = 1
+    provider.background_work_outstanding = True
+    pcm._providers[cid] = provider
+    published, pushes = [], []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    monkeypatch.setattr(pcm, "_start_between_turns_drain", lambda *_: None)
+    pcm.notify_result_cb = lambda *args: pushes.append(args)
+    pcm._push_delay_seconds = 0
+    answer = "The parser passed." if agents else "Waiting on the vendor is no longer necessary."
+
+    async def reply(*args, **kwargs):
+        yield _result_event(answer)
+
+    monkeypatch.setattr(pcm, "stream_chat", reply)
+    stream = pcm.start_stream(cid, "Check it")
+    assert pcm.result_pending(cid)
+    async for _ in stream.subscribe():
+        pass
+    if agents:
+        assert pcm.result_pending(cid)
+        assert chat.last_activity_at == chat.last_read_at
+        assert not chat.last_snippet
+        provider.running_agents = 1
+        provider._events = [_result_event("The first review looks good.")]
+        await pcm._drain_between_turns(cid, project.project_id)
+        assert not pcm._flush_result_announce(cid)
+        assert chat.last_activity_at == chat.last_read_at
+        assert not chat.last_snippet
+        assert not any(e["type"] == "chat_result_ready" for e in published)
+        assert cid not in pcm._pending_push
+        provider.running_agents = 0
+        answer = "Both reviews are complete."
+        provider._events = [_result_event(answer)]
+        await pcm._drain_between_turns(cid, project.project_id)
+    assert not pcm.result_pending(cid)
+    assert not pcm._flush_result_announce(cid)
+    assert chat.last_activity_at > chat.last_read_at
+    assert chat.last_snippet == answer
+    assert [e["snippet"] for e in published if e["type"] == "chat_result_ready"] == [answer]
+    assert [e["pending"] for e in published if e["type"] == "chat_result_pending"] == [True, False]
+    if task := pcm._pending_push.get(cid):
+        await task
+    assert [args[2] for args in pushes] == [answer]
+
+
+@pytest.mark.parametrize("continuation", ["", "Newer answer"])
+async def test_resumed_work_retains_only_the_latest_push(tmp_path, monkeypatch, continuation):
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "resume")
+    cid = chat.chat_id
+    published, pushes = [], []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    pcm.notify_result_cb = lambda *args: pushes.append(args)
+    pcm._push_delay_seconds = 0
+    chat.last_activity_at, chat.last_read_at = "2026-01-02", "2026-01-01"
+    pcm._announce_result_ready(cid, project.project_id, chat.title, "Original answer")
+    provider = _FakeProvider([_result_event(continuation)])
+    pcm._providers[cid] = provider
+    provider.running_agents = 1
+    await pcm._pending_push[cid]
+    assert pushes == []
+    provider.running_agents = 0
+    await pcm._drain_between_turns(cid, project.project_id)
+    await pcm._pending_push[cid]
+    ready = [e for e in published if e["type"] == "chat_result_ready"]
+    assert [e["snippet"] for e in ready] == ["Original answer"] + ([continuation] if continuation else [])
+    assert pushes == [(cid, chat.title, ready[-1]["snippet"], ready[-1]["event_id"])]
+
+
+async def test_held_child_notice_and_delayed_push_recheck_live_work(tmp_path: Path) -> None:
+    from ciao.models import ShellFinishedEvent
+
+    pcm = _make_manager(tmp_path)
+    _, chat = _drain_chat(pcm, "delayed")
+    cid = chat.chat_id
+    pushes = []
+    pcm.notify_result_cb = lambda *args: pushes.append(args)
+    pcm._push_delay_seconds = 0
+    chat.last_activity_at = "2026-01-02"
+    chat.last_read_at = "2026-01-01"
+    notice = ShellFinishedEvent(type="shell_finished", tool_use_id="child", subagent=True)
+    pcm._shell_finished_pending[cid] = [notice]
+    assert pcm.result_pending(cid)
+    await pcm._delayed_push(cid, chat.title, "progress", "reply")
+    assert not pushes
+    await pcm._delayed_push(cid, chat.title, "failure", "notice:failure")
+    assert [args[2] for args in pushes] == ["failure"]
+    chat.pending_question = "choose"
+    assert not pcm.result_pending(cid)
+    chat.pending_question = ""
+    chat.pending_permission = "approve"
+    assert not pcm.result_pending(cid)
+    chat.pending_permission = ""
+    chat.last_response_status = "error"
+    assert not pcm.result_pending(cid)
+    chat.last_response_status = "success"
+    notice.subagent = False
+    chat.pending_queue = [{"id": "parked", "text": "manual"}]
+    assert not pcm.result_pending(cid)
+
+
 @pytest.mark.asyncio
 async def test_the_drain_announces_the_synthesis_reply_and_drops_the_park(
     tmp_path: Path,
@@ -425,22 +542,23 @@ async def test_the_drain_announces_the_synthesis_reply_and_drops_the_park(
 
 
 @pytest.mark.asyncio
-async def test_a_follow_up_that_errors_still_releases_the_park(
-    tmp_path: Path,
+async def test_a_follow_up_that_errors_replaces_progress_with_the_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The drain only announces a non-error, non-stub follow-up.
-
-    An errored follow-up must not leave the chat with no notification at all,
-    so the drain flushes the parked announce instead.
-    """
     pcm = _make_manager(tmp_path)
-    calls = _announce_spy(pcm)
-    pcm._providers["chat-1"] = _FakeProvider([_result_event("boom", is_error=True)])
-
-    pcm._park_result_announce("chat-1", "proj-1", "Title", "interim snippet")
-    await pcm._drain_between_turns("chat-1", "proj-1")
-
-    assert calls == [("chat-1", "proj-1", "Title", "interim snippet")]
+    project, chat = _drain_chat(pcm, "failed-wake")
+    provider = _FakeProvider([_result_event("boom", is_error=True)])
+    provider.background_work_outstanding = True
+    pcm._providers[chat.chat_id] = provider
+    published = []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    pcm._park_result_announce(chat.chat_id, project.project_id, chat.title, "interim snippet")
+    await pcm._drain_between_turns(chat.chat_id, project.project_id)
+    [failure] = [e for e in published if e["type"] == "chat_result_ready"]
+    assert failure["event_id"].startswith("notice:")
+    assert failure["snippet"] == chat.last_snippet == "boom"
+    assert not pcm.result_pending(chat.chat_id)
+    assert not pcm._flush_result_announce(chat.chat_id)
 
 
 @pytest.mark.asyncio
@@ -502,7 +620,72 @@ async def test_an_empty_follow_up_result_is_skipped(tmp_path: Path) -> None:
     assert calls == []
 
 
+async def test_a_late_shell_settle_does_not_reopen_a_finished_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.models import ToolUseEvent
+
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "late-shell-settle")
+    drained = asyncio.Event()
+    published: list[dict] = []
+
+    class _ShellSettleThenIdle:
+        background_work_outstanding = False
+
+        async def drain_events(self):
+            yield _result_event("The scheduled run finished.")
+            # The ACP shell poll can deliver this after the result. It is a
+            # quiet update: no ResultEvent follows it, and the reader stays open.
+            yield ToolUseEvent(type="tool_result", tool_use_id="finished-shell", polled_shell_settle=True)
+            drained.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    pcm._providers[chat.chat_id] = _ShellSettleThenIdle()  # type: ignore[assignment]
+
+    task = asyncio.create_task(pcm._drain_between_turns(chat.chat_id, project.project_id))
+    try:
+        await asyncio.wait_for(drained.wait(), timeout=2)
+        assert chat.last_response == "The scheduled run finished."
+        assert chat.chat_id not in pcm.active_stream_chat_ids()
+        assert [
+            event["type"] for event in published if event["type"].startswith("chat_streaming_")
+        ] == ["chat_streaming_started", "chat_streaming_done"]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
 @pytest.mark.asyncio
+async def test_a_standalone_provider_tool_result_reaches_the_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.models import ResultEvent, ToolUseEvent
+    from ciao.web.chat_broker import ChatStream
+
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "late-child-result")
+    pcm._providers[chat.chat_id] = _FakeProvider([
+        ToolUseEvent(type="tool_result", tool_use_id="child", subagent_status="completed"),
+        ResultEvent(type="result", result="", origin="task-notification"),
+    ])
+    streams: list[ChatStream] = []
+    monkeypatch.setattr(pcm._broker, "register", lambda chat_id, stream: streams.append(stream))
+    with pcm._broker.watch_activity(chat.chat_id) as activity:
+        await pcm._drain_between_turns(chat.chat_id, project.project_id)
+        assert not streams
+        assert activity.qsize() == 1
+        stream = activity.get_nowait()
+    assert stream.activity_only and stream.done
+    frames = [frame async for frame in stream.subscribe()]
+    assert frames[0]["type"] == "tool_result"
+    assert frames[0]["tool_use_id"] == "child"
+    assert frames[0]["subagent_status"] == "completed"
+    assert chat.chat_id not in pcm.active_stream_chat_ids()
+
+
 async def test_a_follow_up_while_background_work_remains_replaces_the_park(
     tmp_path: Path,
 ) -> None:

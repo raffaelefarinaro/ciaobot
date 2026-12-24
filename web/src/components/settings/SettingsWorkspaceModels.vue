@@ -1,15 +1,14 @@
 <template>
-  <div v-if="form" class="card workspace-models">
+  <div v-if="form" id="settings-chats-and-models" class="card workspace-models">
     <div class="settings-card-header">
-      <p class="section-title">Chats and models</p>
+      <p class="section-title">{{ t('Chats and models') }}</p>
       <p class="hint">
-        Defaults for new chats and schedules in this workspace. Leave a field on Engine default to use
-        what Settings &gt; Providers sets.
+        {{ t('Defaults for new chats and schedules in this workspace. Leave a field on Engine default to use what Settings > Providers sets.') }}
       </p>
     </div>
     <div class="models-body">
-      <div class="set-subrow">
-        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">Default harness</span>
+      <div id="default-harness" class="set-subrow">
+        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">{{ t('Default harness') }}</span>
         <div
           class="set-seg set-subrow-control"
           role="radiogroup"
@@ -30,8 +29,8 @@
         </div>
       </div>
 
-      <div class="set-subrow">
-        <span :id="`workspace-model-${form.name}`" class="ws-label set-subrow-label">Default model</span>
+      <div id="default-model" class="set-subrow">
+        <span :id="`workspace-model-${form.name}`" class="ws-label set-subrow-label">{{ t('Default model') }}</span>
         <div class="set-subrow-control">
           <ModelSelector
             :key="`${generation}:${providerGeneration}`"
@@ -44,14 +43,14 @@
         </div>
       </div>
       <p v-if="models && !providerAvailable" class="hint hint--compact set-subrow-hint">
-        No models reported; availability unknown.
+        {{ t('No models reported; availability unknown.') }}
       </p>
       <p ref="modelStatus" class="hint hint--compact set-subrow-hint" role="status" tabindex="-1">
-        {{ !form.name ? 'Workspace unavailable; model options cannot be loaded.' : modelsLoading ? 'Loading model options…' : modelsError ? 'Model options unavailable.' : models ? 'Model options loaded.' : 'Model options unavailable.' }}
+        {{ !form.name ? t('Workspace unavailable; model options cannot be loaded.') : modelsLoading ? t('Loading model options…') : models ? t('Model options loaded.') : t('Model options unavailable.') }}
       </p>
 
-      <label class="set-subrow">
-        <span class="ws-label set-subrow-label">Thinking</span>
+      <label id="workspace-thinking" class="set-subrow">
+        <span class="ws-label set-subrow-label">{{ t('Thinking') }}</span>
         <select
           :key="`${generation}:${providerGeneration}`"
           :id="`ws-override-thinking-${provider}`"
@@ -64,16 +63,16 @@
           :disabled="saving || !models"
           @change="thinkingChange"
         >
-          <option value="">Engine default ({{ engineThinkingLabel }})</option>
-          <option v-for="level in thinkingLevels" :key="level.value" :value="level.value">{{ capitalise(level.label) }}</option>
+          <option value="">{{ t('Engine default') }} ({{ engineThinkingLabel }})</option>
+          <option v-for="level in thinkingLevels" :key="level.value" :value="level.value">{{ thinkingLabel(level.label) }}</option>
         </select>
       </label>
       <p v-if="!models" class="hint hint--compact set-subrow-hint">
-        {{ modelsError || !form.name ? 'Effort options unavailable.' : 'Loading effort options…' }}
+        {{ modelsError || !form.name ? t('Effort options unavailable.') : t('Loading effort options…') }}
       </p>
 
-      <label class="set-subrow">
-        <span class="ws-label set-subrow-label">Permission mode</span>
+      <label id="workspace-permission" class="set-subrow">
+        <span class="ws-label set-subrow-label">{{ t('Permission mode') }}</span>
         <select
           :id="`ws-override-permission_mode-${provider}`"
           class="routine-select set-subrow-control"
@@ -81,21 +80,21 @@
           :disabled="saving"
           @change="setField('permission_mode', ($event.target as HTMLSelectElement).value)"
         >
-          <option value="">Engine default ({{ engineModeLabel }})</option>
-          <option v-for="mode in modeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+          <option value="">{{ t('Engine default') }} ({{ engineModeLabel }})</option>
+          <option v-for="mode in modeOptions" :key="mode.value" :value="mode.value">{{ t(mode.label) }}</option>
         </select>
       </label>
       <p class="hint hint--compact set-subrow-hint" data-testid="permission-note">
-        {{ BYPASS_NOTE }}
-        <a v-if="permissionDocs" :href="permissionDocs.href" target="_blank" rel="noopener">{{ permissionDocs.label }}</a>
+        {{ t(BYPASS_NOTE) }}
+        <a v-if="permissionDocs" :href="permissionDocs.href" target="_blank" rel="noopener">{{ t(permissionDocs.label) }}</a>
       </p>
 
-      <div class="set-subrow">
+      <div id="workspace-insights" class="set-subrow">
         <span
           :id="`workspace-insights-model-${form.name}`"
           class="ws-label set-subrow-label"
-          title="Reads archived chats, closed projects and task resolutions into memory, names new chats, and checks schedule results for this provider. Automatic uses the chat's own model; Claude schedule checks use Haiku."
-        >Session insights</span>
+          :title="t(insightsHelp)"
+        >{{ t('Session insights') }}</span>
         <div class="set-subrow-control">
           <ModelSelector
             :key="`${generation}:${providerGeneration}`"
@@ -108,34 +107,19 @@
         </div>
       </div>
 
-      <p v-if="routinesError" class="hint hint--warn" role="alert">{{ routinesError }}</p>
-      <p v-if="modelsError" class="hint hint--warn" role="alert">{{ modelsError }}</p>
-      <button v-if="showRetry" ref="retryButton" type="button" class="btn-small" :aria-disabled="modelsLoading" @click="retryModels">Retry</button>
+      <p v-if="routinesError" class="hint hint--warn" role="alert">{{ t(routinesError) }}</p>
+      <p v-if="modelsError" class="hint hint--warn" role="alert">{{ t(modelsError) }}</p>
+      <button v-if="showRetry" ref="retryButton" type="button" class="btn-small" :aria-disabled="modelsLoading" @click="retryModels">{{ t('Retry') }}</button>
       <p class="hint hint--compact models-hint">
-        Switching the provider shows that provider's overrides; each provider keeps its own.
+        {{ t("Switching the provider shows that provider's overrides; each provider keeps its own.") }}
       </p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Providers.</p>
-      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
-      <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
-        <button
-          type="button"
-          class="btn-primary btn-small workspace-save"
-          :disabled="workspaceRegistryStale || workspacesSaving === form.name || archivingWorkspace === form.name"
-          @click="saveWorkspace(form.name)"
-        >{{ workspacesSaving === form.name ? 'Saving...' : 'Save changes' }}</button>
-        <button
-          type="button"
-          class="btn-small workspace-discard"
-          :disabled="workspacesSaving === form.name"
-          @click="discardWorkspace(form.name)"
-        >Discard</button>
-      </div>
     </div>
   </div>
-  <p v-else role="status" class="hint">Workspace unavailable; model options cannot be loaded.</p>
+  <p v-else role="status" class="hint">{{ t('Workspace unavailable; model options cannot be loaded.') }}</p>
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ModelSelector from '../ModelSelector.vue'
 import { api } from '../../lib/api'
@@ -146,11 +130,6 @@ import { DEFAULT_MODE_SELECTION, PROVIDER_MODE_OPTIONS, useProviderChoices } fro
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 import type { ModelsResponse, ProviderOverrideField, RoutineSettings, WorkspaceProvider } from '../../lib/types'
 
-// Workspace > "Chats and models": this workspace's overrides of the
-// Settings > Providers defaults. It edits the same form object as the rest of
-// the page. This is the last form card, so it carries the page's one Save
-// changes / Discard row; the unsaved-draft confirm needs no code here. Empty always means "engine default"; the first option of every
-// field names that engine value.
 const admin = inject(WORKSPACE_ADMIN_KEY)
 if (!admin) throw new Error('SettingsWorkspaceModels needs the workspace admin SettingsView provides')
 
@@ -158,14 +137,10 @@ const {
   activeWorkspaceForm: form,
   workspaceProviderOptions,
   workspacesSaving,
-  workspaceRegistryStale,
-  archivingWorkspace,
-  workspaceDirty,
-  saveWorkspace,
-  discardWorkspace,
 } = admin
 
 const WS_DEFAULT = '__ciao_ws_default__'
+const insightsHelp = "Reads archived chats, closed projects and task resolutions into memory, names new chats, and checks schedule results for this provider. Automatic uses the chat's own model; Claude schedule checks use Haiku."
 
 const routines = ref<RoutineSettings | null>(null)
 const models = ref<ModelsResponse | null>(null)
@@ -185,9 +160,11 @@ const permissionDocs = computed(() => permissionDocsFor(provider.value))
 const providerGeneration = ref(0)
 watch(provider, () => { providerGeneration.value++ }, { flush: 'sync' })
 const saving = computed(() => !!form.value && workspacesSaving.value === form.value.name)
-const reportedModels = computed(() => provider.value === 'opencode'
-  ? models.value?.opencode_models?.length ? models.value.opencode_models : models.value?.provider_models?.opencode || []
-  : models.value?.provider_models?.claude || models.value?.models || [])
+const reportedModels = computed(() => {
+  const catalog = models.value
+  if (provider.value === 'opencode' && catalog?.opencode_models?.length) return catalog.opencode_models
+  return catalog?.provider_models?.[provider.value] ?? (provider.value === 'claude' ? catalog?.models : undefined) ?? []
+})
 const providerAvailable = computed(() => reportedModels.value.length > 0)
 
 function override(field: ProviderOverrideField): string {
@@ -196,6 +173,11 @@ function override(field: ProviderOverrideField): string {
 
 function capitalise(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+function thinkingLabel(level: string): string {
+  const label = capitalise(level)
+  return ['Auto', 'Low', 'Medium', 'High', 'Max', 'Minimal', 'Xhigh', 'Off', 'None'].includes(label) ? t(label) : label
 }
 
 function setField(field: ProviderOverrideField, raw: string | string[], sentinel = false): void {
@@ -231,7 +213,7 @@ function sections(insights: boolean) {
   if (!routines.value) {
     const options = reportedModels.value
     return [
-      { key: 'default', label: '', models: [WS_DEFAULT], modelLabels: { [WS_DEFAULT]: 'Engine default (unknown)' } },
+      { key: 'default', label: '', models: [WS_DEFAULT], modelLabels: { [WS_DEFAULT]: `${t('Engine default')} (${t('unknown')})` } },
       { key: provider.value, label: providerShortLabel(models.value, provider.value), models: options, modelLabels: choices.modelLabelsFor(options, provider.value), modelBadges: choices.modelBadgesFor(options) },
     ]
   }
@@ -239,8 +221,8 @@ function sections(insights: boolean) {
     provider.value,
     WS_DEFAULT,
     (effective) => insights
-      ? `Engine default (${engineInsights.value ? choices.modelNameFor(provider.value, engineInsights.value) : 'same as chat model'})`
-      : `Engine default (${effective ? choices.modelNameFor(provider.value, effective) : 'automatic'})`,
+      ? `${t('Engine default')} (${engineInsights.value ? choices.modelNameFor(provider.value, engineInsights.value) : t('same as chat model')})`
+      : `${t('Engine default')} (${effective ? choices.modelNameFor(provider.value, effective) : t('automatic')})`,
     !insights,
   )
   result[1] = choices.withoutAgentDefault({
@@ -260,16 +242,16 @@ const insightsSections = computed(() => sections(true))
 // The first entry is the composable's own "Automatic"; this card names the engine default instead.
 const thinkingLevels = computed(() => choices.providerThinkingOptions(provider.value).slice(1))
 const engineThinkingLabel = computed(() => {
-  if (!routines.value) return 'unknown'
+  if (!routines.value) return t('unknown')
   const level = routines.value?.provider_default_thinking?.[provider.value]
-  return level ? capitalise(level) : 'Auto'
+  return level ? thinkingLabel(level) : t('Auto')
 })
 
 const modeOptions = PROVIDER_MODE_OPTIONS.filter((o) => o.value !== DEFAULT_MODE_SELECTION)
 const engineModeLabel = computed(() => {
-  if (!routines.value) return 'unknown'
+  if (!routines.value) return t('unknown')
   const mode = routines.value?.provider_default_modes?.[provider.value] || 'auto'
-  return capitalise(mode)
+  return t(capitalise(mode))
 })
 
 function chooseProvider(value: WorkspaceProvider): void {

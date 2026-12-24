@@ -31,6 +31,42 @@ test.describe('Memory › Changes', () => {
     await isolate(page, `memory-changes-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
+  for (const width of [1440, 390]) {
+    test(`reserves the learning summary during code and feed loading at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      let releaseCode!: () => void
+      let releaseData!: () => void
+      const code = new Promise<void>(resolve => { releaseCode = resolve })
+      const data = new Promise<void>(resolve => { releaseData = resolve })
+      await page.route(/\/MemoryMapView-[^/]+\.js$/, async route => {
+        await code
+        await route.continue()
+      })
+      await answerChanges(page)
+      await page.route(/\/api\/memory\/changes(\?.*)?$/, async route => {
+        await data
+        await route.fallback()
+      })
+      try {
+        await boot(page, '/memory/changes', '.route-skeleton .changes .page-rail')
+        const shape = page.locator('.route-skeleton .changes .page-rail .card').last()
+        const lazyWidth = await shape.evaluate(el => el.clientWidth)
+        releaseCode()
+        await expect(page.getByRole('status', { name: 'Loading learning summary' })).toBeVisible()
+        const summary = page.getByRole('region', { name: 'Learning & improvement' })
+        const loadingWidth = await summary.evaluate(el => el.clientWidth)
+        releaseData()
+        await expect(summary).toContainText('Tasks examined')
+        const loadedWidth = await summary.evaluate(el => el.clientWidth)
+        expect(loadingWidth).toBe(loadedWidth)
+        expect(Math.abs(lazyWidth - loadedWidth)).toBeLessThanOrEqual(2)
+      } finally {
+        releaseCode()
+        releaseData()
+      }
+    })
+  }
+
   test('lists what changed beside the week, filters, and offers Undo where the log has the original', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 })
     const asked = await answerChanges(page)
@@ -46,11 +82,19 @@ test.describe('Memory › Changes', () => {
     const rail = await page.locator('.changes-rail').boundingBox()
     expect(rail!.x).toBeGreaterThan(list!.x + list!.width - 2)
     await expect(page.locator('.changes-rail-kv').first()).toContainText('Lines replaced or removed')
+    await expect(page.locator('.learning')).toContainText('Skill edits applied')
+    await expect(page.locator('.learning')).toContainText('Automation changes applied')
     await page.screenshot({ path: 'test-results/memory-changes-desktop.png', fullPage: true })
 
-    await page.getByRole('button', { name: 'Skills' }).click()
+    await page.getByRole('button', { name: 'Tasks', exact: true }).focus()
+    await page.keyboard.press('Tab')
+    const skills = page.getByRole('button', { name: 'Skills', exact: true })
+    await expect(skills).toBeFocused()
+    await expect(skills).toHaveCSS('outline-style', 'solid')
+    await page.keyboard.press('Enter')
     await expect(page.locator('.mch-row')).toHaveCount(1)
-    await expect(page.getByRole('button', { name: 'Skills' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(skills).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.learning')).toContainText('Tasks examined')
     // Reading is all the page does with the engine.
     expect(asked.every(method => method === 'GET')).toBe(true)
   })
@@ -64,8 +108,20 @@ test.describe('Memory › Changes', () => {
     for (const control of await page.locator('.mch-filter, .mch-undo, .mch-link').all()) {
       const box = await control.boundingBox()
       expect(box!.height).toBeGreaterThanOrEqual(44)
+      expect(box!.width).toBeGreaterThanOrEqual(44)
     }
     await page.screenshot({ path: 'test-results/memory-changes-phone.png', fullPage: true })
+    const summary = page.getByRole('region', { name: 'Learning & improvement' })
+    await page.evaluate(() => document.documentElement.classList.remove('theme-light'))
+    await summary.scrollIntoViewIfNeeded()
+    await expect(summary).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: 'test-results/memory-learning-phone.png' })
+    await page.evaluate(() => {
+      document.documentElement.classList.add('theme-light')
+      document.documentElement.style.setProperty('--font-scale', '1.5')
+    })
+    await page.setViewportSize({ width: 195, height: 422 })
+    await expect.poll(() => summary.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   })
 
   test('the care card says what the run changed and links here', async ({ page }) => {

@@ -5,8 +5,8 @@
  * Called by Memory's Always loaded window (MemoryGuideBudget.vue) and by the
  * care page's item for the workspace guide (MemoryCarePanel.vue, Optimize).
  * Any other surface that offers to trim the regions should call this too, so
- * they all open the same conversation. The prompt is a draft the person sends
- * (startFileDiscussion never auto-sends), the guide is pinned beside it, and the
+ * they all open the same conversation. Only Workspace care sends immediately.
+ * The guide is pinned beside it, and the
  * prompt asks the agent to show the trimmed version and wait for approval
  * before it changes anything.
  */
@@ -37,7 +37,7 @@ export function memoryOptimizeSeed(guidePath: string): string {
  */
 export async function startMemoryOptimizeChat(
   store: ProjectStore,
-  options: { workspace?: string; guidePath?: string } = {},
+  options: { workspace?: string; guidePath?: string; careKey?: string; stillCurrent?: () => boolean } = {},
 ): Promise<ChatInfo | null> {
   const workspace = options.workspace || store.activeWorkspace
   let path = options.guidePath || ''
@@ -49,5 +49,8 @@ export async function startMemoryOptimizeChat(
       return null
     }
   }
-  return startFileDiscussion(store, { path, seed: memoryOptimizeSeed(path), title: OPTIMIZE_CHAT_TITLE, workspace })
+  return startFileDiscussion(store, {
+    path, seed: memoryOptimizeSeed(path), title: OPTIMIZE_CHAT_TITLE, workspace,
+    careKey: options.careKey, stillCurrent: options.stillCurrent,
+  })
 }

@@ -110,16 +110,16 @@ test.describe('zoom and text scaling', () => {
     ).toBeLessThanOrEqual(0)
   })
 
-  test('Appearance page and the custom colours dialog reflow at 200% zoom and the largest font scale', async ({ page }) => {
+  test('Appearance page and the theme editor reflow at 200% zoom and the largest font scale', async ({ page }) => {
     await page.addInitScript(() => {
       try { localStorage.setItem('ciao-font-scale', '1.5') } catch { /* blocked */ }
     })
     const appearance = await page.request.patch('/api/settings/appearance', { data: { font_scale: 1.5 } })
     expect(appearance.ok()).toBe(true)
     await page.setViewportSize({ width: 640, height: 450 })
-    await boot(page, '/settings', '.settings-main')
-    await page.getByRole('button', { name: 'Customise…' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Custom colours' })
+    await boot(page, '/settings#appearance', '.settings-main')
+    await page.getByRole('button', { name: 'New theme…' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New theme' })
     await expect(dialog).toBeVisible()
     const { overflow, culprits } = await horizontalOverflow(page)
     expect(
@@ -131,7 +131,7 @@ test.describe('zoom and text scaling', () => {
     const box = await dialog.boundingBox()
     expect(box).not.toBeNull()
     expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height + 1)
-    for (const name of ['Reset', 'Cancel', 'Apply']) {
+    for (const name of ['Cancel', 'Save theme']) {
       const button = dialog.getByRole('button', { name, exact: true })
       await button.scrollIntoViewIfNeeded()
       const b = await button.boundingBox()

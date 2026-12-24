@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { config, flushPromises, mount, TeleportStub } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
@@ -130,6 +130,7 @@ vi.mock('../../lib/api', () => {
     '/api/projects': [],
     '/api/chats': [],
     '/api/tasks': { tasks: [] },
+    '/api/artifacts': { artifacts: [] },
     '/api/schedules': [],
     // The Automations overview reads the webhook triggers section on mount, so
     // the shared fixture answers it. A bare `[]` would break `triggers.map`.
@@ -240,6 +241,7 @@ function makeRouter() {
       { path: '/tasks', name: 'tasks', component: Stub },
       { path: '/stats', name: 'stats', component: Stub },
       { path: '/memory', name: 'memory', component: Stub },
+      { path: '/memory/queue', component: Stub },
       { path: '/settings', name: 'settings', component: Stub },
       { path: '/settings/:tab', name: 'settings-tab', component: Stub },
       { path: '/login', name: 'login', component: Stub },
@@ -254,7 +256,8 @@ function makeRouter() {
 beforeEach(() => {
   setActivePinia(createPinia())
   config.global.stubs = {
-    Teleport: true,
+    // Keep teleported children mounted across renders like the real Home rail.
+    Teleport: TeleportStub,
   }
 })
 
@@ -330,7 +333,6 @@ describe('component mount smoke', () => {
     const wrapper = mount(mod.default as never, {
       global: {
         plugins: [router],
-        stubs: { Teleport: true },
       },
     })
     await flushPromises()
@@ -369,7 +371,7 @@ describe('component mount smoke', () => {
     await router.isReady()
     const mod = await import('../ChatLayout.vue')
     const wrapper = mount(mod.default as never, {
-      global: { plugins: [router], stubs: { Teleport: true } },
+      global: { plugins: [router] },
     })
     await flushPromises()
     const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -424,19 +426,20 @@ describe('component mount smoke', () => {
     await router.isReady()
     const mod = await import('../ChatLayout.vue')
     const wrapper = mount(mod.default as never, {
-      global: { plugins: [router], stubs: { Teleport: true } },
+      global: { plugins: [router] },
     })
     await flushPromises()
     await nextTick()
 
     // The shared api mock answers [] for /api/stats: every value reads as a dash and nothing throws.
-    expect(wrapper.find('.usage-view').exists()).toBe(true)
+    await vi.waitFor(() => expect(wrapper.find('.usage-view').exists()).toBe(true))
     expect(wrapper.text()).toContain('Chats opened')
 
     const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     esc()
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/')
+    await vi.waitFor(() => expect(wrapper.find('.home-pins').exists()).toBe(true))
     wrapper.unmount()
   })
 
@@ -480,7 +483,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView shows the memory backup section on /settings/workspace', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-memory-backup')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -489,11 +492,10 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    // Memory backup is also discoverable in the workspace page rail.
     const backup = wrapper.findAll('.card').find(c => c.text().startsWith('Memory backup'))
     expect(backup).toBeTruthy()
     expect(backup!.text()).toContain('github.com/person/memory.git')
-    expect(wrapper.findAll('.settings-toc-item').map(i => i.text())).toContain('Memory backup')
+    expect(wrapper.get('h1').text()).toBe('Backup')
     wrapper.unmount()
   })
 
@@ -536,7 +538,7 @@ describe('component mount smoke', () => {
       await flushPromises()
       await nextTick()
       expect(wrapper.text()).toContain('No custom skills yet.')
-      expect(wrapper.get('.extensions-jump-link[href="#skills"]').text()).toBe('Skills0')
+      expect(wrapper.get('.extension-count').text()).toBe('0')
     } finally {
       wrapper.unmount()
       testApi.setResponse('/api/admin/skills', original)
@@ -546,7 +548,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView keeps subagents and commands in separate sections of Extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/extensions')
+    await router.push('/settings/extensions#subagents')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -557,6 +559,9 @@ describe('component mount smoke', () => {
 
     expect(wrapper.get('#subagents').text()).toContain('researcher')
     expect(wrapper.get('#subagents').text()).not.toContain('/summarize-decision')
+    expect(wrapper.find('#commands').exists()).toBe(false)
+    await router.push('/settings/extensions#commands')
+    await nextTick()
     expect(wrapper.get('#commands').text()).toContain('/summarize-decision')
     expect(wrapper.get('#commands').text()).not.toContain('researcher')
     expect(wrapper.text()).not.toContain('+ New command')
@@ -565,7 +570,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView labels a workspace command as Custom on /settings/extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/extensions')
+    await router.push('/settings/extensions#commands')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -599,7 +604,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView renders configured workspace providers', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-all-workspaces')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -651,7 +656,7 @@ describe('component mount smoke', () => {
     })
 
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspace#settings-chats-and-models')
     const overviewStore = (await import('../../stores/projects')).useProjectStore()
     overviewStore.activeWorkspace = 'legacy'
     await router.isReady()
@@ -735,7 +740,7 @@ describe('component mount smoke', () => {
     }
   })
 
-  it('SettingsView providers tab shows the chat providers card, and its Status rail with one card', async () => {
+  it('SettingsView providers tab shows the chat providers card, without a duplicate status rail', async () => {
     const router = makeRouter()
     await router.push('/settings/providers')
     await router.isReady()
@@ -750,7 +755,7 @@ describe('component mount smoke', () => {
     expect(titles).toEqual(['Chat providers'])
     expect(wrapper.find('#chat-providers').exists()).toBe(true)
     expect(wrapper.findAll('.settings-toc-item')).toHaveLength(0)
-    expect(wrapper.find('.settings-rail-status').exists()).toBe(true)
+    expect(wrapper.find('.settings-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1335,7 +1340,7 @@ describe('component mount smoke', () => {
     const home = mount(homeModule.default as never)
     try {
       await flushPromises()
-      await home.get('.home-intake-model-trigger').trigger('click')
+      await home.get('.model-picker-summary').trigger('click')
       await flushPromises()
       const verify = settings.findAll('.provider-connections .credential-row')[1]!.findAll('button').find(button => button.text() === 'Verify')!
       await verify.trigger('click')
@@ -1361,7 +1366,7 @@ describe('component mount smoke', () => {
       await flushPromises()
       expect(tasks.modelLoading).toBe(false)
       expect(tasks.models?.models).toEqual(['new-model'])
-      await home.get('.home-intake-model-trigger').trigger('click')
+      await home.get('.model-picker-summary').trigger('click')
       await flushPromises()
       expect(home.find('[role="option"][data-model="new-model"]').exists()).toBe(true)
     } finally {
@@ -1942,7 +1947,7 @@ describe('component mount smoke', () => {
     // OpenCode readiness is not a credential verification claim.
     const rows = wrapper.findAll('.provider-connections .credential-row')
     const opencodeRow = rows[1]!
-    expect(opencodeRow.text()).toContain('Installed, not ready')
+    expect(opencodeRow.text()).toContain('Installed, can\'t connect')
     const actions = opencodeRow.findAll('.provider-connection-actions button').map((b) => b.text())
     expect(actions).toEqual(['Disable', 'Verify'])
     wrapper.unmount()

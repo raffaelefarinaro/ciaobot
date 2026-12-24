@@ -49,6 +49,7 @@ async function mountSettings(path: string, routines?: unknown) {
   await flushPromises()
   await nextTick()
   await nextTick()
+  await vi.dynamicImportSettled()
   return { wrapper, router, get }
 }
 
@@ -61,18 +62,46 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
+  it.each(['localhost', '127.0.0.1', 'https://server.invalid', 'abc0123456789abcdef0123456789', ''])('uses a safe server description for %s', async label => {
+    vi.stubGlobal('ciaobotNative', { serverLabel: async () => label })
+    const { wrapper } = await mountSettings('/settings/advanced')
+    try {
+      expect(wrapper.get('.settings-heading .hint').text()).toBe('Connected server')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a nested shortcut result without changing its binding', async () => {
+    vi.stubGlobal('innerWidth', 640)
+    const { wrapper } = await mountSettings('/settings')
+    try {
+      await wrapper.get('input[type="search"]').setValue('workspace 7')
+      const result = wrapper.get('.settings-nav-item')
+      expect(result.text()).toContain('Preferences › Keyboard shortcuts')
+      await result.trigger('click')
+      await flushPromises()
+      const row = wrapper.get('#shortcut-workspace7')
+      expect(row.element.closest('details')?.open).toBe(true)
+      expect(row.classes()).toContain('settings-found')
+      expect(document.activeElement).toBe(row.get('button').element)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   const MOVED = ['This host', 'Password', 'Connect your iPhone in three steps', 'Developer', 'Workspace health', 'Memory backup']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
-    ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
-    const general = await mountSettings('/settings')
+    (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    const general = await mountSettings('/settings/devices')
     try {
-      const t = titles(general.wrapper)
-      for (const title of ['Updates', 'Notifications', 'Keyboard shortcuts', 'This Mac']) {
-        expect(t).toContain(title)
-      }
-      expect(t).not.toContain('Use Ciaobot as an app')
       expect(general.wrapper.find('#install-app').exists()).toBe(false)
+      await general.router.push('/settings/advanced#settings-this-mac')
+      expect(general.wrapper.get('h1').text()).toBe('This Mac')
+      expect(general.wrapper.text()).not.toContain('menu-bar Settings')
     } finally {
       general.wrapper.unmount()
     }
@@ -81,13 +110,14 @@ describe('Settings pages', () => {
   it('each page renders only its own cards', async () => {
     const general = await mountSettings('/settings')
     try {
-      const t = titles(general.wrapper)
-      for (const title of ['Updates', 'What can Ciaobot do?', 'Use Ciaobot as an app', 'Notifications', 'Keyboard shortcuts', 'Appearance', 'Open source']) {
-        expect(t).toContain(title)
+      expect(general.wrapper.get('h1').text()).toBe('Appearance & language')
+      expect(general.wrapper.get('.settings-heading').text()).toContain('Language applies to this device')
+      for (const title of MOVED) expect(titles(general.wrapper)).not.toContain(title)
+      for (const [hash, title] of [['updates', 'Connected server'], ['settings-notifications', 'Notifications'], ['settings-keyboard-shortcuts', 'Keyboard shortcuts']]) {
+        await general.router.push(`/settings#${hash}`)
+        expect(titles(general.wrapper)).toEqual([title])
+        expect(general.wrapper.find('#appearance').exists()).toBe(false)
       }
-      // Appearance closes General, before the open-source note.
-      expect(t.slice(-2)).toEqual(['Appearance', 'Open source'])
-      for (const title of MOVED) expect(t).not.toContain(title)
     } finally {
       general.wrapper.unmount()
     }
@@ -95,15 +125,15 @@ describe('Settings pages', () => {
     const devices = await mountSettings('/settings/devices')
     try {
       // No HTTPS address in this stub: the steps lead, then the browser-only way, then the password.
-      expect(titles(devices.wrapper)).toEqual(['Connect your iPhone in three steps', 'Same Wi-Fi, in a browser', 'Password'])
+      expect(titles(devices.wrapper)).toEqual(['Connect your iPhone in three steps', 'Same Wi-Fi, in a browser', 'Use Ciaobot as an app', 'Password'])
     } finally {
       devices.wrapper.unmount()
     }
 
     const extensions = await mountSettings('/settings/extensions')
     try {
-      expect(titles(extensions.wrapper)).toEqual(['Skills', 'Subagents', 'Commands', 'MCP servers'])
-      expect(extensions.wrapper.findAll('.extensions-jump-link').map(a => a.attributes('href'))).toEqual(['#skills', '#subagents', '#commands', '#mcp'])
+      expect(titles(extensions.wrapper)).toEqual(['Skills'])
+      expect(extensions.wrapper.find('.extensions-jump').exists()).toBe(false)
     } finally {
       extensions.wrapper.unmount()
     }
@@ -111,6 +141,7 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const t = titles(advanced.wrapper)
+      expect(advanced.wrapper.find('#settings-this-mac').exists()).toBe(false)
       for (const title of ['This host', 'Developer']) expect(t).toContain(title)
       expect(t).not.toContain('Ciaobot folder')
     } finally {
@@ -127,25 +158,110 @@ describe('Settings pages', () => {
     }
   })
 
-  it('gives every navigation tab truthful context in the shared docked-window rail', async () => {
-    const cases = [
-      ['/settings', 'This install'],
-      ['/settings/devices', 'Access'],
-      ['/settings/providers', 'Provider status'],
-      ['/settings/advanced', 'System status'],
-      ['/settings/workspace', 'Workspaces'],
-      ['/settings/extensions', 'Where they live'],
-    ] as const
-    for (const [path, contextTitle] of cases) {
-      const page = await mountSettings(path)
-      try {
-        const rail = page.wrapper.get('.settings-rail')
-        expect(rail.findAll('.docked-window').length, path).toBeGreaterThan(0)
-        expect(rail.text(), path).toContain(contextTitle)
-        expect(rail.find(':scope > .rail-section').exists(), path).toBe(false)
-      } finally {
-        page.wrapper.unmount()
-      }
+  it.each([
+    [true, false],
+    [true, true],
+    [false, true],
+    [false, false],
+  ] as const)('gates Voice and dictation search (dictation %s, library %s)', async (dictation, library) => {
+    vi.stubGlobal('innerWidth', 390)
+    const postMessage = vi.fn().mockResolvedValue({ state: 'absent', progress: 0 })
+    vi.stubGlobal('webkit', { messageHandlers: {
+      ciaobotDictationModel: dictation ? { postMessage } : undefined,
+      ciaobotVoiceModels: library ? { postMessage: vi.fn().mockResolvedValue({ models: [] }) } : undefined,
+    } })
+    const { wrapper, router } = await mountSettings('/settings')
+    try {
+      const voice = 'a[href="/settings/advanced#voice-models"]'
+      expect(wrapper.find(voice).exists()).toBe(dictation || library)
+      const search = wrapper.get('input[type="search"]')
+      await search.setValue('fluid')
+      expect(wrapper.find(voice).exists()).toBe(dictation)
+      await search.setValue('dictation')
+      expect(wrapper.find(voice).exists()).toBe(dictation)
+      if (dictation) await wrapper.get(voice).trigger('click')
+      else await router.push('/settings/advanced#voice-models')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#voice-models')
+      expect(titles(wrapper).includes('Dictation')).toBe(dictation)
+      expect(wrapper.find('[data-dictation-upgrade]').exists()).toBe(library && !dictation)
+      expect(titles(wrapper).includes('Voice models')).toBe(library)
+      if (dictation) expect(wrapper.get('#voice-models').find('#dictation-title').exists()).toBe(true)
+      expect(wrapper.findAll('#voice-models')).toHaveLength(dictation || library ? 1 : 0)
+      expect(postMessage).toHaveBeenCalledTimes(dictation ? 1 : 0)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens the phone index, remembers search and returns from a single section', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const { wrapper, router } = await mountSettings('/settings')
+    try {
+      const search = wrapper.get('input[type="search"]')
+      await search.setValue('font')
+      expect(wrapper.get('.settings-main').isVisible()).toBe(false)
+      const result = wrapper.get('.settings-nav-item')
+      await result.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.hash).toBe('#appearance')
+      expect(wrapper.get('h1').text()).toBe('Appearance & language')
+      expect(document.activeElement).toBe(wrapper.get('#font-size button').element)
+      expect(wrapper.find('.settings-rail').exists()).toBe(false)
+      await wrapper.get('.settings-back').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('nav.settings-nav-list').isVisible()).toBe(true)
+      expect(document.activeElement).toBe(result.element)
+      expect((search.element as HTMLInputElement).value).toBe('font')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('never takes focus back when a password search finishes after the user moved on', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const { wrapper, get } = await mountSettings('/settings')
+    try {
+      let release!: () => void
+      const wait = new Promise<void>(resolve => { release = resolve })
+      get.mockImplementation(async path => {
+        if (path === '/api/auth/settings') {
+          await wait
+          return { on_host: false } as never
+        }
+        return {} as never
+      })
+      await wrapper.get('input[type="search"]').setValue('password')
+      await wrapper.get('.settings-nav-item').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.settings-heading h1').element)
+      const back = wrapper.get('.settings-back').element as HTMLElement
+      back.focus()
+      release()
+      await flushPromises()
+      expect(wrapper.find('#auth-current-password').exists()).toBe(true)
+      expect(document.activeElement).toBe(back)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a checkout draft through the mobile index and another section', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const { wrapper, router } = await mountSettings('/settings/advanced', { app_repo: '/original' })
+    try {
+      await wrapper.get('.developer-toggle').trigger('click')
+      await wrapper.get('.checkout-field input').setValue('/edited')
+      await router.push('/settings')
+      await router.push('/settings#appearance')
+      await router.push('/settings/advanced')
+      expect((wrapper.get('.checkout-field input').element as HTMLInputElement).value).toBe('/edited')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
     }
   })
 
@@ -162,7 +278,7 @@ describe('Settings pages', () => {
       skills.wrapper.unmount()
     }
 
-    const workspaces = await mountSettings('/settings/workspace')
+    const workspaces = await mountSettings('/settings/workspace#settings-all-workspaces')
     try {
       const toggle = workspaces.wrapper.findAll('button').find(button => button.text() === 'New workspace')
       expect(toggle?.element.parentElement?.classList.contains('settings-card-header-actions')).toBe(true)
@@ -220,13 +336,13 @@ describe('Settings pages', () => {
         expect(urls).toContain(url)
       }
       expect(urls).not.toContain('/api/auth/settings')
-      expect(urls).not.toContain('/api/package/status')
+      expect(urls).toContain('/api/package/status')
     } finally {
       advanced.wrapper.unmount()
     }
   })
 
-  it('reports the failed provider refresh in both the page and rail', async () => {
+  it('reports the failed provider refresh in the main section', async () => {
     const { wrapper, router, get } = await mountSettings('/settings')
     try {
       let unavailable = false
@@ -242,15 +358,14 @@ describe('Settings pages', () => {
       })
       await router.push('/settings/providers')
       await flushPromises()
-      const rail = wrapper.get('.settings-rail-status')
-      expect(rail.text()).toContain('Ready')
+      const main = wrapper.get('.settings-main')
+      expect(main.text()).toContain('Ready')
 
       unavailable = true
       invalidateProviderReads()
       await flushPromises()
       expect(wrapper.get('.settings-main').text()).toContain('Could not load provider status.')
-      expect(rail.text()).toContain('Could not load provider status.')
-      expect(rail.text()).not.toContain('Ready')
+      expect(main.text()).not.toContain('Ready')
     } finally {
       wrapper.unmount()
     }
@@ -264,10 +379,11 @@ describe('Settings pages', () => {
         return {} as never
       })
       const projects = useProjectStore()
-      const health = () => wrapper.get('.settings-rail').findAll('dd').at(-1)?.text()
+      const health = () => wrapper.get('#workspace-health .badge').text()
       projects.activeWorkspace = 'alpha'
       await router.push('/settings/advanced')
       await flushPromises()
+      await router.push('/settings/workspace#workspace-health')
       expect(health()).toBe('Healthy')
 
       await router.push('/settings')
@@ -275,6 +391,7 @@ describe('Settings pages', () => {
       expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
       await router.push('/settings/advanced')
       await flushPromises()
+      await router.push('/settings/workspace#workspace-health')
       expect(health()).toBe('Healthy')
       expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
       for (const path of ['/api/local/status', '/api/settings/routines', '/api/workspace-move']) {
@@ -314,35 +431,24 @@ describe('Settings pages', () => {
       }
     })
 
-    it.each(['skills', 'subagents', 'commands', 'mcp'])('#%s scrolls to its section on the extensions page', async id => {
-      const { wrapper } = await mountSettings(`/settings/extensions#${id}`)
+    it.each(['skills', 'subagents', 'commands', 'mcp', 'appearance', 'updates'])('#%s selects the section and keeps its heading in view', async id => {
+      const base = ['appearance', 'updates'].includes(id) ? '/settings' : '/settings/extensions'
+      const { wrapper } = await mountSettings(`${base}#${id}`)
       try {
-        await flushPromises()
-        const spy = vi.mocked(Element.prototype.scrollIntoView)
-        expect(spy.mock.contexts.some(el => (el as Element).id === id)).toBe(true)
+        expect(wrapper.find(`#${id}`).exists()).toBe(true)
+        expect(wrapper.findAll('.settings-main > .card')).toHaveLength(1)
+        expect(wrapper.get('.pane-body').element.scrollTop).toBe(0)
       } finally {
         wrapper.unmount()
       }
     })
 
-    it('#appearance scrolls to the appearance card on the general page', async () => {
-      const { wrapper } = await mountSettings('/settings#appearance')
+    it('opens This Mac from the tray Settings link', async () => {
+      (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+      const { wrapper } = await mountSettings('/settings/advanced#settings-this-mac')
       try {
-        await flushPromises()
         const spy = vi.mocked(Element.prototype.scrollIntoView)
-        expect(spy.mock.contexts.filter(el => (el as Element).id === 'appearance')).toHaveLength(1)
-      } finally {
-        wrapper.unmount()
-      }
-    })
-
-    it('#updates scrolls on the general page', async () => {
-      const { wrapper } = await mountSettings('/settings#updates')
-      try {
-        await flushPromises()
-        const spy = vi.mocked(Element.prototype.scrollIntoView)
-        const targets = spy.mock.contexts.filter(el => (el as Element).id === 'updates')
-        expect(targets).toHaveLength(1)
+        expect(spy.mock.contexts).toContain(wrapper.get('#settings-this-mac').element)
       } finally {
         wrapper.unmount()
       }

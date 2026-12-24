@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { installI18n, languagePreference } from '../../i18n'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import PermissionModeMenu from '../PermissionModeMenu.vue'
 import type { BridgeMode } from '../../lib/permissionModes'
@@ -45,6 +46,26 @@ afterEach(() => {
 })
 
 describe('PermissionModeMenu', () => {
+  it('updates an open menu in place without translating the selected mode ID', async () => {
+    wrapper = mount(PermissionModeMenu, {
+      attachTo: document.body,
+      global: { plugins: [installI18n] },
+      props: { modelValue: 'normal', modes: MODES },
+    })
+    const previous = languagePreference.value
+    try {
+      await press(trigger(), 'Enter')
+      languagePreference.value = 'it'
+      await vi.waitFor(() => expect(trigger().textContent).toContain('chiedi per ogni azione'))
+      expect(items()[2].textContent).toContain('consenti tutto')
+      items()[2].click()
+      await flushPromises()
+      expect(wrapper.emitted('select')).toEqual([['bypass']])
+    } finally {
+      languagePreference.value = previous
+    }
+  })
+
   it('names the current mode and what it allows on a labelled, described menu button', () => {
     mountMenu({ modelValue: 'auto' })
     const button = trigger()

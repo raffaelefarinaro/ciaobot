@@ -27,11 +27,12 @@ from typing import TypedDict
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ciao.jsonio import loads_untrusted
+from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
-from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
-from ciao.web.connection_tracker import ConnectionTracker
+from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker
+from ciao.web.conversation_events import control, run_message
 from ciao.models import ImageAttachment
-from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, ProjectChatManager, RestartDrainingError
+from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, NativeQueueHold, ProjectChatManager, RestartDrainingError
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,8 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
     Returns True if the client is still connected, False on disconnect.
     """
     try:
-        async for payload in stream.subscribe():
-            if payload.get("type") == "child_round":
+        async for payload in stream.conversation_events():
+            if payload.get("name") == "ciao.child_round":
                 continue  # Dispatch uses the round identity; the UI uses the existing child cards.
             try:
                 await websocket.send_json(payload)
@@ -107,10 +108,25 @@ _MAX_QUEUE_ENTRY_ID_LEN = 128
 # characters or quotes can reach a log line or the metadata file.
 _MAX_SEND_ID_LEN = 64
 _SEND_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+_ENCODED_SEND_ID_PREFIX = "agui_"
 
 
-class _ClientOrigin(TypedDict, total=False):
+def _send_token(value: str) -> str:
+    """Keep safe client keys; encode the whole ID when it cannot be stored verbatim.
+
+    Reserve the encoded namespace so a literal run ID matching another run's
+    derived token also gets a distinct key. The wire runId stays unchanged.
+    """
+    if (len(value) <= _MAX_SEND_ID_LEN and not _SEND_ID_UNSAFE.search(value)
+            and not value.startswith(_ENCODED_SEND_ID_PREFIX)):
+        return value
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return _ENCODED_SEND_ID_PREFIX + digest[:_MAX_SEND_ID_LEN - len(_ENCODED_SEND_ID_PREFIX)]
+
+
+class _RunOptions(TypedDict, total=False):
     origin: str
+    run_id: str
 
 
 def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str) -> dict | None:
@@ -154,26 +170,45 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
         return None
 
     # Only a deliberate retry is a client-settable origin.
-    origin_kwargs: _ClientOrigin = {"origin": "retry"} if msg.get("origin") == "retry" else {}
+    run_options: _RunOptions = {"origin": "retry"} if msg.get("origin") == "retry" else {}
+    if msg.get("run_id") and msg["run_id"] != send_id:
+        run_options["run_id"] = msg["run_id"]
     entry_id = str(msg["entry_id"]) if msg.get("entry_id") else None
     if pcm.get_active_stream(chat_id) is not None and pcm.queue_message(
-        chat_id, text, images=images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
+        chat_id, text, images=images or None, entry_id=entry_id, send_id=send_id, **run_options,
     ):
-        return None  # the stream publishes its own queued acknowledgement
-    queued = pcm.queue_background_followup(
-        chat_id, text, images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
-    )
-    if queued is not None:
-        return queued
-    if getattr(target, "memory_draft", None):
-        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
-                         _memory_draft_intent="foreground", **origin_kwargs)
+        reply = None  # the stream publishes its own queued acknowledgement
     else:
-        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **origin_kwargs)
-    return {"type": "status", "message": "thinking"}
+        reply = pcm.queue_background_followup(
+            chat_id, text, images or None, entry_id=entry_id, send_id=send_id, **run_options,
+        )
+        if reply is None:
+            if getattr(target, "memory_draft", None):
+                pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
+                                 _memory_draft_intent="foreground", **run_options)
+            else:
+                pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **run_options)
+            reply = {"type": "status", "message": "thinking"}
+    if send_id and isinstance(target, ChatInfo):
+        # Optional evidence must never fail an accepted send or escape into
+        # the stream, queue, acknowledgement or exception logs.
+        with contextlib.suppress(OSError, ValueError):
+            if project := pcm.get_project(target.project_id):
+                raw = msg.get("voice_corrections") if not msg.get("origin") and msg.get("send_id") == send_id else None
+                record_voice_edits(pcm._config, project, target, send_id, text, raw)
+    return reply
 
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
+    broker = getattr(pcm, "_broker", None)
+    if isinstance(broker, ChatStreamBroker):
+        with broker.watch_activity(chat_id) as activity:
+            await _forward_chat(websocket, pcm, chat_id, activity)
+    else:
+        await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+
+
+async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: asyncio.Queue[ChatStream]) -> None:
     """Forward every broker stream for this chat until the socket dies.
 
     While idle it sends a keepalive every STREAM_KEEPALIVE_SECONDS so the PWA
@@ -183,7 +218,7 @@ async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
     loop = asyncio.get_running_loop()
     last_sent = loop.time()
     while True:
-        stream = pcm.get_active_stream(chat_id)
+        stream = activity.get_nowait() if not activity.empty() else pcm.get_active_stream(chat_id)
         if stream is not None and stream is not last:
             last = stream
             if not await _forward_stream(websocket, stream):
@@ -196,11 +231,20 @@ async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
             continue
         if loop.time() - last_sent >= STREAM_KEEPALIVE_SECONDS:
             try:
-                await websocket.send_json({"type": "keepalive"})
+                await websocket.send_json(control({"type": "keepalive"}))
             except (WebSocketDisconnect, RuntimeError):
                 return
             last_sent = loop.time()
-        await asyncio.sleep(_ATTACH_POLL_SECONDS)
+        try:
+            batch = await asyncio.wait_for(activity.get(), timeout=_ATTACH_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            continue
+        if batch is last:
+            continue
+        last = batch
+        if not await _forward_stream(websocket, batch):
+            return
+        last_sent = loop.time()
 
 
 async def ws_chat(websocket: WebSocket) -> None:
@@ -213,15 +257,13 @@ async def ws_chat(websocket: WebSocket) -> None:
     pcm = websocket.app.state.project_chat_manager
     app = websocket.app
 
+    async def respond(payload: dict) -> None:
+        await websocket.send_json(control(payload))
+
     if pcm.get_chat(chat_id) is None:
-        await websocket.send_json({"type": "error", "message": "chat not found"})
+        await respond({"type": "error", "message": "chat not found"})
         await websocket.close(code=4004)
         return
-
-    tracker: ConnectionTracker | None = getattr(
-        websocket.app.state, "connection_tracker", None
-    )
-    conn_id = tracker.register(websocket, "chat", chat_id=chat_id) if tracker else ""
 
     is_focused = False
 
@@ -250,7 +292,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 msg = loads_untrusted(raw)
             except ValueError:
                 try:
-                    await websocket.send_json({"type": "error", "message": "invalid json"})
+                    await respond({"type": "error", "message": "invalid json"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 continue
@@ -259,12 +301,12 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # has no fields to read; answer it rather than let `.get` end
                 # the socket.
                 try:
-                    await websocket.send_json({"type": "error", "message": "invalid frame"})
+                    await respond({"type": "error", "message": "invalid frame"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 continue
 
-            msg_type = msg.get("type", "message")
+            msg_type = msg.get("type")
 
             if msg_type == "focus":
                 _set_focused(bool(msg.get("focused")))
@@ -273,7 +315,7 @@ async def ws_chat(websocket: WebSocket) -> None:
             if msg_type == "stop":
                 await pcm.stop_chat(chat_id)
                 try:
-                    await websocket.send_json({"type": "status", "message": "stopped"})
+                    await respond({"type": "status", "message": "stopped"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 continue
@@ -288,7 +330,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 reason = str(msg.get("reason", ""))
                 if request_id and not isinstance(raw_approved, bool):
                     try:
-                        await websocket.send_json({
+                        await respond({
                             "type": "permission_response_result",
                             "request_id": request_id,
                             **({"session_id": session_id} if session_id else {}),
@@ -312,7 +354,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                         **permission_payload,
                     )
                     try:
-                        await websocket.send_json({
+                        await respond({
                             "type": "permission_response_result",
                             "request_id": request_id,
                             "session_id": session_id,
@@ -340,7 +382,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 action = str(msg.get("action") or "").strip().lower()
                 if request_id and action not in {"reply", "cancel"}:
                     try:
-                        await websocket.send_json({
+                        await respond({
                             "type": "question_response_result",
                             "request_id": request_id,
                             **({"session_id": session_id} if session_id else {}),
@@ -365,7 +407,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                         **question_payload,
                     )
                     try:
-                        await websocket.send_json({
+                        await respond({
                             "type": "question_response_result",
                             "request_id": request_id,
                             **({"session_id": session_id} if session_id else {}),
@@ -442,7 +484,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 ):
                     continue
                 taken = pcm.take_queue_for_edit(chat_id, entry_id)
-                await websocket.send_json({
+                await respond({
                     "type": "queue_take_result", "request_id": take_request_id,
                     "entry_id": entry_id, "ok": taken is not None,
                     "text": taken["text"] if taken else "",
@@ -463,9 +505,18 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # Shape and size are checked here.
                 raw_ids = msg.get("entry_ids")
                 interrupt = msg.get("interrupt", False)
+                if isinstance(raw_ids, list) and len(raw_ids) > _MAX_QUEUE_FRAME_IDS:
+                    try:
+                        await respond({
+                            "type": "queue_send_error",
+                            "message": f"Send up to {_MAX_QUEUE_FRAME_IDS} queued messages at a time.",
+                        })
+                    except (WebSocketDisconnect, RuntimeError):
+                        break
+                    continue
                 if (
                     isinstance(raw_ids, list)
-                    and 0 < len(raw_ids) <= _MAX_QUEUE_FRAME_IDS
+                    and raw_ids
                     and all(
                         isinstance(x, str) and 0 < len(x) <= _MAX_QUEUE_ENTRY_ID_LEN
                         for x in raw_ids
@@ -474,14 +525,15 @@ async def ws_chat(websocket: WebSocket) -> None:
                     and (not interrupt or len(raw_ids) == 1)
                 ):
                     try:
+                        accepted: bool | NativeQueueHold
                         if interrupt:
-                            await pcm.stop_and_send_queued(chat_id, raw_ids[0])
+                            accepted = await pcm.stop_and_send_queued(chat_id, raw_ids[0])
                         else:
-                            await pcm.send_queued_now(chat_id, raw_ids)
+                            accepted = await pcm.send_queued_now(chat_id, raw_ids)
                     except RestartDrainingError as exc:
                         # "Send now" can start a turn; same answer as a message.
                         try:
-                            await websocket.send_json({
+                            await respond({
                                 "type": "server_restarting",
                                 "message": str(exc),
                             })
@@ -490,13 +542,38 @@ async def ws_chat(websocket: WebSocket) -> None:
                     except Exception as exc:
                         logger.exception("queue_send_now failed for %s", chat_id)
                         try:
-                            await websocket.send_json({"type": "error", "message": str(exc)})
+                            await respond({
+                                "type": "queue_send_error", "message": str(exc), "entry_ids": raw_ids,
+                            })
+                        except (WebSocketDisconnect, RuntimeError):
+                            break
+                    else:
+                        if accepted:
+                            continue
+                        try:
+                            # A retry racing native settlement is still queued,
+                            # not a failed send. Refresh only this socket.
+                            if isinstance(accepted, NativeQueueHold):
+                                await respond({
+                                    "type": "queue_state", "queue": accepted.queue,
+                                })
+                                continue
+                            await respond({
+                                "type": "queue_send_error",
+                                "message": "Check the queue and try again once the chat is ready.",
+                                "entry_ids": raw_ids,
+                            })
                         except (WebSocketDisconnect, RuntimeError):
                             break
                 continue
 
-            if msg_type == "message":
-                send_id = _SEND_ID_UNSAFE.sub("", str(msg.get("send_id") or ""))[:_MAX_SEND_ID_LEN]
+            if msg_type is None or msg_type == "message":
+                try:
+                    msg = run_message(msg, chat_id)
+                    send_id = _send_token(msg["send_id"])
+                except ValueError:
+                    await respond({"type": "error", "message": "invalid run"})
+                    continue
                 try:
                     reply = _admit_message(pcm, chat_id, msg, send_id)
                 except ChatTurnClosingError as exc:
@@ -510,7 +587,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                     if send_id and reply["type"] in {"error", "server_restarting"}:
                         reply["send_id"] = send_id
                     try:
-                        await websocket.send_json(reply)
+                        await respond(reply)
                     except (WebSocketDisconnect, RuntimeError):
                         break
 
@@ -525,8 +602,6 @@ async def ws_chat(websocket: WebSocket) -> None:
         # so a later reconnect can resume it.
         if not forward_task.done():
             forward_task.cancel()
-        if tracker and conn_id:
-            tracker.unregister(conn_id)
 
 
 async def ws_events(websocket: WebSocket) -> None:
@@ -543,6 +618,8 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_title`              {chat_id, title}
     - `chat_shells`             {chat_id, project_id, running_shells}  (background shells running now)
     - `chat_agents`             {chat_id, project_id, running_agents}  (live-session subagents tracked now)
+    - `chat_stalled`            {chat_id, project_id, stalled}  ({since, step_open, disk}; null = the turn spoke again or ended)
+    - `chat_result_pending`     {chat_id, pending} (reply still in progress, independent of shells)
     - `server_restarting`       {message}  (restart drain began; show overlay)
 
     On connect, sends a snapshot of currently-active streams so a fresh client
@@ -591,6 +668,9 @@ async def ws_events(websocket: WebSocket) -> None:
             # from the live sessions. A chat missing from it runs none (an engine restart empties it).
             "running_shells": pcm.running_shells_by_chat(),
             "running_agents": pcm.running_agents_by_chat(),
+            # Sparse and COMPLETE: running turns that went silent.
+            "stalled": pcm.stalled_turns_by_chat(),
+            "result_pending": pcm.pending_result_chat_ids(),
             "keyboard_shortcuts": (
                 websocket.app.state.app_settings.settings.keyboard_shortcuts or {}
                 if getattr(websocket.app.state, "app_settings", None) is not None else {}
@@ -621,11 +701,6 @@ async def ws_events(websocket: WebSocket) -> None:
         subscription.close()
         raise
 
-    tracker: ConnectionTracker | None = getattr(
-        websocket.app.state, "connection_tracker", None
-    )
-    conn_id = tracker.register(websocket, "events") if tracker else ""
-
     sub_task: asyncio.Task | None = None
 
     async def _pump_events() -> None:
@@ -651,5 +726,3 @@ async def ws_events(websocket: WebSocket) -> None:
         subscription.close()
         if sub_task is not None and not sub_task.done():
             sub_task.cancel()
-        if tracker and conn_id:
-            tracker.unregister(conn_id)

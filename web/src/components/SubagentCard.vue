@@ -31,7 +31,7 @@
       <span class="subagent-card-count">{{ stepsLabel }}</span>
     </button>
     <div v-if="expanded" :id="panelId" class="subagent-card-body">
-      <div v-if="earlierCount > 0" class="subagent-card-more">+{{ earlierCount }} earlier</div>
+      <div v-if="earlierCount > 0" class="subagent-card-more">{{ t('+{n} earlier').replace('{n}', String(earlierCount)) }}</div>
       <template v-for="(step, j) in shownSteps" :key="j">
         <div v-if="step.kind === 'activity'" class="activity-line">{{ step.line }}</div>
         <button
@@ -45,12 +45,13 @@
           <span class="subagent-card-file-name">{{ step.file_path }}</span>
         </button>
       </template>
-      <div v-if="moreCount > 0" class="subagent-card-more">+{{ moreCount }} more</div>
+      <div v-if="moreCount > 0" class="subagent-card-more">{{ t('+{n} more').replace('{n}', String(moreCount)) }}</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 /**
  * One subagent call as a collapsible card in the activity trace.
  *
@@ -59,7 +60,7 @@
  * folds once it finishes; the reader can open it again. Everything from the
  * subagent is rendered as text, never as HTML.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import { SUBAGENT_STEP_LIMIT, subagentTitle, type SubagentCard } from '../lib/subagentCard'
 
@@ -73,8 +74,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'open-file': [path: string] }>()
 
-let panelSeq = 0
-const panelId = `subagent-card-body-${++panelSeq}`
+const panelId = `subagent-card-body-${useId()}`
 
 const shownState = computed(() => (props.active ? 'running' : props.card.state))
 // Open while the subagent works, folded once it settles. Becoming active opens
@@ -89,12 +89,12 @@ watch(() => props.active, (active) => {
 
 const title = computed(() => subagentTitle(props.card))
 const stateLabel = computed(() => {
-  if (shownState.value === 'running') return 'Running'
-  return shownState.value === 'done' ? 'Done' : 'Failed'
+  if (shownState.value === 'running') return t('Running')
+  return shownState.value === 'done' ? t('Done') : t('Failed')
 })
 const stepsLabel = computed(() => {
   const count = props.card.step_count
-  return `${count} step${count === 1 ? '' : 's'}`
+  return count === 1 ? t('1 step') : t('{n} steps').replace('{n}', String(count))
 })
 // At most SUBAGENT_STEP_LIMIT rows. A history card keeps its first steps and
 // counts the rest after them; a live card follows its newest steps, so a long
@@ -109,6 +109,7 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 
 <style scoped>
 .subagent-card {
+  container-type: inline-size;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg2);
@@ -122,11 +123,12 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 
 .subagent-card-toggle {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1) var(--space-2);
   width: 100%;
   min-height: var(--touch);
-  padding: 0 var(--space-3);
+  padding: var(--space-1) var(--space-3);
   background: none;
   border: 0;
   border-radius: var(--radius-sm);
@@ -159,16 +161,23 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 }
 
 .subagent-card-title {
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+/* Reserve the first line for the chevron and title in a narrow trace. */
+@container (max-width: 32em) {
+  .subagent-card-title {
+    flex-basis: calc(100% - 14px - var(--space-2));
+  }
 }
 
 .subagent-card-type {
   flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);

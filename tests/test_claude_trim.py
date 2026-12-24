@@ -70,13 +70,15 @@ def test_default_denies_put_always_denied_loop_family_first() -> None:
         "Skill(dataviz)",
         "Skill(slides)",
         "Skill(whiteboard)",
+        "Skill(claude-api)",
+        "Skill(plugin-authoring)",
     ]
 
 
 def test_default_settings_layer() -> None:
     layer = claude_settings_layer({})
     assert layer["skillOverrides"] == {
-        name: "off" for name in (*_OLD_HIDDEN_SKILLS, "slides", "whiteboard")
+        name: "off" for name in (*_OLD_HIDDEN_SKILLS, "slides", "whiteboard", "claude-api", "plugin-authoring")
     }
     assert layer["disableArtifact"] is True
     assert "disableWorkflows" not in layer

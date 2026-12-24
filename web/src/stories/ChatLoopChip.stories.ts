@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { defineComponent, h, provide } from 'vue'
 import ChatLoopChip from '../components/ChatLoopChip.vue'
+import ComposerSurface from '../components/ComposerSurface.vue'
 import type { Schedule } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 
@@ -34,7 +35,8 @@ function loop(id: string, overrides: Partial<Schedule> = {}): Schedule {
   } as Schedule
 }
 
-/** A composer bar of the given width holding the chip for one chat. */
+/** A composer bar of the given width holding the chip for one chat, inside the
+ *  real composer surface, whose shared rules give the chip its shape. */
 function chipIn(schedules: Schedule[], options: { archived?: boolean, width?: number } = {}) {
   return defineComponent({
     name: 'ChatLoopChipStory',
@@ -52,14 +54,14 @@ function chipIn(schedules: Schedule[], options: { archived?: boolean, width?: nu
         ],
       })
       provide(routerKey, router)
-      return () => h(
+      return () => h(ComposerSurface, null, () => h(
         'div',
         {
           class: 'input-actions composer-bar',
           style: { width: options.width ? `${options.width}px` : '100%', maxWidth: '100%', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: '4px' },
         },
         [h(ChatLoopChip, { chatId: CHAT, archived: options.archived ?? false })],
-      )
+      ))
     },
   })
 }

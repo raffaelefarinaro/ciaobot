@@ -1,11 +1,43 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { installI18n, languagePreference } from '../../i18n'
 import OnboardingShell from '../onboarding/OnboardingShell.vue'
 
 const context = { target: { kind: 'installation' as const }, workspace: 'studio', revision: 2, provisioned: true }
 
 describe('OnboardingShell', () => {
+  it('switches language in place from the first step and shares the device preference with Settings', async () => {
+    const previous = languagePreference.value
+    const device = vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['it-IT'])
+    const wrapper = mount(OnboardingShell, {
+      props: { context, step: 'location', busy: false, error: null, conflict: false, canContinue: true },
+      global: { plugins: [installI18n] },
+    })
+    try {
+      await vi.dynamicImportSettled()
+      const picker = wrapper.get<HTMLSelectElement>('header select')
+      expect(picker.element.value).toBe('auto')
+      expect(picker.element.labels?.[0]?.textContent).toBe('Lingua dell’interfaccia')
+      expect(wrapper.get('h1').text()).toBe('La tua cartella')
+      await picker.setValue('en')
+      expect(wrapper.get('h1').text()).toBe('Your folder')
+      expect(languagePreference.value).toBe('en')
+      expect(localStorage.getItem('ciao-interface-language')).toBe('en')
+      await wrapper.setProps({ step: 'runtime', context: { ...context, journey: 'short' } })
+      expect(wrapper.get<HTMLSelectElement>('header select').element.value).toBe('en')
+      await picker.setValue('auto')
+      expect(wrapper.get('button.continue').text()).toBe('Continua')
+      expect(localStorage.getItem('ciao-interface-language')).toBeNull()
+      expect(wrapper.emitted('continue')).toBeUndefined()
+    } finally {
+      device.mockRestore()
+      window.dispatchEvent(new Event('languagechange'))
+      languagePreference.value = previous
+      wrapper.unmount()
+    }
+  })
+
   it('renders stage, summary and navigation without domain side effects', async () => {
     const wrapper = mount(OnboardingShell, { props: { context, step: 'runtime', busy: false, error: null, conflict: false, canContinue: true }, slots: { stage: '<button>Stage action</button>', summary: '<p>Ready</p>' } })
     expect(wrapper.text()).toContain('Stage action')

@@ -45,6 +45,23 @@ function submitButton(): HTMLButtonElement {
 }
 
 describe('RepoPickerDialog', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('uses the Mac chooser to fill the draft without linking the repository', async () => {
+    const postMessage = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('/Volumes/Work/My Repo')
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage } } })
+    const update = vi.spyOn(useProjectStore(), 'updateProject')
+    await mountDialog('/h/repos/alpha')
+    const input = find<HTMLInputElement>('#repo-picker-path')
+    const browse = find<HTMLButtonElement>('.repo-path-row button')
+    browse.click()
+    await settle()
+    expect(input.value).toBe('/h/repos/alpha')
+    browse.click()
+    await settle()
+    expect(input.value).toBe('/Volumes/Work/My Repo')
+    expect(update).not.toHaveBeenCalled()
+  })
   beforeEach(() => {
     setActivePinia(createPinia())
     apiGet.mockReset()

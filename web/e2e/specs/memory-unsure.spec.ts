@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { activeWorkspaceButton, boot, COMPOSER, horizontalOverflow, isolate, seedInbox, TOUCH_FLOOR } from '../support/app'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { UnsureItem } from '../../src/lib/unsureList'
 import type { ChatInfo } from '../../src/lib/types'
@@ -11,7 +11,7 @@ import type { ChatInfo } from '../../src/lib/types'
  * (the two panes, the keys, the phone's swipe, the sidebar count moving, touch
  * targets, no sideways scroll) is checked against the same data.
  */
-type State = { items: UnsureItem[]; conflictNext?: boolean; posts: Array<Record<string, string>> }
+type State = { items: UnsureItem[]; conflictNext?: boolean; readError?: boolean; posts: Array<Record<string, string>> }
 
 async function markGeneralProject(page: Page): Promise<void> {
   const projects = await (await page.request.get('/api/projects')).json()
@@ -42,7 +42,13 @@ async function answerList(page: Page, items: UnsureItem[] = UNSURE_FIXTURE_ITEMS
   await page.route(/\/api\/memory\/unsure(\?.*)?$/, async (route: Route) => {
     const request = route.request()
     if (request.method() === 'GET') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload(state)) })
+      if (state.readError) {
+        await route.fulfill({ status: 503, json: { error: 'The list is unavailable.' } })
+        return
+      }
+      const workspace = new URL(request.url()).searchParams.get('workspace')
+      const data = workspace === 'alpha' ? payload(state) : { ...payload({ ...state, items: [] }), workspace }
+      await route.fulfill({ json: data })
       return
     }
     const body = request.postDataJSON() as Record<string, string>
@@ -79,7 +85,102 @@ const detailTitle = (page: Page) => page.locator('#mu-detail-title')
 
 test.describe('Memory › Unsure', () => {
   test.beforeEach(async ({ page }, testInfo) => {
-    await isolate(page, `memory-unsure-${testInfo.workerIndex}`)
+    await isolate(page, `memory-unsure-${testInfo.testId}-${testInfo.retry}`)
+  })
+
+  test('opens the exact Unsure finding from Chat details and refuses a rewritten match', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const chat = await discussionChat(page)
+    await seedInbox(page, { chats: { [chat.chat_id]: { unsure_discussion: true } } })
+    const state = await answerList(page, [FIRST, { ...SECOND, discussion_chat_id: chat.chat_id }])
+    const chatPath = `/chat/${chat.chat_id}`
+    await boot(page, chatPath, COMPOSER)
+    const origin = page.locator('.chat-rail-origin')
+    const link = origin.getByRole('link', { name: /Open finding/ })
+    const href = (await link.getAttribute('href'))!
+    await link.click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+
+    await activeWorkspaceButton(page).click()
+    await page.getByRole('menuitem', { name: /Beta/ }).click()
+    await expect(activeWorkspaceButton(page)).toContainText('Beta')
+    await page.goto(href)
+    await expect(page.getByText('The original finding belongs to another workspace.')).toBeVisible()
+    await page.getByRole('button', { name: 'Switch to Alpha' }).click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+
+    await boot(page, chatPath, COMPOSER)
+    await expect(link).toBeVisible()
+    // The same text without a proven binding is not the original finding.
+    state.items[1] = { ...SECOND }
+    await link.click()
+    await expect(page.getByText('Original finding no longer linked.')).toBeVisible()
+    await expect(detailTitle(page)).toHaveCount(0)
+    await page.getByRole('button', { name: 'Browse other findings' }).click()
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+
+    await boot(page, chatPath, COMPOSER)
+    await expect(origin.getByText('Original finding no longer linked')).toBeVisible()
+    await expect(link).toHaveCount(0)
+
+    await seedInbox(page, { chats: { [chat.chat_id]: { archived: true, unsure_discussion: true } } })
+    await page.reload()
+    await expect(origin.getByText('Unsure discussion', { exact: true })).toBeVisible()
+    await expect(link).toHaveCount(0)
+  })
+
+  test('the narrow Queue lets the reader retry a failed finding check', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 })
+    const chat = await discussionChat(page)
+    await seedInbox(page, { chats: { [chat.chat_id]: { unsure_discussion: true } } })
+    const state = await answerList(page, [FIRST, { ...SECOND, discussion_chat_id: chat.chat_id }])
+    await boot(page, `/chat/${chat.chat_id}`, COMPOSER)
+    await page.getByRole('button', { name: /More chat actions/ }).click()
+    await page.getByRole('menuitem', { name: 'Chat details' }).click()
+    const link = page.locator('.chat-rail-origin').getByRole('link', { name: /Open finding/ })
+    await expect(link).toBeVisible()
+    state.readError = true
+    await link.click()
+    await expect(page.getByText('Could not check the original finding.')).toBeVisible()
+    await expect(page.getByText('Nothing else is waiting.')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Browse other findings' })).toBeVisible()
+    state.readError = false
+    await page.getByRole('button', { name: 'Try again', exact: true }).click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+  })
+
+  test('tabbing through expanded history preserves the decision until explicit selection', async ({ page }) => {
+    const state = await answerList(page, [FIRST, { ...SECOND, checked: true }, { ...THIRD, checked: true }])
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await history.press('Enter')
+    await page.keyboard.press('Tab')
+    const checked = page.locator('.mu-row--approved')
+    await expect(checked.first()).toBeFocused()
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+    await page.keyboard.press('Tab')
+    await expect(page.locator('.mu .rq-detail')).toBeFocused()
+    await expect(page.getByRole('button', { name: `Approve: ${FIRST.title}` })).toBeVisible()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('ArrowDown')
+    await expect(checked.last()).toBeFocused()
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    await page.keyboard.press('Enter')
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+    expect(state.posts).toEqual([])
+  })
+
+  test('finishing the last waiting row focuses the collapsed history control', async ({ page }) => {
+    await answerList(page, [FIRST])
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    await page.locator('[data-unsure-row]').press('a')
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await expect(history).toBeFocused()
+    await expect(history).toHaveAttribute('aria-expanded', 'false')
   })
 
   test('shows the queue beside the open item, with what approving saves and where', async ({ page }) => {
@@ -88,7 +189,13 @@ test.describe('Memory › Unsure', () => {
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
     await expect(page.locator('.page-tag')).toContainText('Queue')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await expect(history).toHaveAttribute('aria-expanded', 'false')
+    await history.press('Enter')
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await history.press('Space')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
     await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
     await expect(page.locator('.mud-effect-line')).toHaveText(FIRST.proposal)
@@ -123,6 +230,28 @@ test.describe('Memory › Unsure', () => {
     await page.keyboard.press('PageDown')
     await expect.poll(() => detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('a rail taller than the page still ends above the window edge', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 640 })
+    await answerList(page)
+    await page.route(/\/api\/workspace-file\?exact=1/, route => route.fulfill({
+      contentType: 'text/plain',
+      body: [
+        '# Guide',
+        '<!-- ciao:memory:start -->', '## Agent memory', 'A synthetic note.', '<!-- ciao:memory:end -->',
+        '<!-- ciao:profile:start -->', '## User profile', 'A synthetic preference.', '<!-- ciao:profile:end -->',
+        '<!-- ciao:vocabulary:start cap=1200 digest=0123456789abcdef -->', '## Vocabulary and terminology', '- People: `Ada`', '<!-- ciao:vocabulary:end -->',
+      ].join('\n'),
+    }))
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const card = page.locator('.guide-budget')
+    await expect(card.locator('.guide-vocabulary')).toBeVisible()
+    const wrap = page.locator('.mm-review-wrap')
+    await wrap.evaluate(el => { el.scrollTop = el.scrollHeight })
+    expect(await wrap.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    const [pane, box] = [await wrap.boundingBox(), await card.boundingBox()]
+    expect(pane!.y + pane!.height - (box!.y + box!.height)).toBeGreaterThanOrEqual(24)
   })
 
   test('stacked rail keeps the review window within the visible pane', async ({ page }) => {
@@ -203,6 +332,10 @@ test.describe('Memory › Unsure', () => {
     await page.keyboard.press('s')
     await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[3].title)
     expect(state.posts).toHaveLength(3)
+    await expect(page.locator('[data-unsure-row][aria-selected="true"]')).toBeFocused()
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[4].title)
+    expect(state.posts[3]).toEqual({ workspace: 'alpha', op: 'remove', id: UNSURE_FIXTURE_ITEMS[3].id })
   })
 
   test('a stale page is told and reads the list again', async ({ page }) => {
@@ -212,7 +345,7 @@ test.describe('Memory › Unsure', () => {
     state.conflictNext = true
     await page.getByRole('button', { name: `Dismiss: ${FIRST.title}` }).click()
     await expect(page.locator('[data-unsure-notice]')).toContainText('The list changed since this page read it')
-    await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
   })
 
   test('Discuss opens a General chat and reload can reopen the same discussion', async ({ page }, testInfo) => {
@@ -268,7 +401,7 @@ test.describe('Memory › Unsure on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
   test.beforeEach(async ({ page }, testInfo) => {
-    await isolate(page, `memory-unsure-phone-${testInfo.workerIndex}`)
+    await isolate(page, `memory-unsure-phone-${testInfo.testId}-${testInfo.retry}`)
   })
 
   test('one card at a time, no sideways scroll, every control 44px', async ({ page }) => {
@@ -314,6 +447,9 @@ test.describe('Memory › Unsure on a phone', () => {
     await expect(undo).toBeHidden()
     await summary.click()
     await expect(undo).toBeVisible()
+    await expect(page.locator('.mu-history a[href="/chat/chat-30605c3a"]')).toBeVisible()
+    await expect(page.locator('.mu-history textarea')).toHaveCount(0)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     await undo.click()
     await expect(summary).toHaveCount(0)
     expect(state.posts.at(-1)).toMatchObject({ op: 'untick', id: SECOND.id })

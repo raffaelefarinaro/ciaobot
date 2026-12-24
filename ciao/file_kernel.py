@@ -90,6 +90,7 @@ def write_queue_atomically(
     *,
     publish_guard: Callable[[], AbstractContextManager[object]] | None = None,
     capture_stat: bool = False,
+    mtime_ns: int | None = None,
 ) -> os.stat_result | None:
     """Replace a vault file via a fresh temp file and a rename in the same folder.
 
@@ -111,6 +112,8 @@ def write_queue_atomically(
     wraps only the replacement itself. Raising from it refuses the write: the
     staged file is removed and the old file stays exactly as it was.
     `capture_stat` returns the published file identity if it can be verified.
+    `mtime_ns` pins an inherited verification date on the staged file before
+    publication, so even a concurrent reader never sees a false fresh date.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,7 +121,7 @@ def write_queue_atomically(
     temp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
     guard = publish_guard if publish_guard is not None else nullcontext
     if not _DIR_FD_WRITES:
-        return _write_by_path(path, temp_name, data, guard, capture_stat)
+        return _write_by_path(path, temp_name, data, guard, capture_stat, mtime_ns)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
     try:
@@ -135,6 +138,8 @@ def write_queue_atomically(
             try:
                 _write_all(fd, data)
                 os.fchmod(fd, mode)
+                if mtime_ns is not None:
+                    os.utime(fd, ns=(os.fstat(fd).st_atime_ns, mtime_ns))
                 os.fsync(fd)
                 with guard():
                     now = os.stat(path.parent, follow_symlinks=False)
@@ -182,6 +187,7 @@ def _write_by_path(
     data: bytes,
     guard: Callable[[], AbstractContextManager[object]],
     capture_stat: bool = False,
+    mtime_ns: int | None = None,
 ) -> os.stat_result | None:
     """Windows (no ``dir_fd``): the same steps by path, checking the folder with ``lstat``."""
     folder_path = path.parent
@@ -199,6 +205,8 @@ def _write_by_path(
         finally:
             os.close(fd)
         os.chmod(temp, mode)
+        if mtime_ns is not None:
+            os.utime(temp, ns=(temp.stat().st_atime_ns, mtime_ns), follow_symlinks=False)
         staged_info = os.lstat(temp) if capture_stat else None
         with guard():
             now = os.lstat(folder_path)

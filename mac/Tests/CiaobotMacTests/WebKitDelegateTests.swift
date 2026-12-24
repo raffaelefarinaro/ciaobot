@@ -318,6 +318,14 @@ final class WebKitDelegateTests: XCTestCase {
     private static var retainedCoordinators: [WebWindow.Coordinator] = []
     private var servers: [WebKitTestServer] = []
 
+    func testHarnessShowsTheWebViewWithoutWindowAnimations() throws {
+        let server = try makeServer()
+        let (_, view) = try makeHarness(origin: XCTUnwrap(Origin(server.origin)))
+        let window = try XCTUnwrap(view.window)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(window.animationBehavior, .none)
+    }
+
     func testHostChatNavigationAllowsInitialAndSameOriginRoutesButRejectsUnsafeBranches() throws {
         let origin = try XCTUnwrap(Origin("https://host.example"))
         let coordinator = WebWindow.Coordinator(
@@ -566,10 +574,10 @@ final class WebKitDelegateTests: XCTestCase {
         var opened: [URL] = []
         let (coordinator, webView) = try makeHarness(origin: origin, openExternal: { opened.append($0) })
         webView.loadHTMLString(fixtureHTML("""
-        <a id="external" href="https://example.test/outside" target="_blank"
-          onclick="window.webkit.messageHandlers.ciaobotTrustedClick.postMessage(1)">outside</a>
+        <a id="external" href="https://example.test/outside" target="_blank">outside</a>
         """), baseURL: origin.url)
         try waitForReady(webView)
+        coordinator.noteTrustedActivationForTesting()
         webView.evaluateJavaScript("document.getElementById('external').click()")
         XCTAssertTrue(waitFor(timeout: 2) { opened.count == 1 })
         XCTAssertEqual(opened.first?.absoluteString, "https://example.test/outside")
@@ -708,13 +716,88 @@ final class WebKitDelegateTests: XCTestCase {
         })
     }
 
+    func testFolderPickerOnlyOnPinnedMainWindow() {
+        let pin = LocalEngineTLSIdentity(pid: 123, startupID: "test", port: 8443,
+                                         sha256: String(repeating: "a", count: 64))!
+        let origin = pin.origin!
+        XCTAssertFalse(WebWindow(origin: origin).makeCoordinator().supportsFolderPicker)
+        XCTAssertFalse(WebWindow(origin: Origin("https://example.com")!, tlsIdentity: pin)
+            .makeCoordinator().supportsFolderPicker)
+        for profile in [WebWindowNavigationProfile.quickPanel, .hostChat] {
+            XCTAssertFalse(WebWindow(origin: origin, tlsIdentity: pin, navigationProfile: profile)
+                .makeCoordinator().supportsFolderPicker)
+        }
+    }
+
+    func testFolderPickerOnboardingAndConfiguredPage() throws {
+        let pin = LocalEngineTLSIdentity(pid: 123, startupID: "test", port: 8443,
+                                         sha256: String(repeating: "a", count: 64))!
+        let origin = pin.origin!
+        let coordinator = WebWindow(origin: origin, tlsIdentity: pin).makeCoordinator()
+        let view = WebWindow.Coordinator.makeWebView(origin: origin, coordinator: coordinator)
+        defer { coordinator.prepareForRelease() }
+        var finish: ((URL?) -> Void)?
+        coordinator.pickFolder = { finish = $0 }
+        func click() {
+            coordinator.handleTrustedActivationMessage(isMainFrame: true, scheme: "https",
+                host: "127.0.0.1", port: 8443, body: "click")
+        }
+        func expectRefusal(main: Bool = true, port: Int = 8443, body: Any = ["op": "pick"]) {
+            var refused = false
+            coordinator.handleFolderPickerMessage(isMainFrame: main, scheme: "https", host: "127.0.0.1",
+                port: port, view: view, body: body) { value, error in
+                    refused = value == nil && error == "refused"
+                }
+            XCTAssertTrue(refused)
+        }
+        for path in ["onboarding", "settings"] {
+            view.loadHTMLString(fixtureHTML("<p>\(path)</p>"), baseURL: origin.url.appendingPathComponent(path))
+            XCTAssertTrue(waitFor(timeout: 5) { self.jsBoolean(view, "document.body?.innerText === '\(path)'") })
+            try waitForReady(view)
+            expectRefusal()
+            click()
+            expectRefusal(main: false)
+            expectRefusal(port: 8444)
+            expectRefusal(body: ["op": "pick", "path": "/tmp"])
+            view.evaluateJavaScript("""
+                window.webkit.messageHandlers.ciaobotFolderPicker.postMessage({op:'pick'})
+                  .then(value => window.result = value, () => window.result = 'failed'); void 0
+                """)
+            XCTAssertTrue(waitFor(timeout: 2) { finish != nil })
+            expectRefusal()
+            finish?(path == "onboarding" ? URL(fileURLWithPath: "/tmp/My Folder", isDirectory: true) : nil)
+            finish = nil
+            let expected = path == "onboarding" ? "'/tmp/My Folder'" : "null"
+            XCTAssertTrue(waitFor(timeout: 2) { self.jsBoolean(view, "window.result === \(expected)") })
+        }
+        click()
+        var refused = false
+        coordinator.handleFolderPickerMessage(isMainFrame: true, scheme: "https", host: "127.0.0.1",
+            port: 8443, view: view, body: ["op": "pick"]) { value, error in
+                refused = value == nil && error == "refused"
+            }
+        let navigation = NSObject()
+        coordinator.handleProvisionalStart(from: view, navigation: navigation)
+        click()
+        expectRefusal()
+        coordinator.handleCommit(from: view, navigation: navigation)
+        finish?(URL(fileURLWithPath: "/tmp/private", isDirectory: true))
+        XCTAssertTrue(refused)
+    }
+
     func testGestureBridgeIsInstalled() throws {
         let origin = Origin("https://example.com")!
         let (_, webView) = try makeHarness(origin: origin)
         webView.loadHTMLString(fixtureHTML("<p>bridge</p>"), baseURL: origin.url)
         try waitForReady(webView)
-        XCTAssertTrue(jsBoolean(webView, "window.__CIAOBOT_TRUSTED_CLICK_INSTALLED__ === true"))
-        XCTAssertTrue(jsBoolean(webView, "!!window.webkit.messageHandlers.ciaobotTrustedClick"))
+        XCTAssertTrue(jsBoolean(webView, "!window.webkit?.messageHandlers?.ciaobotTrustedClick"))
+        XCTAssertTrue(jsBoolean(webView, "!window.webkit?.messageHandlers?.ciaobotFolderPicker"))
+        var installed = false
+        webView.evaluateJavaScript(
+            "window.__CIAOBOT_TRUSTED_CLICK_INSTALLED__ === true && !!window.webkit.messageHandlers.ciaobotTrustedClick",
+            in: nil, in: .world(name: "CiaobotGestures")
+        ) { result in installed = (try? result.get() as? Bool) == true }
+        XCTAssertTrue(waitFor(timeout: 2) { installed })
     }
 
     /// WebKit paints a scroll container's scrollbar from the page's used
@@ -1198,10 +1281,12 @@ final class WebKitDelegateTests: XCTestCase {
         <!doctype html><script>window.__fixtureReady = true;</script>
         """)
         let (coordinator, webView) = try makeHarness(origin: origin, javaScriptCanOpenWindowsAutomatically: true)
-        coordinator.noteTrustedActivationForTesting()
         webView.load(URLRequest(url: origin.url.appendingPathComponent("single-navigation")))
         try waitForReady(webView)
 
+        // The user activates the loaded page. WebKit startup under suite
+        // load can outlast the one-second trusted gesture.
+        coordinator.noteTrustedActivationForTesting()
         webView.evaluateJavaScript("window.open('/child','_blank')")
         XCTAssertTrue(waitFor(timeout: 3) { coordinator.children.count == 1 })
         let child = try XCTUnwrap(coordinator.children.first)
@@ -1385,9 +1470,47 @@ final class WebKitDelegateTests: XCTestCase {
                       "A refused POST form must not be replayed as a request")
     }
 
+    func testLoadFinishedLiftsTheCoverOnlyAfterThePageLoads() throws {
+        let server = try makeServer()
+        let origin = try XCTUnwrap(Origin(server.origin))
+        server.setPage("/", body: fixtureHTML("<p>loaded</p>"))
+        var finishes = 0
+        let (_, webView) = try makeHarness(origin: origin, onLoadFinished: { finishes += 1 })
+
+        webView.load(URLRequest(url: origin.url))
+        try waitForReady(webView)
+        let deadline = Date().addingTimeInterval(3)
+        while finishes == 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(finishes, 1, "The finished main-frame load lifts the cover once")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(finishes, 1)
+    }
+
+    func testLoadFinishedFromAReplacedViewIsIgnored() throws {
+        let server = try makeServer()
+        let origin = try XCTUnwrap(Origin(server.origin))
+        server.setPage("/", body: fixtureHTML("<p>loaded</p>"))
+        var finishes = 0
+        let (coordinator, webView) = try makeHarness(origin: origin, onLoadFinished: { finishes += 1 })
+        let other = WKWebView()
+        coordinator.handleFinish(from: other)
+        XCTAssertEqual(finishes, 0, "A stale view must not lift the cover")
+
+        webView.load(URLRequest(url: origin.url))
+        try waitForReady(webView)
+        let deadline = Date().addingTimeInterval(3)
+        while finishes == 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(finishes, 1)
+    }
+
     private func makeHarness(
         origin: Origin,
         onFailure: ((String) -> Void)? = nil,
+        onLoadFinished: (() -> Void)? = nil,
         filePanel: @escaping FilePanelHandler = { _, completion in completion(nil) },
         downloadDestination: @escaping DownloadDestination = { _, completion in completion(nil) },
         downloadFailure: @escaping DownloadFailureHandler = { _ in },
@@ -1400,7 +1523,8 @@ final class WebKitDelegateTests: XCTestCase {
             downloadFailure: downloadFailure,
             filePanel: filePanel,
             downloadDestination: downloadDestination,
-            openExternal: openExternal
+            openExternal: openExternal,
+            onLoadFinished: onLoadFinished
         )
         let coordinator = representable.makeCoordinator()
         let webView = WebWindow.Coordinator.makeWebView(
@@ -1410,6 +1534,9 @@ final class WebKitDelegateTests: XCTestCase {
         )
         webView.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        // In XCTest, AppKit's window animations can occupy every interactive
+        // dispatch worker, starving the loopback fixture late in the suite.
+        window.animationBehavior = .none
         window.contentView = webView
         NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

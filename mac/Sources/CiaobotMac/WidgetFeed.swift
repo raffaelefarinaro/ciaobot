@@ -45,6 +45,11 @@ final class WidgetFeed {
     private static let workspacePreference = "CiaobotWidgetWorkspaces"
     private var subscriptions = Set<AnyCancellable>()
     private var currentOrigin: String?
+    let workspaceChanges = PassthroughSubject<Void, Never>()
+
+    func providesWorkspaces(for origin: Origin) -> Bool {
+        currentOrigin == origin.canonicalKey && session?.currentOrigin == origin && !workspaceChoices.isEmpty
+    }
     private var currentList: ChatListState?
     private var currentActivity: ChatActivityState?
     private var appWorkspace: String?
@@ -80,7 +85,7 @@ final class WidgetFeed {
         let coalescer = WidgetReloadCoalescer { kinds in
             kinds.forEach { WidgetCenter.shared.reloadTimelines(ofKind: $0) }
         }
-        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind) }
+        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, QuickActionsView.kind) }
     }
 
     /// The shortest gap between two reads of one board that a `tasks_changed`
@@ -145,9 +150,12 @@ final class WidgetFeed {
         selections[currentOrigin] = name
         defaults.set(selections, forKey: Self.workspacePreference)
         publishCurrent()
+        workspaceChanges.send()
     }
 
     private func update(list: ChatListState, activity: ChatActivityState, origin: String?) {
+        let previousChoices = workspaceChoices
+        let changedServer = origin != currentOrigin
         if origin != currentOrigin {
             taskReads.removeAll()
             currentOrigin = origin
@@ -157,6 +165,7 @@ final class WidgetFeed {
         currentList = list
         currentActivity = activity
         publishCurrent()
+        if changedServer || previousChoices != workspaceChoices { workspaceChanges.send() }
     }
 
     private func publishCurrent() {
@@ -305,11 +314,16 @@ final class WidgetFeed {
 
     private func publish(_ value: WidgetContent) {
         var content = Self.routeBoards(value, previous: published)
+        var server: WidgetServerChoice?
         if let currentOrigin, let origin = Origin(currentOrigin) {
-            content.serverLabel = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
-                ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+            let local = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+            content.serverLabel = local ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+            server = local ? .thisMac : WidgetServerChoice(origin: currentOrigin, label: content.serverLabel ?? "Current server")
+        } else if content.status == .closed {
+            server = published?.quickActionServer
         }
-        let snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
+        var snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
+        snapshot.quickActionServer = server
         do {
             if let hosts {
                 let shelfFile = file.deletingLastPathComponent().appendingPathComponent("widget-servers.json")
@@ -349,7 +363,8 @@ final class WidgetFeed {
             reload()
             return
         }
-        let changed = published?.content != content || published?.routeKey != routeKey
+        let changed = published?.content != content || published?.routeKey != routeKey ||
+            published?.quickActionServer != snapshot.quickActionServer
         published = snapshot
         if changed {
             reload()

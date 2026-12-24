@@ -38,9 +38,11 @@ private final class FakeRunner: TakeoverRunning {
         return command == "finish" && arguments.contains("--done") ? "finish --done" : command
     }
 
-    func run(_ arguments: [String]) async throws -> (status: Int32, json: Data) {
+    var backupCommands: [String] = []
+    func run(_ arguments: [String], allowBackup: Bool) async throws -> (status: Int32, json: Data) {
         calls.append(arguments)
         let key = Self.key(for: arguments)
+        if allowBackup { backupCommands.append(key) }
         log.add("cmd:" + key)
         if let onRun { await onRun(key) }
         if key == "finish", engineJournalsTrash { journalTrashOffered = true }
@@ -136,6 +138,8 @@ final class EngineTakeoverTests: XCTestCase {
     private var engine: FakeEngine!
     private var trash: FakeTrash!
     private var prompted: [Int] = []
+    private var questions: [EngineTakeover.Confirmation] = []
+    private let token = String(repeating: "a0", count: 32)
     private var current: EngineTakeover?
 
     override func setUpWithError() throws {
@@ -166,17 +170,19 @@ final class EngineTakeoverTests: XCTestCase {
     private func planJSON(
         action: String, reason: String = "", sha: String = "abc123", activeChats: Int = 0,
         oldRunning: Bool = false, trash: [[String: String]] = [], resumeId: String = "",
-        runtimePath: String? = nil, workspacePath: String? = nil, advice: String? = nil
+        runtimePath: String? = nil, workspacePath: String? = nil, advice: String? = nil,
+        upgradeToken: String? = nil, oldVersion: String = "1.10.0"
     ) -> String {
         var object: [String: Any] = [
             "action": action, "reason": reason, "label": "com.ciao.server",
             "plist": home.home.appendingPathComponent("Library/LaunchAgents/com.ciao.server.plist").path,
             "plist_sha256": sha, "workspace": workspacePath ?? workspace.path, "runtime_root": runtimePath ?? runtime.path,
-            "port": 8443, "program_kind": "installer_env", "old_version": "1.10.0",
+            "port": 8443, "program_kind": "installer_env", "old_version": oldVersion,
             "old_running": oldRunning, "active_chats": activeChats, "trash": trash,
             "left_in_place": [String](), "dropped_env": [String](), "resume_id": resumeId,
         ]
         if let advice { object["advice"] = advice }
+        if let upgradeToken { object["upgrade_token"] = upgradeToken }
         return json(object)
     }
 
@@ -208,8 +214,9 @@ final class EngineTakeoverTests: XCTestCase {
         let takeover = EngineTakeover(
             runner: runner, supervisor: engine, trash: trash, home: home,
             labelOverride: labelOverride,
-            confirmMove: { [self] chats in
-                prompted.append(chats)
+            confirmMove: { [self] question in
+                prompted.append(question.activeChats)
+                questions.append(question)
                 return confirm
             },
             windowVisible: { windowVisible },
@@ -250,7 +257,7 @@ final class EngineTakeoverTests: XCTestCase {
         case .done(let left): return "done:\(left.count)"
         case .deferred(let origin): return "deferred:\(origin?.url.absoluteString ?? "-")"
         case .refused(let code, let origin, _): return "refused:\(code):\(origin?.url.absoluteString ?? "-")"
-        case .rolledBack(let code, let origin): return "rolledBack:\(code):\(origin?.url.absoluteString ?? "-")"
+        case .rolledBack(let code, let origin, _): return "rolledBack:\(code):\(origin?.url.absoluteString ?? "-")"
         }
     }
 
@@ -291,9 +298,24 @@ final class EngineTakeoverTests: XCTestCase {
         XCTAssertEqual(card?.canTryAgain, true)
     }
 
-    /// Advice is carried only for service_missing; other refusals keep their fixed copy.
+    func testUpgradeAdviceIsFilteredBeforeLimitingAndShownLiterally() async {
+        for code in ["engine_too_old", "unfinished_migration"] {
+            let text = "[step](file:///tmp/example) `echo test`"
+            let raw = String(repeating: "\u{202E}\u{0000}", count: 1400) + text + "\n" + String(repeating: "x", count: 1400)
+            runner.answers["plan"] = planJSON(action: "refuse", reason: code, advice: raw)
+            let outcome = await makeTakeover().runIfNeeded()
+            guard case .refused(_, _, let advice) = outcome else { return XCTFail(describe(outcome)) }
+            XCTAssertTrue(advice.hasPrefix(text + " x"))
+            XCTAssertEqual(advice.unicodeScalars.count, TakeoverCopy.adviceLimit + 1)
+            let card = ConnectionResult(outcome: outcome)
+            XCTAssertEqual(card?.nextStep, advice)
+            XCTAssertNil(card?.upgradeGuide)
+        }
+        XCTAssertEqual(runner.calls, [["plan", "--json"], ["plan", "--json"]])
+    }
+
     func testAdviceIsDroppedForOtherRefusals() async {
-        runner.answers["plan"] = planJSON(action: "refuse", reason: "unfinished_migration", advice: "Finish 1.10")
+        runner.answers["plan"] = planJSON(action: "refuse", reason: "downgrade", advice: "Finish 1.10")
         let outcome = await makeTakeover().runIfNeeded()
         guard case .refused(_, _, let advice) = outcome else { return XCTFail(describe(outcome)) }
         XCTAssertEqual(advice, "")
@@ -303,7 +325,7 @@ final class EngineTakeoverTests: XCTestCase {
         runner.answers["plan"] = planJSON(action: "takeover", activeChats: 2, oldRunning: true)
         let takeover = EngineTakeover(
             runner: runner, supervisor: engine, trash: trash, home: home, labelOverride: nil,
-            confirmMove: { [self] chats in prompted.append(chats); return false },
+            confirmMove: { [self] question in prompted.append(question.activeChats); return false },
             windowVisible: { true }, readyTimeout: 1, pollInterval: 0.001
         )
         let outcome = await takeover.runIfNeeded()
@@ -329,6 +351,153 @@ final class EngineTakeoverTests: XCTestCase {
     }
 
     // MARK: The move
+
+    func testIdleUpgradeRequiresVisibleApprovalAndLaterKeepsOldOrigin() async {
+        runner.answers["plan"] = planJSON(action: "takeover", oldRunning: true, upgradeToken: token, oldVersion: "1.8.2")
+        for visible in [false, true] {
+            let result = await makeTakeover(windowVisible: visible, confirm: !visible).runIfNeeded()
+            XCTAssertEqual(describe(result), "deferred:\(oldOriginText)")
+        }
+        XCTAssertEqual(prompted, [0])
+        XCTAssertEqual(questions.first?.confirm, "Upgrade now")
+        XCTAssertEqual(questions.first?.title, "Upgrade Ciaobot 1.8.2?")
+        XCTAssertFalse(questions.first?.body.contains("interrupt") ?? true)
+        XCTAssertEqual(log.events, ["cmd:plan", "cmd:plan"])
+    }
+
+    func testOpeningAfterLoginReplansOnceAndLaterDoesNotReopenThePrompt() async {
+        var visible = false
+        let takeover = EngineTakeover(
+            runner: runner, supervisor: engine, trash: trash, home: home, labelOverride: nil,
+            confirmMove: { [self] question in questions.append(question); return false },
+            windowVisible: { visible }
+        )
+        runner.answers["plan"] = planJSON(action: "takeover", oldRunning: true, upgradeToken: token)
+        _ = await takeover.runIfNeeded()
+        XCTAssertTrue(takeover.awaitingUpgradeWindow)
+        takeover.checkPendingUpgrade()
+        XCTAssertFalse(takeover.isRunning)
+        runner.answers["plan"] = planJSON(action: "takeover", activeChats: 1, oldRunning: true,
+                                          upgradeToken: String(repeating: "b", count: 64))
+        visible = true
+        takeover.checkPendingUpgrade()
+        XCTAssertTrue(takeover.isRunning)
+        _ = await takeover.runIfNeeded()
+        XCTAssertFalse(takeover.awaitingUpgradeWindow)
+        takeover.checkPendingUpgrade()
+        XCTAssertFalse(takeover.isRunning)
+        XCTAssertEqual(questions.map(\.title), ["Upgrade Ciaobot 1.10.0?"])
+        XCTAssertEqual(questions.first?.confirm, "Upgrade now")
+        XCTAssertEqual(questions.first?.activeChats, 1)
+        XCTAssertEqual(log.events, ["cmd:plan", "cmd:plan"])
+    }
+
+    func testApprovedUpgradeUsesOnePromptAndOnlyApplyGetsTheToken() async throws {
+        try answerHappyPath(trash: [])
+        runner.answers["plan"] = planJSON(action: "takeover", activeChats: 2, oldRunning: true, upgradeToken: token)
+        let takeover = makeTakeover()
+        var statuses: [String] = []
+        let subscription = takeover.$checkStatus.compactMap { $0 }.sink { statuses.append($0) }
+        defer { subscription.cancel() }
+        let outcome = await takeover.runIfNeeded()
+        XCTAssertEqual(describe(outcome), "done:0")
+        XCTAssertEqual(prompted, [2])
+        XCTAssertEqual(questions.first?.confirm, "Upgrade now")
+        XCTAssertTrue(questions.first?.body.contains("interrupt 2 active chats") == true)
+        XCTAssertEqual(applyOf(runner.calls), ["apply", "--json", "--expect-sha256", "abc123", "--upgrade-token", token])
+        XCTAssertEqual(runner.calls.filter { $0.contains(token) }.count, 1)
+        XCTAssertEqual(runner.backupCommands, ["apply", "finish"])
+        XCTAssertEqual(statuses, [ConnectionResult.checkingTitle, "Backing up and upgrading Ciaobot…",
+                                  "Verifying Ciaobot and your workspace…"])
+        XCTAssertNil(takeover.checkStatus)
+    }
+
+    func testMalformedUpgradeCannotBecomeAPlainMove() async {
+        for bad in ["x", token.uppercased(), token + "\u{0000}"] {
+            runner.answers["plan"] = planJSON(action: "takeover", upgradeToken: bad)
+            let outcome = await makeTakeover().runIfNeeded()
+            XCTAssertEqual(describe(outcome), "refused:plan_failed:-")
+        }
+        XCTAssertTrue(prompted.isEmpty)
+        XCTAssertNil(applyOf(runner.calls))
+    }
+
+    func testApprovedJournalResumesWithOnlyItsHash() async throws {
+        try answerHappyPath(trash: [])
+        try writeJournal("T1")
+        runner.answers["plan"] = planJSON(action: "resume", resumeId: "T1", upgradeToken: token)
+        runner.lostFirst["finish"] = 1
+        let outcome = await makeTakeover().runIfNeeded()
+        XCTAssertEqual(describe(outcome), "done:0")
+        XCTAssertTrue(prompted.isEmpty)
+        XCTAssertEqual(applyOf(runner.calls), ["apply", "--json", "--expect-sha256", "journalsha"])
+        XCTAssertEqual(runner.backupCommands, ["apply", "finish", "finish"])
+    }
+
+    func testOrdinaryMoveKeepsShortFinishTimeoutEvenOnRetry() async throws {
+        try answerHappyPath(trash: [])
+        runner.lostFirst["finish"] = 1
+        let outcome = await makeTakeover().runIfNeeded()
+        XCTAssertEqual(describe(outcome), "done:0")
+        XCTAssertTrue(runner.backupCommands.isEmpty)
+    }
+
+    func testUpgradeFailureRetainsSpecificMessageOnlyAfterConfirmedRollback() async {
+        runner.answers["plan"] = planJSON(action: "takeover", upgradeToken: token)
+        runner.answers["apply"] = json(["ok": false, "id": "T1", "state": "stopping",
+                                        "reason": "legacy_upgrade_failed", "message": "Free\u{202E} 1 GB."])
+        for restored in [true, false] {
+            runner.answers["rollback"] = json(["ok": restored])
+            let outcome = await makeTakeover().runIfNeeded()
+            let card = ConnectionResult(outcome: outcome)
+            XCTAssertEqual(card?.nextStep, restored ? "Free 1 GB." : nil)
+            XCTAssertEqual(card?.canTryAgain, restored)
+            XCTAssertEqual(card?.reason.contains("restored your previous setup") == true, restored)
+            XCTAssertEqual(runner.calls.last, ["rollback", "--json", "--id", "T1"])
+        }
+        XCTAssertNil(log.index(of: "start"))
+    }
+
+    func testUnconfirmedRestorationDropsApplyGuidanceBeforeBuildingTheCard() async {
+        runner.answers["plan"] = planJSON(action: "takeover", upgradeToken: token)
+        runner.answers["apply"] = json(["ok": false, "id": "T1", "state": "plist_removed",
+                                        "reason": "legacy_upgrade_failed", "message": "Free disk space and try again."])
+        for (reply, expected) in [("{}", "rollback_unconfirmed"), ("{\"ok\":false}", "rollback_failed")] {
+            runner.answers["rollback"] = reply
+            let outcome = await makeTakeover().runIfNeeded()
+            guard case .refused(let code, _, let advice) = outcome else { return XCTFail(describe(outcome)) }
+            XCTAssertEqual(code, expected)
+            XCTAssertTrue(advice.isEmpty)
+            let card = ConnectionResult(outcome: outcome)
+            XCTAssertEqual(card?.kind, .failure)
+            XCTAssertEqual(card?.canTryAgain, false)
+            XCTAssertNil(card?.nextStep)
+            XCTAssertFalse(card?.announcement.contains("try again") ?? true)
+            XCTAssertTrue(card?.announcement.contains("Contact support") == true)
+        }
+    }
+
+    func testChangedApprovalRequiresANewCheckAndDoesNotRetryApply() async {
+        runner.answers["plan"] = planJSON(action: "takeover", upgradeToken: token)
+        runner.answers["apply"] = json(["ok": false, "id": "", "reason": "upgrade_confirmation_required"])
+        let result = await makeTakeover().runIfNeeded()
+        XCTAssertEqual(ConnectionResult(outcome: result)?.title, "Review the upgrade again")
+        XCTAssertEqual(log.events, ["cmd:plan", "cmd:apply"])
+    }
+
+    func testFailedWorkspaceRestoreDoesNotRecommendAnUpgradeRetry() async {
+        runner.answers["plan"] = planJSON(action: "takeover", upgradeToken: token)
+        runner.answers["apply"] = json(["ok": false, "id": "T1", "state": "plist_removed",
+                                        "reason": "legacy_upgrade_failed", "message": "Try again."])
+        runner.answers["rollback"] = json(["ok": false, "reason": "workspace_restore_failed"])
+        let result = await makeTakeover().runIfNeeded()
+        let card = ConnectionResult(outcome: result)
+        XCTAssertEqual(card?.kind, .failure)
+        XCTAssertEqual(card?.canTryAgain, false)
+        XCTAssertEqual(card?.nextStep, "Ciaobot could not restore the workspace backup.")
+        XCTAssertTrue(card?.reason.contains("Contact support") == true)
+        XCTAssertEqual(runner.backupCommands, ["apply", "rollback"])
+    }
 
     func testADoneTakeoverForgetsSavedHostsThatPointAtTheMovedEngine() async throws {
         let defaults = UserDefaults(suiteName: IsolatedDefaults.makeName("TakeoverHosts"))!
@@ -849,11 +1018,11 @@ final class EngineTakeoverTests: XCTestCase {
         try answerHappyPath(trash: [candidate(envRoot)])
         runner.lostFirst = ["finish": 2, "rollback": 2]
         let outcome = await makeTakeover().runIfNeeded()
-        XCTAssertEqual(describe(outcome), "refused:state_unknown:-")
+        XCTAssertEqual(describe(outcome), "refused:rollback_unconfirmed:-")
         XCTAssertEqual(log.count(prefix: "cmd:rollback"), 2)
         XCTAssertTrue(trash.trashed.isEmpty)
-        XCTAssertEqual(TakeoverCopy.notice(for: outcome), TakeoverCopy.stateUnknown)
-        XCTAssertFalse(TakeoverCopy.stateUnknown.contains("kept for support"))
+        XCTAssertEqual(TakeoverCopy.notice(for: outcome), TakeoverCopy.rollbackFailed)
+        XCTAssertTrue(ConnectionResult(outcome: outcome)?.title.contains("couldn’t confirm") == true)
         XCTAssertFalse(EngineTakeover.savesExternalChoice(outcome))
     }
 
@@ -1299,7 +1468,7 @@ final class EngineTakeoverTests: XCTestCase {
             commandLine: { arguments in
                 TakeoverCommandLine(executable: script, arguments: arguments, environment: [:], workingDirectory: self.tmp)
             },
-            timeout: { _ in timeout },
+            timeout: { _, _ in timeout },
             exitWait: exitWait
         )
     }
@@ -1365,12 +1534,15 @@ final class EngineTakeoverTests: XCTestCase {
     }
 
     func testTheCommandLimitsAreAboveTheEngineWorstCase() {
-        XCTAssertEqual(TakeoverTimeouts.apply, 180)
-        XCTAssertEqual(TakeoverTimeouts.rollback, 180)
-        XCTAssertGreaterThanOrEqual(TakeoverTimeouts.forCommand(["apply", "--json"]), 180)
-        XCTAssertGreaterThanOrEqual(TakeoverTimeouts.forCommand(["rollback", "--json"]), 180)
-        XCTAssertEqual(TakeoverTimeouts.forCommand(["plan", "--json"]), 30)
-        XCTAssertEqual(TakeoverTimeouts.forCommand(["finish", "--json", "--id", "T1"]), 30)
+        for command in ["apply", "rollback"] {
+            XCTAssertEqual(TakeoverTimeouts.forCommand([command, "--json"]), 180)
+            XCTAssertEqual(TakeoverTimeouts.forCommand([command, "--json"], allowBackup: true), 900)
+        }
+        XCTAssertEqual(TakeoverTimeouts.forCommand(["plan", "--json"]), 300)
+        let finish = ["finish", "--json", "--id", "T1"]
+        XCTAssertEqual(TakeoverTimeouts.forCommand(finish), 30)
+        XCTAssertEqual(TakeoverTimeouts.forCommand(finish, allowBackup: true), 900)
+        XCTAssertEqual(TakeoverTimeouts.forCommand(finish + ["--done"], allowBackup: true), 30)
     }
 
     /// A child that ignores SIGTERM (and passes its ignore on to its own children)
@@ -1431,15 +1603,21 @@ final class EngineTakeoverTests: XCTestCase {
     /// The race the lock closes: the command ends after its TERM and before the
     /// KILL is due. The KILL must not follow, and a KILL that is already due
     /// after `finish()` sends nothing.
-    func testACommandThatEndsAfterTermNeverGetsTheKill() async throws {
+    func testACommandThatEndsAfterTermNeverGetsTheKill() throws {
         let sent = SignalRecorder()
         let watchdog = ProcessGroupWatchdog(pid: 1234, grace: 0.2, send: { _, signal in sent.add(signal) })
-        watchdog.arm(after: 0.01)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        var pending: [(delay: TimeInterval, fire: () -> Void)] = []
+        watchdog.arm(after: 0.01) { delay, fire in pending.append((delay, fire)) }
+        let term = try XCTUnwrap(pending.popLast())
+        XCTAssertEqual(term.delay, 0.01)
+        term.fire()
         XCTAssertEqual(sent.signals, [SIGTERM])
+        let kill = try XCTUnwrap(pending.popLast())
+        XCTAssertEqual(kill.delay, 0.2)
         watchdog.finish()
         watchdog.forceKill()
-        try await Task.sleep(nanoseconds: 300_000_000)
+        kill.fire()
+        XCTAssertTrue(pending.isEmpty)
         XCTAssertEqual(sent.signals, [SIGTERM], "no SIGKILL once the command has finished")
     }
 
@@ -1448,7 +1626,9 @@ final class EngineTakeoverTests: XCTestCase {
     func testTheStateUnknownCopyNeverClaimsTheOldEngineStaysPut() {
         XCTAssertFalse(TakeoverCopy.stateUnknown.contains("stays in place"))
         XCTAssertEqual(TakeoverCopy.notice(for: .refused(code: "state_unknown", oldOrigin: nil)), TakeoverCopy.stateUnknown)
-        XCTAssertEqual(TakeoverCopy.notice(for: .refused(code: "plan_failed", oldOrigin: nil)), TakeoverCopy.stateUnknown)
+        let failed = EngineTakeover.Outcome.refused(code: "plan_failed", oldOrigin: nil)
+        XCTAssertEqual(TakeoverCopy.notice(for: failed), TakeoverCopy.checkFailed)
+        XCTAssertTrue(ConnectionResult(outcome: failed)?.nextStep?.contains("workspace drive") == true)
     }
 
     func testATransientRefusalGetsTheRetryCopy() {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import type { OnboardingSummaryItem } from '../../lib/onboarding'
 import OnboardingStack from './OnboardingStack.vue'
 defineProps<{ items: readonly OnboardingSummaryItem[]; loading: boolean }>()
@@ -7,17 +8,17 @@ function internalHref(href?: string): string | undefined { return href?.startsWi
 </script>
 
 <template>
-  <OnboardingStack as="section" aria-label="Setup summary">
-    <p v-if="loading" role="status">Checking setup…</p>
+  <OnboardingStack as="section" :aria-label="t('Setup summary')">
+    <p v-if="loading" role="status">{{ t('Checking setup…') }}</p>
     <ul v-else class="summary-list">
       <li v-for="item in items" :key="item.id" class="summary-row">
         <div class="summary-text">
-          <span class="summary-label">{{ item.label }}</span>
+          <span class="summary-label">{{ t(item.label) }}</span>
           <span class="summary-value">{{ item.value }}</span>
         </div>
         <div class="summary-side">
-          <span class="summary-state" :data-state="item.state">{{ stateLabel[item.state] }}</span>
-          <a v-if="internalHref(item.href)" :href="internalHref(item.href)">Review</a>
+          <span class="summary-state" :data-state="item.state">{{ t(stateLabel[item.state]) }}</span>
+          <a v-if="internalHref(item.href)" :href="internalHref(item.href)">{{ t('Review') }}</a>
         </div>
       </li>
     </ul>

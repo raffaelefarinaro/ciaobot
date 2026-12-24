@@ -24,6 +24,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 
+.composer-surface:has(> .waves) { position: relative; }
 .composer-surface:focus-within {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
   box-shadow: 0 12px 40px rgb(0 0 0 / 12%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
@@ -71,7 +72,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   min-height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   background: var(--bg-elev);
   color: var(--fg2);
   font: inherit;
@@ -90,15 +91,6 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   white-space: nowrap;
 }
 .composer-surface .composer-chip-label { max-width: 30ch; }
-.composer-surface .composer-chip-sep { flex: none; margin: 0 -6px; white-space: pre; }
-.composer-surface .composer-model-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-}
-
 .composer-surface .composer-kbd {
   margin-right: 6px;
   flex: none;
@@ -134,7 +126,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--fg2);
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
@@ -147,7 +139,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   transition: background 120ms var(--ease), transform 120ms var(--ease);
   background: var(--accent);
@@ -163,9 +155,10 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   .composer-surface .chat-input { font-size: max(16px, var(--text-base)); }
 }
 @media (max-width: 520px) {
-  .composer-surface .composer-chip--named .composer-chip-provider,
-  .composer-surface .composer-chip--named .composer-chip-sep { display: none; }
-  .composer-surface .composer-chip--named .composer-chip-label { min-width: min(8ch, 100%); }
+  /* No room to spare on a phone: the chips tighten, and their labels carry no
+     minimum width, so a chip shrinks by ellipsising its label and keeps its
+     icon and dropdown arrow inside its border. */
+  .composer-surface .composer-chip { gap: var(--space-1); padding: 0 var(--space-2); }
 }
 @media (pointer: coarse), (max-width: 700px) {
   .composer-surface .composer-chip { min-height: var(--touch); }
@@ -179,13 +172,11 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 @media (max-width: 767px) {
   .composer-surface .chat-input { padding: 12px; line-height: 1.25; min-height: var(--touch); }
 }
-@media (max-width: 768px) and (pointer: coarse) {
-  .composer-surface .composer-chip,
-  .composer-surface .image-btn,
-  .composer-surface .send-btn { border-radius: 999px; }
+@container chat-composer (max-width: 440px) {
+  .composer-surface .composer-kbd { display: none; }
 }
 @container chat-composer (max-width: 320px) {
-  .composer-surface .composer-kbd { display: none; }
+  .composer-surface .composer-chip--named { gap: var(--space-1); padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-surface { transition: none; }

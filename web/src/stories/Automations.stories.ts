@@ -60,6 +60,7 @@ const loadedHooks = webhooks(() => json({ triggers: [trigger] }))
 const automationRoutes = (component: Component) => [
   { path: '/schedules', component },
   { path: '/schedules/:scheduleId', component },
+  { path: '/artifacts/:artifactId', component: defineComponent({ render: () => h('p', 'Synthetic artifact') }) },
   { path: '/automations/loops', component },
   { path: '/automations/webhooks', component },
   { path: '/chat/:chatId', component: defineComponent({ render: () => h('p', 'Synthetic result chat') }) },
@@ -108,7 +109,12 @@ const seedFullWorkspace = (pinia: Pinia) => {
     { ...schedule, schedule_id: 'loop', title: 'Check the nightly build', frequency: 'interval', interval_minutes: 5, web_chat_id: 'chat-loop', owner_chat_id: 'chat-loop', expires_at: at(90), max_runs: 12, run_count: 3, next_run: at(2), context_label: 'Fix flaky export test' },
   ] as Schedule[]
   store.schedulesLoaded = true
-  useProjectStore(pinia).chats = [{ chat_id: 'chat-loop', title: 'Fix flaky export test' }] as never
+  useProjectStore(pinia).chats = [
+    { chat_id: 'chat-loop', title: 'Fix flaky export test' },
+    { chat_id: 'chat-brief', title: 'Morning briefing result' },
+    { chat_id: 'chat-care', title: 'Workspace care' },
+    { chat_id: 'chat-run', title: 'Plugin submission' },
+  ] as never
 }
 const seedSchedules = (pinia: Pinia) => {
   const store = useTaskStore(pinia)
@@ -172,7 +178,9 @@ function detailStory(row: Schedule, width?: number): Pick<Story, 'parameters' | 
       const tasks = useTaskStore(pinia)
       tasks.schedules = [row]
       tasks.schedulesLoaded = true
-      useProjectStore(pinia).chats = [{ chat_id: 'chat-brief', title: 'Morning briefing result' }] as never
+      useProjectStore(pinia).chats = row.last_run_chat_id
+        ? [{ chat_id: row.last_run_chat_id, title: `${row.title} result` }] as never
+        : []
     }, `/schedules/${row.schedule_id}`, width),
   }
 }
@@ -287,21 +295,52 @@ export const SidebarSection: Story = {
   },
 }
 
+const artifactsRoute = {
+  method: 'GET' as const, path: '/api/artifacts?workspace=personal',
+  respond: () => json({ artifacts: [{ id: 'briefing', title: 'Weekly briefing', project_id: 'story-project', archived: false }] }),
+}
+export const ArtifactSchedulesNarrow: Story = {
+  parameters: { fixture: { routes: [artifactsRoute, emptyHooks] } },
+  render: () => routedPanel(pinia => {
+    const tasks = useTaskStore(pinia)
+    const target = { ...schedule, artifact_id: 'briefing', context_label: 'Weekly briefing' }
+    tasks.schedules = [
+      target,
+      { ...target, schedule_id: 'friday', frequency: 'weekly', days_of_week: ['fri'], title: 'Friday review', enabled: false },
+      { ...schedule, schedule_id: 'other', title: 'Other project' },
+    ]
+    tasks.schedulesLoaded = true
+  }, '/schedules?artifact_id=briefing', 360),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByRole('link', { name: 'Weekly briefing' })).toHaveAttribute('href', '/artifacts/briefing')
+    expect(canvas.getByRole('link', { name: /Friday review/ })).toHaveAttribute('href', '/schedules/friday?artifact_id=briefing')
+    expect(canvas.queryByText('Other project')).toBeNull()
+    expect(canvas.getByRole('button', { name: 'New routine' })).toBeEnabled()
+  },
+}
 export const NewSchedule: Story = {
+  parameters: { fixture: { routes: [artifactsRoute] } },
   render: form,
   play: async ({ canvas, userEvent }) => {
     expect(await canvas.findByRole('form', { name: 'New automation' })).toBeTruthy()
+    expect(canvas.getByLabelText('Command (optional)')).toHaveValue('')
+    expect(canvas.getByRole('textbox', { name: 'Prompt' })).toBeVisible()
+    await userEvent.click(canvas.getByText('Title and description (optional)'))
+    expect(canvas.getByLabelText('Title (optional)')).toBeVisible()
+    await userEvent.click(canvas.getByText('Title and description (optional)'))
     expect(canvas.getByRole('button', { name: 'Create automation' })).toBeDisabled()
     const frequency = canvas.getByLabelText('Repeats')
     await userEvent.selectOptions(frequency, 'interval')
     expect(canvas.getByLabelText('Every')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'once')
-    expect(canvas.getByLabelText('On')).toBeTruthy()
+    expect(canvas.getByLabelText('Date')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'monthly')
     expect(canvas.getByLabelText('Day of month')).toBeTruthy()
     await userEvent.selectOptions(frequency, 'weekly')
     await userEvent.click(canvas.getByRole('button', { name: 'Monday' }))
     expect(canvas.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.selectOptions(canvas.getByLabelText('Deliver to'), 'artifact:briefing')
+    expect((canvas.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement).value).toContain('Refresh this artifact')
   },
 }
 const scheduleModelRoute = {
@@ -335,11 +374,12 @@ export const ProposedSchedule: Story = {
   }),
   play: async ({ canvas }) => {
     expect(await canvas.findByText('Draft · no runs scheduled')).toBeTruthy()
+    expect(canvas.getByLabelText('Title (optional)')).toBeVisible()
     expect(canvas.getByRole('button', { name: 'Create automation' })).toBeDisabled()
   },
 }
 export const NewScheduleModelAndArchive: Story = {
-  parameters: { fixture: { routes: [scheduleModelRoute] } },
+  parameters: { fixture: { routes: [scheduleModelRoute, artifactsRoute] } },
   render: () => connectedRender({ component: NewScheduleForm, seed: (pinia) => {
     const projects = useProjectStore(pinia)
     projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces
@@ -419,7 +459,7 @@ export const WebhookWriteError: Story = {
 }
 
 // A routine whose slot was missed and then run, and that run failed: the
-// server still lists it as missed (so Run all can recover it), with
+// server still lists it as missed, with
 // `missed_reason: 'failed'`. Every surface says it failed, not that it never ran.
 const failedSlot = {
   ...schedule, schedule_id: 'care-failed', title: 'Workspace care (Personal)', scope: 'system',
@@ -440,7 +480,9 @@ export const SchedulesPageFailedSlot: Story = {
   parameters: { fixture: { routes: [emptyHooks] } },
   render: () => routedPanel(seedFailedSlot),
   play: async ({ canvas }) => {
-    expect(await canvas.findByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Workspace care (Personal) ran but failed.')
+    const notice = within(await canvas.findByRole('region', { name: 'Needs attention' }))
+    expect(notice.getByRole('link', { name: /Open run chat/ })).toHaveAttribute('href', '/chat/chat-care-failed')
+    expect(notice.getByRole('button', { name: /Run again/ })).toBeEnabled()
     expect(canvas.getByRole('region', { name: 'System routines' })).toHaveTextContent('failed')
   },
 }
@@ -449,6 +491,7 @@ export const ScheduleDetailFailedSlot: Story = {
   play: async ({ canvas }) => {
     const status = within(await canvas.findByRole('region', { name: 'Status' }))
     expect(status.getByText(/started but failed/)).toBeVisible()
+    expect(canvas.getByRole('button', { name: 'Open run chat' })).toBeEnabled()
   },
 }
 export const SidebarFailedSlot: Story = {

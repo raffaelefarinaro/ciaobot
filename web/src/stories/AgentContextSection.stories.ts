@@ -15,6 +15,7 @@ type Story = StoryObj<typeof meta>
 export const Default: Story = {
   play: async ({ canvas, userEvent }) => {
     expect(canvas.getByRole('meter').getAttribute('aria-valuenow')).toBe('42')
+    await userEvent.click(canvas.getByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByRole('button', { name: /Ciaobot system prompt/ })).toBeTruthy())
@@ -24,11 +25,15 @@ export const Default: Story = {
 }
 export const Loading: Story = {
   parameters: prompt(held),
-  play: async ({ canvas }) => { expect(canvas.getByText('Always loaded')).toBeTruthy() },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Context' }))
+    await waitFor(() => expect(canvas.getByText('Always loaded')).toBeTruthy())
+  },
 }
 export const Failed: Story = {
   parameters: prompt(() => json({ error: 'Unavailable' }, 503)),
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByText('Could not be read just now')).toBeTruthy())
@@ -38,24 +43,17 @@ export const Failed: Story = {
 // An ACP chat: the engine's percentage with the adapter's token counts behind it.
 export const AcpUsage: Story = {
   args: { contextPct: 2.5, contextUsed: 24992, contextSize: 1000000 },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent }) => {
     const meter = canvas.getByRole('meter')
     expect(meter.textContent).toContain('2.5% used')
     expect(meter.getAttribute('title')).toBe('25k of 1M tokens')
     expect(canvas.getByRole('button', { name: 'Compact' })).toBeTruthy()
 
-    // The heading and its quiet action share one type line: the same font box
-    // top and height, so only weight and colour tell them apart.
-    const textBox = (element: Element) => {
-      const range = document.createRange()
-      range.selectNodeContents(element)
-      const rect = range.getBoundingClientRect()
-      return { top: rect.top, height: rect.height }
-    }
-    const heading = textBox(canvas.getByRole('heading', { name: 'Context' }))
-    const action = textBox(canvas.getByRole('button', { name: 'Compact' }))
-    expect(Math.abs(heading.top - action.top)).toBeLessThan(1)
-    expect(Math.abs(heading.height - action.height)).toBeLessThan(1)
+    const heading = canvas.getByRole('button', { name: 'Context' })
+    const action = canvas.getByRole('button', { name: 'Compact' })
+    expect(getComputedStyle(action).borderTopWidth).toBe('1px')
+    await userEvent.click(heading)
+    await waitFor(() => expect(canvas.getByText('Always loaded')).toBeTruthy())
 
     // Always loaded's one label line means its chevron centres on the row.
     const summary = canvas.getByText('Always loaded').closest('summary')!
@@ -73,6 +71,7 @@ export const ProjectGuide: Story = {
   parameters: { fixture: { routes: [route('GET', '/api/system-prompt', () => json({ text: 'Synthetic system prompt' })), route('GET', '/api/workspace-file?exact=1&path=storybook%2FAGENTS.md', () => new Response('Synthetic guide'))] } },
   render: (args) => connectedOwnerStory({ component: AgentContextSection, props: args, seed: pinia => seedInbox(pinia), label: 'agent context' }),
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByText('Workspace guide · read every turn')).toBeTruthy())
@@ -85,6 +84,7 @@ export const RepositoryInstructionsNotFound: Story = {
   parameters: { fixture: { routes: [route('GET', '/api/system-prompt', () => json({ text: '' })), route('GET', '/api/workspace-file?exact=1&path=storybook%2FAGENTS.md', () => new Response('Synthetic guide'))] } },
   render: (args) => connectedOwnerStory({ component: AgentContextSection, props: args, seed: pinia => seedInbox(pinia), label: 'agent context' }),
   play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     const row = await waitFor(() => {
@@ -101,6 +101,7 @@ export const GuideFailed: Story = {
   parameters: { fixture: { routes: [route('GET', '/api/system-prompt', () => json({ text: '' })), route('GET', '/api/workspace-file?exact=1&path=storybook%2FAGENTS.md', () => json({ error: 'unavailable' }, 503)), route('GET', '/api/workspace-file?exact=1&path=storybook%2FCLAUDE.md', () => json({ error: 'unavailable' }, 503))] } },
   render: (args) => connectedOwnerStory({ component: AgentContextSection, props: args, seed: pinia => seedInbox(pinia), label: 'agent context' }),
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByText('Workspace guide')).toBeTruthy())
@@ -119,6 +120,7 @@ export const CopyPrompt: Story = {
     },
   }),
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByRole('button', { name: /Ciaobot system prompt/ })).toBeTruthy())
@@ -134,6 +136,7 @@ export const GuideRetry: Story = {
   parameters: { fixture: { routes: [route('GET', '/api/system-prompt', () => json({ text: '' })), route('GET', '/api/workspace-file?exact=1&path=storybook%2FAGENTS.md', () => ++guideAttempts === 1 ? json({ error: 'unavailable' }, 503) : new Response('Synthetic guide')), route('GET', '/api/workspace-file?exact=1&path=storybook%2FCLAUDE.md', () => json({ error: 'unavailable' }, 503))] } },
   render: (args) => { guideAttempts = 0; return connectedOwnerStory({ component: AgentContextSection, props: args, seed: pinia => seedInbox(pinia), label: 'agent context' }) },
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Context' }))
     const details = (await waitFor(() => canvas.getByText('Always loaded'))).closest('details')!
     if (!details.open) await userEvent.click(canvas.getByText('Always loaded'))
     await waitFor(() => expect(canvas.getByText(/Could not be read just now:/)).toBeTruthy())

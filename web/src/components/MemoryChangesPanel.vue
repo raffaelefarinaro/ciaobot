@@ -1,9 +1,9 @@
 <template>
   <section class="mch" aria-labelledby="mch-title">
-    <h2 id="mch-title" class="mch-title">Changes</h2>
-    <p class="mch-lede">Recorded Care and memory-pass activity, plus notes you confirmed, newest first. Where Undo is available, it opens a chat with the earlier text.</p>
+    <h2 id="mch-title" class="mch-title">{{ t('Changes') }}</h2>
+    <p class="mch-lede">{{ t('Recorded Care and memory-pass activity, plus notes you confirmed, newest first. Where Undo is available, it opens a chat with the earlier text.') }}</p>
 
-    <div class="mch-filters" role="group" aria-label="Show">
+    <div class="mch-filters" role="group" :aria-label="t('Show')">
       <button
         v-for="f in CHANGE_FILTERS"
         :key="f.id"
@@ -12,10 +12,10 @@
         :class="{ active: filter === f.id }"
         :aria-pressed="filter === f.id"
         @click="filter = f.id"
-      >{{ f.label }}</button>
+      >{{ t(f.label) }}</button>
     </div>
 
-    <SkeletonLoader v-if="!feed && !changes.error" label="Loading changes" variant="custom">
+    <SkeletonLoader v-if="!feed && !changes.error" :label="t('Loading changes')" variant="custom">
       <template v-for="group in 2" :key="group">
         <section class="mch-group" data-sk-change-group>
           <div class="mch-group-head">
@@ -38,17 +38,17 @@
       </template>
     </SkeletonLoader>
     <div v-else-if="!feed" class="mch-note mch-note--error" role="alert">
-      Could not read the changes: {{ changes.error }}
-      <button type="button" class="btn-small mch-retry" @click="changes.refresh({ force: true })">Try again</button>
+      {{ t('Could not read the changes:') }} {{ changes.error }}
+      <button type="button" class="btn-small mch-retry" @click="changes.refresh({ force: true })">{{ t('Try again') }}</button>
     </div>
 
     <template v-else>
       <p v-if="feed.undo_log === 'unreadable'" class="mch-note">
-        The undo log (Workspace/Memory-Consolidations.md) could not be read safely, so replaced and removed lines are not listed.
+        {{ t('The undo log (Workspace/Memory-Consolidations.md) could not be read safely, so replaced and removed lines are not listed.') }}
       </p>
-      <p v-else-if="feed.undo_log === 'tail'" class="mch-note">The undo log is long; only its newest entries are listed.</p>
-      <p v-if="feed.managed_notes_available === false" class="mch-note">Could not read the managed note receipts.</p>
-      <p v-if="changes.error" class="mch-note">Could not refresh. Showing the last list read.</p>
+      <p v-else-if="feed.undo_log === 'tail'" class="mch-note">{{ t('The undo log is long; only its newest entries are listed.') }}</p>
+      <p v-if="feed.managed_notes_available === false" class="mch-note">{{ t('Could not read the managed note receipts.') }}</p>
+      <p v-if="changes.error" class="mch-note">{{ t('Could not refresh. Showing the last list read.') }}</p>
       <p class="sr-only" role="status">{{ status }}</p>
 
       <p v-if="!groups.length" class="mch-empty">{{ emptyWords }}</p>
@@ -75,7 +75,7 @@
                 <g v-else-if="entryMark(entry).glyph === 'task'"><rect x="4" y="4" width="16" height="16" rx="2" /><polyline points="8 12 11 15 16 9" /></g>
                 <path v-else d="M4 5h16v11H9l-5 4z" />
               </svg>
-              <span class="sr-only">{{ entryMark(entry).label }}:</span>
+              <span class="sr-only">{{ t(entryMark(entry).label) }}:</span>
             </span>
             <div class="mch-body">
               <p class="mch-sentence">{{ entrySentence(entry) }}</p>
@@ -87,21 +87,21 @@
                 type="button"
                 class="btn-small mch-undo"
                 :disabled="opening !== ''"
-                :aria-label="clipLabel(`Undo in a chat: ${entrySentence(entry)}`)"
+                :aria-label="clipLabel(`${t('Undo in a chat')}: ${entrySentence(entry)}`)"
                 @click="undo(entry)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" />
                 </svg>
-                <span>{{ opening === entry.id ? 'Opening…' : 'Undo' }}</span>
+                <span>{{ opening === entry.id ? t('Opening…') : t('Undo') }}</span>
               </button>
               <button
                 v-else-if="canReviewSuggestion(entry)"
                 type="button"
                 class="mch-link"
-                :aria-label="clipLabel(`Review: ${entrySentence(entry)}`)"
+                :aria-label="clipLabel(`${t('Review')}: ${entrySentence(entry)}`)"
                 @click="review(entry)"
-              >Review</button>
+              >{{ t('Review') }}</button>
             </div>
           </li>
         </ul>
@@ -111,6 +111,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -145,8 +146,8 @@ const groups = computed(() => (feed.value ? filterGroups(feed.value.groups, filt
 const titles = computed(() => passTitles(feed.value?.groups ?? []))
 const now = new Date()
 const emptyWords = computed(() => filter.value === 'all'
-  ? 'Nothing recorded yet. Lines Ciaobot replaces or removes, care runs, skill suggestions and chats read for memory show up here.'
-  : 'Nothing of this kind recorded.')
+  ? t('Nothing recorded yet. Lines Ciaobot replaces or removes, care runs, skill suggestions and chats read for memory show up here.')
+  : t('Nothing of this kind recorded.'))
 
 const opening = ref('')
 const status = ref('')
@@ -169,7 +170,7 @@ async function undo(entry: ChangeEntry): Promise<void> {
       title: undoChatTitle(entry),
       workspace: current.workspace,
     })
-    if (chat) status.value = 'Opened a chat to put the earlier text back.'
+    if (chat) status.value = t('Opened a chat to put the earlier text back.')
   } finally {
     opening.value = ''
   }

@@ -1,12 +1,12 @@
 """Keep the product documentation entrance and its website links navigable."""
 
+import os
+import re
 from html.parser import HTMLParser
 from pathlib import Path
-import re
 from urllib.parse import unquote, urlsplit
 
 import pytest
-
 
 ROOT = Path(__file__).parents[1]
 SITE_URL = "https://www.raffaelefarinaro.com/ciaobot/"
@@ -19,12 +19,15 @@ class PageLinks(HTMLParser):
         self.links: list[str] = []
         self.ids: set[str] = set()
         self.videos: list[dict[str, str | None]] = []
+        self.releases: list[tuple[str, str | None]] = []
         self.feed(text)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         if tag == "video":
             self.videos.append(attributes)
+        if tag == "section" and (release := attributes.get("data-release")):
+            self.releases.append((release, attributes.get("id")))
         if identifier := attributes.get("id"):
             self.ids.add(identifier)
         if tag == "a" and (href := attributes.get("href")):
@@ -41,7 +44,8 @@ def markdown_ids(text: str) -> set[str]:
 
 @pytest.mark.parametrize(
     "relative",
-    ["README.md", "docs/README.md", "site/index.html", "site/models.html", "site/memory.html", "site/migrate.html"],
+    ["README.md", "docs/README.md", "site/index.html", "site/models.html", "site/memory.html",
+     "site/migrate.html", "site/features.html", "site/releases.html", "site/it/index.html", "site/it/features.html"],
 )
 def test_documentation_entry_links_resolve(relative: str) -> None:
     source = ROOT / relative
@@ -78,6 +82,33 @@ def test_documentation_entry_links_resolve(relative: str) -> None:
                 else markdown_ids(target_text)
             )
             assert unquote(url.fragment) in ids, f"{relative}: missing anchor for {href}"
+
+
+def test_visual_notes_have_stable_version_links_in_changelog_order() -> None:
+    page = PageLinks((ROOT / "site/releases.html").read_text(encoding="utf-8"))
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    versions = re.findall(r"^## (v\d+\.\d+\.\d+) -", changelog, re.MULTILINE)
+    releases = page.releases.copy()
+    # The cut runs local tests after bumping the version but before the
+    # release skill promotes the draft. The PR into main must be complete.
+    if os.environ.get("GITHUB_BASE_REF") == "main":
+        assert releases[0][0] == versions[0], "Publish the visual notes before merging"
+    elif releases[0][1] == "next":
+        releases.pop(0)
+    archive = versions[versions.index(releases[0][0]):]
+    assert releases == [(version, version.replace(".", "-")) for version in archive]
+
+
+def test_release_demos_have_local_media_and_playback_controls() -> None:
+    site = ROOT / "site"
+    page = PageLinks((site / "releases.html").read_text(encoding="utf-8"))
+    assert page.videos
+    for video in page.videos:
+        assert "controls" in video and "autoplay" not in video
+        assert video.get("aria-label")
+        for attr in ("src", "poster"):
+            path = video.get(attr)
+            assert path and (site / path).is_file(), path
 
 
 def test_home_has_no_product_video() -> None:

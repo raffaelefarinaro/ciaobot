@@ -1,4 +1,4 @@
-const CHAT_DRAFTS_STORAGE_KEY = 'ciao-chat-drafts'
+export const CHAT_DRAFTS_STORAGE_KEY = 'ciao-chat-drafts'
 const CHAT_SENT_PROMPTS_STORAGE_KEY = 'ciao-chat-sent-prompts'
 const SENT_PROMPT_HISTORY_LIMIT = 50
 // A draft this old is no longer offered for recovery when its chat is gone.
@@ -7,6 +7,7 @@ const ORPHAN_DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 interface DraftEntry {
+  reviewImages?: true | 'pending'
   text: string
   projectId: string
   updatedAt: number
@@ -59,10 +60,12 @@ function readDrafts(storage: DraftStorage): Record<string, DraftEntry> {
         }
       } else if (value && typeof value === 'object' && typeof (value as { text?: unknown }).text === 'string') {
         const entry = value as Partial<DraftEntry>
-        if (entry.text) {
+        const reviewImages = entry.reviewImages === 'pending' ? 'pending' : entry.reviewImages === true
+        if (entry.text || reviewImages) {
           const hasTimestamp = typeof entry.updatedAt === 'number'
           out[chatId] = {
-            text: entry.text,
+            text: entry.text ?? '',
+            ...(reviewImages && { reviewImages }),
             projectId: typeof entry.projectId === 'string' ? entry.projectId : '',
             updatedAt: hasTimestamp ? (entry.updatedAt as number) : Date.now(),
             workspace: typeof entry.workspace === 'string' ? entry.workspace : '',
@@ -128,6 +131,12 @@ function writeSentPromptHistories(
   }
 }
 
+/** Read the shared bucket once for a list, including image-only drafts. */
+export function chatDraftIds(): Set<string> {
+  const storage = defaultStorage()
+  return new Set(storage ? Object.keys(readDrafts(storage)) : [])
+}
+
 export function readChatDraft(
   chatId: string | null | undefined,
   storage: DraftStorage | null = defaultStorage(),
@@ -136,19 +145,35 @@ export function readChatDraft(
   return readDrafts(storage)[chatId]?.text || ''
 }
 
+export function needsImageReview(chatId: string, storage: DraftStorage | null = defaultStorage(), uploading = false): boolean {
+  const review = storage && readDrafts(storage)[chatId]?.reviewImages
+  return review === true || (review === 'pending' && !uploading)
+}
+
+/** The live queue owns only the temporary guard. Never clear an explicit review. */
+export function markImageUpload(chatId: string, pending: boolean): void {
+  const storage = defaultStorage()
+  if (!storage) return
+  const entry = readDrafts(storage)[chatId]
+  if (entry?.reviewImages === true || (!pending && entry?.reviewImages !== 'pending')) return
+  writeChatDraft(chatId, entry?.text ?? '', storage, { reviewImages: pending ? 'pending' : false })
+}
+
 export function writeChatDraft(
   chatId: string | null | undefined,
   text: string,
   storage: DraftStorage | null = defaultStorage(),
-  opts?: { projectId?: string; workspace?: string },
+  opts?: { projectId?: string; workspace?: string; reviewImages?: boolean | 'pending' },
 ): void {
   if (!chatId || !storage) return
 
   try {
     const drafts = readDrafts(storage)
-    if (text) {
+    const reviewImages = opts?.reviewImages ?? drafts[chatId]?.reviewImages
+    if (text || reviewImages) {
       drafts[chatId] = {
         text,
+        ...(reviewImages && { reviewImages }),
         projectId: opts?.projectId ?? drafts[chatId]?.projectId ?? '',
         updatedAt: Date.now(),
         workspace: opts?.workspace ?? drafts[chatId]?.workspace ?? '',
@@ -167,7 +192,7 @@ export function clearChatDraft(
   chatId: string | null | undefined,
   storage: DraftStorage | null = defaultStorage(),
 ): void {
-  writeChatDraft(chatId, '', storage)
+  writeChatDraft(chatId, '', storage, { reviewImages: false })
 }
 
 /**
@@ -183,6 +208,7 @@ export function readOrphanCandidates(
   const now = Date.now()
   const out: OrphanDraft[] = []
   for (const [chatId, entry] of Object.entries(readDrafts(storage))) {
+    if (!entry.text) continue
     if (validChatIds.has(chatId)) continue
     if (now - entry.updatedAt > ORPHAN_DRAFT_MAX_AGE_MS) continue
     out.push({

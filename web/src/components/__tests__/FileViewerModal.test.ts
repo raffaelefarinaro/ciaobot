@@ -223,6 +223,26 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     await settle()
 
     expect(wrapper!.get('.fv-body').classes()).toContain('fv-body-html')
+    expect(wrapper!.get('.fv-title').text()).toBe('dashboard.html')
+  })
+
+  it('names the dialog and frame from managed metadata and resets on workspace changes', async () => {
+    const store = openViewer()
+    store.kind = 'html'
+    store.path = 'Artifacts/archived/orders-id/index.html'
+    await settle()
+    await import('../HtmlArtifactViewer.vue')
+    await settle()
+    expect(wrapper!.get('.fv-title').text()).toBe('Artifact')
+    expect(wrapper!.find('.fv-subtitle').exists()).toBe(false)
+    wrapper!.getComponent({ name: 'CreateArtifact' }).vm.$emit('artifact-title', 'Monthly orders')
+    await nextTick()
+    expect(wrapper!.get('.fv-title').text()).toBe('Monthly orders')
+    expect(wrapper!.get('.fv-titles').html()).not.toContain('orders-id')
+    expect(wrapper!.get('.hav-frame').attributes('title')).toBe('Artifact preview: Monthly orders')
+    useProjectStore().activeWorkspace = 'another'
+    await nextTick()
+    expect(wrapper!.get('.fv-title').text()).toBe('Artifact')
   })
 
   it('gives an artifact selection the Markdown Comment button and type-to-comment', async () => {
@@ -527,8 +547,9 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
 
   it('keeps the nested comment composer focusable and Escape-local', async () => {
     const store = openViewer()
+    store.content = 'Hello\n\n**Hello**'
     await settle()
-    const text = wrapper!.get<HTMLElement>('.fv-md p').element.firstChild
+    const text = wrapper!.get<HTMLElement>('.fv-md strong').element.firstChild
     const body = wrapper!.get<HTMLElement>('.fv-body').element
     const modal = wrapper!.get<HTMLElement>('.fv-modal').element
     const viewportRect = new DOMRect(0, 0, 800, 600)
@@ -560,6 +581,7 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     const input = document.body.querySelector<HTMLTextAreaElement>('.compose-input')
     expect(composer?.getAttribute('role')).toBe('dialog')
     expect(document.activeElement).toBe(input)
+    expect(wrapper!.find('.fv-md strong .comment-highlight').exists()).toBe(true)
 
     press(input!, 'Escape')
     await settle()
@@ -689,6 +711,30 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     const openFromFolder = vi.spyOn(store, 'openFromFolder').mockResolvedValue(true)
     wrapper!.findComponent({ name: 'FolderBrowserStub' }).vm.$emit('open-file', '/ws/exports/a.md')
     expect(openFromFolder).toHaveBeenCalledWith('/ws/exports/a.md', 'chat-1')
+  })
+
+  it.each(['trip.html', 'Artifacts/active/trip/index.html'])('defers %s refresh until review ends', async path => {
+    const projects = useProjectStore()
+    projects.activeChatId = 'chat-1'
+    projects.chats = [{ chat_id: 'chat-1', local: true } as typeof projects.chats[number]]
+    const store = openViewer()
+    store.path = path
+    store.kind = 'html'
+    projects.streaming['chat-1'] = true
+    await vi.waitFor(() => expect(wrapper!.find('.hav-frame').exists()).toBe(true))
+    const frame = wrapper!.get('.hav-frame').element as HTMLIFrameElement
+    const token = store.loadToken
+    window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'null',
+      data: { type: 'ciao:send', message: 'Find hotels' } }))
+    await nextTick()
+    await wrapper!.get('.hav-request textarea').setValue('Edited')
+    projects.streaming['chat-1'] = false
+    await settle()
+    expect(store.loadToken).toBe(token)
+    expect((wrapper!.get('.hav-request textarea').element as HTMLTextAreaElement).value).toBe('Edited')
+    await wrapper!.get('.hav-request .btn-small').trigger('click')
+    await settle()
+    expect(store.loadToken).toBe(token + 1)
   })
 
   it('a stream ending does not reload a folder as a file', async () => {

@@ -1,3 +1,5 @@
+import { formatLocale, t } from '../i18n'
+
 /**
  * The workspace's automations, sorted the way the Automations pages list them,
  * shared by those pages, the sidebar's Next up and the open automation's title
@@ -7,7 +9,7 @@
  * user's routines (one-offs included) by next run with paused ones last; the
  * Loops page lists the chat-owned loops by next run. Pure helpers, no Vue.
  */
-import type { Schedule } from './types'
+import type { ChatInfo, Schedule } from './types'
 import { scheduleClock, oneOffWhen } from './scheduleClock'
 import { isOwnedLoop } from './loops'
 import { scheduleNeedsAttention } from './automationWorkspace'
@@ -105,11 +107,13 @@ export function relativeOffset(iso: string | null | undefined, now: number = Dat
   const diffMs = at - now
   // Floored to the unit: 23h30m away is "in 23h", never a rounded-up "in 24h".
   const absMin = Math.floor(Math.abs(diffMs) / 60000)
-  if (absMin < 1) return 'now'
-  let rel: string
-  if (absMin < 60) rel = `${absMin}m`
-  else if (absMin < 60 * 24) rel = `${Math.floor(absMin / 60)}h`
-  else rel = `${Math.floor(absMin / 1440)}d`
+  if (absMin < 1) return t('now')
+  const unit = absMin < 60 ? 'minute' : absMin < 1440 ? 'hour' : 'day'
+  const amount = Math.floor(absMin / (unit === 'minute' ? 1 : unit === 'hour' ? 60 : 1440))
+  if (!formatLocale.value.startsWith('en')) {
+    return new Intl.RelativeTimeFormat(formatLocale.value, { style: 'short' }).format(Math.sign(diffMs) * amount, unit)
+  }
+  const rel = `${amount}${unit[0]}`
   return diffMs < 0 ? `${rel} ago` : `in ${rel}`
 }
 
@@ -118,9 +122,8 @@ export function relativeOffset(iso: string | null | undefined, now: number = Dat
  * the engine has not picked up yet is due, not "63d ago"); '' when unknown.
  */
 export function untilNext(iso: string | null | undefined, now: number = Date.now()): string {
-  const offset = relativeOffset(iso, now)
-  if (!offset || offset === 'now' || offset.startsWith('in ')) return offset
-  return 'due'
+  if (iso && Date.parse(iso) <= now - 60000) return t('due')
+  return relativeOffset(iso, now)
 }
 
 /**
@@ -132,7 +135,7 @@ export function untilNext(iso: string | null | undefined, now: number = Date.now
 export function relativeWhen(iso: string | null | undefined, now: number = Date.now()): string {
   const offset = relativeOffset(iso, now)
   if (!offset) return '—'
-  const clock = new Date(iso!).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+  const clock = new Date(iso!).toLocaleString(formatLocale.value, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
   return `${clock} · ${offset}`
 }
 
@@ -142,11 +145,29 @@ export function relativeWhen(iso: string | null | undefined, now: number = Date.
  * progress (the working grid), a clean last run (the done tick), or nothing
  * yet. A missed slot outranks everything: it is the one the owner must act on.
  */
-export type LastRunState = 'missed' | 'failed' | 'working' | 'done' | 'none'
+export type LastRunState = 'missed' | 'failed' | 'retrying' | 'working' | 'done' | 'none'
 
 /** A missed slot that was never dispatched, as opposed to one whose run failed. */
 export function slotNeverRan(s: Schedule): boolean {
   return s.missed && s.missed_reason !== 'failed'
+}
+
+export function bulkStartEligible(s: Schedule): boolean {
+  return s.enabled && !isOwnedLoop(s) && slotNeverRan(s) && s.last_status !== 'retrying' && s.last_status !== 'running'
+}
+
+export function availableRunChat(s: Schedule, chats: ChatInfo[]): ChatInfo | undefined {
+  return s.last_run_chat_id
+    ? chats.find(c => c.chat_id === s.last_run_chat_id && !c.archived && c.local !== false)
+    : undefined
+}
+
+/** A fixed chat can host multiple runs. Only a pending retry is unambiguous there. */
+export function recoveryChatId(s: Schedule): string | null {
+  if (isOwnedLoop(s) || !s.last_run_chat_id) return null
+  if (s.last_status === 'retrying') return s.last_run_chat_id
+  if (s.web_chat_id || s.missed_reason === 'not_run') return null
+  return s.last_status === 'error' || s.missed_reason === 'failed' ? s.last_run_chat_id : null
 }
 
 export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boolean): LastRunState {
@@ -155,12 +176,12 @@ export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boole
   // chat, or an enabled entry that missed a slot or failed. A run that stopped
   // on a question or an approval ('skipped') is not one: its chat carries the
   // needs-you signal itself.
-  // The server also reports a slot whose run started and failed as missed (so
-  // Run all can recover it); that one ran, so it reads as failed, dated by its run.
+  // A failed slot is also reported as missed, but it ran: date it by its run.
   if (scheduleNeedsAttention(s)) return s.last_status !== 'missing-chat' && slotNeverRan(s) ? 'missed' : 'failed'
   if (s.last_status === 'running'
     || (!!s.last_run_chat_id && isStreaming(s.last_run_chat_id))
     || (s.enabled && !!s.web_chat_id && isStreaming(s.web_chat_id))) return 'working'
+  if (s.last_status === 'retrying') return 'retrying'
   // A clean status with no run on record (an imported entry) says nothing yet.
   if (s.last_status === 'ok' && (s.last_dispatched_at || s.last_triggered_on)) return 'done'
   return 'none'
@@ -168,6 +189,7 @@ export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boole
 
 /** The word beside the state's glyph ('' where the glyph needs none on screen). */
 export function lastRunWord(s: Schedule, state: LastRunState): string {
+  if (state === 'retrying') return 'retrying'
   if (state === 'missed') return 'missed'
   if (state === 'failed') {
     if (s.last_status === 'missing-chat') return 'chat deleted'
@@ -178,6 +200,7 @@ export function lastRunWord(s: Schedule, state: LastRunState): string {
 
 /** The state in words for assistive tech and the glyph's tooltip. */
 export function lastRunLabel(s: Schedule, state: LastRunState): string {
+  if (state === 'retrying') return 'Retrying automatically'
   if (state === 'missed') return 'Missed a run'
   if (state === 'failed') {
     if (s.last_status === 'missing-chat') return 'Its chat was deleted, so it is turned off'

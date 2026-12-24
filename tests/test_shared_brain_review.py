@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date
 from functools import partial
 
 import pytest
@@ -59,6 +60,95 @@ def registered_brains(tmp_path):
 def _rotation(state, openers):
     config, _, registration, _ = openers["team"].args
     return review.ReviewRotation(state, config=config, registration=registration)
+
+
+def test_care_empty_requires_whole_fresh_scan(registered_brains, monkeypatch):
+    roots, openers, runtime = registered_brains
+    rotation = _rotation(runtime / "care.json", openers)
+    team = roots["team"]
+    (team / ".ciaoignore").write_text("Hidden.md\n")
+    (team / "Hidden.md").write_text("Private")
+    page = rotation.sample("team", openers["team"], "empty")
+    assert review.inspect_page(page, date.today()).counts == {"empty": 1}
+    rotation.acknowledge("empty", openers, [page.page_id])
+    (team / "Note.md").write_text("A note")
+    monkeypatch.setattr(review, "MAX_NOTES_PER_BRAIN", 1)
+    start = rotation.sample("team", openers["team"], "first")
+    assert review.inspect_page(start, date.today()).counts["limited"] == 1
+    rotation.acknowledge("first", openers, [start.page_id])
+    tail = rotation.sample("team", openers["team"], "tail")
+    assert not tail.notes and "empty" not in review.inspect_page(tail, date.today()).counts
+
+
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    ("# Identical", "# Identical", {"duplicate": 1, "metadata": 2, "disconnected": 2}),
+    ("# Aurora deployment plan", "# Aurora deployment checklist", {"link": 1, "metadata": 2, "disconnected": 2}),
+    ("# Weekly project notes", "# Weekly project review", {"metadata": 2, "disconnected": 2}),
+    ("# A\n```\n[example](B.md)\n```", "# B", {"metadata": 2, "disconnected": 2}),
+    ("[See B](B.md)", "# B", {"metadata": 2}),
+    ("---\ntype: document\nupdated: 2025-01-01\nstatus: open\n---\n# Launch\n[See B](B.md)",
+     "---\ntype: document\nupdated: 2025-01-02\nstatus: closed\n---\n# Launch",
+     {"conflict": 1, "same_title": 1, "stale": 1}),
+    ("---\ntype: document\nupdated: 2025-01-15\nrelated: [B.md]\n---\n# Launch",
+     "---\ntype: document\nupdated: 2025-01-15\n---\n# Checklist", {}),
+])
+def test_care_page_signals(registered_brains, first, second, expected):
+    roots, openers, runtime = registered_brains
+    for name, text in (("A.md", first), ("B.md", second)):
+        (roots["team"] / name).write_text(text)
+    page = _rotation(runtime / "care.json", openers).sample("team", openers["team"], "test")
+    result = review.inspect_page(page, date(2025, 1, 31))
+    assert result.counts == {"limited": 1, **expected}
+    assert result.candidates == ({"A.md", "B.md"} if expected else set())
+
+
+def test_care_rejects_aliases_before_loading_yaml(registered_brains, monkeypatch):
+    roots, openers, runtime = registered_brains
+    (roots["team"] / "Alias.md").write_text("---\nx: &x [a, b]\ny: [*x, *x]\n---\n# Example")
+    page = _rotation(runtime / "care.json", openers).sample("team", openers["team"], "test")
+    monkeypatch.setattr(review.vault_index, "_parse_frontmatter", lambda _: pytest.fail("alias reached loader"))
+    assert review.inspect_page(page, date.today()).counts == {"limited": 1}
+
+
+def test_care_recognizes_starter_without_queueing_templates(registered_brains):
+    from ciao.brain_templates import starter_files
+
+    roots, openers, runtime = registered_brains
+    for name, text in starter_files("Team plans", ["decision"]).items():
+        path = roots["team"] / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    page = _rotation(runtime / "care.json", openers).sample("team", openers["team"], "test")
+    result = review.inspect_page(page, date.today())
+    assert result.counts == {"starter": 1} and not result.candidates
+
+
+def test_scoped_scan_limits_reads_and_repeats_selection_for_same_dispatch(registered_brains, monkeypatch):
+    roots, openers, _ = registered_brains
+    team = roots["team"]
+    for i in range(14):
+        (team / f"ignored{i}.md").write_text("Excluded")
+        (team / f"allowed{i}.md").write_text(f"Content {i}")
+    (team / ".ciaoignore").write_text("ignored*.md\n")
+    link = replace(openers["team"].args[-1], project_ids=("project",))
+    original = Directory.read
+    read_paths = []
+
+    def read(directory, name, expected, limit):
+        if name.endswith(".md"):
+            assert name.startswith("allowed") and limit == review.MAX_NOTE_BYTES
+            read_paths.append(name)
+        return original(directory, name, expected, limit)
+
+    monkeypatch.setattr(Directory, "read", read)
+    samples = []
+    for run in ("first", "first", "second", "third"):
+        read_paths.clear()
+        with openers["team"]() as directory:
+            counts = review.project_health(directory, link, run, date.today())
+        assert counts["limited"] and counts["sampled"] == len(read_paths) == review.MAX_NOTES_PER_BRAIN
+        samples.append(frozenset(read_paths))
+    assert samples[0] == samples[1] and len(set(samples)) > 1
 
 
 def test_sample_reads_only_bounded_regular_notes_and_redacts_before_delivery(registered_brains):

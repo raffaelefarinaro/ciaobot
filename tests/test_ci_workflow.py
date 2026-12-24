@@ -46,6 +46,45 @@ def _run_bash_step(
 
 
 @pytest.mark.parametrize(
+    ("version", "anchor", "expected_notes"),
+    [
+        ("2.2.0", "v2-2-0", "## v2.2.0 - 2026-12-15\n\n- New feature"),
+        ("2.10.12", "v2-10-12", "Release v2.10.12"),
+    ],
+)
+def test_new_release_links_to_visual_notes(
+    tmp_path: Path, version: str, anchor: str, expected_notes: str
+) -> None:
+    import yaml
+
+    path = Path(__file__).parents[1] / ".github/workflows/release-on-main.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
+    run = _step(steps, "Create GitHub release")["run"]
+    (tmp_path / "CHANGELOG.md").write_text(
+        "## v2.2.0 - 2026-12-15\n\n- New feature\n\n## v2.1.0 - 2026-12-01\n\n- Older\n",
+        encoding="utf-8",
+    )
+    # Simulate a missing tag and capture the body passed to gh without publishing.
+    stubs = """
+    set -e
+    git() { return 1; }
+    gh() {
+        [[ "$1 $2 $3" == "release create $TAG" ]] || return 1
+        while [[ $# -gt 0 && "$1" != --notes-file ]]; do shift; done
+        cat "$2"
+    }
+    """
+    result = _run_bash_step(
+        stubs + run.replace("${{ github.sha }}", "abc123"),
+        {"VERSION": version, "TAG": f"v{version}", "GITHUB_OUTPUT": str(tmp_path / "output")},
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    url = f"https://www.raffaelefarinaro.com/ciaobot/releases.html#{anchor}"
+    assert result.stdout == f"{expected_notes}\n\n[Visual release notes]({url})\n"
+
+
+@pytest.mark.parametrize(
     ("tag", "published"),
     [("v2.0.0", "true"), ("v1.10.1", "false"), ("v2.0.1", "false"), ("v2.1.0", "false")],
 )
@@ -506,6 +545,10 @@ def _run_mac_detector(
         ("rename_out", "true"),
         ("rename_in", "true"),
         ("engine_colors", "true"),
+        ("composer_radius", "true"),
+        ("quick_inset", "true"),
+        ("voice_handoff", "true"),
+        ("quick_bridge", "true"),
         ("pyproject", "true"),
         ("uv_lock", "true"),
         ("ciao", "false"),
@@ -527,6 +570,10 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
         "native/a.swift": "n",
         "web/src/lib/other.ts": "w",
         "web/src/lib/workspaceColors.ts": "c",
+        "web/src/styles/app.css": "s",
+        "web/src/components/QuickEntryView.vue": "q",
+        "web/src/lib/voiceHandoff.ts": "v",
+        "web/src/lib/quickPanelBridge.ts": "b",
         "pyproject.toml": "p",
         "uv.lock": "l",
         "ciao/a.py": "c",
@@ -553,6 +600,18 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
     elif change == "engine_colors":
         head = _commit_file(
             repo, "web/src/lib/workspaceColors.ts", "changed", "engine colours"
+        )
+    elif change == "composer_radius":
+        head = _commit_file(repo, "web/src/styles/app.css", "changed", "composer radius")
+    elif change == "quick_inset":
+        head = _commit_file(
+            repo, "web/src/components/QuickEntryView.vue", "changed", "quick inset"
+        )
+    elif change == "voice_handoff":
+        head = _commit_file(repo, "web/src/lib/voiceHandoff.ts", "changed", "voice event")
+    elif change == "quick_bridge":
+        head = _commit_file(
+            repo, "web/src/lib/quickPanelBridge.ts", "changed", "created voice flag"
         )
     elif change == "pyproject":
         head = _commit_file(repo, "pyproject.toml", "changed", "pyproject change")
@@ -1020,6 +1079,15 @@ def _rehearsal() -> dict:
     import yaml
 
     return yaml.safe_load(_rehearsal_text())
+
+
+def test_mac_builds_select_the_same_fluid_audio_sdk() -> None:
+    import yaml
+
+    workflow = Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["mac-app"]
+    for job in (ci, _rehearsal()["jobs"]["mac-adhoc"]):
+        assert job.get("env", {}).get("DEVELOPER_DIR") == "/Applications/Xcode_26.3.app/Contents/Developer"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash")

@@ -299,6 +299,7 @@ def test_post_workspace_persists_runtime_registry_and_updates_live_config(tmp_pa
         {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
         {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
         {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
+        {"value": "agy", "label": "Antigravity", "short_label": "Antigravity"},
     ]
 
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
@@ -438,6 +439,7 @@ def test_workspace_provider_options_are_the_runtime_providers(tmp_path):
         {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
         {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
         {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
+        {"value": "agy", "label": "Antigravity", "short_label": "Antigravity"},
     ]
 
     resp = client.post(
@@ -722,7 +724,7 @@ def test_provider_config_offers_no_api_keys(tmp_path, monkeypatch):
     # CLI, so there are no API keys to report or edit.
     assert set(data) == {"connections"}
     assert "sk-anthropic" not in json.dumps(data)
-    assert set(data["connections"]) == {"claude", "opencode", "codex"}
+    assert set(data["connections"]) == {"claude", "opencode", "codex", "agy"}
     assert client.patch("/api/settings/providers", json={}).status_code == 405
 
 
@@ -1532,6 +1534,183 @@ def test_shared_brain_folder_paths_preserve_a_trailing_space(tmp_path):
     assert plain.is_dir() and spaced.is_dir()
 
 
+def test_nested_brains_block_both_orders_and_legacy_reads(tmp_path):
+    from ciao import shared_brain
+
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    parent = _away(tmp_path) / "notes"
+    child = parent / "private"
+    child.mkdir(parents=True)
+    alias = parent.parent / "alias"
+    alias.symlink_to(child)
+    outer, inner = {"path": str(parent)}, {"path": str(alias)}
+    for rows in ([outer, inner], [inner, outer]):
+        assert client.patch(url, json={"shared_brains": rows}).status_code == 400
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    other = "/api/workspaces/team"
+    for a, b in ((outer, inner), (inner, outer)):
+        assert client.patch(url, json={"shared_brains": [a]}).status_code == 200
+        assert client.patch(other, json={"shared_brains": [b]}).status_code == 400
+        revision = client.get(other + "/shared-brains").json()["revision"]
+        assert client.get(other + "/shared-brains/preview", params={
+            "revision": revision, "path": b["path"],
+        }).status_code == 400
+    # Simulate an older registry containing a paused, project-only child.
+    from dataclasses import replace
+    from ciao.config import SharedBrainLink
+
+    restricted = replace(config.workspace("personal").shared_brains[0], enabled=False, project_ids=("p1",))
+    config.workspace("personal").shared_brains = [restricted]
+    unrestricted = SharedBrainLink("notes", str(parent), f"folder:{parent}", kind="folder")
+    config.workspace("team").shared_brains = [unrestricted]
+    for link in (restricted, unrestricted):
+        assert shared_brain.link_problem(config, link) == "nested_brain"
+    assert client.get(other + "/shared-brains").json()["shared_brains"][0]["problem"] == "nested_brain"
+
+
+def test_brain_project_scope_revokes_care_receipts_even_after_scope_returns(tmp_path, monkeypatch):
+    from ciao.memory_queue_external_care import CaptureStore
+    from ciao.shared_brain_review import rotation_key
+
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "scope"
+    folder.mkdir(parents=True)
+    revoked = set()
+    monkeypatch.setattr(CaptureStore, "revoke_external_links", lambda self, keys: revoked.update(keys))
+
+    def change(ids):
+        revision = client.get(url + "/shared-brains").json()["revision"]
+        response = client.patch(url, json={
+            "shared_brains_if": revision, "shared_brains": [{"path": str(folder), "project_ids": ids}],
+        })
+        assert response.status_code == 200, response.text
+        return rotation_key("personal", config.workspace("personal").shared_brains[0])
+
+    original = change([])
+    scoped = change(["p1", "p2"])
+    assert original != scoped and original in revoked
+    assert change(["p2", "p1"]) == scoped
+    narrower = change(["p2"])
+    assert scoped != narrower and scoped in revoked
+    assert change([]) not in {original, scoped, narrower}
+    assert narrower in revoked
+
+
+def test_brain_settings_are_private_revisioned_and_preserved(tmp_path):
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "private-settings"
+    folder.mkdir(parents=True)
+
+    def read():
+        return client.get(url + "/shared-brains").json()
+
+    def save(revision, **fields):
+        return client.patch(url, json={
+            "shared_brains_if": revision, "shared_brains": [{"path": str(folder), **fields}],
+        })
+
+    settings = dict(project_ids=["p2", "p1"], purpose="Design\nreviews", audience="Team",
+                    include_topics="Decisions", exclude_topics="Drafts", git_push=False)
+    assert client.patch(url, json={"shared_brains": [{"path": str(folder), **settings}]}).status_code == 400
+    assert save(read()["revision"], **settings).status_code == 200
+    first = read()
+    original, = config.workspace("personal").shared_brains
+    assert original.settings() == settings
+    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].settings() == settings
+    assert save(first["revision"], audience="Developers").status_code == 200
+    assert save(first["revision"], project_ids=[]).status_code == 409
+    assert client.patch(url, json={"shared_brains": [{"path": str(folder), "enabled": False}]}).status_code == 200
+    current, = config.workspace("personal").shared_brains
+    assert current.lifetime_id == original.lifetime_id
+    assert current.directory_identity == original.directory_identity
+    assert current.settings() == {**settings, "audience": "Developers"}
+    row = read()["shared_brains"][0]
+    assert "push_origin" not in row
+    assert current.settings().items() <= row.items()
+    assert not {"directory_identity", "sync_approval", "lifetime_id"} & row.keys()
+    assert not list(folder.iterdir())
+    before = read()
+    for bad in ({"project_ids": "p1"}, {"project_ids": ["p1", "p1"]}, {"project_ids": ["foreign"]},
+                {"project_ids": [None]}, {"purpose": 1}, {"audience": "a\0b"}, {"include_topics": None},
+                {"exclude_topics": "x" * 1001}, {"git_push": 1}, {"git_push": True}):
+        assert save(before["revision"], **bad).status_code == 400
+        assert read() == before
+    assert save(before["revision"], project_ids=[], purpose="").status_code == 200
+    assert read()["shared_brains"][0]["project_ids"] == []
+
+
+def test_brain_push_requires_exact_approved_destination_and_pin(tmp_path, monkeypatch):
+    import subprocess
+    from ciao import shared_brain
+
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
+    client, config, _ = _client(tmp_path)
+    url = "/api/workspaces/personal"
+    origin = "https://user:opaque-password@github.com:8443/Acme/Notes"
+    path = _checkout(_away(tmp_path) / "opt-in", origin)
+
+    def read():
+        return client.get(url + "/shared-brains").json()
+
+    def save(**fields):
+        return client.patch(url, json={
+            "shared_brains_if": read()["revision"],
+            "shared_brains": [{"path": str(path), "kind": "git", **fields}],
+        })
+
+    preview = client.get(url + "/shared-brains/preview", params={"path": str(path), "revision": read()["revision"]})
+    assert save(git_push=True).status_code == 400
+    assert save(sync_approval=preview.json()["sync"]["approval"]).status_code == 200
+    state = read()["shared_brains"][0]
+    assert state["push_origin"] == "https://github.com:8443/Acme/Notes" and not state["git_push"]
+    assert "opaque-password" not in str(state)
+    assert "push_origin" not in client.get("/api/workspaces").text
+    assert save(git_push=True).status_code == 200
+    assert read()["shared_brains"][0]["git_push"]
+    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].git_push
+
+    # A checkout that is busy with its own pull was not inspected: that is no refusal,
+    # and Settings sends this value back when it saves another brain.
+    def busy(*_):
+        raise OSError("busy")
+
+    with monkeypatch.context() as pulling:
+        pulling.setattr(shared_brain, "checkout_claims_nowait", busy)
+        state = read()["shared_brains"][0]
+    assert state["problem"] == "registry_unavailable" and state["git_push"]
+    assert "push_origin" not in state
+    from ciao.config import shared_brain_row, shared_brains_from_rows
+
+    saved = shared_brain_row(config.workspace("personal").shared_brains[0])
+    assert "git_push_binding" not in read()["shared_brains"][0]
+    for key, value in (("identity", "github.com/other/notes"), ("sync_approval", "a" * 64),
+                       ("directory_identity", [1, 2, 3]), ("lifetime_id", "replacement")):
+        assert not shared_brains_from_rows([{**saved, key: value}])[0].git_push
+    assert save(purpose="Shared notes").status_code == 200
+    assert config.workspace("personal").shared_brains[0].git_push
+    subprocess.run(["git", "-C", str(path), "config", "remote.origin.pushurl", origin + ".git"], check=True)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert not read()["shared_brains"][0]["git_push"]
+    assert save(git_push=True).status_code == 400
+    assert save(audience="Team").status_code == 200
+    assert not config.workspace("personal").shared_brains[0].git_push
+    subprocess.run(["git", "-C", str(path), "config", "--unset", "remote.origin.pushurl"], check=True)
+    assert save(git_push=True).status_code == 200
+    subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin", origin + ".git"], check=True)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert not read()["shared_brains"][0]["git_push"]
+    assert save(git_push=True).status_code == 400
+    path.rename(path.with_name("previous"))
+    _checkout(path, origin)
+    assert "push_origin" not in read()["shared_brains"][0]
+    assert save(git_push=True).status_code == 400
+    assert save(enabled=False).status_code == 200
+    assert not config.workspace("personal").shared_brains[0].git_push
+
+
 def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     from ciao import shared_brain
 
@@ -1555,6 +1734,22 @@ def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     assert scheduled == [str(acme.resolve())]
     assert client.patch("/api/workspaces/personal", json={"shared_brains": []}).status_code == 200
     assert scheduled == [str(acme.resolve())]
+
+
+def test_shared_brain_folders_offer_icloud_drive_from_home_only(tmp_path, monkeypatch):
+    client, _config, _pcm = _client(tmp_path)
+    home = _away(tmp_path) / "home"
+    (home / "Documents").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    url = "/api/shared-brain-folders"
+    assert [row["name"] for row in client.get(url).json()["dirs"]] == ["Documents"]
+
+    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    (icloud / "team").mkdir(parents=True)
+    dirs = client.get(url).json()["dirs"]
+    assert dirs[0] == {"name": "iCloud Drive", "path": str(icloud.resolve())}
+    inside = client.get(url, params={"path": dirs[0]["path"]}).json()
+    assert [row["name"] for row in inside["dirs"]] == ["team"]
 
 
 def test_shared_brain_picker_keeps_exact_path_and_a_stale_save_cannot_overwrite(tmp_path, monkeypatch):
@@ -1611,6 +1806,260 @@ def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp
     assert client.post(endpoint + "/archive").status_code == 200
     assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
     assert config.workspace("team") is None
+
+
+@pytest.fixture
+def starter_review(tmp_path):
+    from types import SimpleNamespace
+    from ciao.brain_review import Reviews
+
+    client, config, _ = _client(tmp_path)
+    config.persist_workspace_registry()
+    reviews = Reviews()
+    client.app.state.mcp_service = SimpleNamespace(control_plane=SimpleNamespace(config=config, brain_reviews=reviews))
+    folder = _away(tmp_path) / "team"
+    folder.parent.mkdir()
+    endpoint = "/api/workspaces/personal"
+
+    def review():
+        href = reviews.add(config.workspace("personal"), "brain_create", "team", str(folder), True, ("p1",))
+        key = href.split("brainReview=")[1].split("#")[0]
+        response = client.get(endpoint + "/shared-brains", params={"review": key})
+        assert response.status_code == 200, response.text
+        return {"brain_review": key, "confirmation": response.json()["confirmation"]}
+
+    return client, config, folder, endpoint, review
+
+
+@pytest.mark.parametrize("failure", ["short_write", "template", "index", "registry"])
+def test_brain_create_resumes_after_failure_without_replacing_files(starter_review, monkeypatch, failure):
+    from datetime import date
+    from types import SimpleNamespace
+    from ciao import brain_management, brain_templates
+    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.web import routes_api
+
+    client, config, folder, endpoint, review = starter_review
+
+    def snapshot():
+        return {str(p.relative_to(folder)): (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+                for p in folder.rglob("*") if p.is_file()}
+
+    original_publish = brain_management.publish_new_from_fd
+
+    def interrupt(fd, parent, name):
+        if name == {"template": "decision.md", "index": "INDEX.md"}[failure]:
+            raise OSError("simulated interruption")
+        original_publish(fd, parent, name)
+
+    def short_write(fd, data):
+        import os
+        os.write(fd, data[:7])
+        raise OSError("simulated short write")
+
+    def refuse_registry(*args, **kwargs):
+        raise OSError("simulated persistence failure")
+
+    body = review()
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_templates, "date", SimpleNamespace(today=lambda: date(2024, 1, 2)))
+        if failure == "registry":
+            patch.setattr(routes_api, "_persist_workspaces", refuse_registry)
+        elif failure == "short_write":
+            patch.setattr(brain_management, "write_all", short_write)
+        else:
+            patch.setattr(brain_management, "publish_new_from_fd", interrupt)
+        response = client.patch(endpoint, json=body)
+    assert response.status_code == 409 and "new create review" in response.json()["error"]
+    assert not config.workspace("personal").shared_brains
+    assert client.patch(endpoint, json=body).status_code == 409
+    before = snapshot()
+    if failure == "short_write":
+        assert not list(folder.iterdir())
+    else:
+        assert "README.md" in before
+        assert ("INDEX.md" in before) == (failure == "registry")
+    retry = client.patch(endpoint, json=review())
+    assert retry.status_code == 200, retry.text
+    after = snapshot()
+    assert before.items() <= after.items()
+    expected = brain_templates.starter_files(STARTER_PURPOSE, [], today="2024-01-02" if before else None)
+    assert {name: data for name, (_, _, data) in after.items()} == {name: text.encode() for name, text in expected.items()}
+    assert len(config.workspace("personal").shared_brains) == 1
+
+
+@pytest.mark.parametrize("change", ["edited", "extra", "nested", "symlink", "hardlink", "directory_link", "mixed_date"])
+def test_brain_create_retry_rejects_nonstarter_content(starter_review, change):
+    import os
+    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.brain_templates import starter_files
+
+    client, config, folder, endpoint, review = starter_review
+    folder.mkdir()
+    files = starter_files(STARTER_PURPOSE, [], today="2024-01-02")
+    (folder / "README.md").write_text(files["README.md"])
+    body = review()
+    outside = folder.parent / "outside"
+    outside.write_text(files["Templates/decision.md"])
+    if change == "edited":
+        (folder / "README.md").write_text(files["README.md"].replace("Shared notes", "Edited notes"))
+    elif change == "extra":
+        (folder / ".hidden").write_text("keep")
+    elif change == "mixed_date":
+        (folder / "INDEX.md").write_text(starter_files(STARTER_PURPOSE, [], today="2024-01-03")["INDEX.md"])
+    elif change == "nested":
+        (folder / "Ideas").mkdir()
+        (folder / "Ideas" / "keep.md").write_text("keep")
+    elif change == "directory_link":
+        (folder / "Templates").symlink_to(folder.parent, target_is_directory=True)
+    else:
+        (folder / "Templates").mkdir()
+        path = folder / "Templates" / "decision.md"
+        if change == "symlink":
+            path.symlink_to(outside)
+        else:
+            os.link(outside, path)
+    def snapshot():
+        result = {}
+        for path in folder.rglob("*"):
+            info = path.lstat()
+            result[path] = info.st_ino, info.st_mtime_ns, info.st_size
+        return result
+
+    before = snapshot()
+    result = client.patch(endpoint, json=body)
+    assert result.status_code == 409 and "other files" in result.json()["error"]
+    assert snapshot() == before
+    assert outside.read_text() == files["Templates/decision.md"]
+    assert not config.workspace("personal").shared_brains
+
+
+@pytest.mark.parametrize("race", ["collision", "extra"])
+def test_brain_create_concurrent_editor_keeps_file_and_stops_registration(starter_review, monkeypatch, race):
+    from ciao import brain_management
+
+    client, config, folder, endpoint, review = starter_review
+    folder.mkdir()
+    body = review()
+    publish = brain_management.publish_new_from_fd
+    destination = folder / ("README.md" if race == "collision" else "other.md")
+
+    def write_during_setup(fd, parent, name):
+        if name == "README.md":
+            destination.write_text("Owner's edit")
+        publish(fd, parent, name)
+
+    monkeypatch.setattr(brain_management, "publish_new_from_fd", write_during_setup)
+    result = client.patch(endpoint, json=body)
+    assert result.status_code == 409
+    assert destination.read_text() == "Owner's edit"
+    assert not (folder / "INDEX.md").exists()
+    assert not config.workspace("personal").shared_brains
+
+
+def test_brain_review_signed_in_apply(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.brain_review import Reviews
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    client, config, pcm = _client(tmp_path)
+    config.persist_workspace_registry()
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=client.app.routes, middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    app.state.project_chat_manager = pcm
+    reviews = Reviews()
+    app.state.mcp_service = SimpleNamespace(control_plane=SimpleNamespace(config=config, brain_reviews=reviews))
+    endpoint = "/api/workspaces/personal"
+    folder = _away(tmp_path) / "decisions"
+    folder.parent.mkdir()
+
+    def propose(action, ids=("p1",), enabled=True, path=folder):
+        href = reviews.add(config.workspace("personal"), action, "team", str(path), enabled, ids)
+        return href.split("brainReview=")[1].split("#")[0]
+
+    with TestClient(app, base_url="https://ciao.example") as signed:
+        def preview(key):
+            return signed.get(endpoint + "/shared-brains", params={"review": key})
+
+        def apply(key, **kwargs):
+            response = preview(key)
+            assert response.status_code == 200, response.text
+            return signed.patch(endpoint, json={"brain_review": key, "confirmation": response.json()["confirmation"],
+                                                **kwargs})
+
+        key = propose("brain_create")
+        assert preview(key).status_code == 401
+        assert signed.patch(endpoint, json={"brain_review": key, "confirmation": key}).status_code == 401
+        signed.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+        expired = propose("brain_create")
+        reviews.pending[expired] = replace(reviews.pending[expired], expires=0)
+        assert preview(expired).status_code == 409
+        assert signed.patch(endpoint, json={"brain_review": key, "confirmation": key}).status_code == 409
+        assert apply(key, project_ids=[]).status_code == 409
+        data = preview(key).json()
+        assert data["path"] == str(folder) and data["project_ids"] == ["p1"]
+        body = {"brain_review": key, "confirmation": data["confirmation"]}
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://other.example"}).status_code == 403
+        assert not folder.exists()
+        blocked = propose("brain_create", path=folder.parent / "other")
+        assert signed.patch(endpoint, json={**body, "brain_review": blocked}).status_code == 409
+        assert not (folder.parent / "other").exists()
+        assert signed.patch(endpoint, json={**body, "confirmation": "wrong"}).status_code == 409
+        result = signed.patch(endpoint, json=body)
+        assert result.status_code == 200, result.text
+        assert (folder / "INDEX.md").is_file() and (folder / "Templates" / "decision.md").is_file()
+        assert signed.patch(endpoint, json=body).status_code == 409
+        assert config.workspace("personal").shared_brains[0].project_ids == ("p1",)
+        note = folder / "note.md"
+        note.write_text("synthetic")
+        stale = propose("brain_unlink")
+        old = preview(stale).json()
+        assert apply(propose("brain_scope", ())).status_code == 200
+        assert config.workspace("personal").shared_brains[0].project_ids == ()
+        assert signed.patch(endpoint, json={"brain_review": stale, "confirmation": old["confirmation"]}).status_code == 409
+        assert apply(propose("brain_scope", (), False)).status_code == 200
+        assert not config.workspace("personal").shared_brains[0].enabled
+        assert apply(propose("brain_unlink")).status_code == 200
+        assert not config.workspace("personal").shared_brains and note.read_text() == "synthetic"
+        assert preview(propose("brain_create")).status_code == 409
+        assert preview(propose("brain_create", path=tmp_path / "private")).status_code == 409
+        alias = folder.parent / "alias"
+        alias.symlink_to(folder, target_is_directory=True)
+        assert preview(propose("brain_link", path=alias)).status_code == 409
+        assert preview(propose("brain_create", path=alias / "new")).status_code == 409
+        assert not (folder / "new").exists()
+        parent = folder.parent / "parent"
+        parent.mkdir()
+        moved = propose("brain_create", path=parent / "new")
+        confirmation = preview(moved).json()["confirmation"]
+        parent.rename(folder.parent / "moved-parent")
+        parent.mkdir()
+        assert signed.patch(endpoint, json={"brain_review": moved, "confirmation": confirmation}).status_code >= 400
+        assert not (parent / "new").exists()
+        staged = parent / "empty"
+        staged.mkdir()
+        attempted = propose("brain_create", path=staged)
+        confirmation = preview(attempted).json()["confirmation"]
+        (staged / "README.md").write_text("Keep me")
+        assert signed.patch(endpoint, json={"brain_review": attempted, "confirmation": confirmation}).status_code >= 400
+        assert (staged / "README.md").read_text() == "Keep me"
+        assert not (staged / "INDEX.md").exists()
+        assert preview(propose("brain_link", ("foreign",))).status_code == 409
+        swap = propose("brain_link")
+        token = preview(swap).json()["confirmation"]
+        folder.rename(folder.with_name("original"))
+        folder.mkdir()
+        assert signed.patch(endpoint, json={"brain_review": swap, "confirmation": token}).status_code >= 400
+        assert not config.workspace("personal").shared_brains
+        assert apply(propose("brain_create", enabled=False)).status_code == 200
+        assert not config.workspace("personal").shared_brains[0].enabled
+        assert apply(propose("brain_unlink")).status_code == 200
+        assert apply(propose("brain_link", ("p1", "p2"), path=folder.with_name("original"))).status_code == 200
+        assert config.workspace("personal").shared_brains[0].project_ids == ("p1", "p2")
 
 
 def test_shared_brain_picker_requires_auth_and_same_origin_for_saves(tmp_path):

@@ -11,46 +11,67 @@
       @mount-auto-focus="onMountAutoFocus"
     >
       <div
+        ref="box"
         class="compose"
         :data-workspace-color="workspaceColor"
         role="dialog"
-        aria-label="Add comment"
-        :style="{ top: placed.top + 'px', left: placed.left + 'px' }"
+        :aria-label="t('Add comment')"
+        :style="{ top: placed.top + 'px', left: placed.left + 'px', maxHeight: `${viewportH - topPad}px` }"
         @mousedown.stop
         @keydown="onKeydown"
       >
-      <textarea
-        ref="inputEl"
-        :value="modelValue"
-        class="compose-input"
-        placeholder="Add a note for Ciao"
-        rows="3"
-        @input="onInput"
-      ></textarea>
-      <div v-if="images.length" class="compose-images">
-        <span v-for="(img, i) in images" :key="img" class="compose-image">
-          <img :src="`/api/images/${img}`" :alt="img" class="compose-thumb" />
-          <button
-            class="compose-image-remove"
-            @click="emit('removeImage', i)"
-            title="Remove"
-            type="button"
-          >&times;</button>
-        </span>
+      <div class="compose-content">
+        <div v-if="mic?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
+        <div class="compose-field">
+          <textarea
+            ref="inputEl"
+            v-model="text"
+            class="compose-input"
+            :aria-label="t('Comment')"
+            :placeholder="mic?.inline && !mic.preparing ? t('Dictating…') : t('Add a note for Ciao')"
+            :rows="images.length && viewportH < 300 ? 1 : 3"
+            @compositionstart="mic?.startComposition()"
+            @compositionend.capture="mic?.finishComposition()"
+          ></textarea>
+        </div>
+        <div v-if="images.length" class="compose-images">
+          <span v-for="(img, i) in images" :key="img" class="compose-image">
+            <img :src="`/api/images/${img}`" :alt="img" class="compose-thumb" />
+            <button
+              class="compose-image-remove"
+              @click="emit('removeImage', i)"
+              :title="t('Remove')"
+              type="button"
+            >&times;</button>
+          </span>
+        </div>
       </div>
       <div class="compose-actions">
-        <label class="compose-attach" title="Upload images">
-          <input type="file" accept="image/*" multiple hidden @change="onUpload" />
+        <input ref="upload" type="file" accept="image/*" multiple hidden @change="onUpload" />
+        <button type="button" class="compose-attach" :title="t('Upload images')" :aria-label="t('Upload images')"
+          @mousedown.prevent @click="upload?.click()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-        </label>
-        <span class="compose-spacer" aria-hidden="true" />
-        <button class="compose-btn" @click="emit('cancel')" type="button">Cancel</button>
-        <button
-          class="compose-btn primary"
-          :disabled="!modelValue.trim()"
-          @click="emit('save')"
-          type="button"
-        >Add comment</button>
+        </button>
+        <CommentVoice
+          v-if="nativeVoice"
+          ref="mic"
+          :input="inputEl"
+          :draft="modelValue"
+          :has-draft="!!modelValue"
+          :blocked="false"
+          @update:draft="emit('update:modelValue', $event)"
+          @submit="emit('save')"
+        />
+        <div class="compose-submit">
+          <button class="compose-btn" @click="cancel" type="button">{{ t('Cancel') }}</button>
+          <button
+            class="compose-btn primary"
+            :disabled="mic?.preparing || (!mic?.inline && !text.trim())"
+            @mousedown.prevent
+            @click="save"
+            type="button"
+          >{{ t('Add comment') }}</button>
+        </div>
       </div>
       </div>
     </FocusScope>
@@ -58,6 +79,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // Shared floating compose popover for selection comments.
 // Used by ChatPanel, FileViewerModal, and PinnedFilePanel so the UI stays
 // identical. Anchor is viewport-fixed (Teleport to body). The selection quote
@@ -70,7 +92,9 @@
 // could put its Save button past the fold, where `position: fixed` means no
 // amount of scrolling reaches it.
 import { FocusScope } from 'reka-ui'
-import { computed, nextTick, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { hasNativeVoice } from '../lib/voiceHandoff'
 
 import { useViewportHeight } from '../composables/useViewportHeight'
 import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
@@ -105,6 +129,8 @@ const emit = defineEmits<{
 
 const images = computed(() => props.images ?? [])
 const inputEl = ref<HTMLTextAreaElement>()
+const upload = ref<HTMLInputElement>()
+const box = ref<HTMLElement>()
 
 // The accent preset lives on #ciao-app as an inherited custom property, so a
 // popover teleported to <body> loses it and renders the default accent whatever
@@ -126,30 +152,48 @@ const measuredW = ref<number | null>(null)
 // behind the keyboard with no way to reach it, since `position: fixed` means
 // scrolling does nothing.
 const viewportH = useViewportHeight()
+const nativeVoice = hasNativeVoice()
+const CommentVoice = defineAsyncComponent(() => import('./CommentVoice.vue'))
+const mic = ref<InstanceType<typeof CommentVoice> | null>(null)
+// The waveform sits in the popover padding, clear of the selected quote.
+const topPad = 8
 
 const placed = computed<ComposeAnchor>(() => {
   const a = props.anchor ?? { top: 0, left: 0 }
   return {
-    top: clampAnchorTop(a.top, measuredH.value ?? COMPOSE_H, viewportH.value),
+    top: clampAnchorTop(a.top, measuredH.value ?? COMPOSE_H, viewportH.value, topPad),
     left: clampAnchorLeft(a.left, measuredW.value ?? COMPOSE_W),
   }
 })
 
 function measure(): void {
-  nextTick(() => {
-    const box = inputEl.value?.closest<HTMLElement>('.compose')
-    if (box?.offsetHeight) measuredH.value = box.offsetHeight
-    if (box?.offsetWidth) measuredW.value = box.offsetWidth
-  })
+  if (box.value?.offsetHeight) measuredH.value = box.value.offsetHeight
+  if (box.value?.offsetWidth) measuredW.value = box.value.offsetWidth
 }
 
-// Re-measure whenever the box can change size or move: a new anchor means a new
-// open, and an image row grows it past the estimate.
-watch(() => props.anchor, (a) => { if (a) measure() })
-watch(images, () => { if (props.anchor) measure() })
+// Attachments, wrapping voice controls and manual textarea resizing all
+// change the room the popover needs above the keyboard.
+watch(box, measure, { flush: 'post' })
+useResizeObserver(box, measure)
 
-function onInput(e: Event): void {
-  emit('update:modelValue', (e.target as HTMLTextAreaElement).value)
+const text = computed({
+  // The mic's draft prop updates after this render. Reading it while typing
+  // writes the old value back to the textarea and moves the caret to the end.
+  get: () => mic.value?.inline ? mic.value.text : props.modelValue,
+  set(value: string) {
+    if (mic.value?.inline) mic.value.text = value
+    else emit('update:modelValue', value)
+  },
+})
+
+function save() {
+  if (mic.value?.inline) mic.value.sendDictation()
+  else if (text.value.trim()) emit('save')
+}
+
+function cancel() {
+  mic.value?.discard()
+  emit('cancel')
 }
 
 function onUpload(e: Event): void {
@@ -162,15 +206,23 @@ function onMountAutoFocus(event: Event): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (e.isComposing) return
+  if (nativeVoice && e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!e.repeat) mic.value?.toggleDictation()
+    return
+  }
   if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
-    emit('cancel')
+    cancel()
     return
   }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault()
-    emit('save')
+    e.stopPropagation()
+    save()
     return
   }
 }
@@ -201,6 +253,9 @@ defineExpose({ focus })
 <style scoped>
 .compose {
   position: fixed;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   z-index: 41;
   width: 360px;
   max-width: calc(100vw - 16px);
@@ -211,7 +266,17 @@ defineExpose({ focus })
   background: var(--bg2);
   box-shadow: 0 14px 36px rgb(0 0 0 / 28%);
 }
+.compose-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: -3px;
+  padding: 3px;
+}
+.compose-field { position: relative; }
+.compose :deep(.waves) { top: 9px; transform: scaleY(-1); opacity: 1; }
+.compose-input[rows="1"] { min-height: var(--touch); }
 .compose-input {
+  display: block;
   width: 100%;
   resize: vertical;
   min-height: 64px;
@@ -233,7 +298,7 @@ defineExpose({ focus })
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px 0;
+  padding: 8px 4px 4px;
 }
 .compose-image {
   position: relative;
@@ -264,12 +329,14 @@ defineExpose({ focus })
 }
 .compose-actions {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-start;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
 }
-.compose-attach {
+.compose-attach, .compose-actions :deep(.dictate) {
+  flex: none;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -279,10 +346,11 @@ defineExpose({ focus })
   border-radius: 6px;
   color: var(--fg2);
 }
-.compose-attach:hover {
+.compose-attach:hover, .compose-actions :deep(.dictate:hover) {
   background: var(--bg3);
   color: var(--fg);
 }
+.compose-actions :deep(.dictate.recording) { color: var(--error-text); }
 .compose-btn {
   flex: none;
   white-space: nowrap;
@@ -312,18 +380,15 @@ defineExpose({ focus })
   opacity: 0.5;
   cursor: not-allowed;
 }
-.compose-spacer { flex: 1; }
-.compose-hint {
-  margin-right: auto;
-  min-width: 0;
-  color: var(--fg3);
-  font-size: var(--text-xs);
-  line-height: 1.3;
+.compose-submit {
+  display: flex;
+  gap: inherit;
+  margin-inline-start: auto;
 }
-.compose-attach { margin-right: 0; }
+.compose-attach { padding: 0; border: 0; background: transparent; }
 @media (pointer: coarse) {
   .compose-btn { min-height: var(--touch); }
-  .compose-attach { width: var(--touch); height: var(--touch); min-width: var(--touch); min-height: var(--touch); }
+  .compose-input { font-size: max(16px, var(--text-base)); }
 }
 
 @media (max-width: 640px) {
@@ -335,19 +400,21 @@ defineExpose({ focus })
   }
 }
 @media (pointer: coarse) {
-  /* Only the attachment is icon-only. Text actions must size to their label. */
-  .compose-attach {
+  .compose-attach, .compose-actions :deep(.dictate) {
     min-width: var(--touch);
     min-height: var(--touch);
     width: var(--touch);
     height: var(--touch);
   }
+  .compose-actions:has(.dictate) { gap: 4px; }
+  .compose-actions:has(.dictate) .compose-btn { padding-inline: 6px; }
 
   .compose-image-remove {
     box-sizing: content-box;
-    top: -12px;
-    right: -12px;
+    top: -2px;
+    right: -2px;
     padding: 14px;
+    background-clip: content-box;
   }
 }
 </style>

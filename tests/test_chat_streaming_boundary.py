@@ -15,6 +15,7 @@ import pytest
 from ciao.models import (
     AgentRequest,
     AssistantTextDelta,
+    ChildRoundEvent,
     ImageAttachment,
     PermissionRequestEvent,
     PermissionResolvedEvent,
@@ -22,6 +23,7 @@ from ciao.models import (
     StreamEvent,
     ThinkingEvent,
     ToolUseEvent,
+    WakeNoticeEvent,
 )
 from ciao.provider_service import ProviderService
 from ciao.web.chat_broker import ChatStream, ChatStreamBroker, frame_execution
@@ -102,7 +104,7 @@ async def test_postcommit_publication_failure_does_not_skip_driver_or_change_pen
         probe.release.set()
         events = await consume(stream)
         assert any(event["type"] == "queue_state" for event in events)
-        assert len(probe.calls) == 1
+        assert [prompt for _, prompt in probe.calls] == ["continue", "later"]
         assert task.cancelling() == 0 and manager._retry_tasks[chat.chat_id] is task
         assert chat.retry_status == "pending" and chat.retry_prompt == "previous"
     finally:
@@ -266,6 +268,9 @@ class _DriveHost:
         self.drain_awaits: list[str] = []
         self.followup_terminals: list[tuple[str, bool]] = []
 
+    def adopt_next_waiting(self, chat_id: str, stream: ChatStream) -> None:
+        pass
+
     def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
         # This host has no background follow-up owner.
         del chat_id, stream
@@ -273,7 +278,7 @@ class _DriveHost:
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
         self.followup_terminals.append((chat_id, park))
 
-    def _background_followup_scope(self, chat: ChatInfo) -> None:
+    def _background_followup_scope(self, chat: ChatInfo, *, opening: bool = False) -> None:
         del chat
         return None
 
@@ -362,6 +367,9 @@ class _DriveHost:
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None:
         del chat_id, succeeded
 
+    def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None:
+        del chat, prompt
+
     @staticmethod
     def _result_snippet(text: str, limit: int = 280) -> str:
         return ProjectChatManager._result_snippet(text, limit)
@@ -371,8 +379,11 @@ class _DriveHost:
         return len(text) >= 4
 
     @staticmethod
-    def _is_interim_subagent_text(text: str) -> bool:
-        return "waiting" in text
+    def _result_work_pending(chat_id: str) -> bool:
+        return False
+
+    def _publish_result_pending(self, chat_id: str) -> None:
+        pass
 
     def _park_result_announce(
         self, chat_id: str, project_id: str, title: str, snippet: str
@@ -566,9 +577,10 @@ async def test_refused_replacement_clears_registry_replay_and_live_card(
 
     assert host.chat.pending_permission == ""
     assert not any(event.get("type") == "permission_request" for event in stream.buffered_events())
-    assert live.get_nowait()["type"] == "permission_request"
-    assert live.get_nowait() == {
-        "type": "permission_resolved",
+    assert live.get_nowait()["name"] == "ciao.permission_request"
+    resolved = live.get_nowait()
+    assert resolved["type"] == "CUSTOM" and resolved["name"] == "ciao.permission_resolved"
+    assert resolved["value"] == {
         "request_id": old_id,
         "session_id": "session-1",
     }
@@ -605,11 +617,12 @@ async def test_hidden_reload_terminal_has_its_own_execution(tmp_path: Path, monk
     stream.foreground_origin = "schedule"
     stream.reload_continue = True
 
-    async def reload_provider(chat_id: str) -> bool:
+    async def reload_provider(chat_id: str) -> str:
         assert chat_id == "chat-1"
-        return True
+        return "reloaded"
 
     monkeypatch.setattr(host, "reload_provider", reload_provider, raising=False)
+    monkeypatch.setattr(host, "chat_needs_person", lambda _chat_id: False, raising=False)
     await _drive_with(host, stream)
     results = [event for event in stream.buffered_events() if event["type"] == "result"]
     assert [event["text"] for event in results] == ["Scheduled execution", "Hidden reload execution"]
@@ -2041,6 +2054,66 @@ async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cance
         await _join(drain_task)
 
 
+async def test_late_child_activity_reaches_socket_without_starting_a_wake(admission_case, monkeypatch):
+    from ciao.web.routes_chat import _attach_streams
+
+    manager, chat, _ = admission_case
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "initial"
+    chat.last_response = "original"
+    delivered = asyncio.Queue()
+    socket = asyncio.create_task(_attach_streams(SimpleNamespace(send_json=delivered.put), manager, chat.chat_id))
+    await _ticks(2)
+    watch = manager._broker.watch_dispatch(chat.chat_id)
+
+    async def script(release):
+        yield ThinkingEvent(type="thinking", text="plan", parent_tool_use_id="a")
+        for _ in range(20):
+            yield AssistantTextDelta(type="text", text="chunk", parent_tool_use_id="a")
+        yield ToolUseEvent(type="tool_use", tool_name="Read", tool_use_id="read", parent_tool_use_id="a")
+        await release.wait()
+        yield ChildRoundEvent("child_round", "round-a", "completed")
+        yield ToolUseEvent(type="tool_result", tool_use_id="a", subagent_status="completed")
+        yield ResultEvent(type="result", result="", origin="task-notification")
+        yield WakeNoticeEvent(type="wake_notice", text="finished")
+        yield AssistantTextDelta(type="text", text="answer")
+        yield _late_result(chat, "answer")
+
+    _, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    task = asyncio.create_task(manager._streaming.drain_between_turns(chat.chat_id, chat.project_id))
+    try:
+        async with asyncio.timeout(2):
+            while (event := await delivered.get())["type"] != "TOOL_CALL_START":
+                assert event["type"] != "RUN_STARTED"
+            assert event["toolCallName"] == "Read" and event["subagentRunId"] == "a"
+        assert not seen.registered and chat.last_response == "original"
+        assert not any(e["type"].startswith("chat_streaming_") for e in seen.published)
+        release.set()
+        await asyncio.wait_for(task, 2)
+        async with asyncio.timeout(2):
+            while (event := await delivered.get())["type"] != "TOOL_CALL_RESULT":
+                assert event["type"] not in {"RUN_STARTED", "RUN_FINISHED"}
+            assert event["ciao"]["subagent_status"] == "completed"
+        assert not watch.ambiguous
+        batches = []
+        while (batch := watch.take()) is not None and batch.activity_only:
+            assert batch.done and batch.admitted_turn == (0, "initial")
+            batches.extend(batch.buffered_events())
+        assert [e["type"] for e in batches] == [
+            "thinking", *(["text_delta"] * 20), "tool_use", "child_round", "tool_result",
+        ]
+        assert seen.registered == [batch]
+        assert [e["type"] for e in batch.buffered_events()] == ["wake_notice", "text_delta", "result"]
+        assert [e["type"] for e in seen.published if e["type"].startswith("chat_streaming_")] == [
+            "chat_streaming_started", "chat_streaming_done",
+        ]
+    finally:
+        manager._broker.release_dispatch_watch(chat.chat_id, watch)
+        release.set()
+        socket.cancel()
+        await _join(task, socket)
+
+
 async def test_owned_background_drain_close_publishes_exactly_one_done(
     admission_case, monkeypatch
 ):
@@ -2168,7 +2241,8 @@ async def test_send_after_a_withdrawn_stop_still_waits_for_the_old_drain(
         hold.gate.set()
         probe.release.set()
         await consume(second)
-        assert len(probe.calls) == 1
+        # The withdrawn prompt follows the new one.
+        assert [prompt for _, prompt in probe.calls] == ["send again", "send behind the drain"]
         assert hold.task.done()
     finally:
         hold.gate.set()

@@ -3,15 +3,15 @@
     <div v-if="parseError" class="csv-error">{{ parseError }}</div>
     <template v-else>
       <div v-if="!readOnly" class="csv-toolbar">
-        <button type="button" class="csv-tool-btn" @click="addRow" title="Add row">+ Row</button>
-        <button type="button" class="csv-tool-btn" @click="addColumn" title="Add column">+ Column</button>
-        <span class="csv-meta">{{ table.rows.length }} rows · {{ table.headers.length }} cols</span>
+        <button type="button" class="csv-tool-btn" @click="addRow" :title="t('Add row')">+ {{ t('Row') }}</button>
+        <button type="button" class="csv-tool-btn" @click="addColumn" :title="t('Add column')">+ {{ t('Column') }}</button>
+        <span class="csv-meta">{{ table.rows.length }} {{ t('rows') }} · {{ table.headers.length }} {{ t('cols') }}</span>
       </div>
       <div v-else-if="table.headers.length" class="csv-meta-bar">
-        <span>{{ table.rows.length }} rows · {{ table.headers.length }} cols</span>
-        <span class="csv-hint">Click a cell to comment</span>
+        <span>{{ table.rows.length }} {{ t('rows') }} · {{ table.headers.length }} {{ t('cols') }}</span>
+        <span class="csv-hint">{{ t('Click a cell to comment') }}</span>
       </div>
-      <div v-if="!table.headers.length" class="csv-empty">Empty CSV.</div>
+      <div v-if="!table.headers.length" class="csv-empty">{{ t('Empty CSV.') }}</div>
       <div v-else class="csv-scroll" ref="scrollEl">
         <table class="csv-table">
           <thead>
@@ -26,7 +26,7 @@
                   v-if="!readOnly && table.hasHeader"
                   class="csv-input csv-input-header"
                   :value="header"
-                  :aria-label="`Column ${colIdx + 1} header`"
+                  :aria-label="t('Column {n} header').replace('{n}', String(colIdx + 1))"
                   @input="onHeaderInput(colIdx, ($event.target as HTMLInputElement).value)"
                 />
                 <template v-else>{{ header }}</template>
@@ -54,7 +54,7 @@
                   v-if="!readOnly"
                   class="csv-input"
                   :value="cell"
-                  :aria-label="`Row ${rowIdx + 1}, ${table.headers[colIdx] || `Column ${colIdx + 1}`}`"
+                  :aria-label="`${t('Row')} ${rowIdx + 1}, ${table.headers[colIdx] || `${t('Column')} ${colIdx + 1}`}`"
                   @input="onCellInput(rowIdx, colIdx, ($event.target as HTMLInputElement).value)"
                 />
                 <span v-else class="csv-cell" :title="cell">{{ cell }}</span>
@@ -63,8 +63,8 @@
                 <button
                   type="button"
                   class="csv-tool-btn csv-tool-danger"
-                  :title="`Delete row ${rowIdx + 1}`"
-                  :aria-label="`Delete row ${rowIdx + 1}`"
+                  :title="t('Delete row {n}').replace('{n}', String(rowIdx + 1))"
+                  :aria-label="t('Delete row {n}').replace('{n}', String(rowIdx + 1))"
                   @click="removeRow(rowIdx)"
                 >×</button>
               </td>
@@ -77,6 +77,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref, watch } from 'vue'
 import { parseCsv, serializeCsv, type CsvTable } from '../lib/csvTable'
 

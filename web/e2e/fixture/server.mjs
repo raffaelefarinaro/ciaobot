@@ -23,6 +23,7 @@
  *   GET  /__fixture__/writes                         every non-GET /api/ request so far
  *   POST /__fixture__/shells    { chat_id, count }    set a chat's running background shells
  *                               (pushes chat_shells; the next snapshot carries the map)
+ *   POST /__fixture__/stalled   { chat_id, stalled }  mark a running turn silent, or null to clear it
  *
  * Workspace order is per session too: POST /api/workspaces/reorder stores a
  * permutation of the workspace names and GET /api/workspaces answers in it.
@@ -453,7 +454,7 @@ function sharedBrainPreview(state, workspace, path) {
     path,
     name: derivedSharedBrainName(path.toLowerCase(), new Set(existing.map(brain => brain.name))),
     kind: identity ? 'git' : 'folder',
-    sync: identity && !duplicate ? { origin: `https://${identity}`, approval: `reviewed:${path}` } : null,
+    sync: identity && !duplicate ? { origin: sharedBrainOrigin(identity), approval: `reviewed:${path}` } : null,
     sync_unavailable: duplicate ? 'This repository already has a Git link in this workspace' : '',
   }
 }
@@ -493,6 +494,8 @@ function saveSharedBrains(state, name, rows) {
     paths.add(path)
     const kept = byPath.get(path)
     const kind = row?.kind ?? kept?.kind ?? 'folder'
+    const routing = Object.fromEntries(['project_ids', 'purpose', 'audience', 'include_topics', 'exclude_topics', 'git_push']
+      .filter(key => key in row).map(key => [key, row[key]]))
     if (kept) {
       if (kind !== kept.kind) {
         return `Shared brain '${kept.name}' is already linked as ${kept.kind}; unlink and add it again to change kind`
@@ -502,7 +505,7 @@ function saveSharedBrains(state, name, rows) {
       }
       names.add(kept.name)
       identities.set(kept.identity, kept.name)
-      out.push(typeof row?.enabled === 'boolean' ? { ...kept, enabled: row.enabled } : kept)
+      out.push({ ...kept, ...routing, enabled: row.enabled ?? kept.enabled })
       continue
     }
     let identity
@@ -524,7 +527,7 @@ function saveSharedBrains(state, name, rows) {
     const brainName = requested || derivedSharedBrainName(identity, names)
     names.add(brainName)
     identities.set(identity, brainName)
-    out.push({ name: brainName, path, identity, kind, enabled: row?.enabled !== false })
+    out.push({ name: brainName, path, identity, kind, enabled: row?.enabled !== false, ...routing })
   }
   state.sharedBrains = { ...(state.sharedBrains || {}), [name]: out }
   state.sharedBrainRevisions ??= {}
@@ -532,19 +535,23 @@ function saveSharedBrains(state, name, rows) {
   return null
 }
 
+function sharedBrainOrigin(identity) {
+  return identity === 'github.com/acme/team-notes' ? 'https://github.com/Acme/Team-Notes.git' : `https://${identity}`
+}
+
 /** Live state of each linked brain: two are up to date, one has local changes. */
 function sharedBrainStates(state, name) {
-  return (state.sharedBrains?.[name] ?? []).map(({ name: brain, path, identity, kind, enabled }) => {
+  return (state.sharedBrains?.[name] ?? []).map(({ name: brain, path, identity, kind, enabled, ...routing }) => {
     if (kind === 'folder') {
       return {
-        name: brain, kind, enabled: enabled !== false, identity, path,
+        ...routing, name: brain, kind, enabled: enabled !== false, identity, path,
         origin_changed: false, missing: false,
         problem: path === '/synthetic/unavailable-folder' ? 'inaccessible' : '',
         branch: '', head: '', head_date: '', dirty: false, upstream: false,
         fetched_at: null, last_update: null,
       }
     }
-    const base = { name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
+    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
     const at = '2026-11-22T10:00:00Z'
     if (path === '/synthetic/team-notes-dirty') return { ...base, dirty: true, last_update: { outcome: 'skipped', reason: 'local_changes', detail: '', at } }
     return { ...base, last_update: { outcome: 'up_to_date', reason: '', detail: '', at } }
@@ -556,7 +563,7 @@ function sessionOf(req) {
   const id = /(?:^|;\s*)e2e_session=([^;]+)/.exec(cookie)?.[1] || 'default'
   let state = sessions.get(id)
   if (!state) {
-    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { text_contrast: 'normal', body_font: 'system', theme: null, font_scale: null, custom_colors: {}, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {} }
+    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { theme: null, color_theme: 'default', custom_themes: {}, font_scale: null, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {}, stalled: {} }
     sessions.set(id, state)
   }
   return state
@@ -954,6 +961,7 @@ const GET_ROUTES = {
   '/api/workspace-health': () => ({ status: 'ok', checks: [] }),
   '/api/runtime-issues': () => ({ workspace: 'alpha', count: 0 }),
   '/api/stats': (req, url) => usageStats(Number(url.searchParams.get('range'))),
+  '/api/artifacts': () => ({ artifacts: [] }),
   '/api/package/status': () => ({
     current_version: '0.0.0-e2e',
     latest_version: '0.0.0-e2e',
@@ -1031,11 +1039,16 @@ function projectChats(req, url) {
 
 /** Path patterns, for the routes that carry an id. */
 const GET_PATTERNS = [
-  // An empty array is the "nothing to merge" short-circuit in the store; the
-  // fallback `{}` would be read as a pagination envelope and crash on
-  // `env.items`. The transcript is per-session, so a spec opts in through
-  // POST /__fixture__/transcript rather than giving every spec one.
-  [/^\/api\/chats\/[^/]+\/messages$/, (req) => sessionOf(req).transcript || []],
+  [/^\/api\/chats\/[^/]+\/messages$/, (req) => {
+    const rows = sessionOf(req).transcript || []
+    return [{
+      type: 'MESSAGES_SNAPSHOT',
+      messages: rows.map(({ role, content, ...ciao }, i) => ({
+        id: `row-${i}`, role: role === 'user' ? role : 'assistant', content,
+        ciao: role === 'system' ? { ...ciao, role } : ciao,
+      })),
+    }]
+  }],
   // One chat's row, with this session's needs-you actions on it.
   [/^\/api\/chats\/[^/]+$/, (req, url) => chatDetail(sessionOf(req), decodeURIComponent(url.pathname.split('/')[3] || ''))],
   [/^\/api\/tasks\/[0-9a-f]{32}$/, (req, url) => {
@@ -1186,6 +1199,14 @@ const server = http.createServer(async (req, res) => {
       for (const socket of state.sockets) socket.send({ type: 'chat_shells', chat_id: chatId, project_id: '', running_shells: count })
       return sendJson(res, { ok: true, running_shells: state.runningShells })
     }
+    if (pathname === '/__fixture__/stalled') {
+      const body = await readBody(req)
+      const chatId = String(body?.chat_id ?? '')
+      if (body?.stalled) state.stalled[chatId] = body.stalled
+      else delete state.stalled[chatId]
+      for (const socket of state.sockets) socket.send({ type: 'chat_stalled', chat_id: chatId, project_id: '', stalled: body?.stalled ?? null })
+      return sendJson(res, { ok: true })
+    }
     if (pathname === '/__fixture__/drop-ws') {
       const dropped = state.sockets.size
       for (const socket of state.sockets) socket.drop()
@@ -1238,7 +1259,10 @@ const server = http.createServer(async (req, res) => {
       // engine's prompt, and the chat carries the task_delegation helper that
       // makes the PWA draw it as the Task handed over card.
       state.delegatedChatId = String(body?.shape).startsWith('task-handover') ? 'alpha-chat-1' : ''
-      state.transcript = body?.shape === 'opencode-fold'
+      state.transcript = body?.shape === 'listen' ? [
+        { ...TRANSCRIPT[0], content: 'Where should I walk in Zürich?', images: [] },
+        { ...TRANSCRIPT[1], content: 'Start at the main station. Follow **the river** into the old town. Cross the bridge and walk down to the lake.\n\n| Stop | Direction |\n|---|---|\n| Bridge | Turn left |\n| Lake | Turn left |' },
+      ] : body?.shape === 'opencode-fold'
         ? FOLD_TRANSCRIPT
         : body?.shape === 'comment'
           ? COMMENT_TRANSCRIPT
@@ -1429,8 +1453,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'PATCH' && pathname === '/api/settings/appearance') {
       const state = sessionOf(req)
-      for (const key of ['text_contrast', 'body_font', 'theme', 'font_scale', 'custom_colors']) {
+      for (const key of ['theme', 'color_theme', 'custom_themes', 'font_scale']) {
         if (body && body[key] !== undefined) state.appearance[key] = body[key]
+      }
+      // As the engine does: a worn theme that was deleted falls back to the default.
+      if (state.appearance.color_theme.startsWith('custom-')
+        && !Object.hasOwn(state.appearance.custom_themes || {}, state.appearance.color_theme)) {
+        state.appearance.color_theme = 'default'
       }
       state.appearance.revision = `a${Number(state.appearance.revision.slice(1)) + 1}`
       return sendJson(res, state.appearance)
@@ -1604,6 +1633,7 @@ server.on('upgrade', (req, socket) => {
   // The needs-you map is complete too: a chat it does not name holds none.
   frame.chat_actions = Object.fromEntries([...state.chatActions].filter(([, list]) => list.length))
   frame.running_shells = { ...state.runningShells }
+  frame.stalled = { ...state.stalled }
   ws.send(frame)
 })
 

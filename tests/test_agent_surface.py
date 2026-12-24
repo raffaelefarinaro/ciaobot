@@ -146,7 +146,7 @@ def test_chat_operations_are_registered(tmp_path: Path) -> None:
     chat_group = {
         "chats_list", "chat_get", "chat_create", "chat_update", "chat_send",
         "chat_continue", "chat_retry", "chat_handover", "chat_reload", "chat_archive",
-        "chat_delete", "chat_stop",
+        "chat_delete", "chat_stop", "chat_follow_up",
     }
     service, _ = _service(tmp_path)
     assert chat_group <= set(service.operation_table)
@@ -390,8 +390,8 @@ def test_plan_mode_gates_every_task_write(tmp_path: Path) -> None:
         assert response.json()["error"]["code"] == "plan_mode_read_only"
 
 
-def test_task_delete_is_destructive_but_only_prepares_a_review(tmp_path: Path) -> None:
-    """Managed MCP never removes the record: it returns the app link where the user confirms."""
+def test_task_delete_is_destructive_but_defaults_to_review(tmp_path: Path) -> None:
+    """Without permanent, return the app link where the user confirms."""
     from ciao import mcp_server
 
     service = _task_service(tmp_path)
@@ -1075,8 +1075,7 @@ def test_an_agent_cannot_raise_the_retired_mcp_auth_kind(tmp_path: Path) -> None
 def test_a_needs_action_cannot_target_another_chat(tmp_path: Path) -> None:
     """A sibling chat id in the arguments changes nothing.
 
-    The schema has no chat argument, so an extra one is ignored and the offer
-    lands on the calling chat — the only chat the caller may offer to.
+    The schema has no chat argument. Reject the entire offer on extra fields.
     """
     service, manager, _config = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
@@ -1094,8 +1093,9 @@ def test_a_needs_action_cannot_target_another_chat(tmp_path: Path) -> None:
                 "path": "/etc/passwd",
             },
         )
-    assert response.status_code == 200
-    assert response.json()["data"]["chat_id"] == chat.chat_id
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert manager.get_chat(chat.chat_id).actions == []
     assert manager.get_chat(sibling.chat_id).actions == []
 
 
@@ -1120,6 +1120,31 @@ def test_a_needs_action_raises_a_card_from_an_unattended_turn(tmp_path: Path) ->
         response = _post(client, token, "chat_needs_action", {"kind": "command", "params": {"command": "ls -la"}})
     assert response.status_code == 200
     assert len(manager.get_chat(chat.chat_id).actions) == 1
+
+
+def test_a_dismissed_command_is_not_offered_again_in_the_same_chat(tmp_path: Path) -> None:
+    service, manager, _config = _offer_service(tmp_path)
+    project, chat = _offer_chat(manager)
+    token = _offer_token(service, chat, project)
+
+    with _client(service) as client:
+        first = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo first"},
+        })
+        manager.dismiss_action(chat.chat_id, first.json()["data"]["action"]["id"])
+
+        repeated = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo first", "note": "A different explanation"},
+        })
+        assert repeated.status_code == 200
+        assert repeated.json()["data"] == {"chat_id": chat.chat_id, "status": "dismissed"}
+        assert manager.chat_action_payloads(chat.chat_id) == []
+
+        different = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo second"},
+        })
+        assert different.status_code == 200
+        assert manager.chat_action_payloads(chat.chat_id) == [different.json()["data"]["action"]]
 
 
 @pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])

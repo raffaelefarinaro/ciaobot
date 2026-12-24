@@ -4,40 +4,48 @@
          it is the whole window; a failed run returns to the card, and a
          settled one hands over to the app-level restart notice. -->
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
-    <PaneHeader :page-tag="pageTag" @open-sidebar="emit('open-sidebar')" />
-    <div ref="bodyEl" class="pane-body" @scroll.passive="onBodyScroll">
-      <div class="page-grid">
-      <div ref="mainEl" class="page-main settings-main">
+    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')" />
+    <button v-else type="button" class="settings-back" @click="returnToIndex">
+      <AppIcon name="chevron" /> {{ t('Settings') }}
+    </button>
+    <SettingsSidebarNav v-if="compact" v-show="indexOpen" ref="mobileNav" :label="currentWorkspaceLabel" mobile />
+    <!-- Keep the editor caches mounted while the mobile list is open. -->
+    <div v-show="!indexOpen" ref="bodyEl" class="pane-body">
+      <div class="settings-main" :data-section="selected">
+        <header class="settings-heading">
+          <h1 tabindex="-1" ref="heading">{{ section.label }} <span v-if="extensionCount != null" class="extension-count">{{ extensionCount }}</span></h1>
+          <p v-if="scope" class="hint">{{ scope }}</p>
+        </header>
 
       <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
-        <p class="section-title">Unsaved changes for {{ draft.name }}</p>
-        <p class="hint" role="alert">This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.</p>
+        <p class="section-title">{{ t('Unsaved changes for') }} {{ draft.name }}</p>
+        <p class="hint" role="alert">{{ t('This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.') }}</p>
         <label class="settings-field">
-          <span class="ws-label">Saved draft for {{ draft.name }}</span>
+          <span class="ws-label">{{ t('Saved draft for') }} {{ draft.name }}</span>
           <textarea class="routine-input" rows="6" readonly :value="draft.content" />
         </label>
-        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">Dismiss draft</button>
+        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">{{ t('Dismiss draft') }}</button>
       </div>
 
-      <!-- HOME TAB -->
-      <template v-if="currentTab === 'home'">
-        <!-- Package update. The first section of General. Up to date with nothing
+      <template v-if="selected === 'updates'">
+        <!-- Package update. Up to date with nothing
              in progress it is only its title and a status in the corner; every
              other state is the full card, with its copy and its controls. -->
+        <SettingsMacUpdates v-if="desktopClient" />
         <div id="updates" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Updates</p>
+              <p class="section-title">{{ serverScope }}</p>
+              <p v-if="!upToDate && packageStatus?.current_version" class="hint">{{ t('Version') }} · {{ packageStatus.current_version }}</p>
               <p v-if="!updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
-                  Ciaobot for Mac updates this engine together with the app.
+                  {{ t('Ciaobot for Mac updates this engine together with the app.') }}
                 </template>
                 <template v-else-if="packageStatus?.mode === 'installer'">
-                  This engine was installed by the old Ciaobot installer and no longer updates
-                  itself. Install Ciaobot for Mac to keep it up to date.
+                  {{ t('This engine was installed by the old Ciaobot installer and no longer updates itself. Install Ciaobot for Mac to keep it up to date.') }}
                 </template>
                 <template v-else>
-                  Check the installed package version and upgrade this local app.
+                  {{ t('Check the installed version and update the connected server.') }}
                 </template>
               </p>
             </div>
@@ -50,26 +58,24 @@
                 @click="openUpdatePanel"
                 :disabled="packageUpdating"
               >
-                {{ `Update to ${packageStatus.latest_version}` }}
+                {{ t('Update to') }} {{ packageStatus.latest_version }}
               </button>
             </div>
             <!-- Nothing to do: the status sits in the corner as a badge. -->
-            <span v-else-if="upToDate" class="badge badge--success">Up to date<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
+            <span v-else-if="upToDate" class="badge badge--success">{{ t('Up to date') }}<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
             <!-- The first check's answer takes the badge's own corner. -->
-            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" label="Checking package status" variant="custom">
+            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" :label="t('Checking package status')" variant="custom">
               <span class="sk-pill" style="width: 92px"></span>
             </SkeletonLoader>
           </div>
-          <!-- Inside Ciaobot for Mac the card leads with the app's own updater. -->
-          <SettingsMacUpdates v-if="desktopClient" />
           <div v-if="packageStatus">
             <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
-              Update check failed: {{ packageStatus.error }}
+              {{ t('Update check failed:') }} {{ packageStatus.error }}
             </div>
 
             <div v-if="showUpdatePanel && !['bundled_app', 'installer'].includes(packageStatus.mode ?? '')" class="settings-form-panel">
-              <p class="section-title">What&rsquo;s new in {{ packageStatus.latest_version }}</p>
-              <div v-if="changelogLoading" class="loading">Loading changelog&hellip;</div>
+              <p class="section-title">{{ t('What’s new in') }} {{ packageStatus.latest_version }}</p>
+              <div v-if="changelogLoading" class="loading">{{ t('Loading changelog…') }}</div>
               <template v-else>
                 <ul v-if="changelog.commits && changelog.commits.length" class="changelog-list">
                   <li v-for="c in changelog.commits" :key="c.sha || c.subject">
@@ -79,22 +85,22 @@
                 </ul>
                 <p v-else class="hint">
                   {{ changelog.error
-                      ? `Could not load changelog: ${changelog.error}`
-                      : 'No changelog details available.' }}
+                      ? `${t('Could not load changelog:')} ${changelog.error}`
+                      : t('No changelog details available.') }}
                 </p>
                 <p v-if="changelog.compare_url" class="hint hint--spaced">
-                  <a :href="changelog.compare_url" target="_blank" rel="noopener">View full diff on GitHub</a>
+                  <a :href="changelog.compare_url" target="_blank" rel="noopener">{{ t('View full diff on GitHub') }}</a>
                 </p>
                 <p v-if="packageStatus.source" class="hint hint--spaced">
-                  <a :href="packageStatus.source" target="_blank" rel="noopener">Release notes on GitHub</a>
+                  <a :href="packageStatus.source" target="_blank" rel="noopener">{{ t('Release notes on GitHub') }}</a>
                 </p>
               </template>
               <div class="action-row settings-actions">
                 <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating">
-                  {{ packageUpdating ? 'Updating&hellip;' : 'Update &amp; Restart' }}
+                  {{ packageUpdating ? t('Updating…') : t('Update & Restart') }}
                 </button>
                 <button class="btn-small" @click="showUpdatePanel = false" :disabled="packageUpdating">
-                  Cancel
+                  {{ t('Cancel') }}
                 </button>
               </div>
             </div>
@@ -103,74 +109,48 @@
           <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
         </div>
 
-        <div class="card">
-          <div class="settings-card-header">
-            <p class="section-title">What can Ciaobot do?</p>
-            <p class="hint">
-              Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">Explore the feature guide</a>
-            <p class="hint">
-              Dictation, keeping this computer awake, a browser for the agent and usage tracking are left to tools you choose.
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">Tools to pair with Ciaobot</a>
-          </div>
-        </div>
+      </template>
 
-        <!-- Installing is optional and the guidance is permanent in a browser: the
-             Home setup reminder can be closed for good, so Settings keeps the
-             steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
-
-        <!-- Notifications. -->
-        <SettingsNotifications />
-        <section v-if="desktopClient" class="card" aria-labelledby="mac-preferences-title">
-          <h2 id="mac-preferences-title" class="section-title">This Mac</h2>
-          <SettingsMacDevice @summary="macDeviceSummary = $event" />
-          <p class="hint">These preferences also apply in the Mac app’s menu-bar Settings.</p>
-        </section>
-
-        <!-- Phones have no hardware keyboard to bind, and the sign-in switch
-             belongs to the computer running the engine. -->
-        <SettingsKeyboardShortcuts v-if="!phone" id="settings-keyboard-shortcuts" />
-
-        <!-- Start at sign-in. It changes whether the engine service starts at
-             the *next* sign-in, never the engine running now, and never the
-             optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!phone && (!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app'))" :app-managed="packageStatus?.mode === 'bundled_app'" />
-
-        <!-- Appearance: theme, type and colours, shared by every device. Its id is
-             where /settings/appearance lands (router.ts). -->
+      <SettingsNotifications v-if="selected === 'notifications'" />
+      <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
+      <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
+      <template v-if="selected === 'voice'">
+        <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+        <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
+          {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+        </p>
+        <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
+        <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+      </template>
+      <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
-          <div class="settings-card-header">
-            <p class="section-title">Appearance</p>
-            <p class="hint">Control the visual theme, text and type used across Ciaobot.</p>
-          </div>
-          <div class="setting-row setting-row--inline setting-row--flush">
+          <div class="setting-row setting-row--flush">
             <div class="routine-info">
-              <span class="routine-name">Theme</span>
-              <span class="routine-detail">Choose light, dark, or match the device appearance.</span>
+              <span class="routine-name">{{ t('Theme') }}</span>
+              <span class="routine-detail">{{ t('Choose light, dark, or match the device appearance.') }}</span>
             </div>
-            <div class="settings-control">
+            <div class="settings-control theme-control">
               <SettingsRadioGroup
-                label="Theme"
+                variant="theme"
+                :label="t('Theme')"
                 :options="THEME_OPTIONS"
                 :model-value="activeTheme"
                 @update:model-value="setTheme"
               />
             </div>
           </div>
-          <div class="setting-row setting-row--inline">
+          <SettingsLanguage />
+          <div id="font-size" class="setting-row setting-row--inline">
             <div class="routine-info">
-              <span class="routine-name">Font size</span>
-              <span class="routine-detail">Adjust messages, code blocks, sidebars, and menus together.</span>
+              <span class="routine-name">{{ t('Font size') }}</span>
+              <span class="routine-detail">{{ t('Adjust messages, code blocks, sidebars, and menus together.') }}</span>
             </div>
             <div class="settings-control">
               <div class="font-scale-row">
-                <button class="btn-small" @click="adjustFontScale(-FONT_SCALE_STEP)" :disabled="fontScale <= MIN_FONT_SCALE">Decrease</button>
+                <button class="btn-small" @click="adjustFontScale(-FONT_SCALE_STEP)" :disabled="fontScale <= MIN_FONT_SCALE">{{ t('Decrease') }}</button>
                 <span class="font-scale-display">{{ fontScalePercent }}%</span>
-                <button class="btn-small" @click="adjustFontScale(FONT_SCALE_STEP)" :disabled="fontScale >= MAX_FONT_SCALE">Increase</button>
-                <button class="btn-small font-reset" @click="resetFontScale" :disabled="fontScale === DEFAULT_FONT_SCALE">Reset</button>
+                <button class="btn-small" @click="adjustFontScale(FONT_SCALE_STEP)" :disabled="fontScale >= MAX_FONT_SCALE">{{ t('Increase') }}</button>
+                <button class="btn-small font-reset" @click="resetFontScale" :disabled="fontScale === DEFAULT_FONT_SCALE">{{ t('Reset') }}</button>
               </div>
             </div>
           </div>
@@ -178,26 +158,35 @@
           <p v-if="appearanceError" class="action-result" role="alert">{{ appearanceError }}</p>
         </div>
 
+      </template>
+      <template v-if="selected === 'about'">
+        <div id="settings-what-can-ciaobot-do" class="card">
+          <div class="settings-card-header">
+            <p class="section-title">{{ t('What can Ciaobot do?') }}</p>
+            <p class="hint">
+              {{ t('Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.') }}
+            </p>
+          </div>
+        </div>
+
         <!-- Open source. The Ciaobot mark on the right appears only while the
              GitHub-star ask is still live (housekeeping detects it via the
              `starred` / snoozed receipt): once the user has starred or
              dismissed, the card quiets back to prose. -->
-        <div class="card open-source-card" :class="{ 'open-source-card--with-mark': showStarNudge }">
+        <div id="settings-open-source" class="card open-source-card" :class="{ 'open-source-card--with-mark': showStarNudge }">
           <div class="settings-card-header">
-            <p class="section-title">Open source</p>
+            <p class="section-title">{{ t('Open source') }}</p>
             <p class="hint">
-              Ciaobot is an open-source project. Support and contributions are welcome:
-              report issues, suggest features, or open a pull request on
-              <a href="https://github.com/raffaelefarinaro/ciaobot" target="_blank" rel="noopener">GitHub</a>.
-              You can browse without an account; submitting an issue or pull request requires a free GitHub account, and GitHub will prompt you to sign in or create one.
+              {{ t('Ciaobot is an open-source project. Support and contributions are welcome: report issues, suggest features, or open a pull request on') }}
+              <a href="https://github.com/raffaelefarinaro/ciaobot" target="_blank" rel="noopener">GitHub</a>{{ t('. You can browse without an account; submitting an issue or pull request requires a free GitHub account, and GitHub will prompt you to sign in or create one.') }}
             </p>
             <div v-if="showStarNudge" class="open-source-actions">
               <button
                 class="btn-primary btn-small"
                 :disabled="starPending"
                 @click="starOnGitHub"
-              >{{ starPending ? 'Starring…' : '★ Star on GitHub' }}</button>
-              <button class="btn-small" @click="dismissStarNudge">Later</button>
+              >{{ starPending ? t('Starring…') : t('★ Star on GitHub') }}</button>
+              <button class="btn-small" @click="dismissStarNudge">{{ t('Later') }}</button>
             </div>
           </div>
           <span v-if="showStarNudge" class="open-source-mark" aria-hidden="true"><CiaoMark /></span>
@@ -208,28 +197,32 @@
            every device signs in with. SettingsDevices owns its address reads. -->
       <template v-if="currentTab === 'devices'">
         <SettingsDevices />
+        <!-- Installing is optional and the guidance is permanent in a browser: the
+             Home setup reminder can be closed for good, so Settings keeps the
+             steps. Ciaobot for Mac is the installed app, so it shows no card. -->
+        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
+
 
         <div id="password" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Password</p>
+              <p class="section-title">{{ t('Password') }}</p>
               <p class="hint">
-                Every device signs in with it, the iPhone app included. Ciaobot is always
-                password-protected; the addresses and QR codes above never include it.
+                {{ t('Every device signs in with it, the iPhone app included. Ciaobot is always password-protected; the addresses and QR codes above never include it.') }}
                 <a
                   class="settings-help-link"
                   href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
                   target="_blank"
                   rel="noopener noreferrer"
-                >Keeping it private</a>
+                >{{ t('Keeping it private') }}</a>
               </p>
             </div>
           </div>
-          <SettingsListSkeleton v-if="!authSettings" label="Loading access settings" variant="fields" :count="2" />
+          <SettingsListSkeleton v-if="!authSettings" :label="t('Loading access settings')" variant="fields" :count="2" />
           <template v-else>
             <div class="settings-form-panel">
               <label v-if="!authSettings.on_host" class="settings-field">
-                <span class="ws-label">Current password</span>
+                <span class="ws-label">{{ t('Current password') }}</span>
                 <input
                   id="auth-current-password"
                   v-model="authCurrentPassword"
@@ -242,9 +235,9 @@
                 />
                 <span v-if="authCurrentPasswordError" id="auth-current-password-error" class="hint hint--warn" role="alert">{{ authCurrentPasswordError }}</span>
               </label>
-              <p v-if="authSettings.on_host" class="hint">You're on the computer running Ciaobot, so you don't need the current password here.</p>
+              <p v-if="authSettings.on_host" class="hint">{{ t('You\'re on the computer running Ciaobot, so you don\'t need the current password here.') }}</p>
               <label class="settings-field">
-                <span class="ws-label">New password</span>
+                <span class="ws-label">{{ t('New password') }}</span>
                 <input
                   v-model="authNewPassword"
                   type="password"
@@ -260,20 +253,27 @@
                   @click="saveAuthSettings"
                   :disabled="authSettingsSaving || !canSaveAuthSettings"
                 >
-                  {{ authSettingsSaving ? 'Saving…' : 'Save password' }}
+                  {{ authSettingsSaving ? t('Saving…') : t('Save password') }}
                 </button>
               </div>
             </div>
             <div v-if="authSettingsResult" class="action-result" :class="{ 'action-result--error': authSettingsError }">
-              {{ authSettingsResult }}
+              {{ authSettingsError ? authSettingsResult : t(authSettingsResult) }}
             </div>
           </template>
         </div>
       </template>
 
 
-      <!-- ADVANCED TAB -->
-      <template v-if="currentTab === 'advanced'">
+      <section v-if="selected === 'mac' && desktopClient" id="settings-this-mac" class="card" :aria-label="t('This Mac')">
+        <SettingsMacDevice />
+      </section>
+      <template v-if="selected === 'advanced'">
+        <!-- Start at sign-in. It changes whether the engine service starts at
+             the *next* sign-in, never the engine running now, and never the
+             optional app window SettingsAppInstall owns. -->
+        <SettingsEngineLogin v-if="!phone && !packageLoading && packageStatus?.mode !== 'bundled_app'" />
+
         <!-- Actions. This card is about the Ciaobot *program*: the checkout it
              runs from, and whether it is up to date. It shares a repository and
              a serialization with the memory backup below, but never the
@@ -283,30 +283,12 @@
         <div id="restart-host" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">This host</p>
-              <p v-if="canSyncProgram" class="hint">
-                The Ciaobot program on this computer: send pending changes to its repository, or
-                restart to update it. Your memory and notes are backed up separately, below.
-              </p>
-              <p v-else class="hint">
-                Restart the engine to reload the Ciaobot program on this computer. Updates come with
-                Ciaobot for Mac on macOS; on Linux, see docs/LINUX.md. Your memory and notes are backed up separately, below.
-              </p>
+              <p class="section-title">{{ t('This host') }}</p>
+              <p class="hint">{{ t('Restart the connected server to reload Ciaobot.') }}</p>
             </div>
             <div class="settings-card-header-actions">
-              <button
-                v-if="canSyncProgram"
-                class="btn-secondary btn-small"
-                @click="() => localStatus?.git_repo ? localHandback() : doSnapshot()"
-                :disabled="!!actionPending"
-                :title="localStatus?.git_repo
-                  ? 'Send pending changes in the Ciaobot program checkout to its repository, and pull what is there'
-                  : 'Save a local snapshot of the Ciaobot program checkout, with no remote configured'"
-              >
-                {{ actionPending === 'snapshot' ? (localStatus?.git_repo ? 'Syncing...' : 'Snapshotting...') : (localStatus?.git_repo ? 'Sync with Remote' : 'Git Snapshot') }}
-              </button>
-              <button class="btn-caution btn-small" @click="() => doDeploy()" :disabled="!!actionPending" :title="localStatus?.restart_only ? 'Wait for active chats, then restart the installed server' : 'Pull latest, reinstall deps, rebuild the frontend, and restart with the latest code'">
-                {{ actionPending === 'deploy' ? 'Restarting...' : 'Restart' }}
+              <button class="btn-caution btn-small" @click="() => doDeploy()" :disabled="!!actionPending" :title="localStatus?.restart_only ? t('Wait for active chats, then restart the installed server') : t('Pull latest, reinstall deps, rebuild the frontend, and restart with the latest code')">
+                {{ actionPending === 'deploy' ? t('Restarting...') : t('Restart') }}
               </button>
             </div>
           </div>
@@ -315,33 +297,26 @@
             <div v-for="step in deploySteps.filter(s => !s.ok)" :key="step.step" class="deploy-step fail">
               <span class="step-icon">&#10007;</span>
               <div style="flex: 1; min-width: 0;">
-                <strong>{{ step.step }} failed</strong>
+                <strong>{{ step.step }} {{ t('failed') }}</strong>
                 <pre v-if="step.output" class="deploy-step-error-output">{{ step.output }}</pre>
               </div>
             </div>
             <div class="action-row action-row--spaced action-row--compact">
               <button class="btn-primary btn-small" @click="fixDeployErrorInChat">
-                Fix in Chat
+                {{ t('Fix in Chat') }}
               </button>
             </div>
           </div>
         </div>
-
-        <!-- Memory backup. The unattended, one-way copy of the user's memory,
-             right below the program's own repository controls so the two are
-             read together and never confused. The panel owns its data and its
-             actions; the only thing it cannot do alone is navigate to a chat,
-             so it emits the setup chat's id for this view to open. -->
 
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
         <div v-if="routines && routines.workspace_context" id="settings-ciaobot-folder" class="card">
           <div class="settings-card-header">
-            <p class="section-title">Ciaobot folder</p>
+            <p class="section-title">{{ t('Ciaobot folder') }}</p>
             <p class="hint">
-              The folder Ciaobot runs from: routines, skills, scripts, runtime state and the <code>.env</code> file.
-              Chat workspaces (the sidebar switcher) are managed in Settings, Workspace.
+              {{ t('The folder Ciaobot runs from: routines, skills, scripts, runtime state and the') }} <code>.env</code> {{ t('file. Chat workspaces (the sidebar switcher) are managed in Settings, Workspace.') }}
             </p>
           </div>
           <code class="workspace-root-path">{{ routines.workspace_context.workspace_root }}</code>
@@ -352,16 +327,16 @@
             {{ workspaceMoveOutcome.text }}
           </p>
           <p v-if="workspaceMove?.admin_only" class="hint">
-            On Linux the administrator moves it: run
+            {{ t('On Linux the administrator moves it: run') }}
             <code>sudo /opt/ciaobot/venv/bin/ciao workspace-move &lt;new folder&gt; --apply</code>
-            on the server.
+            {{ t('on the server.') }}
           </p>
           <div v-else-if="workspaceMove?.local" class="workspace-move-row">
-            <button class="btn-small" type="button" @click="workspaceMoveOpen = true">Move&hellip;</button>
+            <button class="btn-small" type="button" @click="workspaceMoveOpen = true">{{ t('Move…') }}</button>
           </div>
           <p v-else-if="workspaceMove" class="hint">
-            To move it, open Settings on the computer running Ciaobot, or run
-            <code>ciao workspace-move &lt;new folder&gt;</code> there.
+            {{ t('To move it, open Settings on the computer running Ciaobot, or run') }}
+            <code>ciao workspace-move &lt;new folder&gt;</code> {{ t('there.') }}
           </p>
           <WorkspaceMoveDialog
             v-if="workspaceMove?.local && !workspaceMove.admin_only"
@@ -373,12 +348,27 @@
         </div>
 
         <!-- Developer switches: server settings that used to live in the workspace .env. -->
+      </template>
+      <KeepAlive>
         <SettingsServer
+          v-if="selected === 'advanced'"
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
-        />
-      </template>
+        >
+          <button
+            v-if="canSyncProgram" id="program-sync"
+            class="btn-secondary btn-small"
+            @click="() => localStatus?.git_repo ? localHandback() : doSnapshot()"
+            :disabled="!!actionPending"
+            :title="localStatus?.git_repo
+              ? t('Send pending changes in the Ciaobot program checkout to its repository, and pull what is there')
+              : t('Save a local snapshot of the Ciaobot program checkout, with no remote configured')"
+          >
+            {{ actionPending === 'snapshot' ? (localStatus?.git_repo ? t('Syncing...') : t('Snapshotting...')) : (localStatus?.git_repo ? t('Sync with Remote') : t('Git Snapshot')) }}
+          </button>
+        </SettingsServer>
+      </KeepAlive>
 
       <!-- PROVIDERS TAB: chat providers. The old models tab was renamed;
            /settings/models redirects here (router.ts). -->
@@ -386,40 +376,36 @@
         <!-- Chat providers -->
         <SettingsProvidersSkeleton v-if="!providerKeysLoaded" />
         <template v-else-if="providerKeysError">
-          <div class="card"><p class="hint hint--warn">{{ providerKeysError }}</p><button type="button" class="set-link" @click="fetchProviderKeys">Retry</button></div>
+          <div class="card"><p class="hint hint--warn">{{ providerKeysError }}</p><button type="button" class="set-link" @click="fetchProviderKeys">{{ t('Retry') }}</button></div>
         </template>
         <template v-else-if="providerKeys">
           <div id="chat-providers" ref="chatProvidersCard" class="card" role="region" aria-labelledby="chat-providers-title" tabindex="-1">
             <div class="settings-card-header">
               <div>
-                <p id="chat-providers-title" class="section-title">Chat providers</p>
+                <p id="chat-providers-title" class="section-title">{{ t('Chat providers') }}</p>
                 <p class="hint">
-                  Each provider CLI manages its own login and credentials.
-                  The defaults below apply to new chats; any chat can override them from the picker.
-                  Session insights is the model that reads chats into memory and names them. On Automatic it
-                  is the chat's own model: a closed project uses its last-active chat, and a task resolution or
-                  a project closed with no chats uses the workspace's default model.
+                  {{ t('Each provider CLI manages its own login and credentials. The defaults below apply to new chats; any chat can override them from the picker. Session insights is the model that reads chats into memory and names them. On Automatic it is the chat\'s own model: a closed project uses its last-active chat, and a task resolution or a project closed with no chats uses the workspace\'s default model.') }}
                   <a
                     class="settings-help-link"
                     href="https://www.raffaelefarinaro.com/ciaobot/models.html"
                     target="_blank"
                     rel="noopener noreferrer"
-                  >How models and providers work</a>
+                  >{{ t('How models and providers work') }}</a>
                 </p>
               </div>
             </div>
 
             <p v-if="workspaceModelsError" class="hint hint--warn" role="alert">{{ workspaceModelsError }}</p>
-            <button v-if="workspaceModelsError" type="button" class="set-link" @click="fetchWorkspaceModels()">Retry model options</button>
+            <button v-if="workspaceModelsError" type="button" class="set-link" @click="fetchWorkspaceModels()">{{ t('Retry model options') }}</button>
             <p v-if="providerKeys.connections" id="provider-verify-note" class="hint hint--compact provider-verify-note">
-              Disable a CLI to skip its status and model checks across all workspaces. Its login is kept.
-              Verify re-reads an enabled CLI's status and models without testing upstream credentials.
+              {{ t('Disable a CLI to skip its status and model checks across all workspaces. Its login is kept. Verify re-reads an enabled CLI\'s status and models without testing upstream credentials.') }}
             </p>
             <div v-if="providerKeys.connections" class="provider-connections set-list">
               <CollapsibleRoot
                 v-for="(conn, connKey) in providerKeys.connections"
                 :key="connKey"
                 as="div"
+                :id="`connection-${connKey}`"
                 class="credential-row set-row"
                 :unmount-on-hide="false"
               >
@@ -430,7 +416,11 @@
                       <span v-if="conn.version">{{ conn.version }}</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth'">OAuth</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth' && conn.account">{{ conn.account }}</span>
-                      <span v-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
+                      <span v-if="connKey === 'agy' && conn.state === 'failed'">
+                        {{ conn.detail }}
+                        <code v-if="conn.auth === 'unsupported_version'">{{ conn.command }}</code>
+                      </span>
+                      <span v-else-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
                     </p>
                   </div>
                   <div class="set-row-actions provider-connection-actions">
@@ -438,10 +428,10 @@
                     <button
                       type="button"
                       class="set-link set-link--quiet provider-action"
-                      :aria-label="`${conn.state === 'disabled' ? 'Enable' : 'Disable'} ${conn.label || connKey}`"
+                      :aria-label="`${conn.state === 'disabled' ? t('Enable') : t('Disable')} ${conn.label || connKey}`"
                       :disabled="!!providerConnectionPending"
                       @click="providerConnectionAction(String(connKey), conn.state === 'disabled' ? 'enable' : 'disable')"
-                    >{{ conn.state === 'disabled' ? 'Enable' : 'Disable' }}</button>
+                    >{{ conn.state === 'disabled' ? t('Enable') : t('Disable') }}</button>
                     <button
                       v-if="conn.state !== 'disabled'"
                       type="button"
@@ -449,15 +439,15 @@
                       aria-describedby="provider-verify-note"
                       :disabled="providerConnectionPending === connKey"
                       @click="providerConnectionAction(String(connKey), 'verify')"
-                    >Verify</button>
+                    >{{ t('Verify') }}</button>
                     <!-- Not for a missing CLI: its payload command is the install line, not a sign-in. -->
                     <CollapsibleTrigger
-                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state)"
+                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version'"
                       class="set-link set-link--quiet provider-action provider-disclosure"
-                      :aria-label="`${conn.ok ? 'Reconnect' : 'Connect'} ${conn.label || connKey}`"
-                    >{{ conn.ok ? 'Reconnect' : 'Connect' }}</CollapsibleTrigger>
+                      :aria-label="`${conn.ok ? t('Reconnect') : t('Connect')} ${conn.label || connKey}`"
+                    >{{ conn.ok ? t('Reconnect') : t('Connect') }}</CollapsibleTrigger>
                     <DropdownMenuRoot
-                      v-if="conn.ok"
+                      v-if="conn.ok && connKey !== 'agy'"
                       :open="settingsMenu === `provider:${connKey}`"
                       :modal="false"
                       @update:open="setSettingsMenu(`provider:${connKey}`, $event)"
@@ -466,7 +456,7 @@
                         <button
                           type="button"
                           class="set-menu-btn provider-overflow"
-                          :aria-label="`More actions for ${conn.label || connKey}`"
+                          :aria-label="t('More actions for {name}').replace('{name}', () => conn.label || String(connKey))"
                           :disabled="providerConnectionPending === connKey"
                         >
                           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -479,7 +469,7 @@
                       <DropdownMenuContent as-child align="end" :side-offset="4" :collision-padding="8">
                         <div class="settings-menu" @keydown.esc="closeSettingsMenuOnEscape">
                           <DropdownMenuItem as-child @select="providerConnectionAction(String(connKey), 'logout')">
-                            <button type="button" class="settings-menu-item settings-menu-item--danger">Log out</button>
+                            <button type="button" class="settings-menu-item settings-menu-item--danger">{{ t('Log out') }}</button>
                           </DropdownMenuItem>
                         </div>
                       </DropdownMenuContent>
@@ -489,12 +479,12 @@
                 <template v-if="conn.state !== 'disabled'">
                 <ProviderInstallBlock :conn-key="String(connKey)" :conn="conn" />
                 <p v-if="!isMissingInstall(conn.state) && conn.path_command" class="set-row-sub">
-                  Your terminal cannot find this CLI yet — put it on your PATH with
+                  {{ t('Your terminal cannot find this CLI yet — put it on your PATH with') }}
                   <code>{{ conn.path_command }}</code>
                 </p>
                 <!-- Full width, after the head: inside .set-row-main it shares a line with Connected / Verify and clips at phone width. -->
                 <div v-if="conn.release_check?.state === 'below_tested'" class="set-row-sub provider-release-check">
-                  <p class="provider-release-note"><strong>Update available.</strong> This Ciaobot release was tested with {{ conn.label || connKey }} {{ conn.release_check.tested }}.</p>
+                  <p class="provider-release-note"><strong>{{ t('Update available.') }}</strong> {{ t('This Ciaobot release was tested with') }} {{ conn.label || connKey }} {{ conn.release_check.tested }}.</p>
                   <code class="provider-release-command">{{ conn.release_check.command }}</code>
                   <div class="provider-release-actions">
                     <ProviderUpdateButton
@@ -507,18 +497,18 @@
                       type="button"
                       class="btn-small btn-chip"
                       @click="providerCommandCopy.copy(String(connKey), conn.release_check.command || '')"
-                    >{{ providerCommandCopy.stateOf(String(connKey)) === 'copied' ? 'Copied' : 'Copy' }}</button>
-                    <span v-if="providerCommandCopy.stateOf(String(connKey)) === 'failed'" class="provider-release-failed" role="status">Copy failed; select the command above.</span>
+                    >{{ providerCommandCopy.stateOf(String(connKey)) === 'copied' ? t('Copied') : t('Copy') }}</button>
+                    <span v-if="providerCommandCopy.stateOf(String(connKey)) === 'failed'" class="provider-release-failed" role="status">{{ t('Copy failed; select the command above.') }}</span>
                   </div>
                 </div>
-                <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">Tested with {{ conn.release_check.tested }}</p>
+                <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">{{ t('Tested with') }} {{ conn.release_check.tested }}</p>
                 <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
                 <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
                   <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
                 </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
-                  <div class="set-subrow">
-                    <span :id="`default-model-label-${connKey}`" class="ws-label set-subrow-label">Default model</span>
+                  <div data-default="model" class="set-subrow">
+                    <span :id="`default-model-label-${connKey}`" class="ws-label set-subrow-label">{{ t('Default model') }}</span>
                     <div class="set-subrow-control">
                       <ModelSelector
                         v-if="getProviderSection(String(connKey))?.configurable"
@@ -528,15 +518,15 @@
                         :disabled="routinesSaving || !getProviderSection(String(connKey))?.available"
                         @update:model-value="saveProviderDefaultModel(String(connKey) as AliasProviderKey, $event)"
                       />
-                      <span v-else class="hint hint--compact">Automatic — {{ (conn.label || connKey) }} picks its own default.</span>
+                      <span v-else class="hint hint--compact">{{ t('Automatic —') }} {{ (conn.label || connKey) }} {{ t('picks its own default.') }}</span>
                     </div>
                   </div>
-                  <div class="set-subrow">
+                  <div data-default="insights" class="set-subrow">
                     <span
                       :id="`insights-model-label-${connKey}`"
                       class="ws-label set-subrow-label"
-                      title="Reads archived chats, closed projects and task resolutions into memory, names new chats, and checks schedule results for this provider. Automatic uses the chat's own model; Claude schedule checks use Haiku."
-                    >Session insights</span>
+                      :title="t('Reads archived chats, closed projects and task resolutions into memory, names new chats, and checks schedule results for this provider. Automatic uses the chat\'s own model; Claude schedule checks use Haiku.')"
+                    >{{ t('Session insights') }}</span>
                     <div class="set-subrow-control">
                       <ModelSelector
                         v-if="getProviderSection(String(connKey))?.configurable"
@@ -546,11 +536,11 @@
                         :disabled="routinesSaving || !getProviderSection(String(connKey))?.available"
                         @update:model-value="saveProviderInsightsModel(String(connKey) as AliasProviderKey, $event)"
                       />
-                      <span v-else class="hint hint--compact">Automatic — same as the chat model.</span>
+                      <span v-else class="hint hint--compact">{{ t('Automatic — same as the chat model.') }}</span>
                     </div>
                   </div>
-                  <label class="set-subrow">
-                    <span class="ws-label set-subrow-label">Permission mode</span>
+                  <label data-default="permission" class="set-subrow">
+                    <span class="ws-label set-subrow-label">{{ t('Permission mode') }}</span>
                     <select
                       class="routine-select set-subrow-control"
                       :value="providerDefaultModeValue(String(connKey) as AliasProviderKey)"
@@ -571,15 +561,15 @@
                       rel="noopener"
                     >{{ permissionDocsFor(String(connKey))!.label }}</a>
                   </p>
-                  <div class="set-subrow">
-                    <span :id="`thinking-label-${connKey}`" class="ws-label set-subrow-label">Default thinking</span>
+                  <div data-default="thinking" class="set-subrow">
+                    <span :id="`thinking-label-${connKey}`" class="ws-label set-subrow-label">{{ t('Default thinking') }}</span>
                     <div class="set-subrow-control">
                       <!-- A short closed set reads best as a segmented control; a
                            long provider list falls back to a select. -->
                       <div
                         v-if="!workspaceModels"
                         class="hint hint--compact"
-                      >{{ workspaceModelsError ? 'Effort options unavailable.' : 'Loading effort options…' }}</div>
+                      >{{ workspaceModelsError ? t('Effort options unavailable.') : t('Loading effort options…') }}</div>
                       <div
                         v-else-if="providerThinkingOptions(String(connKey) as AliasProviderKey).length <= 5"
                         class="set-seg"
@@ -619,21 +609,21 @@
                      behind a disclosure, collapsed by default. -->
                 <details v-if="conn.auth !== 'not_installed'" class="provider-brings">
                   <summary>
-                    What this CLI brings ({{ providerBringsCounts(conn) }})
+                    {{ t('What this CLI brings (') }}{{ providerBringsCounts(conn) }})
                   </summary>
                     <!-- Platform System Skills -->
                     <div class="ws-connectors-header" style="margin-top: 10px;">
-                      <span class="ws-label">Platform System Skills &amp; Plugins ({{ (conn.skills && conn.skills.length) ? conn.skills.length : 0 }})</span>
+                      <span class="ws-label">{{ t('Platform System Skills & Plugins (') }}{{ (conn.skills && conn.skills.length) ? conn.skills.length : 0 }})</span>
                     </div>
                     <div class="workspace-connector-pills">
                       <template v-if="conn.skills && conn.skills.length">
-                        <span v-for="skill in conn.skills" :key="skill" class="connector-pill connector-pill--enabled" :title="`Installed CLI plugin/skill: ${skill}`">
+                        <span v-for="skill in conn.skills" :key="skill" class="connector-pill connector-pill--enabled" :title="`${t('Installed CLI plugin/skill:')} ${skill}`">
                           <span class="pill-dot"></span> {{ skill }}
                         </span>
                       </template>
                       <template v-else>
                         <span class="hint hint--compact">
-                          {{ !conn.ok ? 'Connect to discover' : conn.skills ? 'None reported by this CLI' : 'Could not read this list. Press Verify to try again.' }}
+                          {{ !conn.ok ? t('Connect to discover') : conn.skills ? t('None reported by this CLI') : t('Could not read this list. Press Verify to try again.') }}
                         </span>
                       </template>
                     </div>
@@ -642,19 +632,27 @@
                          report them (OpenCode) get the block; the Claude CLI reports none. -->
                     <template v-if="conn.bundled_skills !== undefined">
                       <div class="ws-connectors-header" style="margin-top: 10px;">
-                        <span class="ws-label">Built into {{ conn.label || connKey }} ({{ conn.bundled_skills.length }})</span>
+                        <span class="ws-label">{{ t('Built into') }} {{ conn.label || connKey }} ({{ conn.bundled_skills.length }})</span>
                       </div>
                       <div class="workspace-connector-pills">
                         <template v-if="conn.bundled_skills.length">
-                          <span v-for="skill in conn.bundled_skills" :key="skill" class="connector-pill connector-pill--enabled" :title="`Ships with ${conn.label || connKey}: ${skill}`">
+                          <span v-for="skill in conn.bundled_skills" :key="skill" class="connector-pill connector-pill--enabled" :title="`${t('Ships with {provider}:').replace('{provider}', () => conn.label || String(connKey))} ${skill}`">
                             <span class="pill-dot"></span> {{ skill }}
                           </span>
                         </template>
                         <span v-else class="hint hint--compact">
-                          {{ !conn.ok ? 'Connect to discover' : 'None reported by this CLI' }}
+                          {{ !conn.ok ? t('Connect to discover') : t('None reported by this CLI') }}
                         </span>
                       </div>
                     </template>
+                </details>
+                <details
+                  v-if="connKey === 'claude' && showClaudeTrim"
+                  id="settings-claude-context-trimming"
+                  class="provider-advanced"
+                >
+                  <summary>{{ t('Advanced') }} · {{ t('Claude context trimming') }}</summary>
+                  <SettingsClaudeTrim />
                 </details>
                 </template>
               </CollapsibleRoot>
@@ -667,39 +665,39 @@
               class="set-link"
               :disabled="!!providerConnectionPending"
               @click="providerConnectionAction('opencode', 'verify')"
-            >Refresh after sign-in</button>
+            >{{ t('Refresh after sign-in') }}</button>
             <div v-if="providerConnectionResult" class="action-result" role="status">{{ providerConnectionResult }}</div>
           </div>
         </template>
 
         <div v-if="routinesError" class="card">
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
-          <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
+          <button type="button" class="set-link" @click="fetchRoutines">{{ t('Retry model settings') }}</button>
         </div>
         <div v-if="workspaceAdmin.workspacesError.value" class="card">
           <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
-          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">Retry workspaces</button>
+          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">{{ t('Retry workspaces') }}</button>
         </div>
-        <SettingsClaudeTrim />
       </template>
 
-      <!-- The active workspace first, then the registry of every workspace. -->
-      <template v-if="currentTab === 'workspace'">
-        <SettingsWorkspaceOverview />
-        <section id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
+
+      <KeepAlive>
+        <SettingsWorkspaceOverview v-if="['workspace', 'models', 'brains'].includes(selected)" :key="selected" :page="selected" />
+      </KeepAlive>
+        <section v-if="selected === 'health'" id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <h2 id="workspace-health-title" class="section-title">Workspace health</h2>
-              <p class="hint">Checks discovery files, vault writability, and generated asset links across this engine’s workspaces.</p>
+              <h2 id="workspace-health-title" class="section-title">{{ t('Workspace health') }}</h2>
+              <p class="hint">{{ t('Checks discovery files, vault writability, and generated asset links across this engine’s workspaces.') }}</p>
             </div>
             <span class="badge" :class="healthBadgeClass(housekeeping.healthReport.status === 'ready' ? workspaceHealth?.status || '' : '')">
               {{ workspaceHealthLabel }}
             </span>
           </div>
-          <SettingsListSkeleton v-if="housekeeping.healthReport.status === 'checking'" label="Scanning workspace health" variant="health" :count="3" />
+          <SettingsListSkeleton v-if="housekeeping.healthReport.status === 'checking'" :label="t('Scanning workspace health')" variant="health" :count="3" />
           <div v-if="housekeeping.healthReport.error" class="action-row">
             <p class="hint hint--warn" role="status">{{ housekeeping.healthReport.error }}</p>
-            <button type="button" class="btn-small" @click="housekeeping.refreshHealth()">Check again</button>
+            <button type="button" class="btn-small" @click="housekeeping.refreshHealth()">{{ t('Check again') }}</button>
           </div>
           <div v-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
             <div
@@ -724,44 +722,29 @@
                 class="btn-primary btn-small"
                 :disabled="housekeeping.healthFixing"
                 @click="housekeeping.fixHealth()"
-              >{{ housekeeping.healthFixing ? 'Fixing…' : 'Fix issues' }}</button>
+              >{{ housekeeping.healthFixing ? t('Fixing…') : t('Fix issues') }}</button>
               <span v-if="housekeeping.healthFixError" class="hint hint--warn" role="alert">{{ housekeeping.healthFixError }}</span>
             </div>
           </div>
         </section>
-        <SettingsMemoryBackup id="settings-memory-backup" @open-chat="openBackupSetupChat" />
-        <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
-        <SettingsAllWorkspaces />
-      </template>
+        <SettingsMemoryBackup v-if="selected === 'backup'" id="settings-memory-backup" @open-chat="openBackupSetupChat" />
+        <p v-if="selected === 'workspaces' && workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
+        <SettingsAllWorkspaces v-if="selected === 'workspaces'" />
 
-      <!-- EXTENSIONS TAB: what the agent can use in this workspace, one section
-           per kind. Each section's id is its anchor; /settings/skills and the
-           other old per-kind addresses redirect to it (router.ts). -->
       <template v-if="currentTab === 'extensions'">
-        <nav class="extensions-jump" aria-label="Extensions on this page">
-          <a
-            v-for="section in extensionJump"
-            :key="section.id"
-            class="extensions-jump-link"
-            :href="`#${section.id}`"
-            :aria-current="activeTocId === section.id ? 'location' : undefined"
-            @click.prevent="openExtensionSection(section.id)"
-          >{{ section.label }}<span v-if="section.count !== null" class="extensions-jump-count">{{ section.count }}</span></a>
-        </nav>
-
-        <div id="skills" class="card">
+        <div v-if="selected === 'skills'" id="skills" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Skills</p>
+              <p class="section-title">{{ t('Skills') }}</p>
               <p class="hint">
-                These are the skills of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>skills/</code> folder or included with the app. Ask for one in chat, or invoke it by name with <code>/name</code> when your provider supports skill commands. Workspace git sync carries your own skills to other machines.
+                {{ t('These are the skills of the') }} <strong>{{ assetWorkspaceLabel }}</strong> {{ t('workspace, saved in its own') }} <code>skills/</code> {{ t('folder or included with the app. Ask for one in chat, or invoke it by name with') }} <code>/name</code> {{ t('when your provider supports skill commands. Workspace git sync carries your own skills to other machines.') }}
               </p>
-              <p class="hint">Skills installed directly in Claude Code or opencode can also be used in chats run by that provider, even if they are not listed here. <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#skills" target="_blank" rel="noopener noreferrer">How skills work</a> <HostTerminalButton action="skills-update" label="Update skills in Terminal" /></p>
+              <p class="hint">{{ t('Skills installed directly in Claude Code or opencode can also be used in chats run by that provider, even if they are not listed here.') }} <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#skills" target="_blank" rel="noopener noreferrer">{{ t('How skills work') }}</a> <HostTerminalButton action="skills-update" :label="t('Update skills in Terminal')" /></p>
             </div>
             <div class="settings-card-header-actions">
-              <button class="set-link set-link--quiet" type="button" @click="createSkillViaChat">Ask Ciao to write one</button>
+              <button class="set-link set-link--quiet" type="button" @click="createSkillViaChat">{{ t('Ask Ciao to write one') }}</button>
               <button class="btn-small" type="button" :aria-expanded="showAddSkill" @click="toggleAddSkill">
-                {{ showAddSkill ? 'Cancel' : 'New skill' }}
+                {{ showAddSkill ? t('Cancel') : t('New skill') }}
               </button>
             </div>
           </div>
@@ -769,15 +752,15 @@
           <!-- Add Skill Form: folder note + zip upload -->
           <div v-if="showAddSkill" class="settings-form-panel">
             <div class="skill-add-note" style="margin-bottom: 12px;">
-              <p class="ws-label">Add a skill</p>
+              <p class="ws-label">{{ t('Add a skill') }}</p>
               <p class="hint hint--compact">
-                Place a folder <code>skills/&lt;name&gt;/SKILL.md</code> in the workspace, then run <code>ciao sync-skills</code>. Or upload a zip containing exactly one top-level folder with <code>SKILL.md</code>. Validated before extract.
+                {{ t('Place a folder') }} <code>skills/&lt;name&gt;/SKILL.md</code> {{ t('in the workspace, then run') }} <code>ciao sync-skills</code>{{ t('. Or upload a zip containing exactly one top-level folder with') }} <code>SKILL.md</code>{{ t('. Validated before extract.') }}
               </p>
             </div>
             <div class="settings-field-grid">
               <div class="settings-field settings-field--wide">
-                <span class="ws-label">Upload zip</span>
-                <p class="hint hint--compact">Single zip with one top-level folder containing <code>SKILL.md</code>. Frontmatter <code>name</code> must match folder. Over 15 KB imports with a warning — that file loads into context on every trigger.</p>
+                <span class="ws-label">{{ t('Upload zip') }}</span>
+                <p class="hint hint--compact">{{ t('Single zip with one top-level folder containing') }} <code>SKILL.md</code>{{ t('. Frontmatter') }} <code>name</code> {{ t('must match folder. Over 15 KB imports with a warning — that file loads into context on every trigger.') }}</p>
                 <input
                   ref="skillZipInput"
                   type="file"
@@ -787,40 +770,41 @@
                   :disabled="addingSkill"
                 />
                 <button class="btn-small" @click="triggerSkillZipPicker" :disabled="addingSkill">
-                  {{ addingSkill ? 'Uploading…' : 'Choose zip' }}
+                  {{ addingSkill ? t('Uploading…') : t('Choose zip') }}
                 </button>
                 <span v-if="skillZipFileName" class="hint hint--compact" style="margin-left: 8px;">{{ skillZipFileName }}</span>
               </div>
             </div>
             <div class="action-row settings-actions">
               <button class="btn-primary btn-small" @click="uploadSkillZip" :disabled="addingSkill || !skillZipFile">
-                {{ addingSkill ? 'Uploading…' : 'Upload zip' }}
+                {{ addingSkill ? t('Uploading…') : t('Upload zip') }}
               </button>
             </div>
             <ul class="check" style="margin-top: 8px; padding-left: 16px; font-size: 12px; color: var(--fg3);">
-              <li>Validation: zip-slip, one <code>SKILL.md</code>, frontmatter <code>name/description</code> (15 KB is a budget, not a gate)</li>
-              <li>Discoverable immediately: <code>.claude/skills</code> symlink</li>
-              <li>Sync between operators = workspace git (no npx)</li>
+              <li>{{ t('Validation: zip-slip, one') }} <code>SKILL.md</code>{{ t(', frontmatter') }} <code>name/description</code> {{ t('(15 KB is a budget, not a gate)') }}</li>
+              <li>{{ t('Discoverable immediately:') }} <code>.claude/skills</code> {{ t('symlink') }}</li>
+              <li>{{ t('Sync between operators = workspace git (no npx)') }}</li>
             </ul>
             <div v-if="addSkillResult" class="action-result" :class="{ '--error': addSkillError }" role="alert">{{ addSkillResult }}</div>
           </div>
 
-          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="skills" :count="4" />
+          <SettingsListSkeleton v-if="!skillsLoaded" :label="t('Loading skills')" variant="skills" :count="4" />
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>
           <template v-else>
             <!-- Custom Skills Section -->
             <div class="skill-section">
-              <p class="subsection-title subsection-title--spaced">Custom skills</p>
+              <p class="subsection-title subsection-title--spaced">{{ t('Custom skills') }}</p>
               <p v-if="!customSkills.length" class="set-empty">
-                <strong>No custom skills yet.</strong>
-                A skill teaches Ciao a repeatable task, such as a review checklist or a report format.
-                <button class="set-link" type="button" @click="createSkillViaChat">Ask Ciao to write one</button>
+                <strong>{{ t('No custom skills yet.') }}</strong>
+                {{ t('A skill teaches Ciao a repeatable task, such as a review checklist or a report format.') }}
+                <button class="set-link" type="button" @click="createSkillViaChat">{{ t('Ask Ciao to write one') }}</button>
               </p>
               <div v-else class="skill-list skill-list--section">
                 <div
-                  v-for="skill in customSkills"
+                  v-for="(skill, index) in customSkills"
+                  :id="`asset-customSkills-${index}`"
                   :key="skill.name"
                   class="skill-row"
                   :class="{ expanded: isSkillExpanded(skill.name) }"
@@ -830,12 +814,12 @@
                     <div class="skill-title-row">
                       <span class="skill-chevron">{{ isSkillExpanded(skill.name) ? '&#9662;' : '&#9656;' }}</span>
                       <span class="skill-name">{{ skill.name }}</span>
-                      <span class="skill-badges"><span class="set-tag set-tag--custom">Custom</span></span>
+                      <span class="skill-badges"><span class="set-tag set-tag--custom">{{ t('Custom') }}</span></span>
                     </div>
                     <p v-if="skill.description" class="skill-description">{{ skill.description }}</p>
                     <div v-if="isSkillExpanded(skill.name)" class="skill-detail">
                       <p v-if="skill.path" class="skill-meta">
-                        <span class="skill-meta-label">Path</span>
+                        <span class="skill-meta-label">{{ t('Path') }}</span>
                         <button class="inline-path-button" @click.stop="openAssetPath(skill.path)">{{ skill.path }}</button>
                       </p>
                       <pre v-if="skill.content" class="asset-code-preview"><code>{{ skill.content }}</code></pre>
@@ -847,14 +831,15 @@
 
             <!-- Stock Skills Section -->
             <div class="skill-section skill-section--spaced">
-              <p class="subsection-title subsection-title--spaced">Built-in skills</p>
+              <p class="subsection-title subsection-title--spaced">{{ t('Built-in skills') }}</p>
               <p v-if="!stockSkills.length" class="set-empty">
-                <strong>No built-in skills installed.</strong>
-                They come with the app and are restored by <code>ciao sync-skills</code>.
+                <strong>{{ t('No built-in skills installed.') }}</strong>
+                {{ t('They come with the app and are restored by') }} <code>ciao sync-skills</code>.
               </p>
               <div v-else class="skill-list skill-list--section">
                 <div
-                  v-for="skill in stockSkills"
+                  v-for="(skill, index) in stockSkills"
+                  :id="`asset-stockSkills-${index}`"
                   :key="skill.name"
                   class="skill-row"
                   :class="{ expanded: isSkillExpanded(skill.name) }"
@@ -864,12 +849,12 @@
                     <div class="skill-title-row">
                       <span class="skill-chevron">{{ isSkillExpanded(skill.name) ? '&#9662;' : '&#9656;' }}</span>
                       <span class="skill-name">{{ skill.name }}</span>
-                      <span class="skill-badges"><span class="set-tag">Built in</span></span>
+                      <span class="skill-badges"><span class="set-tag">{{ t('Built in') }}</span></span>
                     </div>
                     <p v-if="skill.description" class="skill-description">{{ skill.description }}</p>
                     <div v-if="isSkillExpanded(skill.name)" class="skill-detail">
                       <p v-if="skill.path" class="skill-meta">
-                        <span class="skill-meta-label">Path</span>
+                        <span class="skill-meta-label">{{ t('Path') }}</span>
                         <button class="inline-path-button" @click.stop="openAssetPath(skill.path)">{{ skill.path }}</button>
                       </p>
                       <pre v-if="skill.content" class="asset-code-preview"><code>{{ skill.content }}</code></pre>
@@ -881,57 +866,64 @@
           </template>
         </div>
 
-        <div id="subagents" class="card">
+        <div v-if="selected === 'subagents'" id="subagents" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Subagents</p>
+              <p class="section-title">{{ t('Subagents') }}</p>
               <p class="hint">
-                These are the subagents of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>subagents/</code> folder and shared with Claude Code and opencode. Ask an agent in chat to delegate a task; subagents are not slash commands.
+                {{ t('These are the subagents of the') }} <strong>{{ assetWorkspaceLabel }}</strong> {{ t('workspace, saved in its own') }} <code>subagents/</code> {{ t('folder and shared with Claude Code and opencode. Ask an agent in chat to delegate a task; subagents are not slash commands.') }}
               </p>
-              <p class="hint">Subagents installed directly in a provider may also be available in its chats. <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#extend" target="_blank" rel="noopener noreferrer">About extensions</a></p>
+              <p class="hint">{{ t('Subagents installed directly in a provider may also be available in its chats.') }} <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#extend" target="_blank" rel="noopener noreferrer">{{ t('About extensions') }}</a></p>
             </div>
             <div class="settings-card-header-actions">
-              <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('subagent')">Ask Ciao to write one</button>
+              <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('subagent')">{{ t('Ask Ciao to write one') }}</button>
               <button class="btn-small" type="button" :aria-expanded="showAddSubagent" @click="toggleAddSubagent">
-                {{ showAddSubagent ? 'Cancel' : 'New subagent' }}
+                {{ showAddSubagent ? t('Cancel') : t('New subagent') }}
               </button>
             </div>
           </div>
 
           <div v-if="showAddSubagent" class="settings-form-panel">
             <div class="settings-field-grid">
-              <label class="settings-field"><span class="ws-label">Name</span>
+              <label class="settings-field"><span class="ws-label">{{ t('Name') }}</span>
                 <input class="routine-input" v-model="newSubagentName" :disabled="addingSubagent" placeholder="e.g. pr-reviewer" />
               </label>
-              <label class="settings-field"><span class="ws-label">Description</span>
-                <input class="routine-input" v-model="newSubagentDescription" :disabled="addingSubagent" placeholder="When this subagent should be used" />
-              </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Instructions</span>
-                <textarea class="routine-textarea" v-model="newSubagentPrompt" :disabled="addingSubagent" rows="8" placeholder="Write the subagent behavior, constraints, and output format."></textarea>
-              </label>
+              <div class="settings-field">
+                <label class="ws-label" :for="`${uid}-new-agent-description`">{{ t('Description') }}</label>
+                <DictationField @recording="recording.newAgentDescription = $event">
+                  <input :id="`${uid}-new-agent-description`" class="routine-input" v-model="newSubagentDescription" :disabled="addingSubagent" :placeholder="t('When this subagent should be used')" />
+                </DictationField>
+              </div>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-agent-prompt`">{{ t('Instructions') }}</label>
+                <DictationField @recording="recording.newAgentPrompt = $event">
+                  <textarea :id="`${uid}-new-agent-prompt`" class="routine-textarea" v-model="newSubagentPrompt" :disabled="addingSubagent" rows="8" :placeholder="t('Write the subagent behavior, constraints, and output format.')"></textarea>
+                </DictationField>
+              </div>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary btn-small" @click="addSubagent" :disabled="addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
-                {{ addingSubagent ? 'Creating...' : 'Create subagent' }}
+              <button class="btn-primary btn-small" @click="addSubagent" :disabled="dictating || addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
+                {{ addingSubagent ? t('Creating...') : t('Create subagent') }}
               </button>
             </div>
             <div v-if="addSubagentResult" class="action-result" :class="{ '--error': addSubagentError }">{{ addSubagentResult }}</div>
           </div>
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" variant="assets" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" :label="t('Loading subagents')" variant="assets" :count="3" />
           <template v-else-if="agentAssetListError('subagents')">
             <p class="hint hint--warn">{{ agentAssetListError('subagents') }}</p>
           </template>
           <template v-else>
             <p v-if="!subagentAssets.length" class="set-empty">
-              <strong>No subagents yet.</strong>
-              A subagent is a specialist Ciao hands part of a task to, with its own instructions.
-              <button class="set-link" type="button" @click="toggleAddSubagent">Create one</button>
+              <strong>{{ t('No subagents yet.') }}</strong>
+              {{ t('A subagent is a specialist Ciao hands part of a task to, with its own instructions.') }}
+              <button class="set-link" type="button" @click="toggleAddSubagent">{{ t('Create one') }}</button>
             </p>
             <div v-else class="skill-list">
               <div
-                v-for="agent in subagentAssets"
+                v-for="(agent, index) in subagentAssets"
+                :id="`asset-subagentAssets-${index}`"
                 :key="`${agent.source}:${agent.name}:${agent.path}`"
                 class="skill-row"
                 :class="{ expanded: isSubagentExpanded(agent) }"
@@ -947,42 +939,48 @@
                         v-if="agent.editable"
                         type="button"
                         class="set-link"
-                        :aria-label="`Edit subagent ${agent.name}`"
+                        :aria-label="t('Edit subagent {name}').replace('{name}', () => agent.name)"
                         @click.stop="openSubagentEditor(agent)"
-                      >Edit</button>
+                      >{{ t('Edit') }}</button>
                     </span>
                   </div>
                   <p v-if="agent.description" class="skill-description">{{ agent.description }}</p>
-                  <p v-else class="skill-description muted-text">No description.</p>
+                  <p v-else class="skill-description muted-text">{{ t('No description.') }}</p>
                   <div v-if="isSubagentExpanded(agent)" class="skill-detail">
                     <p class="skill-meta">
-                      <span class="skill-meta-label">Path</span>
+                      <span class="skill-meta-label">{{ t('Path') }}</span>
                       <button class="inline-path-button" @click.stop="openAssetPath(agent.path)">{{ agent.path }}</button>
                     </p>
                     <p v-if="agent.vault_path" class="skill-meta">
-                      <span class="skill-meta-label">Vault</span>
+                      <span class="skill-meta-label">{{ t('Vault') }}</span>
                       <button class="inline-path-button" @click.stop="openAssetPath(agent.vault_path)">{{ agent.vault_path }}</button>
                     </p>
                     <div v-if="agent.editable" class="asset-actions">
                       <button class="btn-small" @click.stop="startEditSubagent(agent)" :disabled="savingSubagent === agent.name">
-                        Edit
+                        {{ t('Edit') }}
                       </button>
                       <button class="btn-small btn-danger" @click.stop="deleteSubagent(agent)" :disabled="savingSubagent === agent.name">
-                        {{ savingSubagent === agent.name ? 'Working...' : 'Delete' }}
+                        {{ savingSubagent === agent.name ? t('Working...') : t('Delete') }}
                       </button>
                     </div>
                     <div v-if="editingSubagent === agent.name" class="settings-form-panel asset-edit-panel" @click.stop>
-                      <label class="settings-field"><span class="ws-label">Description</span>
-                        <input class="routine-input" v-model="editSubagentDescription" :disabled="savingSubagent === agent.name" />
-                      </label>
-                      <label class="settings-field"><span class="ws-label">Instructions</span>
-                        <textarea class="routine-textarea" v-model="editSubagentContent" :disabled="savingSubagent === agent.name" rows="10"></textarea>
-                      </label>
+                      <div class="settings-field">
+                        <label class="ws-label" :for="`${uid}-agent-description`">{{ t('Description') }}</label>
+                        <DictationField @recording="recording.agentDescription = $event">
+                          <input :id="`${uid}-agent-description`" class="routine-input" v-model="editSubagentDescription" :disabled="savingSubagent === agent.name" />
+                        </DictationField>
+                      </div>
+                      <div class="settings-field">
+                        <label class="ws-label" :for="`${uid}-agent-prompt`">{{ t('Instructions') }}</label>
+                        <DictationField @recording="recording.agentPrompt = $event">
+                          <textarea :id="`${uid}-agent-prompt`" class="routine-textarea" v-model="editSubagentContent" :disabled="savingSubagent === agent.name" rows="10"></textarea>
+                        </DictationField>
+                      </div>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary btn-small" @click.stop="saveSubagent(agent)" :disabled="savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
-                          {{ savingSubagent === agent.name ? 'Saving...' : 'Save subagent' }}
+                        <button class="btn-primary btn-small" @click.stop="saveSubagent(agent)" :disabled="dictating || savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
+                          {{ savingSubagent === agent.name ? t('Saving...') : t('Save subagent') }}
                         </button>
-                        <button class="btn-small" @click.stop="cancelEditSubagent" :disabled="savingSubagent === agent.name">Cancel</button>
+                        <button class="btn-small" @click.stop="cancelEditSubagent" :disabled="savingSubagent === agent.name">{{ t('Cancel') }}</button>
                       </div>
                     </div>
                   </div>
@@ -992,41 +990,47 @@
           </template>
         </div>
 
-        <div id="commands" class="card">
+        <div v-if="selected === 'commands'" id="commands" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Commands</p>
+              <p class="section-title">{{ t('Commands') }}</p>
               <p class="hint">
-                These are the slash commands of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>commands/</code> folder and shared with Claude Code and opencode. Type <code>/name</code> in a chat to run one.
+                {{ t('These are the slash commands of the') }} <strong>{{ assetWorkspaceLabel }}</strong> {{ t('workspace, saved in its own') }} <code>commands/</code> {{ t('folder and shared with Claude Code and opencode. Type') }} <code>/name</code> {{ t('in a chat to run one.') }}
               </p>
-              <p class="hint">Commands installed directly in a provider can also work in its chats, even if they are not shown here. <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#commands" target="_blank" rel="noopener noreferrer">How commands work</a></p>
+              <p class="hint">{{ t('Commands installed directly in a provider can also work in its chats, even if they are not shown here.') }} <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#commands" target="_blank" rel="noopener noreferrer">{{ t('How commands work') }}</a></p>
             </div>
             <div class="settings-card-header-actions">
-              <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('command')">Ask Ciao to write one</button>
+              <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('command')">{{ t('Ask Ciao to write one') }}</button>
               <button class="btn-small" type="button" :aria-expanded="showAddCommand" @click="toggleAddCommand">
-                {{ showAddCommand ? 'Cancel' : 'New command' }}
+                {{ showAddCommand ? t('Cancel') : t('New command') }}
               </button>
             </div>
           </div>
 
           <div v-if="showAddCommand" class="settings-form-panel">
             <div class="settings-field-grid">
-              <label class="settings-field"><span class="ws-label">Name</span>
+              <label class="settings-field"><span class="ws-label">{{ t('Name') }}</span>
                 <input class="routine-input" v-model="newCommandName" :disabled="addingCommand" placeholder="e.g. summarize-decision" />
               </label>
-              <label class="settings-field"><span class="ws-label">Argument hint</span>
+              <label class="settings-field"><span class="ws-label">{{ t('Argument hint') }}</span>
                 <input class="routine-input" v-model="newCommandArgumentHint" :disabled="addingCommand" placeholder="e.g. &lt;notes&gt;" />
               </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Description</span>
-                <input class="routine-input" v-model="newCommandDescription" :disabled="addingCommand" placeholder="What this slash command does" />
-              </label>
-              <label class="settings-field settings-field--wide"><span class="ws-label">Prompt</span>
-                <textarea class="routine-textarea" v-model="newCommandPrompt" :disabled="addingCommand" rows="8" placeholder="Write the command prompt. Use $ARGUMENTS where the user's command text should be inserted."></textarea>
-              </label>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-command-description`">{{ t('Description') }}</label>
+                <DictationField @recording="recording.newCommandDescription = $event">
+                  <input :id="`${uid}-new-command-description`" class="routine-input" v-model="newCommandDescription" :disabled="addingCommand" :placeholder="t('What this slash command does')" />
+                </DictationField>
+              </div>
+              <div class="settings-field settings-field--wide">
+                <label class="ws-label" :for="`${uid}-new-command-prompt`">{{ t('Prompt') }}</label>
+                <DictationField @recording="recording.newCommandPrompt = $event">
+                  <textarea :id="`${uid}-new-command-prompt`" class="routine-textarea" v-model="newCommandPrompt" :disabled="addingCommand" rows="8" :placeholder="t('Write the command prompt. Use $ARGUMENTS where the user\'s command text should be inserted.')"></textarea>
+                </DictationField>
+              </div>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary btn-small" @click="addCommand" :disabled="addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
-                {{ addingCommand ? 'Creating...' : 'Create command' }}
+              <button class="btn-primary btn-small" @click="addCommand" :disabled="dictating || addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
+                {{ addingCommand ? t('Creating...') : t('Create command') }}
               </button>
             </div>
             <div v-if="addCommandResult" class="action-result" :class="{ '--error': addCommandError }">{{ addCommandResult }}</div>
@@ -1034,19 +1038,20 @@
 
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" variant="assets" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" :label="t('Loading commands')" variant="assets" :count="3" />
           <template v-else-if="agentAssetListError('commands')">
             <p class="hint hint--warn">{{ agentAssetListError('commands') }}</p>
           </template>
           <template v-else>
             <p v-if="!commandAssets.length" class="set-empty">
-              <strong>No slash commands yet.</strong>
-              A command is a saved prompt you run by typing <code>/name</code> in a chat.
-              <button class="set-link" type="button" @click="toggleAddCommand">Create one</button>
+              <strong>{{ t('No slash commands yet.') }}</strong>
+              {{ t('A command is a saved prompt you run by typing') }} <code>/name</code> {{ t('in a chat.') }}
+              <button class="set-link" type="button" @click="toggleAddCommand">{{ t('Create one') }}</button>
             </p>
             <div v-else class="skill-list">
               <div
-                v-for="command in commandAssets"
+                v-for="(command, index) in commandAssets"
+                :id="`asset-commandAssets-${index}`"
                 :key="commandKey(command)"
                 class="skill-row command-row"
                 :class="{ expanded: isCommandExpanded(command) }"
@@ -1063,55 +1068,61 @@
                         v-if="command.editable"
                         type="button"
                         class="set-link"
-                        :aria-label="`Edit command /${command.name}`"
+                        :aria-label="t('Edit command /{name}').replace('{name}', () => command.name)"
                         @click.stop="openCommandEditor(command)"
-                      >Edit</button>
+                      >{{ t('Edit') }}</button>
                     </span>
                   </div>
                   <p v-if="command.description" class="skill-description">{{ command.description }}</p>
-                  <p v-else class="skill-description muted-text">No description.</p>
+                  <p v-else class="skill-description muted-text">{{ t('No description.') }}</p>
                   <div v-if="isCommandExpanded(command)" class="skill-detail">
                     <p v-if="command.argument_hint" class="skill-meta">
-                      <span class="skill-meta-label">Arguments</span>
+                      <span class="skill-meta-label">{{ t('Arguments') }}</span>
                       <code class="command-path">{{ command.argument_hint }}</code>
                     </p>
                     <p class="skill-meta">
-                      <span class="skill-meta-label">Source</span>
+                      <span class="skill-meta-label">{{ t('Source') }}</span>
                       {{ command.source }}
                     </p>
                     <p v-if="command.path" class="skill-meta">
-                      <span class="skill-meta-label">Path</span>
+                      <span class="skill-meta-label">{{ t('Path') }}</span>
                       <button class="inline-path-button" @click.stop="openAssetPath(command.path)">{{ command.path }}</button>
                     </p>
                     <p v-if="command.vault_path" class="skill-meta">
-                      <span class="skill-meta-label">Vault</span>
+                      <span class="skill-meta-label">{{ t('Vault') }}</span>
                       <button class="inline-path-button" @click.stop="openAssetPath(command.vault_path)">{{ command.vault_path }}</button>
                     </p>
                     <div v-if="command.editable" class="asset-actions">
                       <button class="btn-small" @click.stop="startEditCommand(command)" :disabled="savingCommand === command.name">
-                        Edit
+                        {{ t('Edit') }}
                       </button>
                       <button class="btn-small btn-danger" @click.stop="deleteCommand(command)" :disabled="savingCommand === command.name">
-                        {{ savingCommand === command.name ? 'Working...' : 'Delete' }}
+                        {{ savingCommand === command.name ? t('Working...') : t('Delete') }}
                       </button>
                     </div>
                     <div v-if="editingCommand === command.name" class="settings-form-panel asset-edit-panel" @click.stop>
                       <div class="settings-field-grid">
-                        <label class="settings-field"><span class="ws-label">Description</span>
-                          <input class="routine-input" v-model="editCommandDescription" :disabled="savingCommand === command.name" />
-                        </label>
-                        <label class="settings-field"><span class="ws-label">Argument hint</span>
+                        <div class="settings-field">
+                          <label class="ws-label" :for="`${uid}-command-description`">{{ t('Description') }}</label>
+                          <DictationField @recording="recording.commandDescription = $event">
+                            <input :id="`${uid}-command-description`" class="routine-input" v-model="editCommandDescription" :disabled="savingCommand === command.name" />
+                          </DictationField>
+                        </div>
+                        <label class="settings-field"><span class="ws-label">{{ t('Argument hint') }}</span>
                           <input class="routine-input" v-model="editCommandArgumentHint" :disabled="savingCommand === command.name" />
                         </label>
-                        <label class="settings-field settings-field--wide"><span class="ws-label">Prompt</span>
-                          <textarea class="routine-textarea" v-model="editCommandContent" :disabled="savingCommand === command.name" rows="10"></textarea>
-                        </label>
+                        <div class="settings-field settings-field--wide">
+                          <label class="ws-label" :for="`${uid}-command-prompt`">{{ t('Prompt') }}</label>
+                          <DictationField @recording="recording.commandPrompt = $event">
+                            <textarea :id="`${uid}-command-prompt`" class="routine-textarea" v-model="editCommandContent" :disabled="savingCommand === command.name" rows="10"></textarea>
+                          </DictationField>
+                        </div>
                       </div>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary btn-small" @click.stop="saveCommand(command)" :disabled="savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
-                          {{ savingCommand === command.name ? 'Saving...' : 'Save command' }}
+                        <button class="btn-primary btn-small" @click.stop="saveCommand(command)" :disabled="dictating || savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
+                          {{ savingCommand === command.name ? t('Saving...') : t('Save command') }}
                         </button>
-                        <button class="btn-small" @click.stop="cancelEditCommand" :disabled="savingCommand === command.name">Cancel</button>
+                        <button class="btn-small" @click.stop="cancelEditCommand" :disabled="savingCommand === command.name">{{ t('Cancel') }}</button>
                       </div>
                     </div>
                   </div>
@@ -1121,153 +1132,47 @@
           </template>
         </div>
 
-        <div id="mcp" class="card">
+        <div v-if="selected === 'mcp'" id="mcp" class="card">
           <div class="settings-card-header">
-            <p class="section-title">MCP servers</p>
-            <p class="hint">Each agent manages its own MCP servers and sign-ins. A button opens that agent's own MCP command in the terminal.</p>
+            <p class="section-title">{{ t('MCP servers') }}</p>
+            <p class="hint">{{ t('Each agent manages its own MCP servers and sign-ins. A button opens that agent\'s own MCP command in the terminal.') }}</p>
           </div>
-          <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" variant="mcp" :count="3" />
+          <SettingsListSkeleton v-if="!providerKeysLoaded" :label="t('Loading MCP servers')" variant="mcp" :count="3" />
           <template v-else>
             <template v-for="(conn, id) in providerKeys?.connections" :key="id">
-              <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+              <ProviderMcpButton v-if="conn.mcp_command" :id="`mcp-${id}`" :connection="conn" />
             </template>
-            <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">Ask Ciao to add one</button>
+            <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">{{ t('Ask Ciao to add one') }}</button>
           </template>
         </div>
       </template>
+      <RouterLink v-if="currentTab === 'extensions'" class="settings-guide-link" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+        {{ t('Review provider status') }}
+      </RouterLink>
 
-      </div>
-
-      <!-- The rail repeats no task controls: actual section navigation, facts
-           already known by this tab, and links to the owning provider page. -->
-      <aside class="page-rail settings-rail" aria-label="About this page">
-        <DockedWindow v-if="tocItems.length > 1" id="settings-toc-title" title="On this page" class="settings-toc-window">
-          <nav class="settings-toc docked-list docked-list--end" aria-label="Sections on this page">
-            <button
-              v-for="item in tocItems"
-              :key="item.id"
-              type="button"
-              class="settings-toc-item docked-row"
-              :aria-current="item.id === activeTocId ? 'location' : undefined"
-              @click="scrollToSection(item.id)"
-            ><span class="docked-row-title">{{ item.label }}</span></button>
-          </nav>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'home'" id="settings-install-title" title="This install">
-          <p class="docked-window-note">Connected engine: {{ engineHost }}</p>
-          <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking this install" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
-                <dd><span class="sk-line" style="width: 72px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <dl v-else-if="packageStatus" class="docked-facts">
-            <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus.current_version || 'Not reported' }}</dd></div>
-            <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
-          </dl>
-          <p v-else class="docked-window-empty">Package status unavailable.</p>
-          <p class="docked-window-note">Settings on this page apply to the whole install unless a row names a device.</p>
-        </DockedWindow>
-        <DockedWindow v-if="currentTab === 'home' && desktopClient" id="settings-mac-summary" title="This Mac">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Start at sign-in</dt><dd>{{ macDeviceSummary.login }}</dd></div>
-            <div class="docked-fact"><dt>Menu bar</dt><dd>{{ macDeviceSummary.menuBar }}</dd></div>
-          </dl>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'devices'" id="settings-access-title" title="Access">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Password</dt><dd>Always required</dd></div>
-            <div class="docked-fact"><dt>This browser</dt><dd>{{ authSettings?.on_host === true ? 'On this host' : authSettings?.on_host === false ? 'Another device' : 'Not reported' }}</dd></div>
-          </dl>
-          <p class="docked-window-note">Only an HTTPS address can pair the iPhone app, install the web app or receive push notifications.</p>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'providers'" id="settings-rail-status-title" title="Provider status" class="settings-rail-status">
-          <SkeletonLoader v-if="!providerKeysLoaded" label="Checking provider status" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 76px"></span></dt>
-                <dd><span class="sk-line" style="width: 58px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <p v-else-if="providerKeysError" class="docked-window-empty">{{ providerKeysError }}</p>
-          <dl v-else-if="providerKeys?.connections && Object.keys(providerKeys.connections).length" class="docked-facts">
-            <div v-for="(conn, connKey) in providerKeys.connections" :key="connKey" class="docked-fact">
-              <dt>{{ conn.label || connKey }}</dt>
-              <dd :class="{ 'docked-attention': conn.state === 'failed' || conn.state === 'adapter_missing' }">{{ providerStateView(String(connKey), conn.state).label }}</dd>
-            </div>
-          </dl>
-          <p v-else class="docked-window-empty">{{ providerKeys?.connections ? 'No provider status reported.' : 'Provider status unavailable.' }}</p>
-          <p v-if="providerKeysLoaded && providerKeys && !providerKeysError" class="docked-window-note">Verify re-reads CLI status and models. It does not test upstream credentials.</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'advanced'" id="settings-system-status-title" title="System status">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Program</dt><dd>{{ advancedProgramLabel }}</dd></div>
-            <div class="docked-fact"><dt>Host update</dt><dd>{{ advancedHostUpdateLabel }}</dd></div>
-            <div class="docked-fact"><dt>Workspace health</dt><dd :class="{ 'docked-attention': housekeeping.healthIssueCount > 0 }">{{ workspaceHealthLabel }}</dd></div>
-          </dl>
-          <p class="docked-window-note">Program updates and memory backup remain separate operations.</p>
-        </DockedWindow>
-
-
-        <DockedWindow v-if="currentTab === 'workspace'" id="settings-workspace-registry-title" title="Workspaces">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Active</dt><dd>{{ workspaceActiveCount }}</dd></div>
-            <div class="docked-fact"><dt>Archived</dt><dd>{{ workspaceArchivedCount }}</dd></div>
-            <div class="docked-fact"><dt>Current</dt><dd>{{ currentWorkspaceLabel }}</dd></div>
-          </dl>
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/extensions"><span class="docked-row-title">Extensions</span><span class="docked-row-detail">Skills, subagents, commands and MCP servers</span></RouterLink>
-          </div>
-          <p class="docked-window-note">List order sets the sidebar order and the default 1–9 workspace shortcuts.</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'extensions'" id="settings-extensions-rail-title" title="Where they live" class="settings-rail-extensions">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Skills</dt><dd><code>skills/</code></dd></div>
-            <div class="docked-fact"><dt>Subagents</dt><dd><code>subagents/</code></dd></div>
-            <div class="docked-fact"><dt>Commands</dt><dd><code>commands/</code></dd></div>
-            <div class="docked-fact"><dt>MCP servers</dt><dd>In each CLI</dd></div>
-          </dl>
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
-              <span class="docked-row-title">Review provider status</span>
-              <span class="docked-row-detail">CLI-provided assets and sign-in</span>
-            </RouterLink>
-          </div>
-          <p class="docked-window-note">Custom extensions are saved in {{ assetWorkspaceLabel }}'s own folders. Provider-installed ones stay with each CLI; Ciaobot does not infer MCP server health or credentials.</p>
-        </DockedWindow>
-
-      </aside>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 // First import: the shared Settings sheet must precede every panel's own
 // scoped styles in the chunk's CSS (settingsPanels.css explains why).
 import './settings/settingsPanels.css'
 import CiaoMark from './CiaoMark.vue'
-import DockedWindow from './DockedWindow.vue'
+import AppIcon from './AppIcon.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
 import SettingsProvidersSkeleton from './settings/SettingsProvidersSkeleton.vue'
 import UpdateProgressView from './UpdateProgressView.vue'
 import SettingsAllWorkspaces from './settings/SettingsAllWorkspaces.vue'
-import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide, useId } from 'vue'
+import DictationField from './DictationField.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient, isPhone } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1279,6 +1184,8 @@ import {
 } from '../composables/useFontScale'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { readLocalTheme, type Theme } from '../lib/appearance'
+import { colorThemePair } from '../lib/colorThemes'
+import type { ColorPair } from '../lib/contrast'
 import type {
   AgentAssetsResponse,
   CommandAsset,
@@ -1326,7 +1233,7 @@ import ProviderInventory from './settings/ProviderInventory.vue'
 import ProviderSignInGuidance from './settings/ProviderSignInGuidance.vue'
 import ProviderInstallBlock from './settings/ProviderInstallBlock.vue'
 import ProviderStateBadge from './settings/ProviderStateBadge.vue'
-import { isMissingInstall, providerStateView } from '../lib/providerState'
+import { isMissingInstall } from '../lib/providerState'
 import WorkspaceMoveDialog from './WorkspaceMoveDialog.vue'
 import ModelSelector from './ModelSelector.vue'
 import {
@@ -1340,6 +1247,8 @@ import {
 } from '../composables/useProviderChoices'
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
+import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
+import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
@@ -1348,137 +1257,105 @@ import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
+import SettingsLanguage from './settings/SettingsLanguage.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { EXTENSION_SECTIONS, settingsTabLabel, type ExtensionSectionId } from '../lib/settingsNav'
+import { detailControls, type SearchIndex } from '../lib/settingsSearch'
+import { claudeTrimDomId } from '../lib/claudeTrim'
+import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
+import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
+import { useWindowSize } from '@vueuse/core'
+import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
 import { assetOriginClass, assetOriginLabel, commandOrigin, subagentOrigin } from '../lib/assetOrigin'
 
 
+const uid = useId()
+const recording = ref({
+  newAgentDescription: false, newAgentPrompt: false, agentDescription: false, agentPrompt: false,
+  newCommandDescription: false, newCommandPrompt: false, commandDescription: false, commandPrompt: false,
+})
+const dictating = computed(() => Object.values(recording.value).some(Boolean))
 const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
-const engineHost = window.location.hostname || 'Not reported'
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
 const phone = isPhone()
+const dictation = dictationHandler()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 
-const macDeviceSummary = ref({ login: 'Checking…', menuBar: 'Checking…' })
-const currentTab = computed(() => {
-  const tab = (route.params.tab as string) || 'home'
-  return tab
+
+const { width } = useWindowSize({ listenOrientation: false })
+const compact = computed(() => width.value < 768)
+const indexOpen = computed(() => compact.value && route.path === '/settings' && !route.hash)
+const section = computed(() => {
+  const entry = settingsSection(route.path, route.hash)
+  return entry.id === 'mac' && !desktopClient ? settingsSection('/settings/advanced') : entry
 })
-// The Workspace page is about one workspace first, so its header names it.
-const pageTag = computed(() => (
-  currentTab.value === 'workspace'
-    ? `${workspaceLabel(projectStore.activeWorkspace)} · Workspace`
-    : settingsTabLabel(route.path)
-))
-
-// ── Keyboard shortcuts: the common four, the rest behind a disclosure ────
-
-// ── On this page ─────────────────────────────────────────────────────────
-// Read from the rendered tab, not a hand-kept list: a section is any
-// top-level .card with a .section-title, so conditional sections (debug,
-// client scope, loading states) appear and disappear with the page itself.
-type TocItem = { id: string; label: string }
-const bodyEl = ref<HTMLElement | null>(null)
-const mainEl = ref<HTMLElement | null>(null)
-const tocItems = ref<TocItem[]>([])
-const activeTocId = ref('')
-let tocObserver: MutationObserver | null = null
-
-function slugify(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section'
-}
-
-function tocSections(): HTMLElement[] {
-  const main = mainEl.value
-  if (!main) return []
-  return Array.from(main.querySelectorAll<HTMLElement>('.card')).filter(card => (
-    card.parentElement?.closest('.card') == null
-    && card.querySelector('.section-title')
-  ))
-}
-
-function rebuildToc(): void {
-  const used = new Set<string>()
-  const items: TocItem[] = []
-  for (const card of tocSections()) {
-    const label = card.querySelector('.section-title')?.textContent?.trim() || ''
-    if (!label) continue
-    let id = card.id
-    if (!id || used.has(id)) {
-      const base = `settings-${slugify(label)}`
-      id = base
-      for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`
-      card.id = id
-    }
-    used.add(id)
-    items.push({ id, label })
+const selected = computed(() => indexOpen.value ? '' : section.value.id)
+const mobileNav = ref<InstanceType<typeof SettingsSidebarNav>>()
+function returnToIndex() {
+  const back = router.options.history.state.back
+  if (typeof back === 'string' && back.split('?')[0] === '/settings' && !back.includes('#')) {
+    router.back()
+  } else {
+    // Direct links may have no previous entry, or one outside Settings.
+    void router.replace('/settings')
   }
-  const same = items.length === tocItems.value.length
-    && items.every((item, i) => item.id === tocItems.value[i].id && item.label === tocItems.value[i].label)
-  if (!same) tocItems.value = items
-  updateActiveToc()
 }
-
-// The active entry is the last section whose top has scrolled past a line a
-// little below the pane's top edge.
-function updateActiveToc(): void {
-  const body = bodyEl.value
-  if (!body || !tocItems.value.length) return
-  const line = body.getBoundingClientRect().top + 96
-  let active = tocItems.value[0].id
-  for (const item of tocItems.value) {
-    const el = document.getElementById(item.id)
-    if (el && el.getBoundingClientRect().top <= line) active = item.id
-  }
-  activeTocId.value = active
+watch(indexOpen, open => {
+  if (open) void nextTick(() => {
+    if (indexOpen.value) mobileNav.value?.restoreFocus()
+  })
+}, { flush: 'post' })
+const groupLabel = computed(() => SETTINGS_NAV_GROUPS.find(group => group.items.includes(section.value))?.label)
+const currentTab = computed(() => section.value.tab)
+const serverLabel = ref('')
+let labelRead = 0
+async function refreshServerLabel() {
+  const read = ++labelRead
+  const name = (nativeServer()?.label || await nativeServerLabel()).trim()
+  if (read !== labelRead) return
+  // A loopback address, IP, proxy origin or opaque device ID is not a display name.
+  serverLabel.value = /^[\p{L}\p{N} _’'()-]{1,48}$/u.test(name) && !/^(localhost|unknown|[\d-]+|[a-f0-9-]{24,})$/i.test(name)
+    ? name : ''
 }
-
-function onBodyScroll(): void {
-  updateActiveToc()
-}
-
-function scrollToSection(id: string): void {
-  const el = document.getElementById(id)
-  if (!el) return
-  const reduce = typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  el.scrollIntoView?.({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
-  // Move focus with the view so keyboard users land in the section too.
-  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
-  el.focus({ preventScroll: true })
-  activeTocId.value = id
-}
-
-watch(currentTab, () => {
-  void nextTick(rebuildToc)
-})
-
 onMounted(() => {
-  void nextTick(rebuildToc)
-  if (mainEl.value && typeof MutationObserver !== 'undefined') {
-    tocObserver = new MutationObserver(rebuildToc)
-    tocObserver.observe(mainEl.value, { childList: true, subtree: true, characterData: true })
+  void refreshServerLabel()
+  window.addEventListener(NATIVE_SERVER_EVENT, refreshServerLabel)
+})
+onUnmounted(() => window.removeEventListener(NATIVE_SERVER_EVENT, refreshServerLabel))
+const serverScope = computed(() => [t('Connected server'), serverLabel.value].filter(Boolean).join(' · '))
+const scope = computed(() => {
+  if (selected.value === 'appearance') return t('Appearance is shared across devices. Language applies to this device.')
+  if (selected.value === 'mac') return t('Applies to this Mac, even when you connect to another server.')
+  if (selected.value === 'updates' && desktopClient) return `${t('This Mac')} · ${serverScope.value}`
+  switch (section.value.scope) {
+    case 'workspace': return `${t('Workspace')} · ${currentWorkspaceLabel.value}`
+    case 'install': return t('In-app shortcuts are shared across devices on this server.')
+    case 'device': return t('Applies to this device.')
+    case 'providers': return `${serverScope.value} · ${t('Workspace')} · ${currentWorkspaceLabel.value}`
+    case 'all': return `${t('All workspaces')} · ${serverScope.value}`
+    case 'host': return serverScope.value
+    default: return ''
   }
 })
-
-onUnmounted(() => {
-  tocObserver?.disconnect()
-  tocObserver = null
-})
+const heading = ref<HTMLElement>()
+const bodyEl = ref<HTMLElement>()
+watch([selected, indexOpen], () => {
+  if (bodyEl.value) bodyEl.value.scrollTop = 0
+  if (compact.value && !indexOpen.value) heading.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 // ── GitHub star nudge, mirrored onto the open-source card ─────────────────
 // The home strip's ask-style action is the source of truth: the backend gates
@@ -1536,11 +1413,17 @@ function loadAppearanceSettings() {
 
 // Theme and font size are engine-wide: apply here at once, then store on the
 // engine so every device follows. A failed save reloads the engine value.
-const THEME_OPTIONS: { value: Theme; label: string }[] = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
-  { value: 'system', label: 'System' },
-]
+// The previews wear the active colour theme, so each mode shows what it would paint.
+const THEME_OPTIONS = computed<{ value: Theme; label: string; preview: ColorPair[] }[]>(() => {
+  const { color_theme: id, custom_themes: own } = appearance.settings.value
+  const dark = colorThemePair(id, 'dark', own)
+  const light = colorThemePair(id, 'light', own)
+  return [
+    { value: 'dark', label: t('Dark'), preview: [dark] },
+    { value: 'light', label: t('Light'), preview: [light] },
+    { value: 'system', label: t('System'), preview: [light, dark] },
+  ]
+})
 const appearanceError = ref('')
 // Another device (or the first load) can move the engine theme while Settings is open.
 // While a choice is being saved the control shows that choice, not the engine's
@@ -1553,7 +1436,7 @@ function setTheme(theme: Theme) {
   activeTheme.value = theme
   appearanceError.value = ''
   void appearance.saveTheme(theme).catch((cause: unknown) => {
-    appearanceError.value = cause instanceof Error ? cause.message : 'Could not save appearance settings.'
+    appearanceError.value = cause instanceof Error ? cause.message : t('Could not save appearance settings.')
   })
 }
 
@@ -1695,7 +1578,7 @@ async function fetchRoutines() {
     routines.value = await api.get<RoutineSettings>('/api/settings/routines')
     routinesError.value = ''
   } catch {
-    routinesError.value = 'Failed to load model settings.'
+    routinesError.value = t('Failed to load model settings.')
   }
 }
 
@@ -1703,9 +1586,9 @@ async function saveRoutines(patch: Record<string, unknown>) {
   routinesSaving.value = true
   try {
     routines.value = await api.patch<RoutineSettings>('/api/settings/routines', patch)
-    notifySaved('Model settings saved.')
+    notifySaved(t('Model settings saved.'))
   } catch {
-    notifyFailed('Could not save model settings', 'Please try again.')
+    notifyFailed(t('Could not save model settings'), t('Please try again.'))
   } finally {
     routinesSaving.value = false
   }
@@ -1716,7 +1599,7 @@ function providerDefaultModelSectionsFor(provider: AliasProviderKey): ModelSecti
   return providerSectionsWithDefault(
     provider,
     DEFAULT_MODEL_SELECTION,
-    (effective) => (effective ? `Automatic (${modelNameFor(provider, effective)})` : 'Automatic'),
+    (effective) => (effective ? `${t('Automatic')} (${modelNameFor(provider, effective)})` : t('Automatic')),
     true, // the entry names the model Automatic resolves to
   )
 }
@@ -1784,7 +1667,7 @@ function providerInsightsModelSelectorValue(provider: AliasProviderKey): string 
 
 function providerInsightsModelSectionsFor(provider: AliasProviderKey): ModelSection[] {
   return providerSectionsWithDefault(provider, DEFAULT_INSIGHTS_SELECTION, () =>
-    'Automatic — same as chat model',
+    t('Automatic — same as chat model'),
   )
 }
 
@@ -1836,7 +1719,7 @@ async function fetchProviderKeys(): Promise<void> {
   if (providerViewAlive && epoch === providerEpoch && providerReadIsCurrent(result.generation)) {
     providerKeysLoaded.value = true
     if (!result.value) {
-      providerKeysError.value = 'Could not load provider status.'
+      providerKeysError.value = t('Could not load provider status.')
       return
     }
     providerKeys.value = result.value
@@ -1886,48 +1769,28 @@ watch(() => route.fullPath, () => {
 }, { flush: 'sync' })
 watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 
-// Home links land on these cards (#install-app on General from the setup
-// card's "How to install", #other-devices on Devices from "Phone setup").
-// A link mounts the tab and sets the hash in one navigation and the cards
-// mount after the tab flips, so the scroll re-runs on either change. A
-// restart card's button lands on #updates (General) or #restart-host
-// (Advanced); the pages that became sections land on theirs (router.ts).
-const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
-  devices: ['#other-devices', '#password'],
-  advanced: ['#restart-host', '#settings-source-checkout'],
-  workspace: ['#workspace-health', '#settings-memory-backup'],
-  extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
-}
-// The jump bar scrolls its own section; its hash change must not scroll again.
-let jumpHash = ''
+// Only scroll for a deep link within a section. A navigation selection
+// starts at the heading, including when only the hash changed.
 watch(
   [() => route.hash, currentTab],
   ([hash, tab]) => {
-    if (hash === jumpHash) { jumpHash = ''; return }
-    if (!TAB_ANCHORS[tab]?.includes(hash)) return
+    if (hash === '#workspace-health') {
+      void nextTick(() => document.getElementById('workspace-health')?.focus({ preventScroll: true }))
+      return
+    }
+    if (!hash || (section.value.to.endsWith(hash) && hash !== '#settings-this-mac')) return
+    if (hash !== '#install-app' && !TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
+      if (hash === '#settings-source-checkout') {
+        document.querySelector<HTMLButtonElement>('.developer-toggle[aria-expanded="false"]')?.click()
+      }
       const section = document.getElementById(hash.slice(1))
       section?.scrollIntoView?.({ block: 'start' })
-      if (hash === '#workspace-health') section?.focus({ preventScroll: true })
     })
   },
   { immediate: true },
 )
-// The Extensions sections grow as their lists load, which moves a linked
-// section down the page; land on it again once every list is in.
-watch(
-  () => currentTab.value === 'extensions' && skillsLoaded.value && agentAssetsLoaded.value && providerKeysLoaded.value,
-  ready => {
-    if (!ready || !TAB_ANCHORS.extensions.includes(route.hash)) return
-    void nextTick(() => {
-      document.getElementById(route.hash.slice(1))?.scrollIntoView?.({ block: 'start' })
-    })
-  },
-)
-
-// The Ciaobot folder card, and so #settings-ciaobot-folder, mounts only after
-// the routines read returns; its anchor waits for that read instead of the tab.
+// The Ciaobot folder card mounts only after the routines read returns.
 // One scroll per visit, not one per routines refresh.
 let folderAnchorScrolled = false
 watch(
@@ -1958,10 +1821,10 @@ const canSyncProgram = computed(() => localStatus.value?.restart_only === false)
 function providerBringsCounts(conn: ProviderConnection): string {
   const skills = conn.skills?.length ?? 0
   const skillLabel = conn.ok && !conn.skills
-    ? 'skills not read'
-    : `${skills} ${skills === 1 ? 'skill or plugin' : 'skills & plugins'}`
+    ? t('skills not read')
+    : `${skills} ${skills === 1 ? t('skill or plugin') : t('skills & plugins')}`
   const bundled = conn.bundled_skills?.length
-  return bundled ? `${skillLabel}, ${bundled} built in` : skillLabel
+  return bundled ? `${skillLabel}, ${bundled} ${t('built in')}` : skillLabel
 }
 
 
@@ -1969,8 +1832,8 @@ function providerBringsCounts(conn: ProviderConnection): string {
 const providerCommandCopy = useCommandCopy()
 async function providerConnectionAction(provider: string, action: 'verify' | 'logout' | 'enable' | 'disable') {
   if (action === 'logout' && !await askConfirm(`Log out of ${provider === 'opencode' ? 'opencode' : 'Claude Code'} on this computer?`, {
-    title: 'Log out',
-    confirmLabel: 'Log out',
+    title: t('Log out'),
+    confirmLabel: t('Log out'),
     destructive: true,
   })) {
     return
@@ -1978,7 +1841,7 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
   const workspace = projectStore.activeWorkspace
   if (provider === 'opencode' && action === 'verify'
     && (!workspace || !projectStore.workspaces.some(item => item.name === workspace))) {
-    providerConnectionResult.value = 'Select a registered workspace before refreshing.'
+    providerConnectionResult.value = t('Select a registered workspace before refreshing.')
     return
   }
   const transition = workspaceTransition
@@ -2022,11 +1885,11 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
       } else if (action === 'enable' || action === 'disable') {
         providerConnectionResult.value = `${result.label || provider} ${action === 'enable' ? 'enabled' : 'disabled'}.`
       } else {
-        providerConnectionResult.value = action === 'logout' ? 'Logged out.'
-          : result.ok ? 'Claude Code connection verified.' : 'Claude Code is not connected.'
+        providerConnectionResult.value = action === 'logout' ? t('Logged out.')
+          : result.ok ? t('Claude Code connection verified.') : t('Claude Code is not connected.')
       }
     } catch {
-      if (current()) providerConnectionResult.value = 'Could not update provider status. Please try again.'
+      if (current()) providerConnectionResult.value = t('Could not update provider status. Please try again.')
     } finally {
       providerActionInProgress = false
       if (providerViewAlive && providerPendingOwner === owner) {
@@ -2153,37 +2016,25 @@ function agentAssetListError(field: AgentAssetList): string {
   return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
 }
 
-// The Extensions page's jump bar: one pill per section, with its count once
-// that section's list has loaded (null while loading or after a failed read).
-const extensionJump = computed(() => {
-  const counts: Record<ExtensionSectionId, number | null> = {
-    skills: skillsLoaded.value && !skillsError.value ? customSkills.value.length + stockSkills.value.length : null,
-    subagents: agentAssetsLoaded.value && !agentAssetListError('subagents') ? subagentAssets.value.length : null,
-    commands: agentAssetsLoaded.value && !agentAssetListError('commands') ? commandAssets.value.length : null,
-    mcp: providerKeysLoaded.value && providerKeys.value?.connections
-      ? Object.values(providerKeys.value.connections).filter(conn => conn.mcp_command).length
-      : null,
+const extensionCount = computed(() => {
+  switch (selected.value) {
+    case 'skills': return skillsLoaded.value && !skillsError.value ? customSkills.value.length + stockSkills.value.length : null
+    case 'subagents': return agentAssetsLoaded.value && !agentAssetListError('subagents') ? subagentAssets.value.length : null
+    case 'commands': return agentAssetsLoaded.value && !agentAssetListError('commands') ? commandAssets.value.length : null
+    case 'mcp': return providerKeysLoaded.value && providerKeys.value?.connections
+      ? Object.values(providerKeys.value.connections).filter(conn => conn.mcp_command).length : null
+    default: return null
   }
-  return EXTENSION_SECTIONS.map(section => ({ ...section, count: counts[section.id] }))
 })
-
-function openExtensionSection(id: ExtensionSectionId): void {
-  const hash = `#${id}`
-  if (route.hash !== hash) {
-    jumpHash = hash
-    void router.replace({ path: route.path, query: route.query, hash })
-  }
-  scrollToSection(id)
-}
 
 const workspaceHealth = computed(() => housekeeping.health)
 const workspaceHealthLabel = computed(() => {
-  if (housekeeping.healthReport.status === 'checking') return 'Checking…'
-  if (housekeeping.healthReport.status === 'stale') return 'Last known report'
-  if (!workspaceHealth.value) return 'Unavailable'
-  if (workspaceHealth.value.status === 'ok') return 'Healthy'
-  if (workspaceHealth.value.status === 'error') return 'Issues found'
-  return workspaceHealth.value.status === 'warn' ? 'Needs attention' : 'Not reported'
+  if (housekeeping.healthReport.status === 'checking') return t('Checking…')
+  if (housekeeping.healthReport.status === 'stale') return t('Last known report')
+  if (!workspaceHealth.value) return t('Unavailable')
+  if (workspaceHealth.value.status === 'ok') return t('Healthy')
+  if (workspaceHealth.value.status === 'error') return t('Issues found')
+  return workspaceHealth.value.status === 'warn' ? t('Needs attention') : t('Not reported')
 })
 const prioritizedHealthChecks = computed(() => {
   const checks = workspaceHealth.value?.checks || []
@@ -2367,8 +2218,8 @@ async function saveSubagent(agent: SubagentAsset) {
 async function deleteSubagent(agent: SubagentAsset) {
   if (!agent.editable) return
   if (!await askConfirm(`Delete custom subagent "${agent.name}"?`, {
-    title: 'Delete subagent',
-    confirmLabel: 'Delete subagent',
+    title: t('Delete subagent'),
+    confirmLabel: t('Delete subagent'),
     destructive: true,
   })) return
   savingSubagent.value = agent.name
@@ -2437,8 +2288,8 @@ async function saveCommand(command: CommandAsset) {
 async function deleteCommand(command: CommandAsset) {
   if (!command.editable) return
   if (!await askConfirm(`Delete custom command "/${command.name}"?`, {
-    title: 'Delete command',
-    confirmLabel: 'Delete command',
+    title: t('Delete command'),
+    confirmLabel: t('Delete command'),
     destructive: true,
   })) return
   savingCommand.value = command.name
@@ -2592,17 +2443,91 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
-const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : 'Not selected')
-const workspaceActiveCount = computed(() => {
-  if (workspaceAdmin.workspacesError.value) return 'Unavailable'
-  if (!workspacesLoaded.value) return 'Checking…'
-  if (workspaceAdmin.workspaceRegistryStale.value) return 'Needs refresh'
-  return workspaceAdmin.workspaceForms.value.length
+const showClaudeTrim = computed(() => {
+  const claude = providerKeys.value?.connections?.claude
+  return providerKeysLoaded.value && !providerKeysError.value && !!claude && claude.state !== 'disabled'
+    && !!workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length > 0
 })
-const workspaceArchivedCount = computed(() => {
-  if (workspaceAdmin.archivedLoadError.value) return 'Unavailable'
-  return workspaceAdmin.archivedLoading.value ? 'Checking…' : workspaceAdmin.archivedWorkspaces.value.length
-})
+function searchDetails(): SearchIndex {
+  const extra: SearchIndex = {
+    workspace: [], workspaces: [], advanced: [], providers: [], about: [], mcp: [],
+    skills: [], subagents: [], commands: [], devices: [], health: [], updates: [],
+  }
+  for (const { name } of workspaceAdmin.workspaceForms.value) {
+    if (/^[a-z0-9_-]+$/i.test(name)) extra.workspaces.push([workspaceLabel(name), `#workspace-row-${name}`, 'Workspace order reorder'])
+  }
+  const draft = workspaceAdmin.activeWorkspaceForm.value
+  if (draft && workspaceAdmin.workspaceDirty(draft)) {
+    extra.workspace.push(['Save changes', '.workspace-save'], ['Discard', '.workspace-discard'])
+  }
+  if (authSettings.value) {
+    if (!authSettings.value.on_host) extra.devices.push(['Current password', '#auth-current-password'])
+    extra.devices.push(['New password', '#password [autocomplete="new-password"]'])
+  }
+  if (workspaceHealth.value && workspaceHealth.value.status !== 'ok' && prioritizedHealthChecks.value.length) {
+    extra.health.push(['Fix issues', '#workspace-health-fix'])
+  }
+  if (packageStatus.value?.update_available && !['installer', 'bundled_app'].includes(packageStatus.value.mode ?? '')) {
+    extra.updates.push([`${t('Update to')} ${packageStatus.value.latest_version}`, '#updates .settings-card-header-actions button', 'Release notes'])
+  }
+  if (skillsLoaded.value && !skillsError.value) {
+    customSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-customSkills-${i}`]))
+    stockSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-stockSkills-${i}`]))
+  }
+  if (agentAssetsLoaded.value && !agentAssetsError.value) {
+    subagentAssets.value.forEach((item, i) => extra.subagents.push([item.name, `#asset-subagentAssets-${i}`]))
+    commandAssets.value.forEach((item, i) => extra.commands.push([`/${item.name}`, `#asset-commandAssets-${i}`]))
+  }
+  if (showStarNudge.value) extra.about.push(['★ Star on GitHub', '.open-source-actions'])
+  if (workspaceAdmin.workspaceArchivable(projectStore.activeWorkspace)) extra.workspace.push(['Archive this workspace', '#settings-archive-this-workspace'])
+  if (routines.value?.workspace_context) extra.advanced.push(['Ciaobot folder', '#settings-ciaobot-folder'])
+  if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
+  if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
+  const connections = providerKeys.value?.connections
+  if (showClaudeTrim.value) {
+    extra.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
+    for (const option of projectStore.claudeTrimOptions) {
+      extra.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
+    }
+  }
+  const providers = connections
+    ? Object.entries(connections).map(([key, conn]) => ({ key, label: conn.label || key, conn }))
+    : projectStore.workspaceProviderOptions.map(p => ({ key: p.value, label: p.short_label || p.label, conn: null }))
+  for (const { key, label, conn } of providers) {
+    if (!/^[a-z0-9_-]+$/i.test(key)) continue
+    if (conn?.mcp_command) extra.mcp.push([t('Open MCP settings in {provider}').replace('{provider}', () => label), `#mcp-${key}`])
+    if (!conn) extra.providers.push([label, `#connection-${key}`])
+    else {
+      extra.providers.push([`${conn.state === 'disabled' ? t('Enable') : t('Disable')} ${label}`, `#connection-${key} .provider-action`])
+      if (conn.state === 'disabled') continue
+      extra.providers.push([`${t('Verify')} ${label}`, `#connection-${key} [aria-describedby="provider-verify-note"]`])
+      if (key !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version') {
+        extra.providers.push([`${conn.ok ? t('Reconnect') : t('Connect')} ${label}`, `#connection-${key} .provider-disclosure`])
+      }
+      if (currentTab.value === 'providers' && routines.value && !getProviderSection(key)) continue
+    }
+    for (const [name, field] of [['Default model', 'model'], ['Permission mode', 'permission'], ['Default thinking', 'thinking'], ['Session insights', 'insights']]) {
+      extra.providers.push([`${label} · ${t(name)}`, `#connection-${key} [data-default="${field}"]`, name])
+    }
+  }
+  return extra
+}
+// Wait until someone searches before reading capabilities from other pages.
+// Reuse the editor's reads; never start a model refresh or write from search.
+let searchLoaded = false
+function loadSearchOptions() {
+  if (searchLoaded) return
+  searchLoaded = true
+  void ensureWorkspaceList()
+  if (!tabLoads.has('advanced')) void fetchLocalStatus()
+  if (!routines.value && !['providers', 'advanced'].includes(currentTab.value)) void fetchRoutines()
+  void loadSettingsTab('extensions')
+  void loadSettingsTab('devices')
+  void loadSettingsTab('home')
+}
+onMounted(() => { detailControls.value = { rows: searchDetails, load: loadSearchOptions } })
+onUnmounted(() => { if (detailControls.value?.rows === searchDetails) detailControls.value = null })
+const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : t('Not selected'))
 // #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
@@ -2732,7 +2657,7 @@ function loadSettingsTab(tab: string): Promise<void> {
       break
     case 'advanced':
       housekeeping.init()
-      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()]
+      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), loadSettingsTab('home')]
       break
     case 'providers':
       reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
@@ -2761,9 +2686,6 @@ onMounted(() => {
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
-watch(currentTab, tab => {
-  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
-})
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
   workspaceAdmin.invalidateWorkspaceDraft()
@@ -2803,6 +2725,16 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
+  searchLoaded = false
+  // Invalidate even on a quick A → B → A switch before the next search read.
+  skillsLoadSequence++
+  skillsInventory.value = []
+  skillsLoaded.value = false
+  skillsError.value = ''
+  commandsLoadSequence++
+  commands.value = []
+  commandsLoaded.value = false
+  commandsError.value = ''
   agentAssetsLoadSequence++
   agentAssets.value = null
   agentAssetsLoaded.value = false
@@ -2830,16 +2762,16 @@ async function doSnapshot(confirmWarnings = false) {
     const warnings = errorPayloadList(e, 'warnings')
     if (blockers) {
       notifyFailed('Snapshot blocked by secrets', blockers.join('\n'))
-      actionResult.value = 'Blocked by secrets.'
+      actionResult.value = t('Blocked by secrets.')
     } else if (warnings) {
       if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
-        title: 'Snapshot warnings',
-        confirmLabel: 'Proceed anyway',
+        title: t('Snapshot warnings'),
+        confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return doSnapshot(true)
       }
-      actionResult.value = 'Cancelled by user due to warnings.'
+      actionResult.value = t('Cancelled by user due to warnings.')
     } else {
       actionResult.value = `Error: ${errorMessage(e)}`
     }
@@ -2870,15 +2802,15 @@ async function doDeploy(confirmWarnings = false) {
   }
   const restartOnly = !!localStatus.value?.restart_only
   const confirmation = restartOnly
-    ? 'Restart the installed server? Active chats will finish before it restarts.'
-    : 'Restart? This will pull latest, rebuild, and restart.'
+    ? t('Restart the installed server? Active chats will finish before it restarts.')
+    : t('Restart? This will pull latest, rebuild, and restart.')
   let cardNote = ''
   try {
     cardNote = describeInterruptedCards((await api.get<{ restart_blockers: RestartBlocker[] }>('/api/admin/restart-blockers')).restart_blockers || [])
   } catch { /* best effort: confirmation text falls back */ }
   if (!confirmWarnings && !await askConfirm(cardNote ? `${confirmation}\n\n${cardNote}` : confirmation, {
-    title: restartOnly ? 'Restart server' : 'Restart and redeploy',
-    confirmLabel: 'Restart',
+    title: restartOnly ? t('Restart server') : t('Restart and redeploy'),
+    confirmLabel: t('Restart'),
   })) return
   actionPending.value = 'deploy'
   actionResult.value = ''
@@ -2891,7 +2823,7 @@ async function doDeploy(confirmWarnings = false) {
       actionResult.value = 'Restart complete. Waiting for server to come back, then reloading...'
       projectStore.beginServerRestart(restartOnly ? 'Waiting for active chats, then restarting Ciaobot…' : 'Deploy complete. Restarting Ciaobot…')
     } else {
-      actionResult.value = 'Restart failed. See steps below.'
+      actionResult.value = t('Restart failed. See steps below.')
     }
   } catch (e) {
     const payload = errorPayload(e)
@@ -2900,22 +2832,22 @@ async function doDeploy(confirmWarnings = false) {
     if (Array.isArray(payload?.steps)) deploySteps.value = payload.steps
     if (blockers) {
       notifyFailed('Restart blocked by secrets', blockers.join('\n'))
-      actionResult.value = 'Blocked by secrets.'
+      actionResult.value = t('Blocked by secrets.')
     } else if (warnings) {
       if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
-        title: 'Deploy warnings',
-        confirmLabel: 'Proceed anyway',
+        title: t('Deploy warnings'),
+        confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return doDeploy(true)
       }
-      actionResult.value = 'Cancelled by user due to warnings.'
+      actionResult.value = t('Cancelled by user due to warnings.')
     } else if (deploySteps.value.some(s => !s.ok)) {
       // The failed-step cards below already show the step name and its full
       // output. Repeating the server's error string here rendered the same
       // failure twice: once as an unstyled truncated wall of red text, once in
       // the readable card. Keep the headline, drop the duplicate.
-      actionResult.value = 'Restart failed. See steps below.'
+      actionResult.value = t('Restart failed. See steps below.')
     } else {
       actionResult.value = `Error: ${errorMessage(e, 'unknown error')}`
     }
@@ -2965,17 +2897,6 @@ async function fixDeployErrorInChat() {
 
 // ── Workspace git sync (current branch) ──────────────────────────────────
 const localStatus = ref<LocalStatus | null>(null)
-const advancedProgramLabel = computed(() => {
-  if (!localStatus.value) return 'Unavailable'
-  if (!localStatus.value.git_repo) return 'No Git checkout'
-  return localStatus.value.dirty ? 'Local changes' : 'No local changes'
-})
-const advancedHostUpdateLabel = computed(() => {
-  if (localStatus.value?.restart_only === true) return 'Restart only'
-  if (localStatus.value?.restart_only === false) return 'Deploy from source'
-  return 'Not reported'
-})
-
 async function fetchLocalStatus() {
   try {
     localStatus.value = await api.get<LocalStatus>('/api/local/status')
@@ -3054,9 +2975,9 @@ async function saveAuthSettings() {
 }
 
 async function localHandback(confirmWarnings = false) {
-  if (!confirmWarnings && !await askConfirm('Sync changes with the remote repository?', {
-    title: 'Sync with remote',
-    confirmLabel: 'Sync with remote',
+  if (!confirmWarnings && !await askConfirm(t('Sync changes with the remote repository?'), {
+    title: t('Sync with remote'),
+    confirmLabel: t('Sync with remote'),
   })) return
 
   actionPending.value = 'snapshot'
@@ -3067,7 +2988,7 @@ async function localHandback(confirmWarnings = false) {
     if (r?.ok === false) {
       actionResult.value = `${r.step}: ${r.error}`
     } else if (r?.merged === true) {
-      actionResult.value = 'Synced with remote repository.'
+      actionResult.value = t('Synced with remote repository.')
     } else if (r?.conflict === true) {
       actionResult.value = 'Sync conflict — opened a chat to resolve it. Answer it, then Sync again.'
     }
@@ -3077,16 +2998,16 @@ async function localHandback(confirmWarnings = false) {
     const warnings = errorPayloadList(e, 'warnings')
     if (blockers) {
       notifyFailed('Sync blocked by secrets', blockers.join('\n'))
-      actionResult.value = 'Blocked by secrets.'
+      actionResult.value = t('Blocked by secrets.')
     } else if (warnings) {
       if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
-        title: 'Sync warnings',
-        confirmLabel: 'Proceed anyway',
+        title: t('Sync warnings'),
+        confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return localHandback(true)
       }
-      actionResult.value = 'Cancelled by user due to warnings.'
+      actionResult.value = t('Cancelled by user due to warnings.')
     } else {
       actionResult.value = `Error: ${errorMessage(e, 'sync failed')}`
     }
@@ -3101,14 +3022,6 @@ function openBackupSetupChat(chatId: string) {
 
 // ── Package update ────────────────────────────────────────────────────────
 const packageStatus = ref<PackageStatus | null>(null)
-const installUpdateLabel = computed(() => {
-  const status = packageStatus.value
-  if (status?.error) return 'Check failed'
-  if (status?.mode === 'bundled_app') return 'Via Ciaobot for Mac'
-  if (status?.mode === 'installer') return 'Self-update unavailable'
-  if (status?.update_available) return 'Update available'
-  return status?.update_available === false && upToDate.value ? 'Up to date' : 'Not reported'
-})
 const packageLoading = ref(false)
 const packageUpdating = ref(false)
 const packageResult = ref('')
@@ -3146,14 +3059,14 @@ async function openUpdatePanel() {
 async function doPackageUpdate() {
   if (packageUpdating.value) return
   packageUpdating.value = true
-  packageResult.value = 'Updating Ciaobot and restarting...'
+  packageResult.value = t('Updating Ciaobot and restarting...')
   let failed = false
   try {
     const res = await api.post<PackageUpdateResult>('/api/package/update')
     if (res.ok) {
       showUpdatePanel.value = false
       packageResult.value = ''
-      await restartAndReload('Update complete. Restarting Ciaobot with the latest version…')
+      await restartAndReload(t('Update complete. Restarting Ciaobot with the latest version…'))
     } else {
       failed = true
       packageResult.value = `Update failed: ${res.error || 'unknown error'}`
@@ -3208,27 +3121,75 @@ const updatesCompact = computed(() => {
 .pane-body {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-6) 0 48px;
+  padding: clamp(22px, 5cqi, 36px) 0 calc(48px + var(--safe-bottom, 0px));
 }
 
-/* Give settings sections more space than the supporting rail windows. */
+
 .settings-main {
   display: flex;
   flex-direction: column;
-  gap: 36px;
+  gap: var(--space-6);
+  max-width: 810px;
+  margin: 0 auto;
+  padding-inline: clamp(16px, 5cqi, 42px);
 }
-
-.settings-rail {
-  display: grid;
-  gap: var(--space-4);
+.settings-heading h1 {
+  margin: 0;
+  font-size: 1.85em;
+  line-height: 1.22;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
 }
-
-.settings-toc-item[aria-current="location"] .docked-row-title {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
+.settings-main :deep(.settings-found) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  background: var(--bg3);
 }
-
+.settings-heading .hint { margin-top: var(--space-2); }
+.extension-count { font-size: var(--text-base); color: var(--fg2); }
+.settings-back {
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--safe-top) var(--space-4) 0;
+  min-height: calc(50px + var(--safe-top, 0px));
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  text-decoration: none;
+}
+.settings-back svg { transform: rotate(180deg); }
+@media (max-width: 768px) and (pointer: coarse) {
+  /* Reserve the full hit boxes on either side of the optional server chip.
+     The shared touch-hit margins otherwise overlap menu and Back by 6px. */
+  .settings-pane > .pane-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit) {
+    margin: 0;
+  }
+  .settings-pane > .pane-header :deep(.touch-hit svg),
+  .settings-back svg {
+    width: 22px;
+    height: 22px;
+  }
+}
+/* These cards have standalone headings. The detail title already names the
+   same section; retain the original labels for aria-labelledby references. */
+.settings-main:is([data-section="notifications"], [data-section="keyboard"], [data-section="health"], [data-section="skills"], [data-section="subagents"], [data-section="commands"], [data-section="mcp"], [data-section="models"], [data-section="brains"]) :deep(.card > .settings-card-header .section-title) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#appearance .theme-control { width: 100%; min-width: 0; }
+@container (max-width: 560px) {
+  .settings-heading h1 { font-size: 1.5em; }
+}
 .settings-guide-link {
   display: inline-flex;
   align-items: center;
@@ -3264,9 +3225,6 @@ const updatesCompact = computed(() => {
   white-space: nowrap;
 }
 
-@container chat-pane (max-width: 940px) {
-  .settings-toc-window { display: none; }
-}
 /* Open-source card with the star ask still live: the Ciaobot mark sits on the
    right, out of the prose's flow. Without the nudge the card has no class and
    no image renders, so plain cards are untouched. */
@@ -3810,16 +3768,21 @@ a.btn-secondary {
 
 .font-scale-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin-top: 0;
   width: 100%;
-}
-.font-scale-row {
   justify-content: flex-end;
 }
 .font-scale-row .btn-small {
-  flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@container (max-width: 480px) {
+  .font-scale-row { justify-content: center; }
+  .font-scale-row .btn-small { flex-grow: 1; }
 }
 .font-scale-display {
   font-size: var(--text-base);
@@ -3829,10 +3792,8 @@ a.btn-secondary {
   text-align: center;
 }
 
-/* "What this CLI brings": the per-provider MCP and skill chip lists, folded
-   away by default so the providers tab stays scannable. The summary is the whole
-   touch target, so it keeps the 44px minimum. */
-.provider-brings > summary {
+/* CLI inventory and advanced settings share a 44px disclosure target. */
+:is(.provider-brings, .provider-advanced) > summary {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -3842,9 +3803,9 @@ a.btn-secondary {
   cursor: pointer;
   list-style: none;
 }
-.provider-brings > summary::-webkit-details-marker { display: none; }
+:is(.provider-brings, .provider-advanced) > summary::-webkit-details-marker { display: none; }
 /* inline-flex drops the native marker, so draw the disclosure caret. */
-.provider-brings > summary::before {
+:is(.provider-brings, .provider-advanced) > summary::before {
   content: '';
   flex: 0 0 auto;
   width: 6px;
@@ -3855,45 +3816,15 @@ a.btn-secondary {
   transform: rotate(-45deg);
   transition: transform 120ms var(--ease);
 }
-.provider-brings[open] > summary::before { transform: rotate(45deg); }
+:is(.provider-brings, .provider-advanced)[open] > summary::before { transform: rotate(45deg); }
 @media (prefers-reduced-motion: reduce) {
-  .provider-brings > summary::before { transition: none; }
+  :is(.provider-brings, .provider-advanced) > summary::before { transition: none; }
 }
 /* /settings/providers scrolls here; keep the card clear of the pane header. */
 #chat-providers, #install-app, #other-devices, #appearance, #password,
 #skills, #subagents, #commands, #mcp { scroll-margin-top: var(--space-4); }
-/* The Extensions jump bar: a pill per section with its count. Each is a real
-   link to the section's anchor, with the 44px touch height. */
-.extensions-jump {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-4);
-}
-.extensions-jump-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  text-decoration: none;
-}
-.extensions-jump-link:hover { color: var(--fg); background: var(--bg3); }
-.extensions-jump-link[aria-current="location"] {
-  border-color: var(--border-strong);
-  background: var(--bg3);
-  color: var(--fg);
-}
-.extensions-jump-count {
-  color: var(--fg3);
-  font-variant-numeric: tabular-nums;
-}
-.provider-brings > summary:hover { color: var(--fg); }
-.provider-brings > summary:focus-visible {
+:is(.provider-brings, .provider-advanced) > summary:hover { color: var(--fg); }
+:is(.provider-brings, .provider-advanced) > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius-sm);

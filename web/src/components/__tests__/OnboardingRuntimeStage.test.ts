@@ -193,6 +193,29 @@ describe('OnboardingRuntimeStage missing status', () => {
 })
 
 describe('OnboardingRuntimeStage registry runtimes', () => {
+  it('shows an unverified Antigravity connection without assuming the user signed out', async () => {
+    const wrapper = mountStage({ status: { connections: {
+      claude: { state: 'disabled' },
+      agy: { ok: false, auth: 'unknown', state: 'failed', label: 'Antigravity',
+        detail: 'Could not verify Antigravity model access.', command: 'agy acp --login', terminal_action: 'agy-login' },
+    } } })
+    await vi.waitFor(() => expect(wrapper.text()).toContain('agy acp --login'))
+    expect(wrapper.text()).toContain('Could not verify Antigravity model access.')
+    expect(wrapper.text()).not.toContain('not signed in')
+  })
+
+  it('saves the selected Antigravity model under agy', async () => {
+    const wrapper = mountStage({
+      status: { connections: { ...ready.connections, agy: { ok: true, auth: 'signed_in', state: 'ready', label: 'Antigravity' } } },
+      models: { provider_models: { agy: ['gemini-helium', 'gemini-4-hydrogen'] } },
+    })
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Antigravity is ready'))
+    await wrapper.get('input[value="gemini-4-hydrogen"]').setValue()
+    await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/workspaces/personal', {
+      default_provider: 'agy', provider_overrides: { agy: { model: 'gemini-4-hydrogen' } },
+    }))
+  })
+
   const withCodex = {
     connections: {
       ...ready.connections,

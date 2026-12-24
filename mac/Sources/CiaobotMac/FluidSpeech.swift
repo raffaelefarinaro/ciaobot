@@ -1,0 +1,258 @@
+import Accelerate
+import AVFoundation
+import FluidAudio
+
+enum FluidSpeech {
+    typealias Decoder = @Sendable ([Float]) async throws -> String
+
+    // The installed Pro model's config.json; auto is independent of macOS locale.
+    private static let languages: Set<String> = [
+        "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+        "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+    ]
+
+    static func supports(_ language: String) -> Bool {
+        language == "auto" || languages.contains(String(language.prefix { $0 != "-" }))
+    }
+
+    // Share weights, never a turn's decoder state. Verification may block,
+    // so resolve the installation off the main actor even on first use.
+    @MainActor final class ModelCache<Weights: Sendable> {
+        typealias Load = Task<(Int, Weights)?, Error>
+        typealias Loader = @Sendable () async throws -> (Int, Weights)?
+        private let loader: Loader
+        private(set) var cached: Load?
+
+        init(loader: @escaping Loader) { self.loader = loader }
+
+        func invalidate() {
+            cached?.cancel()
+            cached = nil
+        }
+
+        // Register synchronously so a memory warning can cancel even a queued warm-up.
+        @discardableResult
+        func start(selected: Bool) -> Load? {
+            guard selected else {
+                invalidate()
+                return nil
+            }
+            if let cached { return cached }
+            let task = Task.detached(priority: .utility, operation: loader)
+            cached = task
+            Task {
+                if (try? await task.value) == nil, cached == task { invalidate() }
+            }
+            return task
+        }
+    }
+
+    @MainActor private static let cache = ModelCache<AsrModels> {
+        try Task.checkCancellation()
+        guard let directory = FluidSpeechAssets.installedURL else { return nil }
+        // Initial verification can publish a new generation while waiting.
+        let generation = FluidSpeechAssets.generation
+        try Task.checkCancellation()
+        let models = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+        try Task.checkCancellation()
+        return (generation, models)
+    }
+
+    @MainActor static func invalidate() { cache.invalidate() }
+
+    // Checking file stamps also touches disk. Recheck ownership after suspending:
+    // a picker change or memory warning may already have replaced this load.
+    @MainActor private static func current(_ load: ModelCache<AsrModels>.Load, generation: Int) async throws -> Bool {
+        try Task.checkCancellation()
+        let latest = await Task.detached { FluidSpeechAssets.generation }.value
+        try Task.checkCancellation()
+        guard cache.cached == load else { return false }
+        guard generation == latest else {
+            invalidate()
+            return false
+        }
+        return true
+    }
+
+    private static var supportedDevice: Bool {
+        #if arch(arm64) && !targetEnvironment(simulator)
+        if #available(macOS 15, *) { return true }
+        #endif
+        return false
+    }
+
+    @MainActor static func prewarm() {
+        guard supportedDevice else { return }
+        cache.start(selected: FluidSpeechAssets.prefersFluid)
+    }
+
+    static func prepare(_ audio: [Float]) -> [Float] {
+        var samples = audio
+        // Ignore silence without diluting a short utterance across a long pause.
+        var audible = 0
+        for i in stride(from: 0, to: samples.count, by: 320) {
+            if vDSP.rootMeanSquare(samples[i..<min(i + 320, samples.count)]) > 0.001 {
+                audible += 1
+                if audible == 5 { break }
+            }
+        }
+        guard audible == 5 else { return [] }
+        // FluidAudio rejects clips shorter than one second, even a spoken "yes".
+        if samples.count < 16_000 {
+            samples.append(contentsOf: repeatElement(0, count: 16_000 - samples.count))
+        }
+        return samples
+    }
+
+    @MainActor static func decoder() async throws -> Decoder? {
+        guard supportedDevice else { return nil }
+        try Task.checkCancellation()
+        guard let load = cache.start(selected: FluidSpeechAssets.prefersFluid),
+              let (generation, loaded) = try await load.value,
+              try await current(load, generation: generation) else { return nil }
+        let manager = AsrManager()
+        try await manager.initialize(models: loaded)
+        guard try await current(load, generation: generation) else { return nil }
+        return { audio in
+            try Task.checkCancellation()
+            let samples = prepare(audio)
+            guard !samples.isEmpty else { return "" }
+            try Task.checkCancellation()
+            return try await manager.transcribe(samples).text
+        }
+    }
+}
+
+#if os(macOS)
+/// The first click may race background asset verification. Keep ownership
+/// and cancellation while waiting, before requesting either permission.
+@MainActor
+final class PendingDictation: VoiceRecording {
+    var mayStart: (() -> Bool)?
+    private var recording: VoiceRecording?
+    private var work: Task<Void, Never>?
+    private let result: NativeVoice.RecognitionCallback
+
+    static func make(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
+        #if arch(arm64)
+        guard #available(macOS 15, *), FluidSpeech.supports(language) else { return nil }
+        return PendingDictation(prepare: FluidSpeech.decoder, start: { decode in
+            if let decode { return FluidRecording(decode: decode, result: result) }
+            return AppleRecording(language: language, result: result)
+        }, result: result)
+        #else
+        return nil
+        #endif
+    }
+
+    init(prepare: @escaping @MainActor () async throws -> FluidSpeech.Decoder?,
+         start: @escaping (FluidSpeech.Decoder?) -> VoiceRecording,
+         result: @escaping NativeVoice.RecognitionCallback) {
+        self.result = result
+        work = Task { [weak self] in
+            // Missing assets, Core ML load errors and decoder initialization
+            // failures all select Apple before any microphone audio is taken.
+            let decode = try? await prepare()
+            guard !Task.isCancelled, let self else { return }
+            self.recording = start(decode)
+            self.recording?.mayStart = self.mayStart
+            self.mayStart = nil
+        }
+    }
+
+    func rearm(after end: Double?) { recording?.rearm(after: end) }
+
+    func finish() {
+        work?.cancel()
+        if let recording { recording.finish() }
+        else { result(.error(NativeVoice.notReadyText)) }
+    }
+
+    func cancel() {
+        work?.cancel()
+        recording?.cancel()
+    }
+}
+
+@MainActor
+final class FluidRecording: VoiceRecording {
+    var mayStart: (() -> Bool)?
+    private let decode: FluidSpeech.Decoder
+    private let result: NativeVoice.RecognitionCallback
+    private let audio: FluidInput
+    private var engine: AVAudioEngine?
+    private var work: Task<Void, Never>?
+
+    init(decode: @escaping FluidSpeech.Decoder, result: @escaping NativeVoice.RecognitionCallback) {
+        self.decode = decode
+        self.result = result
+        audio = FluidInput { failure in result(.error(failure.message)) }
+        work = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
+                result(.error("Dictation requires the Ciaobot app bundle."))
+                return
+            }
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            guard !Task.isCancelled, let self else { return }
+            guard allowed else {
+                result(.error("Allow Microphone access in System Settings."))
+                return
+            }
+            guard self.mayStart?() != false else {
+                result(.error("Voice activation expired. Select the microphone to start again."))
+                return
+            }
+            self.mayStart = nil
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                result(.error("No microphone is available."))
+                return
+            }
+            do {
+                try AppleRecording.installTap(input, append: { [audio = self.audio] in audio.append($0) }, result: result)
+                self.engine = engine
+                try engine.start()
+                result(.recording)
+            } catch {
+                self.cancel()
+                result(.error("Could not start the microphone."))
+            }
+        }
+    }
+
+    func rearm(after end: Double?) {} // No intermediate recognition tasks.
+
+    private func stop() {
+        work?.cancel()
+        work = nil
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+    }
+
+    func finish() {
+        stop()
+        work = Task { [audio, decode, result] in
+            do {
+                let turn = try await audio.take()
+                guard !turn.isEmpty else {
+                    if !Task.isCancelled { result(.error(NativeVoice.notReadyText)) }
+                    return
+                }
+                let text = try await decode(turn)
+                if !Task.isCancelled { result(.final(text)) }
+            } catch {
+                if !Task.isCancelled { result(.error("On-device dictation failed.")) }
+            }
+        }
+    }
+
+    func cancel() {
+        stop()
+        audio.cancel()
+    }
+}
+#endif

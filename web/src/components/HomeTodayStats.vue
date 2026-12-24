@@ -1,42 +1,48 @@
 <template>
   <section class="home-today" aria-labelledby="home-today-title">
     <div class="home-today-head">
-      <h3 id="home-today-title" class="rail-title">Today</h3>
-      <router-link to="/stats" class="home-today-link">Usage</router-link>
+      <h3 id="home-today-title" class="rail-title">{{ t('Today') }}</h3>
+      <router-link to="/stats" class="home-today-link">{{ t('Usage') }}</router-link>
     </div>
+    <span v-if="loading" class="sr-only" role="status">{{ t('Loading usage') }}</span>
     <dl class="rail-kvs home-today-list">
       <div v-for="row in rows" :key="row.key" class="rail-kv">
-        <dt>{{ row.label }}</dt>
+        <dt>{{ t(row.label) }}</dt>
         <dd>
-          <strong>{{ formatCount(row.value) }}</strong>
-          <span v-if="row.avg !== null" class="home-today-avg">avg {{ formatAverage(row.avg) }}</span>
+          <span v-if="loading" class="sk-line home-today-count" aria-hidden="true"></span>
+          <strong v-else>{{ formatCount(row.value) }}</strong>
+          <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
         </dd>
       </div>
     </dl>
-    <p class="rail-note">Averages over the last 30 days.</p>
+    <p class="sr-only">{{ t('Averages over the last 30 days.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { fetchUsageStats, formatAverage, formatCount, type UsageToday } from '../lib/usageStats'
+import { t } from '@/i18n'
+import { computed, watch } from 'vue'
+import { formatAverage, formatCount } from '../lib/usageToday'
+import { useHomeTodayStatsStore } from '../stores/homeTodayStats'
 import { useProjectStore } from '../stores/projects'
 
 const projects = useProjectStore()
-const today = ref<UsageToday | null>(null)
-let requestId = 0
-async function load() {
-  const id = ++requestId
-  today.value = null
-  try {
-    const s = await fetchUsageStats(projects.activeWorkspace, 30)
-    if (id === requestId) today.value = s.today
-  } catch {
-    if (id === requestId) today.value = null
+const stats = useHomeTodayStatsStore()
+const entry = computed(() => stats.entries.get(projects.activeWorkspace))
+const loading = computed(() => !entry.value?.today && entry.value?.pending)
+
+watch(() => projects.activeWorkspace, (workspace, _, onCleanup) => {
+  if (!workspace) return
+  let timer: number
+  function loadDay() {
+    void stats.load(workspace)
+    const now = new Date()
+    const midnight = new Date(now).setHours(24, 0, 0, 0)
+    timer = window.setTimeout(loadDay, midnight - now.getTime())
   }
-}
-onMounted(load)
-watch(() => projects.activeWorkspace, load)
+  loadDay()
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
 
 const ROWS = [
   ['chats_opened', 'Chats opened'],
@@ -47,7 +53,7 @@ const ROWS = [
 ] as const
 
 const rows = computed(() => {
-  const t = today.value
+  const t = entry.value?.today
   return ROWS.map(([key, label]) => ({ key, label, value: t?.[key] ?? null, avg: t?.[`avg_${key}_30d`] ?? null }))
 })
 </script>
@@ -85,6 +91,7 @@ const rows = computed(() => {
   margin: 0;
 }
 .home-today-list strong { font-variant-numeric: tabular-nums; }
+.home-today-count { width: 3ch; }
 .home-today-avg {
   order: -1;
   color: var(--fg3);

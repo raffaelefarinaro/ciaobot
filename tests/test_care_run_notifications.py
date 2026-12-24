@@ -155,7 +155,7 @@ async def test_the_run_end_notice_is_one_event_and_one_push(tmp_path: Path) -> N
     assert event["chat_id"] == chat.chat_id
     assert event["snippet"] == "Workspace care finished: 7 of 7 steps done."
     assert event["memory_pass"] is False and event["quiet_loop_run"] is False
-    assert event["event_id"]
+    assert str(event["event_id"]).startswith("notice:")
     assert pushes == [(chat.chat_id, "Workspace care", "Workspace care finished: 7 of 7 steps done.", event["event_id"])]
 
 
@@ -178,7 +178,8 @@ async def test_a_care_turn_after_the_run_is_over_is_announced(
     assert [e["snippet"] for e in _results(events)] == ["Workspace care was cut off.", "a step finished"]
     assert len(pushes) == 2
     assert [push[3] for push in pushes] == [event["event_id"] for event in _results(events)]
-    assert pushes[0][3] != pushes[1][3]
+    assert pushes[0][3].startswith("notice:")
+    assert not pushes[1][3].startswith("notice:")
 
 
 async def test_a_care_run_approval_or_question_still_notifies_once(tmp_path: Path) -> None:
@@ -255,13 +256,14 @@ def _wake_then_finish(host: _ScheduleHost, *, report: str = REPORT):
 
 
 @pytest.mark.usefixtures("fast_poll")
-async def test_a_finished_care_run_notifies_once_with_its_step_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("marker", [" ", "!"])
+async def test_incomplete_care_run_notifies_once_with_its_step_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str,
 ) -> None:
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    task = _wake_then_finish(host)
+    task = _wake_then_finish(host, report=REPORT.replace("[ ]", f"[{marker}]"))
 
     result = await _dispatch(host)
     await task
@@ -270,6 +272,44 @@ async def test_a_finished_care_run_notifies_once_with_its_step_count(
     assert host.run_end_notices == [
         ("chat-1", "Workspace care finished: 2 of 3 steps done, 1 item needs you.")
     ]
+
+
+@pytest.mark.usefixtures("fast_poll")
+async def test_completed_report_leaves_review_in_care_and_archives_quietly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _archiving_host(tmp_path, _LAUNCH_TURN)
+    host.follow_up_pending = True
+    _capture_run_records(monkeypatch)
+    task = _wake_then_finish(host, report=REPORT.replace("[ ]", "[x]"))
+    result = await _dispatch(host)
+    await task
+    assert result["status"] == "ok" and host.archives == ["chat-1"]
+    assert not host.needs_user_calls
+    assert not host.run_end_notices
+
+
+@pytest.mark.usefixtures("fast_poll")
+@pytest.mark.parametrize("pending", ["pending_question", "pending_permission", "retry_status"])
+async def test_completed_report_does_not_archive_over_pending_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending: str,
+) -> None:
+    host = _archiving_host(tmp_path, _LAUNCH_TURN)
+    host.follow_up_pending = True
+    _capture_run_records(monkeypatch)
+    progress = ScheduleDispatcher._care_report_progress
+
+    async def read_report(self, workspace, started):
+        report = await progress(self, workspace, started)
+        setattr(host._chats["chat-1"], pending, "pending" if pending == "retry_status" else {"id": "1"})
+        return report
+
+    monkeypatch.setattr(ScheduleDispatcher, "_care_report_progress", read_report)
+    task = _wake_then_finish(host, report=REPORT.replace("[ ]", "[x]"))
+    result = await _dispatch(host)
+    await task
+    assert result["status"] == "skipped"
+    assert not host.archives and not host.run_end_notices
 
 
 @pytest.mark.usefixtures("fast_poll")
@@ -300,6 +340,7 @@ async def test_a_report_from_an_earlier_run_gives_no_step_count(
 
     assert host.run_end_notices == []
     assert host.archives == ["chat-1"]
+    assert host.needs_user_calls
 
 
 @pytest.mark.usefixtures("fast_poll")

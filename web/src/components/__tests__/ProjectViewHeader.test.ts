@@ -39,15 +39,19 @@ function seed(count = 3) {
   const taskStore = useTaskStore()
   taskStore.schedules = [] as unknown as typeof taskStore.schedules
   vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+  vi.spyOn(taskStore, 'fetchModels').mockResolvedValue({ status: 'success', workspace: 'personal', generation: 0 })
   return store
 }
 
-async function mountView(projectId = 'kitchen') {
+async function mountView(projectId = 'kitchen', finish?: () => Promise<boolean>) {
   const { default: ProjectView } = await import('../ProjectView.vue')
   const wrapper = mount(ProjectView, {
     attachTo: document.body,
     props: { projectId },
-    global: { stubs: { PaneHeader: { template: '<div class="pane-header"><slot name="title" /><slot name="actions" /></div>' } } },
+    global: { stubs: {
+      PaneHeader: { template: '<div class="pane-header"><slot name="title" /><slot name="actions" /></div>' },
+      ...(finish ? { DictationField: { template: '<div><slot /><button type="button">Mic</button></div>', methods: { finish } } } : {}),
+    } },
   })
   await flush()
   return wrapper
@@ -75,6 +79,25 @@ describe('ProjectView header', () => {
     resetRailState('project')
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
+  })
+
+  it('only reports a missing project after bootstrap, and keeps a known project visible', async () => {
+    const store = seed()
+    const projects = store.projects
+    store.projects = []
+    store.bootstrapped = false
+    const wrapper = await mountView()
+    const loading = wrapper.get('[role="status"] .project-grid')
+    expect(loading.findAll('.project-tabs .sk-line')).toHaveLength(4)
+    expect(loading.findAll('.project-section .chat-row')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('Project not found.')
+    store.projects = projects
+    await nextTick()
+    expect(wrapper.get('.project-heading h1').text()).toBe('Kitchen')
+    store.bootstrapped = true
+    await wrapper.setProps({ projectId: 'missing' })
+    expect(wrapper.get('.empty-state').text()).toBe('Project not found.')
+    wrapper.unmount()
   })
 
   it('has the shared close and a title rail over the projects in sidebar order', async () => {
@@ -118,6 +141,27 @@ describe('ProjectView header', () => {
     expect(wrapper.find('input.title-input').exists()).toBe(true)
   })
 
+  it('keeps mic focus inside the rename editor and saves the final name once', async () => {
+    const store = seed(1)
+    const update = vi.spyOn(store, 'updateProject').mockResolvedValue(undefined as never)
+    let resolve!: (ok: boolean) => void
+    const finish = vi.fn(() => new Promise<boolean>(done => { resolve = done }))
+    const wrapper = await mountView('general', finish)
+    await wrapper.get('.project-title').trigger('dblclick')
+    const input = wrapper.get('input.title-input')
+    await input.setValue('Partial')
+    await input.trigger('focusout', { relatedTarget: wrapper.get('.name-editor button').element })
+    expect(finish).not.toHaveBeenCalled()
+    await input.trigger('keyup.enter')
+    await input.trigger('focusout')
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(update).not.toHaveBeenCalled()
+    await input.setValue('Final name')
+    resolve(true)
+    await flush()
+    expect(update).toHaveBeenCalledExactlyOnceWith('general', { name: 'Final name' })
+  })
+
   it('explains that a folder-only adopted project has no canonical note yet', async () => {
     const store = seed(1)
     store.projects[0] = {
@@ -129,6 +173,7 @@ describe('ProjectView header', () => {
 
     const wrapper = await mountView('general')
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     expect(wrapper.get('.context-hint').text()).toContain('Folder linked; add a note there')
     expect(wrapper.get('.rail-note').text()).toContain('no project note has been found yet')
   })
@@ -176,6 +221,7 @@ describe('ProjectView header', () => {
     const wrapper = await mountView()
     const vm = wrapper.vm as unknown as { selectAdjacent: (d: -1 | 1) => boolean }
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
     expect(vm.selectAdjacent(1)).toBe(false)
     await wrapper.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
@@ -195,6 +241,7 @@ describe('ProjectView header', () => {
     expect(await guards.leave[0]({ params: {} })).toBe(true)
     expect(askConfirm).not.toHaveBeenCalled()
 
+    await wrapper.get('[data-tab="details"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
     await wrapper.get('textarea').setValue('a draft to keep')
     // Pull to close, × and Escape go Home (a leave); the rail and the sidebar
@@ -213,6 +260,87 @@ describe('ProjectView header', () => {
     expect(await guards.update[0]({ params: { projectId: 'garden' } })).toBe(true)
     await flush()
     expect(wrapper.find('.project-context textarea').exists()).toBe(false)
+  })
+
+  it('keeps a hidden automation draft across refused navigation and blocks the rail shortcut', async () => {
+    seed()
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    await wrapper.get('#nsf-prompt').setValue('Keep this prompt')
+    await wrapper.get('[data-tab="overview"]').trigger('click')
+    expect(wrapper.vm.selectAdjacent(1)).toBe(false)
+    askConfirm.mockResolvedValue(false)
+    expect(await guards.leave[0]({ params: {} })).toBe(false)
+    expect(await guards.update[0]({ params: { projectId: 'garden' } })).toBe(false)
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('#nsf-prompt').element.value).toBe('Keep this prompt')
+    askConfirm.mockResolvedValueOnce(true)
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('asks once before changing workspace and retains the target, model and context on refusal', async () => {
+    const store = seed()
+    store.workspaceRegistryStatus = 'ready'
+    store.projects.push({ ...store.projects[0], project_id: 'work-general', workspace: 'work' })
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="details"]').trigger('click')
+    await wrapper.get('.project-context button').trigger('click')
+    await wrapper.get('.project-context textarea').setValue('Keep this context')
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    const picker = wrapper.getComponent({ name: 'ModelSelector' })
+    picker.vm.$emit('select', 'chosen-model', 'opencode')
+    await nextTick()
+    expect(picker.props('modelValue')).toBe('chosen-model')
+    askConfirm.mockResolvedValueOnce(false)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(false)
+    expect(store.activeWorkspace).toBe('personal')
+    expect(wrapper.get<HTMLSelectElement>('#nsf-target').element.value).toBe('proj:kitchen')
+    expect(picker.props('modelValue')).toBe('chosen-model')
+    expect(wrapper.get<HTMLTextAreaElement>('.project-context textarea').element.value).toBe('Keep this context')
+    askConfirm.mockResolvedValueOnce(true)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(true)
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('blocks navigation and workspace changes until automation creation finishes', async () => {
+    const store = seed()
+    let finish!: () => void
+    const create = vi.spyOn(useTaskStore(), 'createSchedule').mockImplementation(() =>
+      new Promise(resolve => { finish = () => resolve(undefined as never) }))
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="automations"]').trigger('click')
+    await wrapper.get('.project-automations .text-action').trigger('click')
+    await wrapper.get('#nsf-prompt').setValue('Check supplies')
+    await wrapper.get('#nsf-frequency').setValue('manual')
+    await wrapper.get('.new-form').trigger('submit')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ webProjectId: 'kitchen' }))
+    expect(await guards.leave[0]({ params: {} })).toBe(false)
+    expect(await store.switchWorkspace('work', { transition: false })).toBe(false)
+    finish()
+    await flush()
+    expect(await guards.leave[0]({ params: {} })).toBe(true)
+    expect(askConfirm).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the local context when a catalog refresh replaces the project record', async () => {
+    const store = seed()
+    const wrapper = await mountView()
+    await wrapper.get('[data-tab="details"]').trigger('click')
+    await wrapper.get('.project-context button').trigger('click')
+    await wrapper.get('.project-context textarea').setValue('Local draft')
+    for (const context of ['old context', 'Updated elsewhere']) {
+      store.projects[1] = { ...store.projects[1], context }
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('.project-context textarea').element.value).toBe('Local draft')
+    }
+    wrapper.unmount()
   })
 
   it('completes the project the sheet was opened on, and a project switch closes the sheet', async () => {
@@ -248,23 +376,23 @@ describe('ProjectView header', () => {
     expect(wrapper.emitted('pull-end')).toEqual([[140, 0.2]])
   })
 
-  it('folds New chat and Complete into the ⋯ menu on a phone, with CSS (headerFold.css)', async () => {
+  it('renders inline and compact variants of New chat and Complete', async () => {
     seed()
     const wrapper = await mountView()
-    // Both states are in the DOM; the shared fold classes pick one per width.
-    expect(wrapper.get('.project-new-chat').classes()).toContain('fold-wide')
-    expect(wrapper.findAll('button').find(b => b.text() === 'Complete')!.classes()).toContain('fold-wide')
+    // Both states are in the DOM; the pane-width rules choose which is visible.
+    expect(wrapper.get('.project-new-chat').classes()).toContain('project-action-inline')
+    expect(wrapper.findAll('button').find(b => b.text() === 'Complete')!.classes()).toContain('project-action-inline')
     await wrapper.get('[aria-label="Project actions"]').trigger('click')
     await flush()
     const items = wrapper.findAll('[role="menuitem"]')
     expect(items.map(i => i.text())).toEqual(['New chat', 'Complete', 'Delete project'])
-    expect(items.map(i => i.classes().includes('fold-phone'))).toEqual([true, true, false])
+    expect(items.map(i => i.classes().includes('project-action-compact'))).toEqual([true, true, false])
   })
 
   it('shows the ⋯ menu of an auto project only where the header folds', async () => {
     seed()
     const wrapper = await mountView('general')
-    expect(wrapper.get('.project-actions').classes()).toContain('fold-phone')
+    expect(wrapper.get('.project-actions').classes()).toContain('project-action-compact')
     expect(wrapper.find('.close-btn').attributes('aria-label')).toBe('Close project')
   })
 })

@@ -17,6 +17,7 @@ export interface ConfirmRequest {
   message: string
   title: string
   confirmLabel: string
+  confirmHref?: string
   cancelLabel: string
   destructive: boolean
   initialFocus: 'cancel' | 'confirm'
@@ -31,6 +32,7 @@ export const pendingConfirm = ref<ConfirmRequest | null>(null)
 export interface ConfirmOptions {
   title?: string
   confirmLabel?: string
+  confirmHref?: string
   cancelLabel?: string
   destructive?: boolean
   initialFocus?: 'cancel' | 'confirm'
@@ -47,6 +49,7 @@ function openConfirm(message: string, options: ConfirmOptions, withReason: boole
       message,
       title: options.title ?? 'Are you sure?',
       confirmLabel: options.confirmLabel ?? 'Confirm',
+      confirmHref: options.confirmHref,
       cancelLabel: options.cancelLabel ?? 'Cancel',
       destructive: options.destructive ?? false,
       initialFocus: options.initialFocus ?? 'cancel',

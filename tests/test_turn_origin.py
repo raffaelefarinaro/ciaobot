@@ -17,6 +17,7 @@ import pytest
 from ciao.models import ResultEvent
 from ciao.web.chat_broker import ChatStream, shared_origin
 from ciao.web.routes_api import chat_messages
+from tests.history_snapshot import snapshot_rows
 from ciao.web import transcript_service
 from tests.test_chat_messages_interrupted import _make_manager, _Msg, _request
 from tests.test_project_chats_queue import _wait_for
@@ -111,15 +112,30 @@ async def test_a_queued_wake_keeps_its_origin_when_it_becomes_a_turn(
     consumer = asyncio.create_task(consume())
     await _wait_for(lambda: any(e.get("type") == "user_echo" for e in captured))
     assert pcm.queue_message(chat.chat_id, "wake", entry_id="q-w", origin="background_run")
+    stream.publish_pending()
     release.set()
     await asyncio.wait_for(consumer, timeout=5.0)
 
+    # A completion notice belongs in the transcript when it runs. Showing it
+    # first as an editable draft briefly pushes the conversation up a second time.
+    assert not any(e.get("type") == "queued" and e.get("id") == "q-w" for e in captured)
+    assert next(e for e in captured if e.get("type") == "queue_state")["queue"] == []
     echoes = [e for e in captured if e.get("type") == "user_echo"]
     assert len(echoes) == 2
     assert "origin" not in echoes[0]
     assert echoes[1]["origin"] == "background_run"
     assert echoes[1]["entry_id"] == "q-w"
     assert chat.user_turn_origin == {"1": "background_run"}
+
+
+def test_live_wake_leaves_typed_and_parked_queue_entries_accessible() -> None:
+    stream = ChatStream()
+    stream.waiting = lambda: [{"id": "parked", "text": "held", "origin": "background_run"}]
+    stream.enqueue("notice", entry_id="wake", origin="background_run")
+    stream.enqueue("follow-up", entry_id="mine")
+    assert [(row["id"], row["waiting"]) for row in stream.pending_public()] == [
+        ("parked", True), ("mine", False),
+    ]
 
 
 def test_chat_stream_origin_survives_drain_and_is_dropped_on_edit() -> None:
@@ -194,7 +210,7 @@ async def test_origin_on_claude_history_rows(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    users = [r for r in json.loads(response.body) if r["role"] == "user"]
+    users = [r for r in snapshot_rows(json.loads(response.body)) if r["role"] == "user"]
     assert "origin" not in users[0]
     assert users[1]["origin"] == "webhook"
 
@@ -272,8 +288,8 @@ async def test_send_now_of_a_parked_wake_keeps_its_origin(tmp_path: Path) -> Non
     await _wait_for(lambda: stream.done)
     echo = next(e for e in stream.buffered_events() if e.get("type") == "user_echo")
     assert echo["origin"] == "background_run"
-    assert chat.user_turn_origin == {"0": "background_run"}
-    assert [e["id"] for e in chat.pending_queue] == ["p2"]
+    assert chat.user_turn_origin["0"] == "background_run"
+    assert chat.pending_queue == []
 
 
 async def test_send_now_of_a_wake_with_a_typed_entry_has_no_origin(
@@ -341,7 +357,7 @@ async def test_the_retry_origin_reaches_the_history_rows(
     monkeypatch.setattr("ciao.transcripts.get_session_messages", fake_sdk.get_session_messages)
 
     response = await chat_messages(_request(pcm, pcm._config, chat.chat_id))
-    users = [r for r in json.loads(response.body) if r["role"] == "user"]
+    users = [r for r in snapshot_rows(json.loads(response.body)) if r["role"] == "user"]
     assert "origin" not in users[0]
     assert users[1]["origin"] == "retry"
 

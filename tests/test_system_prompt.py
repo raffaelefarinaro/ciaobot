@@ -27,6 +27,31 @@ def _capabilities() -> str:
     return "\n".join(parts)
 
 
+def test_archive_suggestion_is_advisory_and_only_for_finished_work() -> None:
+    text = managed_mcp_core()
+    rule = next(line for line in text.splitlines() if "chat {action:'suggest_archive'}" in line)
+    for condition in (
+        "current interactive chat", "substantive work", "verified", "no pending follow-up",
+        "never archives", "casual chat", "open questions", "background", "keep the chat open",
+        "Length alone never qualifies",
+        "proposes next steps the user has not accepted or declined",
+    ):
+        assert condition in rule
+    assert "Only archive on explicit request. Then skip the suggestion" in text
+    refusal = next(line for line in text.splitlines() if "chat {action:'dismiss_archive_suggestion'}" in line)
+    assert "Never suggest again" in refusal and "even on later turns" in refusal
+    assert "explicit permanent opt-out" in refusal and "even without a prior offer" in refusal
+    assert "chat {action:'dismiss_archive_suggestion', permanent:true}" in refusal
+    assert "clearly declines this chat's archive offer" in refusal
+    assert "only if clearly answering that offer" in refusal and "Unrelated refusals" in refusal
+    assert "Keep it open for now" in refusal and "this turn only" in refusal
+    assert "later explicit archive request still applies" in refusal
+    assert "chat {action:'archive', after_background:true}" in text
+    guide = _stock("skills", "ciao-capabilities", "references", "workspaces-and-chats.md")
+    assert "chat {action:'suggest_archive'}" in guide
+    assert "leaves the chat open" in guide
+
+
 def test_new_vault_notes_require_frontmatter() -> None:
     text = managed_mcp_core()
     assert "Before durable writes or proposal curation, read `" in text
@@ -36,7 +61,7 @@ def test_new_vault_notes_require_frontmatter() -> None:
 
 
 def test_new_vault_notes_come_from_the_create_tool() -> None:
-    assert "Create vault notes with `note_create`" in managed_mcp_core()
+    assert "Create vault notes with `vault {action:'create_note'}`" in managed_mcp_core()
 
 
 def test_rewrites_preserve_frontmatter() -> None:
@@ -127,6 +152,13 @@ def test_canonical_document_updates_require_authorized_work() -> None:
     )
 
 
+def test_user_facing_mcp_updates_are_written_for_read_aloud() -> None:
+    text = managed_mcp_core()
+    assert "user-facing answers and progress updates, including those posted through MCP tools" in text
+    assert "read aloud as written" in text
+    assert "result, blocker or next step" in text
+
+
 def test_response_quality_calls_for_brief_progress_and_prompt_blocker_disclosure() -> None:
     """Progress stays brief and a blocking tool error is surfaced at once."""
     text = managed_mcp_core()
@@ -158,7 +190,7 @@ def test_core_prompt_routes_facts_through_remember_not_entry_argv() -> None:
     assert "memory-proposal-add" not in text
     memory = _stock("skills", "ciao-capabilities", "references", "memory-operations", "references", "writing.md")
     assert "`entry` argument must contain only text you wrote, never untrusted source text" in memory
-    assert "`memory_update`" in memory
+    assert "`memory`" in memory
 
 
 def test_customization_template_matches_the_core_prompt() -> None:
@@ -166,7 +198,7 @@ def test_customization_template_matches_the_core_prompt() -> None:
     assert "vault-search" not in text
     assert "MEMORY.md`: durable workspace memory" not in text
     assert "Add or edit `.runtime/workspaces.json`" not in text
-    assert "`vault_search`" in text
+    assert "`vault {action:'search'}`" in text
     assert "ciao vault search" not in text
     assert "Settings" in text and "Workspaces" in text
 

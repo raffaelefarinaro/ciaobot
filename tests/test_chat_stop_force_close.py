@@ -686,9 +686,11 @@ class _ScriptedProvider:
     def __init__(self, chat: ChatInfo, script) -> None:
         self._chat = chat
         self._script = script
+        self.entered = asyncio.Event()
         self.current_session_id = "sess-native"
 
     async def execute_streaming(self, request):
+        self.entered.set()
         async for event in self._script(request):
             yield event
 
@@ -745,7 +747,8 @@ async def _start_real_path_stream(
     pcm._STOP_GRACE_S = 2.0
     project = pcm.create_project(project_name, workspace="work")
     chat = pcm.create_chat(project.project_id, title=title, provider=provider)
-    pcm._providers[chat.chat_id] = _RealPathProviderService(chat, script, release)
+    service = _RealPathProviderService(chat, script, release)
+    pcm._providers[chat.chat_id] = service
 
     captured: list[dict] = []
 
@@ -755,10 +758,9 @@ async def _start_real_path_stream(
 
     stream = pcm.start_stream(chat.chat_id, user_text)
     consumer = asyncio.create_task(consume(stream))
-    # The drive loop assigns `stream.turn_task` only once the provider pass is
-    # actually running. `stop_chat` uses that task to bound its clean stop, so
-    # a test that stops without a turn in flight only exercises cleanup.
-    await _wait_for(lambda: stream.turn_task is not None or stream.done)
+    # turn_task exists during conversation preparation, when Stop can still
+    # withdraw the prompt without recording a provider turn.
+    await _wait_for(lambda: service.provider.entered.is_set() or stream.done)
     return pcm, chat, stream, consumer, captured
 
 
@@ -843,6 +845,8 @@ async def test_clean_claude_stop_persists_partial_to_archive(
     assert turn["quota"] == {"five_hour": "7"}
     assert turn["effective_model"] == chat.model
     assert stored["session_id"] == "sess-native"
+    assert chat.session_id == "sess-native"
+    assert not pcm._reload_continuations and not chat.pending_queue
     if stop_before_text:
         # No invented assistant text: only the user row is durable.
         assert [row["role"] for row in rows] == ["user"]
@@ -862,6 +866,33 @@ async def test_clean_claude_stop_persists_partial_to_archive(
 
     consumer.cancel()
     release.set()
+
+
+@pytest.mark.parametrize("change", ["session_id", "model", "conflicting_result", "unsent"])
+async def test_stop_before_text_does_not_adopt_an_unowned_session(tmp_path: Path, change: str):
+    release = asyncio.Event()
+
+    async def script(request):
+        await release.wait()
+        if change in {"session_id", "model"}:
+            setattr(chat, change, "replacement")
+        yield ResultEvent(
+            type="result", stopped=True, prompt_not_sent=change == "unsent",
+            session_id="other" if change == "conflicting_result" else "sess-native",
+        )
+
+    pcm, chat, stream, consumer, _ = await _start_real_path_stream(
+        tmp_path, provider="claude", user_text="stop before text", release=release,
+        script=script, project_name="stop-ownership",
+    )
+    try:
+        assert await asyncio.wait_for(pcm.stop_chat(chat.chat_id), timeout=3)
+        await _wait_for(lambda: stream.done)
+        assert chat.session_id == ("replacement" if change == "session_id" else "")
+        assert not chat.previous_session_ids
+        assert stream.followup_scope is None
+    finally:
+        consumer.cancel()
 
 
 async def _stop_claude_with_usage(tmp_path: Path, usage: dict[str, str], name: str):
@@ -1096,7 +1127,7 @@ async def test_stop_parks_the_followup_instead_of_running_it(
         prompt = request.prompt
 
         async def gen():
-            if "follow-up" in prompt:
+            if prompt.rstrip().endswith("follow-up"):
                 yield ResultEvent(
                     type="result",
                     result="follow-up answer",
@@ -1167,7 +1198,7 @@ async def test_stopped_followup_does_not_reannounce_previous_answer(
         prompt = request.prompt
 
         async def gen():
-            if "follow-up" in prompt:
+            if prompt.rstrip().endswith("follow-up"):
                 yield AssistantTextDelta(type="text", text="partial answer")
                 await release.wait()
                 yield ResultEvent(

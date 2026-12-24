@@ -435,6 +435,7 @@ async def test_real_automation_dispatches_feed_workspace_stats(
     from tests.test_turn_origin import _result
 
     monkeypatch.setattr("ciao.web.chat_service._now_iso", lambda: "2026-11-09T12:00:00Z")
+    monkeypatch.setattr("ciao.web.chat_service._activity_iso", lambda: "2026-11-09T12:00:00.123456Z")
     config, pcm = _engine(tmp_path, ("work", "home"))
     project = pcm.create_project("automation", workspace="work")
 

@@ -56,10 +56,10 @@
     <div
       :id="popoverId"
       class="composer-activity-popover"
-      aria-label="Running work"
+      :aria-label="t('Running work')"
     >
       <template v-if="agents.length > 0">
-        <p class="composer-activity-pop-head">Agents</p>
+        <p class="composer-activity-pop-head">{{ t('Agents') }}</p>
         <ul class="composer-activity-pop-list">
           <li v-for="row in agents" :key="row.tool_use_id" class="composer-activity-pop-item">
             <ActivityGlyph kind="working" />
@@ -70,7 +70,7 @@
         </ul>
       </template>
       <template v-if="shells.length > 0">
-        <p class="composer-activity-pop-head">Shells</p>
+        <p class="composer-activity-pop-head">{{ t('Shells') }}</p>
         <ul class="composer-activity-pop-list">
           <li v-for="row in shells" :key="row.tool_use_id" class="composer-activity-pop-item">
             <ActivityGlyph kind="run" />
@@ -87,6 +87,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { PopoverAnchor, PopoverContent, PopoverRoot } from 'reka-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'
@@ -193,16 +194,13 @@ onBeforeUnmount(() => {
 .composer-activity {
   position: relative;
   display: flex;
-  flex: 1 1 0;
+  /* Reserve the buttons' width before the bar wraps, then take up spare
+     space to keep the trailing actions against the right edge. */
+  flex: auto;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
 }
-
-/* Compact parts claim their width; the model chip shrinks instead. The cluster
-   still grows: it is the bar's spacer, which keeps Send against the right edge. */
-.composer-activity--compact { flex: 1 0 auto; }
-.composer-activity--compact .composer-activity-segs { overflow: visible; }
 
 .composer-activity-segs {
   display: flex;
@@ -210,7 +208,6 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
-  overflow: hidden;
 }
 
 .composer-activity-seg {
@@ -222,7 +219,7 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--fg2);
   font: inherit;

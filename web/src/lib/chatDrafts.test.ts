@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   clearChatDraft,
+  needsImageReview,
   readChatDraft,
   readOrphanCandidates,
   readSentPromptHistory,
@@ -25,6 +26,16 @@ class MemoryStorage {
 }
 
 describe('chat drafts', () => {
+  it('keeps image review scoped to the draft even with empty text until confirmation or discard', () => {
+    const storage = new MemoryStorage()
+    writeChatDraft('a', 'review', storage, { reviewImages: true })
+    writeChatDraft('a', '', storage)
+    expect(needsImageReview('a', storage)).toBe(true)
+    expect(needsImageReview('b', storage)).toBe(false)
+    expect(readOrphanCandidates(new Set(), storage)).toEqual([])
+    clearChatDraft('a', storage)
+    expect(needsImageReview('a', storage)).toBe(false)
+  })
   it('stores and restores exact text independently for each chat', () => {
     const storage = new MemoryStorage()
 

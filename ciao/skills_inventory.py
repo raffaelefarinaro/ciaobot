@@ -21,6 +21,7 @@ caller to serve one.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -69,6 +70,7 @@ def build_skill_inventory(
     custom_names = _skill_names(root / "skills")
     stock_names = _stock_skill_names(root)
     names = sorted(custom_names | stock_names)
+    agy_skills = _agy_workspace_skills(root, custom_names)
 
     skills: list[dict[str, Any]] = []
     counts = {"custom": 0, "stock": 0}
@@ -92,7 +94,7 @@ def build_skill_inventory(
             "source_type": source_type,
             "description": _description_for(root, name, prefer_custom=is_custom),
             "path": _path_for(root, name, prefer_custom=is_custom),
-            "installed_targets": _installed_targets(root, name),
+            "installed_targets": _installed_targets(root, name, agy_skills),
         }
         if include_content:
             skill["content"] = _content_for(root, name, prefer_custom=is_custom)
@@ -200,7 +202,43 @@ def _relative_or_absolute(path: Path, root: Path) -> str:
         return str(path)
 
 
-def _installed_targets(root: Path, name: str) -> list[str]:
+def _agy_workspace_skills(root: Path, custom_names: set[str]) -> set[str]:
+    """Apply Antigravity's manifest once, only to known workspace catalogs."""
+    agents = root / ".agents"
+    visible = _skill_names(agents / "skills")
+    manifest = agents / "skills.json"
+    try:
+        if not manifest.is_file():
+            return visible
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return visible
+    if not isinstance(data, dict):
+        return visible
+
+    entries = data.get("entries")
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            catalog = root / entry["path"]
+            if catalog == root / ".claude/skills":
+                names = _skill_names(catalog)
+            elif catalog == root / "skills":
+                names = custom_names
+            else:
+                continue
+            include = entry.get("include_only")
+            exclude = entry.get("exclude", [])
+            if isinstance(include, list):
+                names = {name for name in names if name in include}
+            if isinstance(exclude, list):
+                visible.update(name for name in names if name not in exclude)
+    hidden = data.get("exclude", [])
+    return {name for name in visible if name not in hidden} if isinstance(hidden, list) else visible
+
+
+def _installed_targets(root: Path, name: str, agy_skills: set[str]) -> list[str]:
     """Providers that can see this skill, from where its SKILL.md landed.
 
     opencode discovers both catalogs natively, so it needs no projection of
@@ -213,6 +251,8 @@ def _installed_targets(root: Path, name: str) -> list[str]:
         targets.append("claude")
     if claude_path.exists() or agents_path.exists():
         targets.append("opencode")
+    if name in agy_skills:
+        targets.append("agy")
     return targets
 
 

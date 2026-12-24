@@ -112,6 +112,28 @@ function optionTexts(view: VueWrapper, field: string, provider = 'claude') {
 }
 
 describe('SettingsWorkspaceModels', () => {
+  it('uses Antigravity’s own catalog and thinking levels for workspace overrides', async () => {
+    const models = ['gemini-helium', 'gemini-4-hydrogen']
+    const levels = ['low', 'medium', 'high', 'xhigh']
+    store.workspaceProviderOptions.push({ value: 'agy', label: 'Antigravity' })
+    state.models = modelsResponse({
+      providers: [{ id: 'agy', label: 'Antigravity', short_label: 'Antigravity', capabilities: {} }],
+      provider_models: { claude: ['sonnet'], agy: models },
+      thinking_levels: { agy: levels },
+    })
+    const view = await mountCard()
+    await view.findAll('button[role="radio"]')[2].trigger('click')
+    expect(view.get('[data-testid="permission-note"]').text()).toContain('full user access')
+    expect(view.findAllComponents(ModelSelector)).toHaveLength(2)
+    for (const picker of view.findAllComponents(ModelSelector)) {
+      expect(picker.props('sections')[1]).toMatchObject({ label: 'Antigravity', models })
+    }
+    const thinking = select(view, 'thinking', 'agy')
+    expect(thinking.findAll('option').slice(1).map(o => o.attributes('value'))).toEqual(levels)
+    await thinking.setValue('xhigh')
+    expect(form().provider_overrides.agy?.thinking).toBe('xhigh')
+  })
+
   it('ignores a queued thinking change from the prior workspace before rendering', async () => {
     const view = await mountCard()
     const oldSelect = select(view, 'thinking').element as HTMLSelectElement
@@ -321,7 +343,7 @@ describe('SettingsWorkspaceModels', () => {
   it('the overview mounts the card only while its active form exists', async () => {
     const { api } = await import('../../lib/api')
     store.activeWorkspace = 'missing'
-    const view = mount(SettingsWorkspaceOverview, { global: {
+    const view = mount(SettingsWorkspaceOverview, { props: { page: 'models' }, global: {
       provide: { [WORKSPACE_ADMIN_KEY as symbol]: admin },
       stubs: ['SettingsClaudeTrim', 'SettingsAllWorkspaces', 'WorkspaceTile', 'WorkspaceColorPicker'],
     } })

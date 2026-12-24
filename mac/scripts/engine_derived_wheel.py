@@ -482,9 +482,20 @@ def _install_guard() -> None:
 
 
 def _stdlib_roots() -> list[str]:
-    roots = {sysconfig.get_path("stdlib"), sysconfig.get_path("platstdlib")}
-    paths = [p for p in sys.path if p and any(p == r or p.startswith(r + os.sep) for r in roots)
-             and "site-packages" not in p and "dist-packages" not in p]
+    """The interpreter's stdlib entries of sys.path, as spelled there, plus the sysconfig roots.
+
+    Matching uses resolved paths: Homebrew's sysconfig reports the opt/ symlink while sys.path
+    holds the Cellar path (or the reverse), and a string match would drop lib-dynload (#4075).
+    """
+    roots = list(dict.fromkeys([sysconfig.get_path("stdlib"), sysconfig.get_path("platstdlib")]))
+    real_roots = {os.path.realpath(r) for r in roots}
+    paths = []
+    for p in sys.path:
+        if not p or "site-packages" in p or "dist-packages" in p:
+            continue
+        real = os.path.realpath(p)
+        if any(real == r or real.startswith(r + os.sep) for r in real_roots):
+            paths.append(p)
     return list(dict.fromkeys([*paths, *roots]))
 
 

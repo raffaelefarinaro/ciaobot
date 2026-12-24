@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from ciao.app_settings import DEFAULT_FONT_SCALE, AppSettings, AppSettingsStore
+from ciao.app_settings import COLOR_THEMES, DEFAULT_FONT_SCALE, AppSettings, AppSettingsStore
 
 
 def test_new_install_backup_seed_preserves_explicit_flags(tmp_path):
@@ -73,6 +74,18 @@ def test_keyboard_preferences_accept_chat_step_shortcuts(tmp_path):
 
     fresh = AppSettingsStore(path)
     assert fresh.settings.keyboard_shortcuts == {"previousChat": "Alt+BracketLeft", "nextChat": "disabled"}
+
+
+def test_keyboard_preferences_accept_recent_chats_shortcut(tmp_path):
+    path = tmp_path / "app_settings.json"
+    store = AppSettingsStore(path)
+    store.update({"keyboard_shortcuts": {"recentChats": "Mod+KeyR"}})
+
+    fresh = AppSettingsStore(path)
+    assert fresh.settings.keyboard_shortcuts == {"recentChats": "Mod+KeyR"}
+
+    fresh.update({"keyboard_shortcuts": {"recentChats": "disabled"}})
+    assert AppSettingsStore(path).settings.keyboard_shortcuts == {"recentChats": "disabled"}
 
 
 def test_keyboard_preferences_accept_side_by_side_shortcuts(tmp_path):
@@ -463,30 +476,6 @@ def test_non_string_composer_preferences_on_disk_load_as_default(tmp_path):
     assert AppSettingsStore(path).settings.keyboard_send_mode == ""
 
 
-def test_text_contrast_roundtrip(tmp_path):
-    path = tmp_path / "app_settings.json"
-    store = AppSettingsStore(path)
-    assert store.appearance_payload()["text_contrast"] == "normal"
-
-    store.update({"text_contrast": "soft"})
-    assert AppSettingsStore(path).settings.text_contrast == "soft"
-    assert AppSettingsStore(path).appearance_payload()["text_contrast"] == "soft"
-
-    store.update({"text_contrast": "normal"})
-    assert AppSettingsStore(path).settings.text_contrast == ""
-
-
-def test_text_contrast_rejects_unknown(tmp_path):
-    path = tmp_path / "app_settings.json"
-    store = AppSettingsStore(path)
-    with pytest.raises(ValueError, match="text_contrast must be normal or soft"):
-        store.update({"text_contrast": "loud"})
-
-    path.write_text(json.dumps({"text_contrast": 5}))
-    assert AppSettingsStore(path).settings.text_contrast == ""
-    path.write_text(json.dumps({"text_contrast": "loud"}))
-    assert AppSettingsStore(path).settings.text_contrast == ""
-
 
 def test_theme_and_font_scale_start_unset_and_roundtrip(tmp_path):
     path = tmp_path / "app_settings.json"
@@ -584,61 +573,171 @@ def test_the_font_scale_marker_cannot_be_patched(tmp_path):
     assert "font_scale_migrated" not in json.loads(path.read_text())
 
 
-def test_body_font_roundtrip_and_rejects_unknown(tmp_path):
+_DEFAULT_DARK = {"bg": "#1a1a2e", "fg": "#e8e8f0"}
+_DEFAULT_LIGHT = {"bg": "#f4f4fa", "fg": "#1a1a2e"}
+_OWN_DARK = {"bg": "#101018", "fg": "#e8e8f0"}
+_OWN_LIGHT = {"bg": "#fdf6e3", "fg": "#2b2b2b"}
+
+
+@pytest.mark.parametrize(
+    ("stored", "theme"),
+    [
+        ({"custom_colors": {"dark": {"bg": "#101018", "fg": "#E8E8F0"}}}, {"dark": _OWN_DARK, "light": _DEFAULT_LIGHT}),
+        ({"custom_colors": {"light": _OWN_LIGHT}}, {"dark": _DEFAULT_DARK, "light": _OWN_LIGHT}),
+        (
+            {"custom_colors": {"dark": _OWN_DARK, "light": _OWN_LIGHT}, "body_font": "mono"},
+            {"dark": _OWN_DARK, "light": _OWN_LIGHT, "font": "mono"},
+        ),
+        # Soft never dimmed custom colours, so the chosen text colour stays exact.
+        (
+            {"custom_colors": {"dark": _OWN_DARK}, "text_contrast": "soft"},
+            {"dark": _OWN_DARK, "light": _DEFAULT_LIGHT},
+        ),
+        ({"text_contrast": "soft"}, {"dark": _DEFAULT_DARK, "light": _DEFAULT_LIGHT, "contrast": "soft"}),
+        ({"body_font": "serif"}, {"dark": _DEFAULT_DARK, "light": _DEFAULT_LIGHT, "font": "serif"}),
+        (
+            {"text_contrast": "soft", "body_font": "serif"},
+            {"dark": _DEFAULT_DARK, "light": _DEFAULT_LIGHT, "font": "serif", "contrast": "soft"},
+        ),
+    ],
+)
+def test_retired_appearance_settings_become_a_selected_theme_once(tmp_path, stored, theme):
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({**stored, "theme": "dark", "font_scale": 1.3}))
+    expected = {"custom-my-theme": {"label": "My theme", **theme}}
+
+    store = AppSettingsStore(path)
+    assert store.settings.custom_themes == expected
+    assert store.settings.color_theme == "custom-my-theme"
+    assert store.settings.theme == "dark"
+    assert store.settings.font_scale == 1.3
+    on_disk = json.loads(path.read_text())
+    assert not {"custom_colors", "text_contrast", "body_font"} & set(on_disk)
+    assert on_disk["custom_themes"] == expected
+    assert AppSettingsStore(path).settings == store.settings
+
+    # Once migrated, deleting the theme is final: a restart does not bring it back.
+    store.update({"custom_themes": {}})
+    again = AppSettingsStore(path)
+    assert again.settings.custom_themes is None
+    assert again.appearance_payload()["color_theme"] == "default"
+
+
+def test_retired_colours_migration_keeps_existing_themes(tmp_path):
+    path = tmp_path / "app_settings.json"
+    mine = {"label": "Mine", "dark": _OWN_DARK, "light": _OWN_LIGHT}
+    path.write_text(json.dumps({
+        "custom_colors": {"dark": _OWN_DARK},
+        "custom_themes": {"custom-mine": mine},
+        "color_theme": "nord",
+    }))
+    settings = AppSettingsStore(path).settings
+    assert list(settings.custom_themes) == ["custom-mine", "custom-my-theme"]
+    assert settings.custom_themes["custom-mine"] == mine
+    # Custom colours were what the person saw, over any colour theme.
+    assert settings.color_theme == "custom-my-theme"
+
+
+def test_retired_font_and_contrast_join_the_worn_own_theme(tmp_path):
+    path = tmp_path / "app_settings.json"
+    mine = {"label": "Mine", "dark": _OWN_DARK, "light": _OWN_LIGHT}
+    path.write_text(json.dumps({
+        "body_font": "serif", "text_contrast": "soft",
+        "custom_themes": {"custom-mine": mine}, "color_theme": "custom-mine",
+    }))
+    settings = AppSettingsStore(path).settings
+    assert settings.color_theme == "custom-mine"
+    assert settings.custom_themes == {"custom-mine": {**mine, "font": "serif", "contrast": "soft"}}
+
+
+@pytest.mark.parametrize("stored", [
+    {"custom_colors": "nope"},
+    {"custom_colors": {}},
+    {"custom_colors": {"dark": {"bg": "red", "fg": "#fff"}}},
+    {"text_contrast": "loud", "body_font": 5},
+    {"text_contrast": ["soft"], "body_font": ["serif"]},
+])
+def test_malformed_retired_appearance_settings_are_dropped(tmp_path, stored):
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({**stored, "color_theme": "nord"}))
+    settings = AppSettingsStore(path).settings
+    assert settings.custom_themes is None
+    assert settings.color_theme == "nord"
+    assert not set(stored) & set(json.loads(path.read_text()))
+
+
+def test_theme_font_and_contrast_validate_and_store_only_what_differs(tmp_path):
+    store = AppSettingsStore(tmp_path / "app_settings.json")
+    base = {"label": "Mine", "dark": _OWN_DARK, "light": _OWN_LIGHT}
+    store.update({"custom_themes": {"custom-mine": {**base, "font": "serif", "contrast": "soft"}}})
+    assert store.settings.custom_themes["custom-mine"] == {**base, "font": "serif", "contrast": "soft"}
+    store.update({"custom_themes": {"custom-mine": {**base, "font": "system", "contrast": "normal"}}})
+    assert store.settings.custom_themes["custom-mine"] == base
+    for bad in ({"font": "comic"}, {"font": ["serif"]}, {"contrast": "loud"}, {"contrast": None}):
+        with pytest.raises(ValueError, match="custom_themes (font|contrast) must be"):
+            store.update({"custom_themes": {"custom-mine": {**base, **bad}}})
+
+
+def test_appearance_migration_matches_the_pwa_default_pair():
+    """The PWA paints exactly this pair as the stock palette."""
+    source = (
+        Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "colorThemes.ts"
+    ).read_text(encoding="utf-8")
+    default = source[source.index("id: DEFAULT_COLOR_THEME"):]
+    for mode, pair in (("dark", _DEFAULT_DARK), ("light", _DEFAULT_LIGHT)):
+        values = re.findall(r"#[0-9a-f]{6}", re.search(rf"{mode}: tokens\((.*)\)", default).group(1))
+        assert {"bg": values[0], "fg": values[4]} == pair
+
+
+def test_color_theme_persists_and_garbage_on_disk_loads_as_default(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
-    assert store.appearance_payload()["body_font"] == "system"
+    assert store.appearance_payload()["color_theme"] == "default"
+    store.update({"color_theme": "gruvbox"})
+    assert json.loads(path.read_text())["color_theme"] == "gruvbox"
+    assert AppSettingsStore(path).appearance_payload()["color_theme"] == "gruvbox"
+    store.update({"color_theme": "default"})
+    assert json.loads(path.read_text()).get("color_theme", "") == ""
 
-    for choice in ("serif", "mono"):
-        store.update({"body_font": choice})
-        assert AppSettingsStore(path).settings.body_font == choice
-        assert AppSettingsStore(path).appearance_payload()["body_font"] == choice
-    store.update({"body_font": "system"})
-    assert AppSettingsStore(path).settings.body_font == ""
-    assert AppSettingsStore(path).appearance_payload()["body_font"] == "system"
-
-    with pytest.raises(ValueError, match="body_font must be system, serif or mono"):
-        store.update({"body_font": "comic"})
-
-    path.write_text(json.dumps({"body_font": 5}))
-    assert AppSettingsStore(path).settings.body_font == ""
-    path.write_text(json.dumps({"body_font": "comic"}))
-    assert AppSettingsStore(path).settings.body_font == ""
+    for garbage in ("no-such-theme", "custom-missing", ["nord"], 7):
+        path.write_text(json.dumps({"color_theme": garbage}))
+        assert AppSettingsStore(path).appearance_payload()["color_theme"] == "default"
 
 
-def test_custom_colors_validation(tmp_path):
+def test_color_theme_ids_match_the_pwa_catalogue():
+    """The PWA owns the palettes; the engine only knows which ids exist."""
+    source = (
+        Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "colorThemes.ts"
+    ).read_text(encoding="utf-8")
+    ids = re.findall(r"^    id: (?:'([a-z-]+)'|DEFAULT_COLOR_THEME),$", source, flags=re.MULTILINE)
+    assert [theme or "default" for theme in ids] == list(COLOR_THEMES)
+    assert "export const DEFAULT_COLOR_THEME = 'default'" in source
+
+
+def test_custom_themes_survive_a_reload_and_a_bad_file_loads_with_none(tmp_path):
     path = tmp_path / "app_settings.json"
+    theme = {
+        "label": "Mine",
+        "dark": {"bg": "#101018", "fg": "#e8e8f0", "link": "#80c0ff"},
+        "light": {"bg": "#fdf6e3", "fg": "#2b2b2b"},
+    }
     store = AppSettingsStore(path)
-    assert store.appearance_payload()["custom_colors"] == {}
+    store.update({"custom_themes": {"custom-mine": theme}, "color_theme": "custom-mine"})
+    reloaded = AppSettingsStore(path)
+    assert reloaded.settings.custom_themes == {"custom-mine": theme}
+    assert reloaded.appearance_payload()["color_theme"] == "custom-mine"
 
-    store.update({"custom_colors": {"dark": {"bg": "#1A1A2E", "fg": "#e8e8f0"}}})
-    assert AppSettingsStore(path).settings.custom_colors == {
-        "dark": {"bg": "#1a1a2e", "fg": "#e8e8f0"}
-    }
-    assert AppSettingsStore(path).appearance_payload()["custom_colors"] == {
-        "dark": {"bg": "#1a1a2e", "fg": "#e8e8f0"}
-    }
+    # The 40-character cap refuses, it does not cut: what is stored is what was sent.
+    with pytest.raises(ValueError, match="1 to 40 printable characters"):
+        store.update({"custom_themes": {"custom-mine": {**theme, "label": "x" * 41}}})
+    assert store.settings.custom_themes == {"custom-mine": theme}
+    store.update({"custom_themes": {"custom-mine": {**theme, "label": "x" * 40}}})
+    assert store.settings.custom_themes["custom-mine"]["label"] == "x" * 40
 
-    for bad in (
-        {"dark": {"bg": "red", "fg": "#e8e8f0"}},
-        {"dark": {"bg": "#12345", "fg": "#e8e8f0"}},
-        {"dark": {"bg": "#1a1a2e"}},
-        {"dark": {"bg": "#1a1a2e", "fg": "#e8e8f0", "x": "#000000"}},
-        {"sepia": {"bg": "#1a1a2e", "fg": "#e8e8f0"}},
-        {"dark": "#1a1a2e"},
-    ):
-        with pytest.raises(ValueError, match="custom_colors entries must be"):
-            store.update({"custom_colors": bad})
-    with pytest.raises(ValueError, match="custom_colors must be an object"):
-        store.update({"custom_colors": "red"})
+    raw = json.loads(path.read_text())
+    raw["custom_themes"]["custom-mine"]["dark"]["fg"] = "not-a-colour"
+    path.write_text(json.dumps(raw))
+    broken = AppSettingsStore(path)
+    assert broken.settings.custom_themes is None
+    assert broken.appearance_payload()["color_theme"] == "default"
 
-    store.update({"custom_colors": {}})
-    assert AppSettingsStore(path).settings.custom_colors is None
-    store.update({"custom_colors": {"light": {"bg": "#ffffff", "fg": "#000000"}}})
-    store.update({"custom_colors": None})
-    assert AppSettingsStore(path).settings.custom_colors is None
-
-    path.write_text(json.dumps({"custom_colors": {"dark": {"bg": "red", "fg": "#fff"}}}))
-    assert AppSettingsStore(path).settings.custom_colors is None
-    path.write_text(json.dumps({"custom_colors": "nope"}))
-    assert AppSettingsStore(path).settings.custom_colors is None

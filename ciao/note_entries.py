@@ -537,6 +537,18 @@ def frontmatter_span(text: str) -> tuple[int, int] | None:
     return lines[0].start, lines[closing].full_end
 
 
+def verify_entry(document: EntryDocument, entry: NoteEntry, today: datetime.date) -> str:
+    """Replace only the opening claim, preserving Markdown breaks and CRLF."""
+    text = document.original
+    opening = _stamp_line(text[entry.opening_start:entry.opening_end]).rstrip(" \t")
+    end = entry.opening_start + len(opening)
+    token = f"[verified: {today.isoformat()}]"
+    if entry.stamp is None:
+        return text[:end] + " " + token + text[end:]
+    start = end - len(entry.stamp.raw.rstrip(" \t"))
+    return text[:start] + token + text[end:]
+
+
 def entry_identity(entry: NoteEntry) -> str:
     """The stable id of one entry: what it is, and where it lives.
 

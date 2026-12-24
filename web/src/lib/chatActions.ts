@@ -34,7 +34,7 @@ export function isChatAction(value: unknown): value is ChatAction {
   if (v.kind === 'provider_settings') {
     const p = v.params as Record<string, string>
     if (!['cli_mcp', 'claude_hosted_connectors'].includes(p.destination) ||
-        !['claude', 'codex', 'opencode'].includes(p.provider) || !p.workspace ||
+        !['claude', 'codex', 'opencode', 'agy'].includes(p.provider) || !p.workspace ||
         (p.destination === 'claude_hosted_connectors' && p.provider !== 'claude')) return false
   }
   if (v.kind === 'mail_draft_handoff' && (typeof v.revision !== 'string' || !v.revision || !isMailDraft(v.draft))) return false

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { snapshot, toolCall } from '../../test/agUiFixtures'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
@@ -456,6 +457,7 @@ describe('ChatPanel model summary', () => {
     const summary = wrapper.get('.model-picker-summary')
     // The readable name, never the raw id.
     expect(summary.text()).toContain('Claude Sonnet-4-6')
+    expect(summary.get('.composer-provider-mark').attributes('data-provider')).toBe('opencode')
     expect(summary.text()).not.toContain('think:auto')
     wrapper.unmount()
   })
@@ -490,10 +492,10 @@ describe('ChatPanel Chat details skills', () => {
     { i: 1, role: 'system', content: '⚙️ skill {"id": "loop-engineering"}\n🧩 Skill pr-review', tool_name: '_activity' },
     { i: 2, role: 'assistant', content: 'Finished.', timestamp: '2026-08-01T00:00:10Z' },
   ]
-  const ENVELOPE = { items: HISTORY, total: HISTORY.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
+  const ENVELOPE = { events: snapshot(HISTORY), total: HISTORY.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
 
   it('shows the opencode skill id from persisted activity in a fresh panel', async () => {
-    const apiGet = (path: string) => path === '/api/chats/chat-1/messages?limit=50' ? ENVELOPE : undefined
+    const apiGet = (path: string) => path === '/api/chats/chat-1/messages?limit=50&activity=summary' ? ENVELOPE : undefined
     const observers = wideRail()
     const { wrapper, store, pinia } = await mountPanel(undefined, [], { apiGet })
     await store.loadMessages('chat-1')
@@ -543,8 +545,8 @@ describe('ChatPanel Chat details skills', () => {
     const socket = sockets[0]
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
 
-    send({ type: 'tool_use', tool_name: 'skill', tool_input: '{"id":"loop-engineering"}', tool_use_id: 'sk1' })
-    send({ type: 'tool_use', tool_name: 'Skill', tool_input: 'pr-review' })
+    toolCall('skill', '{"id":"loop-engineering"}', 'sk1').forEach(part => send(part))
+    toolCall('Skill', 'pr-review').forEach(part => send(part))
     await nextTick()
 
     const skillRows = () => wrapper.get('#chat-work-rail .chat-rail-tools')
@@ -553,8 +555,8 @@ describe('ChatPanel Chat details skills', () => {
     expect(loop().find('.cd-value').exists()).toBe(false)
     expect(skillRows().findAll('.chat-rail-tool')).toHaveLength(2)
 
-    send({ type: 'tool_result', tool_name: 'skill', tool_use_id: 'sk1' })
-    send({ type: 'result', text: 'Finished.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sk1', content: '', ciao: { tool_name: 'skill' } })
+    send({ type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Finished.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1' } })
     await flushPromises()
 
     expect(skillRows().findAll('.chat-rail-tool')).toHaveLength(2)

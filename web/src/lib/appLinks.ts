@@ -1,4 +1,4 @@
-import { EXTENSION_SECTIONS, SETTINGS_NAV } from './settingsNav'
+import { EXTENSION_SECTIONS, SETTINGS_NAV, TAB_ANCHORS } from './settingsNav'
 
 /**
  * Links that point into the app itself rather than out of it.
@@ -22,6 +22,7 @@ import { EXTENSION_SECTIONS, SETTINGS_NAV } from './settingsNav'
 const PAGE_HREFS = [
   '/',
   '/tasks',
+  '/artifacts',
   '/schedules',
   '/automations',
   '/automations/loops',
@@ -40,15 +41,19 @@ const PAGE_HREFS = [
 // leave this list behind. `/settings/home` is the General tab by name; the shipped app links to `/settings#install-app`
 // and both spellings land there.
 const SETTINGS_HREFS = [
+  '/settings',
+  '/settings/extensions',
   ...SETTINGS_NAV.map(item => item.to),
   '/settings/home',
   '/settings/keyboard',
-  '/settings#settings-keyboard-shortcuts',
-  '/settings/home#install-app',
-  '/settings#install-app',
+  ...TAB_ANCHORS.home.map(hash => `/settings${hash}`),
+  ...Object.entries(TAB_ANCHORS).flatMap(([tab, hashes]) =>
+    hashes.map(hash => `/settings/${tab}${hash}`)),
+  // These sections have their own loading and focus handlers.
+  '/settings/advanced#settings-ciaobot-folder',
   '/settings/providers#chat-providers',
+  '/settings/workspace#workspace-name',
   '/settings/workspace#new-workspace',
-  ...EXTENSION_SECTIONS.map(section => `/settings/extensions#${section.id}`),
   // Pages that became sections (router.ts redirects them). Older chats link to them.
   '/settings/appearance',
   '/settings/access',
@@ -92,8 +97,10 @@ export function parseChatHref(href: string): string | null {
 export function isAppRouteHref(href: string): boolean {
   const raw = (href || '').trim()
   return APP_ROUTE_HREFS.has(raw)
+    || /^\/artifacts\/[A-Za-z0-9_-]+$/.test(raw)
     || parseTaskHref(raw) !== null
     || TASK_DELETE_REVIEW_HREF.test(raw)
+    || /^\/settings\/workspace\?brainReview=[0-9a-f]{32}#settings-shared-brains$/.test(raw)
     || (raw.length <= 16384 && REPO_LINK_REVIEW_HREF.test(raw))
     || parseScheduleHref(raw) !== null
     || parseScheduleDraftHref(raw) !== null

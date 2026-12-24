@@ -40,7 +40,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 logger = logging.getLogger(__name__)
 
@@ -369,4 +369,4 @@ async def run_read(
         if shared is not None:
             break
         await executor.wait_for_slot(loop)
-    return await asyncio.wrap_future(executor.bridge(shared), loop=loop)
+    return cast(T, await asyncio.wrap_future(executor.bridge(shared), loop=loop))

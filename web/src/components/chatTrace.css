@@ -21,12 +21,16 @@
   min-width: 0;
 }
 
+.trace-summary,
+.background-activity {
+  min-height: 36px;
+}
+
 .trace-summary {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -40,6 +44,16 @@
 }
 
 .trace-summary:hover .trace-label { color: var(--fg); }
+/* When the duration and agent counts cannot share a line, move the
+   counts together rather than truncating both halves of the summary. */
+.trace-summary:has(.part-agents) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.trace-summary:has(.part-agents) .trace-meta {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
 .trace-summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -74,7 +88,8 @@
 }
 
 @media (pointer: coarse) {
-  .trace-summary { min-height: var(--touch); }
+  .trace-summary,
+  .background-activity { min-height: var(--touch); }
 }
 
 .trace-chevron {
@@ -370,68 +385,9 @@
 }
 .outputs-list {
   margin: 0 0 var(--space-1);
-  /* The global `*` reset drops the browser's list indent, so the outside
-     markers would render past the bubble's left edge without this. */
-  padding-left: var(--space-4);
-  list-style: disc outside;
-}
-/* Stays `display: list-item` on purpose — a flex `li` drops its bullet, so
-   the link and tag are inline inside the row instead. */
-.outputs-row { line-height: 1.5; }
-.outputs-row::marker { color: var(--fg3); }
-.outputs-link {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-  gap: var(--space-1);
-  max-width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-family: inherit;
-  font-size: var(--text-xs);
-  text-align: left;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.outputs-link:hover { color: var(--accent-strong); }
-.outputs-link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.outputs-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.outputs-open {
-  flex-shrink: 0;
-  color: var(--fg3);
-  text-decoration: none;
-}
-.outputs-tag {
-  display: inline-block;
-  vertical-align: middle;
-  margin-left: var(--space-2);
-  padding: 1px var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg2);
-  color: var(--fg2);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-.outputs-tag--new {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-/* Touch layouts have no hover and need the full 44px hit area; pointer-fine
-   screens keep the compact row. */
-@media (pointer: coarse) {
-  .outputs-link { min-height: var(--touch); }
+  padding-inline: var(--space-2);
+  list-style: none;
 }
 
 /* A file the turn wrote: a timeline row ("Wrote plan.md", created · dir)

@@ -9,9 +9,10 @@ Weekly retry: guide-review=1
 Interrupted last run: guide-review
 - [x] unsure: apply ticked Unsure lines (2 ticked) — applied 2, left 0 ticked; verify: 0 `- [x]` lines left
 - [x] regions: consolidate regions at or above 85% (memory 91%) — memory 91% -> 72%, 3 entries logged in Memory-Consolidations.md; verify: memory.pct 72, profile.pct 40
-- [x] stale: re-check stale notes (4 eligible today) — checked 4 notes, re-checked in full 3 (People/Rae.md, Projects/Atlas.md, People/Ana.md), fixed 1, Unsure 1; verify: none of the 3 re-checked paths still listed, 4 lines dated today in .care-stale-checked
+- [x] stale: re-check stale notes (4 eligible today) — checked 4 notes, re-checked in full 3 (People/Rae.md, Projects/Atlas.md, People/Ana.md), fixed 1, Unsure 1; verify: all 4 off the list and logged today in .care-stale-checked, 3 with today's updated date and all facts stamped today
 - [x] hygiene: rebuild the index and fix what is safe (weekly due) — fixed 3 of 3 findings, left 0, proposals 0; verify: INDEX.md rewritten today, 0 of the 3 fixed findings in the re-audit, 3 -> 0
 - [!] guide-review: review the AGENTS.md body (weekly due) — blocked: AGENTS.md unreadable
+- [x] opportunities: review follow-ups (weekly due) — 4 tasks examined, 1 pattern, 0 proposals, 1 skipped; verify: existing schedule covers it
 
 ## Hygiene
 - index rebuilt; audit exit 1, 3 findings before, 0 after; fixed 3
@@ -57,7 +58,7 @@ A later run copied its steps' old lines as they were, so the page could show no 
 The reply is read by someone who has never opened these files. It is 3 to 6 short lines: a verdict, then only the needs-you items, one plain sentence each, naming the place and the button in the app. Never a step id, a file field, a Markdown instruction ("tick `- [x]`") or a decision the run should make itself; a blocked step is in the report's Notes, not in the reply:
 
 ```
-Care finished: 4 of 5 steps. 1 thing needs you.
+Care finished: 5 of 6 steps. 1 thing needs you.
 1. Open Memory > Unsure and approve or reject the suggestions waiting there.
 ```
 

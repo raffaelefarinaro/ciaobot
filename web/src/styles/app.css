@@ -28,8 +28,18 @@
   /* Edges */
   --border: #2e3258;
   --border-strong: #3a3f70;
+  /* Inks: one colour per kind of information, set by a colour theme
+     (lib/colorThemes.ts). Unset here, so every `var(--ink-*, fallback)` uses
+     its fallback and the default theme keeps its plain text. */
+  --ink-heading: initial;   /* prose headings */
+  --ink-emphasis: initial;  /* bold in prose */
+  --ink-code: initial;      /* inline code */
+  --ink-link: initial;      /* prose links */
+  --ink-project: initial;   /* project names */
+  --ink-workspace: initial; /* workspace names */
   /* Status */
   --success: #4caf50;
+  --upload-mint: #34d399;
   --warning: #facc15;   /* yellow, kept clear of the orange accent */
   --error: #f44336;
   /* Error as TEXT. #f44336 is 4.19:1 on --bg2 and 3.53:1 on --bg3, under the 4.5:1
@@ -43,6 +53,7 @@
   --radius-lg: 14px;
   --radius-pill: 999px; /* fully rounded ends: pills, count badges, chips */
   --touch: 44px;        /* min hit area on touch devices */
+  --field-mic-size: 32px; /* shared by the writing field inset and its lazy microphone */
   /* Width of the home screen's content column. Shared because the status row
      and the lanes under it must start on the same left edge, and when this
      lived as a number in each component they drifted (1040 vs 1320) and the
@@ -70,8 +81,10 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
-  /* Prompt surface (chat composer, Home intake). Touch phones round it to sit
-     concentric with the screen's corners; see the media rule below. */
+  /* Prompt surface (chat composer, Home intake, /quick, the archived-chat
+     notice that stands in for the composer). The desktop/mac client keeps the
+     squared 15px corners that match its denser chrome; touch phones round it
+     to sit concentric with their screen corners (see the media rule below). */
   --radius-composer: 15px;
   /* Top edge that full-screen surfaces (drawer, sheets, file viewer) must
      clear: the safe-area inset, plus the .status-bar-tint strip where it is
@@ -110,17 +123,13 @@
   --border-strong: #b6b8cf;
   /* Status overrides for light-mode readability */
   --success: #2e7d32;
+  --upload-mint: #047857;
   --warning: #a16207;
   --error: #c62828;
   --error-text: #b3201f;        /* 6.7:1 on --bg2, 5.5:1 on --bg3, 4.6:1 on --bg3 under a 15% --error tint */
 }
 
-/* Text contrast: Soft. Only --fg moves; --fg2/--fg3 keep their values, so the
-   hierarchy stays. Dark #d2d2de is 11.4:1 on --bg; light #2e2f46 is ~11.9:1. */
-:root[data-text-contrast="soft"] { --fg: #d2d2de; }
-:root.theme-light[data-text-contrast="soft"] { --fg: #2e2f46; }
-
-/* Body font: swaps the --font token only; --font-mono users (code, badges,
+/* A theme's body font: swaps the --font token only; --font-mono users (code, badges,
    commands, timestamps) are untouched. */
 :root[data-body-font="serif"] { --font: var(--font-serif); }
 :root[data-body-font="mono"] { --font: var(--font-mono); }
@@ -296,8 +305,10 @@ a {
 /* Anchors styled as buttons keep their button text colour on hover. A bare
    a:hover (0,1,1) outranks .btn-primary (0,1,0), so it used to repaint the
    label accent-strong — the same colour .btn-primary:hover paints the
-   background — and the text vanished. */
-a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
+   background — and the text vanished. .confirm-action is the same case for
+   the shared confirmation dialog's link-confirm button (for example the
+   release notes' "See what's possible now"). */
+a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon, .confirm-action):hover {
   color: var(--accent-strong);
 }
 
@@ -821,8 +832,7 @@ input:focus, textarea:focus, select:focus {
   opacity: 0;
 }
 /* On a touch phone the composer sits ~12px from rounded screen corners; a
-   15px box reads square against them. Its inner controls go pill/circle in
-   ChatPanel and HomeIntake so their corners stay concentric. */
+   15px box reads square against them. */
 @media (max-width: 768px) and (pointer: coarse) {
   :root { --radius-composer: 28px; }
 }

@@ -1085,6 +1085,17 @@ async def _run_server_locked(
             return True
         return pcm.resolve_automation_project(entry) is not None
 
+    def _recoverable_chat(entry) -> bool:
+        chat = pcm.get_chat(entry.last_run_chat_id)
+        if chat is None or chat.archived or chat.schedule_id != entry.schedule_id:
+            return False
+        if chat.retry_status == "pending":
+            return True
+        if entry.last_status == "retrying":
+            return pcm.chat_stream_active(chat.chat_id)
+        info = chat.to_dict()
+        return bool(info["resend_eligible"] or info["replay_eligible"] or info["recovery_eligible"])
+
     from ciao.setup_marker import catch_up_grace_active
 
     schedule_manager = ScheduleManager(
@@ -1095,6 +1106,7 @@ async def _run_server_locked(
         chat_busy=pcm.chat_stream_active,
         chat_awaiting_answer=pcm.chat_needs_person,
         chat_dispatchable=_interval_target_dispatchable,
+        recoverable_chat=_recoverable_chat,
         target_refusal=pcm.schedule_target_refusal,
         admission_closed=_update_admission_closed,
         on_change=lambda: publish_automations_changed(pcm),
@@ -1106,6 +1118,8 @@ async def _run_server_locked(
         # A wake inside the post-setup grace leaves system routines out too.
         catch_up_grace=lambda: catch_up_grace_active(config.state_path.parent),
     )
+
+    pcm.on_care_closed = schedule_manager.request_care_recheck
 
     # Create and wire up web app. The MCP control plane is mandatory for chat;
     # first-run setup is the one state without one, and a chat attempted there
@@ -1147,11 +1161,6 @@ async def _run_server_locked(
     # Needs-you handlers reach app singletons (terminal sessions) through this.
     pcm.actions_runtime.bind_app_state(app.state)
 
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    connection_tracker = ConnectionTracker()
-    app.state.connection_tracker = connection_tracker
-
     # Git sync operates on the repo containing the vault root: the workspace
     # root for the default vault-inside-workspace layout (and as fallback),
     # or the vault's own repo when it lives elsewhere. Every instance works
@@ -1174,7 +1183,6 @@ async def _run_server_locked(
             schedule_manager=schedule_manager,
             app_settings=app_settings,
             startup_tracker=tracker,
-            connection_tracker=connection_tracker,
         )
         mcp_service.bind(control_plane)
         pcm._mcp_service = mcp_service

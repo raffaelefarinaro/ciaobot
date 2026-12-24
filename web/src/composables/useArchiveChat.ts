@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { askArchiveTask } from '../lib/archiveTaskChoice'
 import { ARCHIVE_CONFIRM_MESSAGE } from '../lib/archiveCopy'
 import { askConfirm } from '../lib/confirm'
@@ -28,7 +29,7 @@ export function useArchiveChat() {
         if (options.next) await store.switchChat(options.next)
         return true
       }
-    } else if (!await askConfirm(ARCHIVE_CONFIRM_MESSAGE, { title: 'Archive chat', confirmLabel: 'Archive', initialFocus: 'confirm' })) {
+    } else if (!await askConfirm(t(ARCHIVE_CONFIRM_MESSAGE), { title: 'Archive chat', confirmLabel: 'Archive', initialFocus: 'confirm' })) {
       return false
     }
     if (options.next) await store.archiveChat(chat.chat_id, { next: options.next })

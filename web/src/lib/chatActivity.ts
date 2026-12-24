@@ -1,8 +1,14 @@
+import { formatLocale } from '../i18n'
 import type { ChatMessage } from './types'
 import { formatConnectorLabel } from './mcpLabels'
-import { isPlausibleFilePath } from './filePaths'
+import { isDeliverablePath, isPlausibleFilePath } from './filePaths'
+import { managedArtifactId, type Artifact } from './artifacts'
 
-export type TraceOutput = { file_path: string; action?: string }
+export type TraceOutput = { file_path: string; action?: string; artifactId?: string; title?: string }
+
+export function artifactOutput(item: Artifact, action = 'created'): TraceOutput {
+  return { file_path: `${item.folder}/index.html`, artifactId: item.id, title: item.title, action }
+}
 
 /** Canonical spelling used to compare two file-card paths.
  *
@@ -19,7 +25,7 @@ export type TraceOutput = { file_path: string; action?: string }
 export function normalizeOutputPath(filePath: string): string {
   let path = (filePath || '').trim().replace(/\\/g, '/')
   path = path.replace(/\/{2,}/g, '/')
-  path = path.replace(/^\.\//, '')
+  while (path.startsWith('./')) path = path.slice(2)
   while (path.includes('/./')) path = path.replace(/\/\.\//g, '/')
   return path.replace(/\/+$/, '')
 }
@@ -27,7 +33,7 @@ export function normalizeOutputPath(filePath: string): string {
 /** True when two normalised paths name the same file.
  *
  * Beyond an exact match this accepts exactly one pair: an absolute path and
- * the workspace-relative path it ends with, on a segment boundary. That is
+ * the workspace-relative path it ends with, including a directory. That is
  * the divergence the backend can produce for a single file. Two relative
  * paths are never folded together — `src/a.md` and `docs/src/a.md` are
  * genuinely different files.
@@ -36,7 +42,7 @@ function isSameOutputFile(a: string, b: string): boolean {
   if (a === b) return true
   if (a.startsWith('/') === b.startsWith('/')) return false
   const [abs, rel] = a.startsWith('/') ? [a, b] : [b, a]
-  return rel.length > 0 && abs.endsWith('/' + rel)
+  return rel.includes('/') && abs.endsWith('/' + rel)
 }
 
 /** How much a touch says about what the turn *produced*. The Outputs list
@@ -50,7 +56,6 @@ const OUTPUT_ACTION_RANK: Record<string, number> = {
   generated: 3,
   written: 2,
   edited: 2,
-  surfaced: 1,
   touched: 1,
 }
 
@@ -77,83 +82,104 @@ export function outputActionTag(action?: string): string {
   return OUTPUT_ACTION_TAGS[key] || key
 }
 
+function inCheckout(path: string, roots: string[]): boolean {
+  if (path.startsWith('/')) return roots.some(root => path.startsWith(`${root}/`))
+  // A checkout inside the workspace may arrive as repos/app/... while the
+  // project records /Users/me/workspace/repos/app.
+  for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+    const prefix = '/' + path.slice(0, slash)
+    if (roots.some(root => root.endsWith(prefix))) return true
+  }
+  return false
+}
+
 export function collectTraceOutputs(
-  steps: Pick<ChatMessage, 'tool_name' | 'file_path' | 'content' | 'action'>[] | undefined,
+  steps: Pick<ChatMessage, 'tool_name' | 'file_path' | 'content' | 'action' | 'tool'>[] | undefined,
+  repoRoots: string[] = [],
+  links: string[] = [],
+  artifacts?: ReadonlyMap<string, Artifact>,
 ): TraceOutput[] {
-  const keys: string[] = []
   const outputs: TraceOutput[] = []
+  const roots = repoRoots.map(normalizeOutputPath).filter(Boolean)
   for (const step of steps || []) {
     if (step.tool_name !== '_filecard') continue
     const filePath = step.file_path || step.content
-    if (!filePath) continue
-    // Drop shell false positives like "There" that are not real paths.
-    if (!isPlausibleFilePath(filePath)) continue
+    if (!filePath || !isPlausibleFilePath(filePath) || isScratchPath(filePath)) continue
     const key = normalizeOutputPath(filePath)
-    if (!key) continue
-    const at = keys.findIndex(k => isSameOutputFile(k, key))
-    if (at >= 0) {
-      // Same file again. Keep the first spelling — that is the path the
-      // reader would have clicked — and upgrade the action if this touch
-      // says more about the file than the one already recorded.
-      const existing = outputs[at]
-      if (step.action && outputActionRank(step.action) > outputActionRank(existing.action)) {
-        existing.action = step.action
-      }
+    const id = managedArtifactId(key)
+    if (id && step.tool === 'artifact') {
+      const item = artifacts?.get(id)
+      outputs.push(item ? artifactOutput(item, step.action)
+        : { file_path: key, artifactId: id, title: step.content, action: step.action })
       continue
     }
-    keys.push(key)
+    // A preview alone isn't a write. Older turns may have only the surfaced
+    // entry page; the workspace index confirms which artifacts this chat made.
+    if (step.action === 'surfaced') {
+      const item = id && artifacts?.get(id)
+      if (item) outputs.push(artifactOutput(item, 'surfaced'))
+      continue
+    }
+    // Cards are workspace-relative or absolute. In Code mode keep checkout
+    // edits in Activity, including docs and images inside the worktree.
+    if (roots.length) {
+      if (inCheckout(key, roots)) continue
+      if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
+    }
+    const item = id && artifacts?.get(id)
+    if (item) {
+      outputs.push(artifactOutput(item, step.action))
+      continue
+    }
     outputs.push({
       file_path: filePath,
       ...(step.action ? { action: step.action } : {}),
     })
   }
-  return outputs
+  // Explicit handoffs fill holes left by shells and other tools without
+  // write cards. Keep recorded actions and modification order authoritative.
+  outputs.reverse()
+  for (const path of links) {
+    const key = normalizeOutputPath(path)
+    if (!isDeliverablePath(key) || isScratchPath(key) || inCheckout(key, roots)) continue
+    if (roots.length && /\.(?:md|markdown)$/i.test(key) && !/^(?:Workspace|memory-vault)\//.test(key)) continue
+    const id = managedArtifactId(key)
+    if (id) {
+      const item = artifacts?.get(id)
+      if (item) outputs.push(artifactOutput(item, 'surfaced'))
+    } else {
+      outputs.push({ file_path: path, action: 'surfaced' })
+    }
+  }
+  return uniqueOutputs(outputs, true)
 }
 
-/** One list of files for a whole chat, from each turn's outputs: the same
- *  file across turns (or spelled absolute vs relative) is one row, keeping
- *  the spelling met first (callers that walk the turns newest-first get the
- *  latest) and the most telling action. */
+/** Across turns a later edit supersedes an earlier creation. */
 export function mergeTraceOutputs(lists: Iterable<TraceOutput[] | undefined>): TraceOutput[] {
+  return uniqueOutputs(Array.from(lists).flatMap(list => list ?? []), false)
+}
+
+function uniqueOutputs(outputs: TraceOutput[], withinTurn: boolean): TraceOutput[] {
   const keys: string[] = []
   const merged: TraceOutput[] = []
-  for (const list of lists) {
-    for (const output of list ?? []) {
-      const key = normalizeOutputPath(output.file_path)
-      if (!key) continue
-      const at = keys.findIndex(k => isSameOutputFile(k, key))
-      if (at >= 0) {
-        if (output.action && outputActionRank(output.action) > outputActionRank(merged[at].action)) {
-          merged[at] = { ...merged[at], action: output.action }
-        }
-        continue
-      }
-      keys.push(key)
-      merged.push({ ...output })
-    }
-  }
-  return merged
-}
-
-/** One row per file name. The same note appears under several spellings
- *  (relative, workspace-prefixed, before and after a move); keep the most
- *  specific path (most folders) as the one to open, and the most telling
- *  action across all of them. */
-export function collapseOutputsByName(outputs: TraceOutput[]): TraceOutput[] {
-  const byName = new Map<string, TraceOutput>()
   for (const output of outputs) {
-    const name = fileCardBasename(output.file_path)
-    const existing = byName.get(name)
-    if (!existing) {
-      byName.set(name, { ...output })
+    const key = normalizeOutputPath(output.file_path)
+    if (!key) continue
+    const at = keys.findIndex((k, i) => isSameOutputFile(k, key)
+      || (!!output.artifactId && merged[i].artifactId === output.artifactId))
+    if (at >= 0) {
+      if (output.artifactId && !merged[at].artifactId) {
+        merged[at] = { ...output, action: merged[at].action }
+      }
+      if (withinTurn && output.action && outputActionRank(output.action) > outputActionRank(merged[at].action)) {
+        merged[at] = { ...merged[at], action: output.action }
+      }
       continue
     }
-    const depth = (path: string) => normalizeOutputPath(path).split('/').length
-    const path = depth(output.file_path) > depth(existing.file_path) ? output.file_path : existing.file_path
-    const action = outputActionRank(output.action) > outputActionRank(existing.action) ? output.action : existing.action
-    byName.set(name, { file_path: path, ...(action ? { action } : {}) })
+    keys.push(key)
+    merged.push(output)
   }
-  return [...byName.values()]
+  return merged
 }
 
 // System temp roots (macOS resolves /tmp and /var/folders under /private).
@@ -183,23 +209,15 @@ export function shortDirname(filePath: string): string {
  */
 export function formatTokenUsage(usage?: Record<string, unknown>): string {
   if (!usage) return ''
-  const inputVal = (usage.input_tokens ?? usage.inputTokens) as unknown
-  const outputVal = (usage.output_tokens ?? usage.outputTokens) as unknown
-  const hasInput = inputVal !== undefined && inputVal !== null && inputVal !== ''
-  const hasOutput = outputVal !== undefined && outputVal !== null && outputVal !== ''
-
-  const formatNum = (val: unknown) => {
-    const num = typeof val === 'number' ? val : parseInt(String(val), 10)
-    return isNaN(num) ? String(val) : num.toLocaleString('en-US')
-  }
-
   const parts: string[] = []
-  if (hasInput) {
-    parts.push(`<span class="token-number">${formatNum(inputVal)}</span> in`)
+  // This footer renders as HTML. Only a formatted count may enter the span.
+  function append(value: unknown, label: 'in' | 'out') {
+    const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
+    parts.push(`<span class="token-number">${count.toLocaleString(formatLocale.value)}</span> ${label}`)
   }
-  if (hasOutput) {
-    parts.push(`<span class="token-number">${formatNum(outputVal)}</span> out`)
-  }
+  append(usage.input_tokens ?? usage.inputTokens, 'in')
+  append(usage.output_tokens ?? usage.outputTokens, 'out')
   if (!parts.length) return ''
   // "8 in / 1,915 out": the in/out pair already says these are tokens, and
   // the slash keeps them one unit beside the footer's other ` · ` facts.
@@ -334,13 +352,16 @@ export interface MetaPart {
 }
 
 export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
+  let agentCount = 0
   let toolCount = 0
   let textCount = 0
   let thinkingCount = 0
   let fileCount = 0
   for (const s of steps) {
     if (s.tool_name === '_activity') {
-      toolCount += s.content.split('\n').filter(Boolean).length
+      toolCount += (s.activity?.count ?? 0) + s.content.split('\n').filter(Boolean).length
+    } else if (s.tool_name === '_subagent' && s.subagent) {
+      agentCount += 1
     } else if (s.tool_name === '_thinking') {
       thinkingCount += 1
     } else if (s.tool_name === '_filecard') {
@@ -350,6 +371,13 @@ export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
     }
   }
   const parts: MetaPart[] = []
+  if (agentCount) {
+    parts.push({
+      key: 'agents',
+      text: `${agentCount} subagent${agentCount === 1 ? '' : 's'}`,
+      isImportant: true,
+    })
+  }
   if (thinkingCount) {
     parts.push({
       key: 'thoughts',
@@ -541,27 +569,6 @@ export function collectToolUsage(lines: Iterable<string>): ToolUsage {
 }
 
 /**
- * Workspace paths a reply names in `code` or as a markdown link target.
- * A delegate or a shell command can write a file the parent turn never
- * records as a file card, and the reply then says where it went; this lets
- * the rail list it as "mentioned" instead of claiming no files exist.
- */
-export function mentionedFilePaths(text: string): string[] {
-  const found: string[] = []
-  const push = (candidate: string) => {
-    const value = candidate.trim().replace(/[.,;:]+$/, '')
-    if (!value || /^[a-z]+:\/\//i.test(value) || value.startsWith('#')) return
-    if (!value.includes('/') || !/\.\w{1,8}$/.test(value)) return
-    if (/\s/.test(value)) return
-    if (!found.includes(value)) found.push(value)
-  }
-  for (const match of text.matchAll(/`([^`\n]+)`/g)) push(match[1])
-  for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) push(match[1])
-  return found
-}
-
-
-/**
  * A live step in words, from its activity line ("<icon> <Tool> <summary>"),
  * for the in-flight turn's summary row. Covers both providers' tool names;
  * anything unknown falls back to "<Tool> <summary>".
@@ -608,21 +615,23 @@ export function permissionActivityLine(toolName: string, message: string): strin
 export function isPermissionActivityLine(line: string): boolean {
   return line.trim().startsWith(PERMISSION_LINE_PREFIX)
 }
-/** The live step for a tool entry's last line. A permission line whose request is no longer open is history (#1618): report the call before it, or nothing if that call was denied or there is none. */
+/** Select the newest unfinished call or open permission (#1618) for both the label and its transition key. */
 export function liveToolStep(
   lines: string[],
   ids: ReadonlyArray<string | undefined> | undefined,
   openPermissionLines: ReadonlySet<string>,
   deniedToolUseIds: ReadonlySet<string>,
-): string {
-  let at = lines.length - 1
-  while (at >= 0 && isPermissionActivityLine(lines[at]) && !openPermissionLines.has(lines[at].trim())) at--
-  if (at < 0) return ''
-  if (at < lines.length - 1) {
+  completedIds?: ReadonlySet<string>,
+) {
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const line = lines[at]
     const id = ids?.[at]
-    if (id && deniedToolUseIds.has(id)) return ''
+    if (isPermissionActivityLine(line)) {
+      if (!openPermissionLines.has(line.trim())) continue
+    } else if (id && (completedIds?.has(id) || (at < lines.length - 1 && deniedToolUseIds.has(id)))) continue
+    return { label: describeToolStep(line), key: `${at}:${id || 'line'}` }
   }
-  return describeToolStep(lines[at])
+  return { label: '', key: '' }
 }
 
 /** True when the turn's chosen reply is narration cut off by reasoning, i.e.

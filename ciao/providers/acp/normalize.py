@@ -275,6 +275,8 @@ def _claude_tool(update: Mapping[str, Any]) -> str:
 
 def _display_name(call: _Call) -> str:
     """The canonical tool name a call is shown under: ``Agent`` and ``Skill`` for the subagent and skill tools."""
+    if call.claude_tool == "Workflow":
+        return "Workflow"
     if call.name == "subagent" or (call.kind == "think" and call.claude_tool in _AGENT_TOOLS):
         return "Agent"
     if call.name == "skill" or call.claude_tool == "Skill":
@@ -296,6 +298,7 @@ class UpdateNormalizer:
 
     def __init__(self, spec: _ModelSpec, session_id: str) -> None:
         self._model_config_id = spec.model_config_id
+        self._tool_update = getattr(spec, "tool_update", None)
         self.session_id = session_id
         self.usage: dict[str, str] = {}
         self.current_values: dict[str, str] = {}
@@ -349,6 +352,17 @@ class UpdateNormalizer:
     def running_agents(self) -> int:
         return len(self._children)
 
+    @property
+    def monitor_open(self) -> bool:
+        """A live Monitor call can report updates before its terminal result."""
+        return any((call.claude_tool or call.name) == "Monitor" for call in self._calls.values())
+
+    def cancel_monitors(self) -> None:
+        """A cancelled Monitor may never send a terminal tool update."""
+        for call_id, call in list(self._calls.items()):
+            if (call.claude_tool or call.name) == "Monitor":
+                del self._calls[call_id]
+
     def take_finished_children(self) -> list[FinishedChild]:
         finished, self._finished_children = self._finished_children, []
         return finished
@@ -384,6 +398,10 @@ class UpdateNormalizer:
 
     def resume_children(self) -> None:
         self._children_stopped = False
+
+    @property
+    def children_stopped(self) -> bool:
+        return self._children_stopped
 
     def _closed_child(self, child_id: str) -> _ChildRound | None:
         return next((child for child in reversed(self._closed_children.values()) if child.child_id == child_id), None)
@@ -702,6 +720,9 @@ class UpdateNormalizer:
         u = canonical(update)
         kind = u.get("sessionUpdate")
         parent = self.session_anchor(owner) if owner is not None else self.parent_of(u)
+        if self._tool_update and kind in ("tool_call", "tool_call_update"):
+            native_parent = self._tool_update(u)
+            parent = parent or native_parent
         if kind == "agent_message_chunk":
             text = chunk_text(u)
             if text is None:
@@ -810,6 +831,7 @@ class UpdateNormalizer:
                     parent_tool_use_id=parent if parent is not None else (known.parent if known else None),
                     is_error=status == "failed",
                     schedule=saved_schedule(known, u) if status == "completed" and known is not None else None,
+                    artifact=saved_artifact(known, u) if status == "completed" and known is not None else None,
                 )
             ]
         call = self._calls.get(call_id)
@@ -996,8 +1018,15 @@ def _summary(call: _Call, raw: Any, name: str) -> str:
 
     The tool name is never the fallback: a call with no input shows an empty summary.
     """
+    if _artifact_tool(call):
+        # A generic first-string summary could copy inline HTML or data into Activity.
+        action = _managed_action(call, {})
+        return action if action in ("list", "get", "create", "publish") else ""
     if name == "Agent":
         return _agent_summary(raw)
+    if name == "Workflow":
+        # The raw input is an executable script, not a user-facing description.
+        return ""
     if name == "Skill":
         if isinstance(raw, Mapping):
             for key in ("name", "skill", "id", "skill_name"):
@@ -1073,6 +1102,43 @@ def _content_text(u: Mapping[str, Any]) -> str:
 # OpenCode ``ciaobot_schedule``, Codex ``Tool: ciaobot/schedule``.
 _SCHEDULE_TOOL = re.compile(r"(?:^|[\s:])(?:mcp__ciaobot__|ciaobot[_./])schedule$")
 _SCHEDULE_TITLE_CHARS = 120
+_ARTIFACT_TOOL = re.compile(r"(?:^|[\s:])(?:mcp__ciaobot__|ciaobot[_./])artifact$")
+
+
+def _artifact_tool(call: _Call) -> bool:
+    return any(_ARTIFACT_TOOL.search(name) for name in (call.claude_tool, call.name) if name)
+
+
+def _managed_action(call: _Call, u: Mapping[str, Any]) -> str:
+    raw = call.raw_input if isinstance(call.raw_input, Mapping) and call.raw_input else u.get("rawInput")
+    if isinstance(raw, Mapping) and isinstance(raw.get("arguments"), Mapping):
+        raw = raw["arguments"]  # Codex wraps arguments with its server and tool.
+    action = raw.get("action") if isinstance(raw, Mapping) else None
+    return action if isinstance(action, str) else ""
+
+
+def saved_artifact(call: _Call, u: Mapping[str, Any]) -> dict[str, str] | None:
+    if not _artifact_tool(call):
+        return None
+    action = _managed_action(call, u)
+    if action not in ("create", "publish"):
+        return None
+    for text in _result_texts(u):
+        try:
+            result = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
+        if not isinstance(data, dict):
+            continue
+        key = data.get("id")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key):
+            continue
+        if data.get("folder") != f"Artifacts/active/{key}" or not isinstance(data.get("title"), str):
+            continue
+        return {"id": key, "title": bounded_text(data["title"], 200).strip(),
+                "action": "created" if action == "create" else "edited"}
+    return None
 
 
 def _result_texts(u: Mapping[str, Any]) -> list[str]:
@@ -1100,10 +1166,7 @@ def saved_schedule(call: _Call, u: Mapping[str, Any]) -> dict[str, str] | None:
     if not any(_SCHEDULE_TOOL.search(name) for name in (call.claude_tool, call.name) if name):
         return None
     # The completed frame may be the first to carry the full input.
-    raw = call.raw_input if isinstance(call.raw_input, Mapping) and call.raw_input else u.get("rawInput")
-    if isinstance(raw, Mapping) and isinstance(raw.get("arguments"), Mapping):
-        raw = raw["arguments"]  # Codex wraps an MCP call's arguments with its server and tool.
-    action = raw.get("action") if isinstance(raw, Mapping) else None
+    action = _managed_action(call, u)
     if action not in ("create", "update"):
         return None
     for text in _result_texts(u):

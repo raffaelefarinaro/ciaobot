@@ -8,18 +8,25 @@
       v-if="primarySignal === 'needs'"
       class="chat-signal chat-signal--needs"
       :role="density === 'row' ? 'img' : undefined"
-      title="Needs your answer"
-      aria-label="Needs your answer"
+      :title="t('Needs your answer')"
+      :aria-label="t('Needs your answer')"
     >
-      <span v-if="density === 'card'" class="chat-signal-label">needs you</span>
+      <span v-if="density === 'card'" class="chat-signal-label">{{ t('needs you') }}</span>
       <ActivityGlyph v-else kind="alert" />
     </span>
     <span
       v-else-if="primarySignal === 'memory'"
       class="chat-signal chat-signal--memory"
       role="img"
-      title="Memory pass needs you"
-      aria-label="Memory pass needs you"
+      :title="t('Memory pass needs you')"
+      :aria-label="t('Memory pass needs you')"
+    ><ActivityGlyph kind="alert" /></span>
+    <span
+      v-else-if="primarySignal === 'stalled'"
+      class="chat-signal chat-signal--stalled"
+      role="img"
+      :title="t('Not responding')"
+      :aria-label="t('Not responding')"
     ><ActivityGlyph kind="alert" /></span>
     <span
       v-else-if="primarySignal === 'working'"
@@ -66,8 +73,8 @@
       v-if="unread && primarySignal !== 'needs'"
       class="chat-signal chat-signal--unread"
       role="img"
-      title="Unread chat"
-      aria-label="Unread chat"
+      :title="t('Unread chat')"
+      :aria-label="t('Unread chat')"
     >
       <svg width="14" height="9" viewBox="0 0 16 10" aria-hidden="true">
         <path d="M1 5C4 .8 12 .8 15 5C12 9.2 4 9.2 1 5Z" fill="none" stroke="currentColor" stroke-width="1.6" />
@@ -78,6 +85,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -100,22 +108,22 @@ const store = useProjectStore()
 const taskStore = useTaskStore()
 
 const needsInput = computed(() => store.chatNeedsInput(props.chatId))
-const working = computed(() => store.isChatStreaming(props.chatId) || store.chatRunningAgents(props.chatId) > 0)
+const working = computed(() => store.chatReplyPending(props.chatId))
 const workingTitle = computed(() => {
-  if (store.isChatStreaming(props.chatId)) return 'Working'
   const n = store.chatRunningAgents(props.chatId)
+  if (store.isChatStreaming(props.chatId) || !n) return t('Working')
   return `${n} subagent${n === 1 ? '' : 's'} running`
 })
 const chat = computed(() => store.chats.find(c => c.chat_id === props.chatId))
 const retryPending = computed(() => Boolean(chat.value && hasAutomaticRetry(chat.value)))
 const manualRetry = computed(() => chat.value?.retry?.status === 'pending' && chat.value.retry.manual_only)
-const recoveryTitle = computed(() => manualRetry.value ? 'Draft waiting for retry' : 'Run failed, needs attention')
+const recoveryTitle = computed(() => manualRetry.value ? t('Draft waiting for retry') : t('Run failed, needs attention'))
 // An agent can schedule a retry from a turn that succeeded, so only say
 // "failed" when there is an error on the chat.
 const retryTitle = computed(() =>
   chat.value?.last_error
-    ? 'Run failed, retry scheduled'
-    : 'Retry scheduled',
+    ? t('Run failed, retry scheduled')
+    : t('Retry scheduled'),
 )
 const unread = computed(() => store.chatUnread(props.chatId) > 0)
 const shells = computed(() => store.chatRunningShells(props.chatId))
@@ -130,9 +138,10 @@ const memoryAttention = computed(() => store.memoryPassNeedsAttention(props.chat
 // so the numeric counts remain reserved for project/workspace rollups.
 // Shells rank under working and over retry: a chat whose shells still run is
 // alive, and its retry (if any) waits behind them anyway.
-const primarySignal = computed<'needs' | 'memory' | 'working' | 'shells' | 'retry' | 'recovery' | null>(() => {
+const primarySignal = computed<'needs' | 'memory' | 'stalled' | 'working' | 'shells' | 'retry' | 'recovery' | null>(() => {
   if (needsInput.value) return 'needs'
   if (memoryAttention.value) return 'memory'
+  if (store.chatStalled(props.chatId)) return 'stalled'
   if (working.value) return 'working'
   if (shells.value > 0) return 'shells'
   if (retryPending.value) return 'retry'

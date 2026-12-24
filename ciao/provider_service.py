@@ -11,11 +11,12 @@ from typing import Any
 
 from ciao import provider_registry
 from ciao.config import BridgeConfig
-from ciao.models import AgentRequest, StreamEvent
+from ciao.models import AgentRequest, ManagedMcpAttachment, StreamEvent
 from ciao.memory_tool import prune_expired_entries
 from ciao.providers.base import (
     ActiveHandle, BaseProvider, ProviderCapabilities,
 )
+from ciao.turn_stall import QuietTurn
 from ciao.workspace_guide import guide_path
 
 ProviderImpl = BaseProvider
@@ -70,6 +71,7 @@ class ProviderService:
         self._continuation_hook: Callable[[list[Any]], str | None] | None = None
         self._shells_hook: Callable[[], None] | None = None
         self._idle_checkpoint_hook: Callable[[], None] | None = None
+        self._late_turn_hook: Callable[[], ManagedMcpAttachment | None] | None = None
         self._active_handle: ActiveHandle | None = None
         if provider:
             self._ensure_provider(provider)
@@ -86,6 +88,7 @@ class ProviderService:
             self._provider.continuation_hook = self._continuation_hook
             self._provider.shells_hook = self._shells_hook
             self._provider.idle_checkpoint_hook = self._idle_checkpoint_hook
+            self._provider.late_turn_hook = self._late_turn_hook
         return self._provider
 
     def ensure_provider(self, provider: str) -> ProviderImpl:
@@ -176,6 +179,19 @@ class ProviderService:
         if self._provider is not None:
             self._provider.idle_checkpoint_hook = hook
 
+    def set_late_turn_hook(self, hook: Callable[[], ManagedMcpAttachment | None]) -> None:
+        self._late_turn_hook = hook
+        if self._provider is not None:
+            self._provider.late_turn_hook = hook
+
+    @property
+    def late_managed_attachment(self) -> ManagedMcpAttachment | None:
+        return self._provider.late_managed_attachment if self._provider is not None else None
+
+    @property
+    def late_turn_open(self) -> bool:
+        return self._provider is not None and self._provider.late_turn_open
+
     @property
     def native_followups_unsettled(self) -> bool:
         return self._provider is not None and self._provider.native_followups_unsettled
@@ -199,6 +215,14 @@ class ProviderService:
     def background_work_outstanding(self) -> bool:
         """True while the provider reports background work its process owns."""
         return self._provider is not None and self._provider.background_work_outstanding
+
+    @property
+    def result_work_pending(self) -> bool:
+        return self._provider is not None and self._provider.result_work_pending
+
+    @property
+    def quiet_turn(self) -> QuietTurn | None:
+        return self._provider.quiet_turn if self._provider is not None else None
 
     @property
     def background_activity_age(self) -> float:

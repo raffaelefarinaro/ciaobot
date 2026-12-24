@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Iterator, Literal, TypedDict
 from urllib.parse import unquote
 
+import yaml
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
@@ -75,6 +76,7 @@ class Note:
     related: list[str]
     destinations: list[str]
     citations: list[str]
+    aliases: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -124,12 +126,13 @@ class ProtectedRoots:
             finally:
                 os.close(parent_fd)
 
-    def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...]) -> None:
+    def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...],
+                         *, missing_leaf: bool = False) -> None:
         folded = _casefolded(path)
         if (
             any(folded[:len(protected)] == protected or protected[:len(folded)] == folded
                 for protected in self.paths)
-            or ancestry[0] in self.ancestors
+            or (not missing_leaf and ancestry[0] in self.ancestors)
             or not self.roots.isdisjoint(ancestry)
         ):
             raise ValueError("shared folder overlaps a protected root")
@@ -313,17 +316,30 @@ def _source_citation(parts: list[Token], citations: list[str]) -> None:
         citations.append(parts[1].content)
 
 
+def safe_metadata(text: str) -> dict:
+    """Reject YAML expansion before construction in graph, lookup and Care."""
+    front = vault_index.FRONTMATTER_RE.match(text)
+    if not front:
+        return {}
+    if front.end(1) - front.start(1) > MAX_FRONTMATTER_CHARS:
+        raise ValueError("Oversized metadata")
+    try:
+        if any(isinstance(token, yaml.tokens.AliasToken)
+               for token in yaml.scan(front.group(1), Loader=vault_index.SAFE_YAML_LOADER)):
+            raise ValueError("Unsupported YAML alias")
+        return vault_index._parse_frontmatter(text)
+    except (yaml.YAMLError, RecursionError, TypeError, OverflowError) as exc:
+        raise ValueError("Invalid metadata") from exc
+
+
 def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> Note | None:
     frontmatter = vault_index.FRONTMATTER_RE.match(text)
     metadata: dict = {}
     if frontmatter:
-        if frontmatter.end(1) - frontmatter.start(1) > MAX_FRONTMATTER_CHARS:
+        try:
+            metadata = safe_metadata(text)
+        except ValueError:
             scan.truncated = True
-        else:
-            try:
-                metadata = vault_index._parse_frontmatter(text)
-            except (RecursionError, ValueError, TypeError):
-                scan.truncated = True
     body = text[frontmatter.end():] if frontmatter else text
     heading, destinations, citations = _markdown_details(body, scan)
     if own and not (metadata or heading):
@@ -334,9 +350,11 @@ def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> N
         heading or path.stem,
     )
     kind = metadata.get("type")
+    aliases = metadata.get("aliases")
     return Note(
         node_id, _display(title, 160), (_display(kind, 48) or "note") if isinstance(kind, str) else "note",
         _related(metadata), destinations, citations,
+        [_display(item, 200) for item in aliases[:32] if isinstance(item, str)] if isinstance(aliases, list) else [],
     )
 
 
@@ -482,6 +500,21 @@ def _open_scan_root(
         os.close(fd)
 
 
+def chat_folder_available(link: SharedBrainLink) -> bool:
+    """Check the pinned folder and approved Git config without a subprocess."""
+    if link.directory_identity is None:
+        return False
+    try:
+        with _open_scan_root(Path(link.path)) as root:
+            if folder_io.directory_registration_identity(root.fd) != link.directory_identity:
+                return False
+            if link.kind == "git" and link.sync_approval:
+                _git_config(root, link)
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _scan(
     root: Path, *, lifetime: str = "", own_prefix: Path | None = None,
     link: SharedBrainLink | None = None, protected: ProtectedRoots | None = None,
@@ -584,6 +617,13 @@ def _registered_links(registration: ConnectedRegistration, workspace: WorkspaceC
     return disk
 
 
+def _overlaps_brain(registration: ConnectedRegistration, link: SharedBrainLink) -> bool:
+    return shared_brain.nested_brain_paths(
+        link.path, (other.path for workspace in (registration.workspaces or {}).values()
+                    for other in workspace.shared_brains),
+    )
+
+
 @contextmanager
 def open_registered_brain(
     config: CiaoConfig, workspace: WorkspaceConfig, registration: ConnectedRegistration,
@@ -595,7 +635,8 @@ def open_registered_brain(
          if entry == link and entry.lifetime_id == link.lifetime_id),
         None,
     )
-    if registered is None or not registered.enabled or registered.directory_identity is None:
+    if (registered is None or not registered.enabled or registered.directory_identity is None
+            or _overlaps_brain(registration, registered)):
         raise ValueError("The linked brain is disabled or not pinned.")
     protected = _protected_roots(config, registration)
     with _open_scan_root(Path(registered.path), link=registered, protected=protected) as directory:
@@ -629,7 +670,7 @@ def build_graph(config: CiaoConfig, workspace: WorkspaceConfig, registration: Co
             continue
         connections.append({"source": name, "target": brain_id})
         registration.verify()
-        if protected is None or link.directory_identity is None:
+        if protected is None or link.directory_identity is None or _overlaps_brain(registration, link):
             incomplete = True
             continue
         try:

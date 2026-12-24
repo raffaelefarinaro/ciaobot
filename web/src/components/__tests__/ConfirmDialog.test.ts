@@ -19,6 +19,7 @@ function find<T extends Element>(selector: string): T {
 
 async function settle() {
   await nextTick()
+  if (pendingConfirm.value?.withReason) await vi.dynamicImportSettled()
   await nextTick()
   await new Promise<void>(resolve => setTimeout(resolve, 0))
 }
@@ -82,6 +83,22 @@ describe('ConfirmDialog', () => {
     expect(document.querySelector('.confirm-action--primary')).toBeNull()
 
     await find<HTMLButtonElement>('.confirm-action--danger').click()
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it('renders a confirm link as the primary action', async () => {
+    const answer = openDialog('Watch the release demos?', {
+      confirmLabel: 'See what’s possible now',
+      confirmHref: 'https://example.com/releases#v2-2-0',
+    })
+    await settle()
+
+    const confirm = find<HTMLAnchorElement>('.confirm-action--primary')
+    expect(confirm.tagName).toBe('A')
+    expect(confirm.getAttribute('href')).toBe('https://example.com/releases#v2-2-0')
+    expect(confirm.textContent).toBe('See what’s possible now')
+    confirm.addEventListener('click', event => event.preventDefault())
+    confirm.click()
     await expect(answer).resolves.toBe(true)
   })
 
@@ -194,18 +211,6 @@ describe('ConfirmDialog', () => {
       const field = find<HTMLTextAreaElement>('.decision-reason textarea')
       field.focus()
       press(field, 'Enter')
-      await settle()
-      expect(pendingConfirm.value).not.toBeNull()
-      pendingConfirm.value?.resolve(false)
-      await answer
-    })
-
-    it('does not confirm on Enter on a chip', async () => {
-      const answer = openReason()
-      await settle()
-      const chip = find<HTMLButtonElement>('.decision-reason .task-chip')
-      chip.focus()
-      press(chip, 'Enter')
       await settle()
       expect(pendingConfirm.value).not.toBeNull()
       pendingConfirm.value?.resolve(false)

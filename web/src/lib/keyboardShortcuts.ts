@@ -1,6 +1,6 @@
 import { isDesktopClient } from './pwaPlatform'
 
-export type ShortcutId = 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
+export type ShortcutId = 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'recentChats' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
 export type SendMode = 'modifier' | 'enter'
 export type ShortcutProfile = 'browser' | 'mac-app' | 'mac-app-legacy'
 
@@ -24,7 +24,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutId, string> = {
   fontIncrease: 'Alt+Equal',
   fontDecrease: 'Alt+Minus',
   closeChat: 'Escape',
-  previousChat: 'Alt+ArrowLeft', nextChat: 'Alt+ArrowRight',
+  previousChat: 'Alt+ArrowLeft', nextChat: 'Alt+ArrowRight', recentChats: 'Alt+KeyR',
   splitChat: 'Mod+Backslash', focusPaneLeft: 'Mod+Alt+BracketLeft', focusPaneRight: 'Mod+Alt+BracketRight',
   workspace1: 'Digit1', workspace2: 'Digit2', workspace3: 'Digit3',
   workspace4: 'Digit4', workspace5: 'Digit5', workspace6: 'Digit6',
@@ -39,7 +39,7 @@ export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
   fontIncrease: 'Increase font size',
   fontDecrease: 'Decrease font size',
   closeChat: 'Close the open chat',
-  previousChat: 'Previous chat', nextChat: 'Next chat',
+  previousChat: 'Previous chat', nextChat: 'Next chat', recentChats: 'Open recently opened chats',
   splitChat: 'Open or close a chat side by side', focusPaneLeft: 'Focus the left chat', focusPaneRight: 'Focus the right chat',
   workspace1: 'Switch to workspace 1', workspace2: 'Switch to workspace 2',
   workspace3: 'Switch to workspace 3', workspace4: 'Switch to workspace 4',
@@ -100,7 +100,7 @@ export function bindingFromEvent(event: KeyboardEvent, allowBareDigit = false, n
   ]
   const browserOwned = new Set(['Mod+KeyT', 'Mod+KeyW', 'Mod+KeyR', 'Mod+KeyL', 'Mod+KeyS', 'Mod+BracketLeft', 'Mod+BracketRight', 'Mod+Equal', 'Mod+NumpadAdd'])
   const canonical = [...modifiers, code].join('+')
-  if (browserOwned.has(canonical) && !(nativeMac && ['Mod+KeyS', 'Mod+Equal'].includes(canonical))) return null
+  if (browserOwned.has(canonical) && !(nativeMac && ['Mod+KeyS', 'Mod+Equal', 'Mod+KeyR'].includes(canonical))) return null
   if (!modifiers.length) return allowBareDigit && /^Digit[1-9]$/.test(code) ? code : null
   return canonical
 }

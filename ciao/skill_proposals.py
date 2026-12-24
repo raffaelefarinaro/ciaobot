@@ -210,7 +210,8 @@ def _item(name: str, text: str, kinds: tuple[str, ...], statuses: tuple[str, ...
     return item
 
 
-def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: bool = False) -> dict[str, Any]:
+def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: bool = False,
+                    statuses: tuple[str, ...] = OPEN_STATUSES) -> dict[str, Any]:
     """The open skill-edit proposals under `<vault_root>/Workspace/Proposals/`. Never raises.
 
     `found` is false when the folder is missing or is not a plain folder;
@@ -242,7 +243,9 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
             skipped += 1
             continue
         try:
-            item = _item(name, raw.decode("utf-8", errors="replace"), kinds)
+            item = _item(name, raw.decode("utf-8", errors="replace"), kinds, statuses)
+            if item is None and statuses == proposal_files.PROPOSAL_STATUSES:
+                skipped += 1
         except (ValueError, RecursionError):
             skipped += 1
             continue
@@ -263,6 +266,21 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
     if include_state:
         result["folder_state"] = folder_state
     return result
+
+
+def learning_history(vault_root: Path) -> dict[str, Any]:
+    """Bounded decision history, without file contents or review credentials."""
+    result = _read_proposals(vault_root, proposal_files.PROPOSAL_TYPES,
+                             statuses=proposal_files.PROPOSAL_STATUSES, include_state=True)
+    items = result["items"]
+    return {
+        "incomplete": bool(result["skipped"] or result["truncated"]
+                           or result["folder_state"] == "unreadable"
+                           or any(i["withheld"] or i["problems"] for i in items)),
+        "items": [{key: i[key] for key in ("type", "status", "created", "target")}
+                  for i in items if i["type"] in (SKILL_EDIT, "automation")
+                  and not i["withheld"] and not i["problems"]],
+    }
 
 
 def read_proposals(vault_root: Path) -> dict[str, Any]:

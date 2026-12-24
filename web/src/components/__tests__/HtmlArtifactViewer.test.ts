@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
+import { useArtifactSelection } from '../../composables/useArtifactSelection'
 import HtmlArtifactViewer from '../HtmlArtifactViewer.vue'
 
 function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$props']> = {}) {
@@ -17,8 +19,73 @@ function mountViewer(props: Partial<InstanceType<typeof HtmlArtifactViewer>['$pr
 }
 
 describe('HtmlArtifactViewer', () => {
+  it('moves the same draft anchor with the frame highlight even when it scrolls offscreen', () => {
+    const container = document.createElement('div')
+    Object.defineProperty(container, 'clientWidth', { value: 800 })
+    const draftAnchor = ref({ top: 200, left: 80 })
+    const original = draftAnchor.value
+    const draftHighlight = ref({ id: '__draft__', selector: 'p', quote: 'hello', draft: true })
+    const wrapper = mountViewer()
+    try {
+      const frame = wrapper.get('iframe').element as HTMLIFrameElement
+      const source = { postMessage: vi.fn() } as unknown as Window
+      Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true })
+      frame.getBoundingClientRect = () => new DOMRect(40, 80, 600, 400)
+      const selection = useArtifactSelection({
+        frameEl: () => frame, containerEl: ref(container), draftAnchor, draftHighlight,
+      })
+      const send = (bottom: number) => window.dispatchEvent(new MessageEvent('message', {
+        source,
+        data: {
+          frame: 'ciao-artifact', type: 'ciao:artifact-comment', action: 'draft-moved',
+          rect: { top: bottom - 20, bottom, left: 10, right: 70 },
+        },
+      }))
+      send(NaN)
+      send(-120)
+      const events = wrapper.emitted<[DOMRect]>('draft-moved')!
+      expect(events).toHaveLength(1)
+      selection.onDraftMoved(events[0][0])
+      expect(draftAnchor.value).toBe(original)
+      expect(original).toEqual({ top: -38, left: 116 })
+      expect(selection.trigger.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('discards stale size checks and downloads the exact resolved file outside the sandbox', async () => {
+    const oversized = () => new Response(null, { status: 413, headers: {
+      'X-Ciao-File-Size': '12582912',
+      'X-Ciao-Display-Path': encodeURIComponent('/vault/first & last.html'),
+    } })
+    let resolveOld!: (response: Response) => void
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(new Promise<Response>(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce(new Response(null))
+      .mockResolvedValueOnce(oversized())
+    const wrapper = mountViewer()
+    try {
+      expect(fetch.mock.calls[0][1]?.method).toBe('HEAD')
+      await wrapper.setProps({ filePath: 'new.html' })
+      resolveOld(oversized())
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(true)
+      await wrapper.setProps({ reloadToken: 43 })
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.get('a[download]').attributes('href')).toBe('/api/workspace-binary?path=%2Fvault%2Ffirst%20%26%20last.html&download=1')
+      await wrapper.setProps({ view: 'code' })
+      expect(wrapper.find('a[download]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      fetch.mockRestore()
+    }
+  })
+
   it('renders the artifact in a frame by default', () => {
     const frame = mountViewer().get('iframe')
+    expect(frame.attributes('title')).toBe('Artifact preview: dashboard.html')
     expect(frame.attributes('src')).toBe(
       '/api/workspace-html?path=Workspace%2Fdashboard.html&t=42',
     )
@@ -41,8 +108,21 @@ describe('HtmlArtifactViewer', () => {
 
   it('emits the requested view when a tab is clicked', async () => {
     const wrapper = mountViewer()
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe('Preview')
     await wrapper.findAll('.hav-tab')[1].trigger('click')
     expect(wrapper.emitted('update:view')).toEqual([['code']])
+    await wrapper.setProps({ view: 'code' })
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe('Code')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it('shows source lines under the toggle until code arrives', async () => {
+    const wrapper = mountViewer({ view: 'code', sourceLoading: true })
+    expect(wrapper.get('[role=status]').attributes('aria-label')).toBe('Loading source')
+    expect(wrapper.findAll('.hav-code .sk-line')).toHaveLength(8)
+    await wrapper.setProps({ sourceLoading: false })
+    expect(wrapper.find('[role=status]').exists()).toBe(false)
+    expect(wrapper.get('.hav-code').text()).toContain('<h1>hi</h1>')
   })
 
   it('shows a source error without hiding the toggle', () => {

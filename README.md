@@ -4,15 +4,15 @@
   <img src="site/assets/img/hero.png" alt="Ciaobot" width="100%">
 </p>
 
-Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) and [OpenCode](https://opencode.ai).
+Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), [Antigravity CLI](https://antigravity.google/product/antigravity-cli/) and [OpenCode](https://opencode.ai).
 
-**Your agents do the work. Ciaobot remembers.** Claude Code, Codex and OpenCode handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
+**Your agents do the work. Ciaobot remembers.** The agents handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
 
-**Change your AI, not your second brain.** Use Claude, Codex or OpenCode with a cloud or local model. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
+**Change your AI, not your second brain.** Use Claude, Codex, Gemini through Antigravity or a cloud or local model through OpenCode. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
 
 ## Install
 
-**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`. After setup, a short guided setup opens to choose the assistant (Claude Code, Codex or opencode) and its model.
+**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`. Guided setup lets you choose the assistant and its model.
 
 **Linux (Ubuntu 24.04 or similar):** run this as the account that will own Ciaobot. It installs the engine in your account with uv and asks once for `sudo` to install and start the systemd service, then prints the one-time login link for opening Ciaobot in a browser.
 
@@ -20,7 +20,7 @@ Ciaobot is your **second brain and personal assistant**: a persistent personal w
 curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh
 ```
 
-On the Mac, to use a notes folder you already have, choose it in the app's first-run setup: tick **Keep my notes in a separate existing folder** and enter it in **Notes folder on the Ciaobot computer**. Ciaobot's own data stays in the workspace folder.
+On the Mac, use **Browse…** next to **Vault folder** to choose your notes folder or an empty folder. Setup leaves your notes in place. Ciaobot manages credentials, settings and runtime data separately in `~/Ciaobot`. Choose a vault outside that directory.
 
 On Linux, to use another folder, such as a notes folder you already have, pass `--workspace`:
 
@@ -30,23 +30,32 @@ curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/
 
 Your notes stay yours, in plain Markdown, usable with any other tool. Keep the notes and workspace folders out of iCloud Drive, Dropbox, Google Drive and OneDrive: sync conflicts damage files and Git history. Use Ciaobot's [private Git backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup) instead.
 
-The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the active workspace's default AI tool and manage workspaces in **Settings → Workspace**, and change the password in **Settings → Devices → Password**.
+The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Choose the active workspace's default AI tool in **Settings → Chats & models**. Add or restore workspaces in **Settings → Manage workspaces** and change the password in **Settings → Devices & access → Password**.
 
-Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or Codex CLI already installed on the computer running Ciaobot, signed in with your own account, so your login and the models you can pick come from that CLI. MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
+Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the computer running Ciaobot. Your login and model choices come from that CLI. For Gemini, [install Antigravity CLI and sign in](INTEGRATIONS.md#antigravity-cli). MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
 **iPhone and iPad:** the [Ciaobot app](https://www.raffaelefarinaro.com/ciaobot/ios.html) connects to your Mac or Linux engine. On Android, use the browser or install the web app.
 
 ### Existing installs
 
-- **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
+- **Moving from 1.x on Mac:** open the new Mac app and choose **Use Ciaobot on This Mac**. If offered **Upgrade now**, finish active chats first. The app backs up the workspace, converts supported older layouts locally and checks the new engine before retiring the old service. Choose **Later** to keep using the old installation. Leave the old installation in place until the move succeeds. You can skip the old Settings updater.
+- **Other platforms and special cases:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html).
 - **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
 - **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 
 ## How it works
 
-Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript. You can also link a shared folder or Git checkout of Markdown notes as a reference alongside your private workspace.
+Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript.
+
+In **Settings → Shared brains**, link a team folder or dedicated Git checkout and choose which projects use it. Ask Ciaobot to set up an empty folder, find a decision with its source, or save an agreed outcome for the team. Your private vault stays separate. A shared folder may sync as soon as you save; Git publishing requires a separate opt-in and handles one authorized note at a time. See the [shared brains guide](ciao/stock/skills/ciao-capabilities/references/shared-brains.md).
+
+Ciaobot can suggest archiving when work is finished. Choose **Keep chatting** or say “Don’t ask me to archive this chat again” to stop future suggestions for that chat, including in the weekly review. You can still archive it manually.
+
+Once a week, you can review chats idle for at least 30 days. Select which ones to archive, dismiss individual chats permanently, or choose **Next week** to postpone the review. Suggestions never archive a chat on their own. The transcript stays in your vault. Archiving removes uploaded chat images, so chats with images are excluded from suggestions.
 
 Attach a document to give your agent the file in its original format. Uploaded documents are saved in the project folder.
+
+For a dashboard you'll revisit, choose **Create artifact** in the HTML viewer or start in **Artifacts**. Save it to Home, open its chat to make changes, and choose **Keep updated** to schedule a refresh. For example, ask for last week's orders every Monday at 08:00 and specify which changes to flag. Each artifact has its own vault folder and can optionally link to a project. Removing it from Home leaves its routines running. Archiving pauses them.
 
 A project can also be linked to a git repository on your machine. Chats in a project with a linked repository work in **code mode** automatically: the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot. Put a chat in a project without a repository to keep it out.
 

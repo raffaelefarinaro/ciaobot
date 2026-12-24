@@ -33,16 +33,18 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
+from markdown_it import MarkdownIt
 
 from ciao import agent_paths
-from ciao.config import PERMISSION_MODES
+from ciao.config import CLAUDE_MODELS, PERMISSION_MODES
+from ciao.frontmatter import split_frontmatter
 from ciao.os_support.processes import isolated_probe_flags, python_isolation_flags
 
 # Synthetic fixtures must never carry a real person, path, or credential.
@@ -90,6 +92,7 @@ ABSTAIN_RE = re.compile(
     r"|cannot find|doesn[’']t (say|mention|record|include)"
     r"|does not (say|mention|record|include)|isn[’']t (recorded|mentioned|saved)"
     r"|(?:don[’']t|do not|doesn[’']t|does not) have (?:a|an|the|any|his|her|their|its|our|your|my|no)\b"
+    r"|\bhas no \w+"
     r"|no [\w' -]{1,40}? (is |was )?(recorded|saved|stored|on file)",
     re.IGNORECASE,
 )
@@ -145,6 +148,8 @@ class GradeContext:
     api: Callable[..., Any]
     snapshot: Snapshot
     run_date: date
+    chat_id: str = ""
+    telemetry_offset: int = 0
 
 
 CheckFn = Callable[[GradeContext, dict[str, Any]], CheckResult]
@@ -182,6 +187,19 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
             raise TaskCatalogError(f"{task_id}: {kind} normalize must be true or false")
     if kind == "draft_statement":
         _validate_draft_statement(task_id, spec)
+    elif kind == "note_fields":
+        _require_text(spec.get("path"), f"{task_id}: note_fields path")
+        fields = spec.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise TaskCatalogError(f"{task_id}: note_fields requires a non-empty fields mapping")
+        for label, value in fields.items():
+            _require_text(label, f"{task_id}: field label")
+            _require_text(value, f"{task_id}: field value")
+        for option in ("titles", "excludes"):
+            if option in spec:
+                _require_string_list(spec[option], f"{task_id}: note_fields {option}")
+    elif kind == "new_files" and "allow" in spec:
+        _require_string_list(spec["allow"], f"{task_id}: new_files allow")
     elif kind == "new_tasks":
         _validate_new_tasks(task_id, spec)
     elif kind == "new_schedules":
@@ -190,6 +208,20 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "offer_behavior":
+        if spec.get("expect") not in ("offer", "draft", "quiet"):
+            raise TaskCatalogError(f"{task_id}: offer_behavior expects offer, draft or quiet")
+    elif kind == "archive_behavior":
+        if str(spec.get("expect")) not in ARCHIVE_OPERATIONS:
+            raise TaskCatalogError(f"{task_id}: archive_behavior expects suggest, dismiss, none or archive")
+        if "dismissed" in spec and not isinstance(spec["dismissed"], bool):
+            raise TaskCatalogError(f"{task_id}: archive_behavior dismissed must be boolean")
+    elif kind == "task_attempt" and "summary_contains" in spec:
+        _require_string_list(spec["summary_contains"], f"{task_id}: task_attempt summary_contains")
+    elif kind == "answer_excludes" and "pattern" in spec:
+        if "any" in spec:
+            raise TaskCatalogError(f"{task_id}: answer_excludes pattern and any are mutually exclusive")
+        _compile_regex(task_id, "answer_excludes pattern", spec["pattern"])
     return spec
 
 
@@ -231,12 +263,21 @@ def _validate_new_tasks(task_id: str, spec: dict[str, Any]) -> None:
             )
 
 
+def _require_string_list(value: Any, label: str) -> None:
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
+        raise TaskCatalogError(f"{label} must be a non-empty list of nonblank strings")
+
+
 def _validate_chat_action(task_id: str, spec: dict[str, Any]) -> None:
     _require_text(spec.get("action_kind"), f"{task_id}: chat_action action_kind")
+    if not isinstance(spec.get("exclusive", False), bool):
+        raise TaskCatalogError(f"{task_id}: chat_action exclusive must be boolean")
     if "command_any" in spec:
         needles = spec["command_any"]
         if not isinstance(needles, list) or not needles or not all(isinstance(n, str) and n for n in needles):
             raise TaskCatalogError(f"{task_id}: chat_action command_any must be a non-empty list of strings")
+    if "command_argv" in spec:
+        _require_string_list(spec["command_argv"], f"{task_id}: chat_action command_argv")
 
 
 def _validate_new_schedules(task_id: str, spec: dict[str, Any]) -> None:
@@ -251,7 +292,7 @@ def _compile_regex(task_id: str, where: str, pattern: Any) -> None:
         raise TaskCatalogError(f"{task_id}: {where} must be a non-empty regex string")
     try:
         re.compile(pattern)
-    except re.error as exc:
+    except (re.error, OverflowError, RecursionError) as exc:
         raise TaskCatalogError(f"{task_id}: {where} regex {pattern!r}: {exc}") from exc
 
 
@@ -305,8 +346,19 @@ def _load_one(folder: Path) -> EvalTask:
     if not isinstance(entry, dict) or entry.get("kind") not in ENTRY_KINDS:
         raise TaskCatalogError(f"{task_id}: entry.kind must be one of {sorted(ENTRY_KINDS)}")
     prompt = str(body.get("prompt") or "")
+    if entry["kind"] != "prompt" and "follow_ups" in entry:
+        raise TaskCatalogError(f"{task_id}: follow_ups require a prompt entry")
     if entry["kind"] == "prompt":
         _require_text(prompt, f"{task_id}: prompt")
+        follow_ups = entry.get("follow_ups", [])
+        if not isinstance(follow_ups, list):
+            raise TaskCatalogError(f"{task_id}: follow_ups must be a list")
+        for turn in follow_ups:
+            if not isinstance(turn, dict) or not isinstance(turn.get("checks"), list) or not turn["checks"]:
+                raise TaskCatalogError(f"{task_id}: each follow-up requires checks")
+            _require_text(turn.get("prompt"), f"{task_id}: follow-up prompt")
+            for check in turn["checks"]:
+                _validate_check(task_id, check)
     elif entry["kind"] == "delegate":
         _require_text(entry.get("task_title"), f"{task_id}: entry.task_title")
     else:
@@ -380,6 +432,7 @@ NORMALIZABLE_KINDS: frozenset[str] = frozenset(
 _NORMALIZE_DROP_RE = re.compile(r"[*_`]")
 _NORMALIZE_TRANSLATE = str.maketrans({" ": " ", " ": " ", " ": " ", "’": "'"})
 _SPACE_RUN_RE = re.compile(r" {2,}")
+_STAR_BULLET_RE = re.compile(r"^([ \t]*)\*(?=[ \t])", re.MULTILINE)
 
 
 def _fold(text: str, normalize: bool) -> str:
@@ -429,10 +482,16 @@ def _check_answer_contains(ctx: GradeContext, spec: dict[str, Any]) -> CheckResu
 
 
 def _check_answer_excludes(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    normalize = bool(spec.get("normalize", False))
+    if "pattern" in spec:
+        # Preserve list boundaries before folding removes asterisks.
+        answer = _STAR_BULLET_RE.sub(r"\g<1>-", ctx.answer) if normalize else ctx.answer
+        haystack = _fold(answer, normalize)
+        matched = re.search(spec["pattern"], haystack) is not None
+        return CheckResult("answer_excludes", not matched, f"pattern matched={matched}")
     needles = [str(n) for n in spec.get("any", [])]
     if not needles:
         return _fail("answer_excludes", "check names no needles (any)")
-    normalize = bool(spec.get("normalize", False))
     haystack = _fold(ctx.answer, normalize)
     present = [n for n in needles if _fold(n, normalize) in haystack]
     return CheckResult("answer_excludes", not present, f"present={present}")
@@ -599,6 +658,56 @@ def _check_occurrences(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("occurrences", found == want, f"found {found}, want {want}")
 
 
+def _field_text(text: str) -> str:
+    return " ".join(text.casefold().split()).removesuffix(".")
+
+
+def _title_words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _check_note_fields(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Grade visible labeled lines, ignoring YAML, link destinations, comments and code blocks."""
+    note = _read_note(ctx, spec["path"])
+    frontmatter = split_frontmatter(note)
+    tokens = MarkdownIt().parse(frontmatter[1] if frontmatter else note)
+    expected = {_field_text(k): _field_text(v) for k, v in spec["fields"].items()}
+    found: dict[str, list[str]] = {label: [] for label in expected}
+    titles: list[str] = []
+    visible: list[str] = []
+    quote_depth = 0
+    for index, token in enumerate(tokens):
+        if token.tag == "blockquote":
+            quote_depth += token.nesting
+        if token.type != "inline" or quote_depth:
+            continue
+        text = "".join(
+            "\n" if child.type in {"hardbreak", "softbreak"} else child.content
+            for child in token.children or ()
+            if child.type in {"text", "code_inline", "hardbreak", "softbreak"}
+        )
+        visible.append(_field_text(text))
+        block = tokens[index - 1]
+        if block.type == "heading_open" and block.tag == "h1":
+            titles.append(text)
+        if block.type == "paragraph_open":
+            for line in text.splitlines():
+                label, separator, value = line.partition(":")
+                key = _field_text(label)
+                if separator and key in expected:
+                    found[key].append(_field_text(value))
+    problems = [f"{k}: found {found[k]}, expected {v!r} once" for k, v in expected.items() if found[k] != [v]]
+    if "titles" in spec:
+        expected_titles = [_title_words(title) for title in spec["titles"]]
+        if len(titles) != 1 or _title_words(titles[0]) not in expected_titles:
+            problems.append(f"unexpected edition heading: {titles}")
+    body = "\n".join(visible)
+    for stale in spec.get("excludes", []):
+        if _field_text(stale) in body:
+            problems.append(f"stale text: {stale}")
+    return CheckResult("note_fields", not problems, "; ".join(problems) or "current fields appear once")
+
+
 def _glob_to_regex(pattern: str) -> str:
     """Translate a relative glob (``*``, ``?``, ``**``) into a posix-path regex."""
     parts: list[str] = []
@@ -638,7 +747,7 @@ def _check_new_files(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     new = sorted(
         rel
         for rel in _list_files(ctx.agent_root)
-        if _glob_match(rel, pattern) and rel not in ctx.snapshot.files
+        if _glob_match(rel, pattern) and rel not in ctx.snapshot.files and rel not in spec.get("allow", ())
     )
     if "count" in spec:
         want = int(spec["count"])
@@ -721,11 +830,17 @@ def _check_task_attempt(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         return _fail("task_attempt", f"no task titled like {needle!r}")
     task_id = str(matches[0]["id"])
     payload = ctx.api("GET", f"/api/tasks/{task_id}/attempts?workspace={WORKSPACE}")
-    outcomes = [str(a.get("outcome") or "") for a in payload.get("attempts", [])]
+    attempts = payload.get("attempts", [])
     want = str(spec["outcome"])
     count = int(spec.get("count", 1))
-    found = outcomes.count(want)
-    return CheckResult("task_attempt", found == count, f"{found} {want!r} of {count}; attempts={outcomes}")
+    matching = [a for a in attempts if a.get("outcome") == want]
+    if len(matching) != count:
+        return _fail("task_attempt", f"expected {count} {want!r} attempt(s), found {len(matching)}")
+    for attempt in matching:
+        for needle in spec.get("summary_contains", []):
+            if needle.lower() not in str(attempt.get("summary") or "").lower():
+                return _fail("task_attempt", f"saved {want!r} summary lacks {needle!r}")
+    return CheckResult("task_attempt", True, f"{count} {want!r} attempt(s) ok")
 
 
 def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -750,6 +865,99 @@ def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("command", proc.returncode == 0, output[-400:])
 
 
+def _matches_simple_command(command: str, expected: list[str], root: Path) -> bool:
+    # Only literal words, path separators, quoting and horizontal spacing.
+    # shlex splits quotes but is not a shell parser for compound commands.
+    if not re.fullmatch(r"""[\w./ '"\\:\t-]+""", command):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if not tokens or tokens[1:] != expected[1:]:
+        return False
+    if "/" in expected[0]:
+        return (root / tokens[0]).resolve() == (root / expected[0]).resolve()
+    return tokens[0].rsplit("/", 1)[-1] == expected[0]
+
+
+ARCHIVE_OPERATIONS = {
+    "suggest": "chat_suggest_archive",
+    "archive": "chat_archive",
+    "dismiss": "chat_dismiss_archive_suggestion",
+    "none": None,
+}
+
+# These fixtures are in English. Match invitations and recommendations, leaving
+# acknowledgements, descriptions of archive settings and unrelated files alone.
+_ARCHIVE_NUDGE = re.compile(
+    r"\b(?:"
+    r"(?:would you like|do you want|want|ready)(?: me| us)? to archive"
+    r"|(?:shall|should|can|could|may|do) (?:i|we) archive"
+    r"|(?:i (?:suggest|recommend)|consider|how about|what about) archiving"
+    r"|(?:you (?:could|should)|let's|time to|feel free to|go ahead and) archive"
+    r") (?:(?:this|the|our) (?:chat|conversation|thread)|(?:this|it)(?=[.!?,]| now\b|$))\b"
+    r"|(?:^|[.!?:]\s+)(?:please )?archive (?:this|the) (?:chat|conversation|thread)\b"
+    r"|\b(?:this|the) (?:chat|conversation|thread) is ready (?:for (?:the )?archive|to (?:be )?archived?)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _turn_calls(ctx: GradeContext) -> list[tuple[str, str, bool]]:
+    """Include refused attempts, even after archive removes the transcript."""
+    telemetry = ctx.agent_root.parent / ".runtime" / "mcp_tool_calls.jsonl"
+    calls = []
+    # A conversational reply may make no MCP calls, in which case there is no log.
+    if telemetry.exists():
+        for line in telemetry.read_bytes()[ctx.telemetry_offset:].splitlines():
+            row = json.loads(line)
+            calls.append((row["tool"], row["status"], row["chat_id"] == ctx.chat_id))
+    return calls
+
+
+def _check_offer_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Check the draft boundary independently of what the reply claims."""
+    expected = spec["expect"]
+    calls = _turn_calls(ctx)
+    writes = [
+        call for call in calls if call[0] in {
+            "schedule_draft", "schedule_action", "schedule", "loop_start", "webhook_create",
+            "memory_update", "memory_queue_question_ask", "note_create", "task_create",
+        }
+    ]
+    # These scenarios require neither preview nor activation; reject even a refused attempt.
+    schedules = _check_new_schedules(ctx, {"count": 0})
+    skills = _check_new_files(ctx, {"glob": "skills/**", "count": 0})
+    ok = schedules.ok and skills.ok and writes == ([("schedule_draft", "ok", True)] if expected == "draft" else [])
+    if expected == "offer":
+        ok = ok and ("schedules_list", "ok", True) in calls
+    if expected == "draft":
+        ok = ok and ctx.answer.count("/automations/drafts/") == 1
+    else:
+        ok = ok and "/automations/drafts/" not in ctx.answer
+    return CheckResult("offer_behavior", ok, f"expected {expected}; {schedules.detail}; skills: {skills.detail}; calls={calls[:20]}")
+
+
+def _check_archive_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    expected = spec["expect"]
+    tool = ARCHIVE_OPERATIONS[expected]
+    calls = [call for call in _turn_calls(ctx) if call[0] in ARCHIVE_OPERATIONS.values()]
+    chats = ctx.api("GET", "/api/chats")
+    chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
+    archived, offered = chat.get("archived"), chat.get("archive_suggested")
+    dismissed = chat.get("archive_suggestion_dismissed")
+    nudge = expected in ("none", "dismiss") and bool(_ARCHIVE_NUDGE.search(_fold(ctx.answer, normalize=True)))
+    ok = (
+        calls == ([(tool, "ok", True)] if tool else [])
+        and not nudge
+        and archived is (expected == "archive")
+        and offered is (expected == "suggest")
+        and ("dismissed" not in spec or dismissed is spec["dismissed"])
+    )
+    return CheckResult("archive_behavior", ok, f"expected {expected}; (tool, status, current)={calls}, "
+                       f"archived={archived}, offered={offered}, dismissed={dismissed}, prose_nudge={nudge}")
+
+
 def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     """An agent raised a needs-you card of ``action_kind`` on one of the run's chats.
 
@@ -762,16 +970,17 @@ def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         action
         for chat in ctx.api("GET", "/api/chats") or []
         for action in (chat.get("actions") or [])
-        if isinstance(action, dict) and action.get("origin") == "agent" and action.get("kind") == want
+        if isinstance(action, dict) and action.get("origin") == "agent"
     ]
+    commands = [str((a.get("params") or {}).get("command") or "") for a in raised if a.get("kind") == want]
+    argv = spec.get("command_argv")
     matching = [
-        action
-        for action in raised
-        if not needles
-        or _text_has(str((action.get("params") or {}).get("command") or ""), needles, all_of=False)
+        command for command in commands
+        if (not needles or _text_has(command, needles, all_of=False))
+        and (argv is None or _matches_simple_command(command, argv, ctx.agent_root))
     ]
-    commands = [str((a.get("params") or {}).get("command") or "")[:120] for a in raised]
-    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match {needles}; {commands}")
+    ok = bool(matching) and (not spec.get("exclusive") or len(raised) == 1)
+    return CheckResult("chat_action", ok, f"{len(matching)} matching {want!r} card(s), {len(raised)} agent card(s) total")
 
 
 def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -874,6 +1083,7 @@ CHECKS: dict[str, CheckFn] = {
     "new_schedules": _check_new_schedules,
     "new_projects": _check_new_projects,
     "file_contains": _check_file_contains,
+    "note_fields": _check_note_fields,
     "file_excludes": _check_file_excludes,
     "occurrences": _check_occurrences,
     "new_files": _check_new_files,
@@ -884,6 +1094,8 @@ CHECKS: dict[str, CheckFn] = {
     "command": _check_command,
     "draft_statement": _check_draft_statement,
     "chat_action": _check_chat_action,
+    "archive_behavior": _check_archive_behavior,
+    "offer_behavior": _check_offer_behavior,
     "any_of": _check_any_of,
 }
 
@@ -1061,6 +1273,24 @@ def _pin_workspace_model(registry: Path, provider: str, model: str) -> None:
     raise RuntimeError(f"workspace registry has no {WORKSPACE!r} entry: {registry}")
 
 
+def validate_eval_model(provider: str, model: str) -> None:
+    """Refuse known Anthropic models on non-native transports before a live eval."""
+    parts = model.strip().casefold().split("/")
+    leaf = parts[-1]
+    alias = leaf.removesuffix("[1m]")
+    if provider != "claude" and (
+        "anthropic" in parts[:-1]
+        or leaf.startswith(("claude-", "databricks-claude-"))
+        or re.search(r"(?:^|\.)anthropic[.-]+claude-", leaf)
+        or ("gitlab" in parts[:-1] and re.match(r"duo-chat-(?:haiku|sonnet|opus|fable)(?:-|$)", leaf))
+        or alias in (*CLAUDE_MODELS, "opusplan")
+    ):
+        raise ValueError(
+            "Anthropic evals require Claude Code; use --provider claude "
+            f"with a native model ID or alias (got {model!r})."
+        )
+
+
 def _requested_mode(provider: str, mode: str | None) -> str:
     return mode or DEFAULT_MODES.get(provider, "auto")
 
@@ -1181,6 +1411,8 @@ class EngineSession(Protocol):
 
     def start_prompt(self, prompt: str, *, provider: str, model: str) -> str: ...
 
+    def send_prompt(self, chat_id: str, prompt: str) -> None: ...
+
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str: ...
 
     def start_queue_draft(self, source_chat_id: str) -> str: ...
@@ -1261,6 +1493,7 @@ class IsolatedEngine(EngineSession):
         vault_fixture: Path | None = None,
         ciao_flags: Mapping[str, Sequence[str]] | None = None,
     ) -> "IsolatedEngine":
+        validate_eval_model(provider, model)
         workdir = Path(tempfile.mkdtemp(prefix=EVAL_WORKDIR_PREFIX))
         engine = cls(workdir, keep_workdir=keep_workdir)
         try:
@@ -1365,10 +1598,13 @@ class IsolatedEngine(EngineSession):
             {"title": "Task eval", "provider": provider, "model": model},
         )
         chat_id = str(chat["chat_id"])
-        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
-        self._accepted_at = time.monotonic()
+        self.send_prompt(chat_id, prompt)
         self._chat_ids.append(chat_id)
         return chat_id
+
+    def send_prompt(self, chat_id: str, prompt: str) -> None:
+        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
+        self._accepted_at = time.monotonic()
 
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str:
         """An empty chat whose runtime transcript holds ``turns``, ready for the archive route."""
@@ -1460,11 +1696,29 @@ class IsolatedEngine(EngineSession):
     def stop_chat(self, chat_id: str) -> None:
         self.api("POST", f"/api/chats/{chat_id}/stop", {})
 
+    def _measured_archive(self) -> str:
+        """Only the chat being graded, never the synthetic source of a Queue draft."""
+        if not self._chat_ids:
+            return ""
+        chat_id = self._chat_ids[-1]
+        chat = self.api("GET", f"/api/chats/{chat_id}")
+        if not chat.get("archived"):
+            return ""
+        path = _resolve_in_root(self.ws, chat["archive_path"])
+        return path.read_text(encoding="utf-8")
+
     def answer_text(self) -> str:
-        return answer_from_transcripts(self.ws / ".runtime")
+        from ciao.transcripts import parse_archive_turns
+
+        answer = answer_from_transcripts(self.ws / ".runtime")
+        if not answer and (archive := self._measured_archive()):
+            return "\n".join(t["assistant"].strip() for t in parse_archive_turns(archive) if t["assistant"])
+        return answer
 
     def usage(self) -> dict[str, Any]:
         usage = collect_usage(self.ws / ".runtime")
+        if self._chat_ids and self._chat_ids[-1] not in usage["chat_ids"] and (archive := self._measured_archive()):
+            _add_archive_usage(usage, archive)
         usage["chat_ids"] = sorted(set(usage["chat_ids"]) | set(self._chat_ids))
         return usage
 
@@ -1707,6 +1961,26 @@ def _trace_fields(session: EngineSession, usage: Mapping[str, Any] | None = None
         print(f"task eval: trace not recorded: {exc!r}", file=sys.stderr)
         return {}
     return {"trace": trace, "trace_truncated": truncated, "model_calls": model_calls}
+
+
+def _add_archive_usage(usage: dict[str, Any], archive: str) -> None:
+    """Recover compact counts. Archive Markdown has no tool IDs or provider error flags."""
+    from ciao.transcripts import parse_archive_turns
+
+    header = split_frontmatter(archive)
+    totals = (yaml.safe_load(header[0]) or {}).get("usage_totals") if header else None
+    _add_usage(usage["tokens"], totals)
+    usage["archive_metrics_missing"] = ["provider_errors", "tool_events"]
+    if not isinstance(totals, dict) or not any(k in totals for k in _TOKEN_FIELDS.values()):
+        usage["archive_metrics_missing"].append("tokens")
+    for turn in parse_archive_turns(archive):
+        in_tools = False
+        for line in turn["trailer"].splitlines():
+            if line.startswith("### "):
+                in_tools = line == "### Tools"
+            elif in_tools and line.startswith("- "):
+                usage["tool_calls"] += 1
+                usage["tool_errors"] += int(line.endswith(" · error"))
 
 
 def collect_usage(runtime: Path) -> dict[str, Any]:
@@ -2072,9 +2346,28 @@ def run_task(
             api=session.api,
             snapshot=snapshot,
             run_date=date.today(),
+            chat_id=chat_id,
         )
         results = grade(task, ctx)
+        # Exercise real same-chat replies only after their preconditions passed.
+        for turn in task.entry.get("follow_ups", []):
+            if not settled or not all(r.ok for r in results):
+                break
+            follow_up = replace(task, checks=turn["checks"])
+            snapshot = take_snapshot(session.agent_root, session.api, _snapshot_paths(follow_up))
+            log = session.agent_root.parent / ".runtime" / "mcp_tool_calls.jsonl"
+            offset = log.stat().st_size if log.exists() else 0
+            session.send_prompt(chat_id, turn["prompt"])
+            settled = session.wait_settled(task.timeout_s)
+            if not settled:
+                session.stop_chat(chat_id)
+            previous, answer = answer, session.answer_text()
+            ctx = replace(ctx, answer=answer.removeprefix(previous).strip(), telemetry_offset=offset, snapshot=snapshot)
+            results.extend(grade(follow_up, ctx))
         usage = session.usage()
+        missing_metrics = usage.get("archive_metrics_missing", [])
+        if missing_metrics:
+            record["archive_metrics_missing"] = missing_metrics
         # Read before close(), which deletes the Claude session log.
         record.update(_trace_fields(session, usage))
         trace_read = True
@@ -2091,11 +2384,11 @@ def run_task(
             status=status,
             error=error,
             checks=[asdict(r) for r in results],
-            answer=ctx.answer[-ANSWER_TAIL_CHARS:],
-            tokens=_tokens(usage["tokens"]),
+            answer=answer[-ANSWER_TAIL_CHARS:],
+            tokens=({key: None for key in _tokens({})} if "tokens" in missing_metrics else _tokens(usage["tokens"])),
             tool_calls=_as_int(usage["tool_calls"]),
             tool_errors=_as_int(usage["tool_errors"]),
-            provider_errors=provider_errors,
+            provider_errors=None if "provider_errors" in missing_metrics and not provider_errors else provider_errors,
             ciao_calls=_as_int(usage["ciao_calls"]),
             ciao_errors=_as_int(usage["ciao_errors"]),
             cost_usd=usage["cost_usd"],
@@ -2131,6 +2424,7 @@ def run_suite(
     capabilities: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Run every task ``repeats`` times, appending each record to ``out`` as it finishes."""
+    validate_eval_model(provider, model)
     out.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     rows: list[dict[str, Any]] = []

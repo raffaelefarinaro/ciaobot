@@ -7,7 +7,28 @@ sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
 
-Needs Xcode 16+ (the iOS 18 SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Needs Xcode 26 or newer, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and iOS 18+.
+Use Xcode's default Swift package checkout location inside DerivedData so the
+app build can copy FluidAudio and its dependencies' notices into `ThirdPartyLicenses`.
+For physical devices install stable Rust and run `rustup target add aarch64-apple-ios`.
+The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
+SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
+The device build checks and installs [Rust dependency notices](../mac/Phonon/RustNotices.txt)
+in `Ciaobot.app/ThirdPartyLicenses/RustNotices.txt` using the shared
+[Phonon packaging script](../mac/docs/reference.md#phonon-dependency-notices).
+Simulator builds skip the decoder and its notices.
+The first build needs network access. English replies and Listen work offline,
+starting with the first sentence and streaming 80 ms buffers ahead of playback.
+To add playback voices or dictation, install the model in Settings → Voice on
+the Mac first. Connect the iPhone to that Mac over HTTPS (including Tailscale),
+sign in, then open Settings → Voice on the phone and confirm the copy.
+The phone checks the files against its own catalog. Installed models are shared
+across servers on this device and usable without a connection for inference.
+After copying Phonon 4.5M, choose one of its built-in voices in **Voice**.
+The phone remembers the choice independently of the Mac until you remove the model.
+Removing a phone copy leaves the Mac copy intact. The phone never fetches
+weights from vendors or sends audio or text to the Mac for speech processing.
+Apple speech is available when a local voice is unavailable.
 
 ```bash
 cd ios
@@ -26,10 +47,102 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## How it works
 
-- **Pairing.** Scan the QR code in Settings → Devices (or
+- **Apple on-device recognition.** `{op: "listen", id, language}` uses the selected
+  language (`auto` uses the device locale for Apple). Conversations and playback
+  interruption detection always use Apple, as does dictation by default.
+  On iOS 26+, Apple recognition uses SpeechAnalyzer with an
+  installed language model. Only microphone permission is required. If the
+  model is unavailable, listening reports the affected locale and asks you
+  to choose an installed language. On iOS 18–25, Apple's legacy recognizer
+  requires on-device recognition and Speech Recognition permission, so the
+  app retains `NSSpeechRecognitionUsageDescription` for those versions.
+  Playback never prompts: without permission or a model the reply continues
+  without interruption detection.
+- **Trusted activation.** Microphone capture requires a genuine gesture in
+  the paired main frame (observed in an isolated WebKit content world) or an
+  authenticated foreground Voice or Dictate AppIntent. A URL never grants
+  microphone access. The intent grants one matching `listen` on the newly
+  created chat for one second, after the visible composer is ready. Interruption
+  during microphone preparation cancels the widget start. Only a nonempty
+  transcript in an active conversation allows a follow-up for five minutes.
+  Dictation never grants another listen. Ending the conversation, leaving the
+  page or backgrounding the app clears the follow-up.
+- **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
+  awake between turns, including while waiting for a reply. Send `active: false`
+  on close. Capture and playback (including Listen) also keep the screen awake.
+  Backgrounding, navigating away, or an audio error releases the hold. If the
+  monitored playback engine cannot start, the app retries the first buffer
+  without microphone monitoring. Playback failures report `error` rather than `end`.
+- **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
+  `speak` can include `phrases`, nonempty
+  strings joined by one space to reproduce `text` exactly (up to 2,000 UTF-16
+  units). The bridge sends `{id, type: "phrase", text: "0"}` with the zero-based
+  index as each phrase reaches playback. Missing or invalid metadata uses
+  whole-text playback without phrase events.
+- **Listen controls.** With `window.ciaoVoicePause` set to true, send
+  `{op: "pause", id}` or `{op: "resume", id}` using the current standalone
+  `speak` ID (omit `monitor`). Pause holds the player and phrase highlights
+  even while audio loads. Stop discards the queue.
+- **Standalone dictation.** Add `continuous: true` to `listen` to record across
+  pauses and recognition segments without a silence deadline or 60-second cap.
+  Wait for `recording` after `preparing` before speaking.
+  Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
+  On a physical iPhone or iPad, Settings → Voice lets you copy from your Mac or remove
+  [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
+  (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+  A verified copy selects Fluid. Existing installations keep using Fluid until
+  you choose **Apple Dictation**. Switch between the two in Settings → Voice
+  without deleting the model. The choice persists across restarts for all
+  servers on this device. Removing Fluid resets dictation to Apple.
+  When the app opens or returns to the foreground, it starts loading the selected,
+  verified Fluid model locally. Installing or selecting Fluid also starts a load.
+  This uses neither the microphone nor the network. After microphone permission,
+  standalone dictation waits up to two seconds for the Fluid decoder, sharing
+  any pending load. If it takes longer, that recording uses Apple on-device
+  recognition. A late Fluid result cannot start or switch the recording.
+  Each recording gets its own decoder. A memory warning drops the
+  cached weights, so the next recording may spend longer in `preparing`.
+  Fluid needs only microphone permission;
+  `auto` detects any of its 25 languages. Audio stays in memory on the device.
+  Both engines send microphone levels while recording. Apple keeps its incremental
+  recognition results on device. After Stop the page receives one transcript to
+  insert at the saved caret. If Apple takes longer than eight seconds to finalize
+  standalone dictation, the app cancels any pending Send and keeps your text and
+  manual edits. The eight-second timeout does not apply to Fluid. Finish a Fluid recording
+  before 30 minutes to stay within the audio buffer limit. Unsupported languages,
+  missing models, initialization failures and Simulator use Apple on-device
+  recognition. A failure after capture starts reports an error without replaying audio.
+  A Fluid `recording` event includes `text: "fluid"`. After Stop, switching apps
+  releases microphone access and clears activation. The finished take stays in
+  memory and returns only to the same visible page. If iOS interrupts inference,
+  the app retries locally once on return. Cancel, navigation and server changes
+  discard the take. Force-quitting the app also loses it.
+- **Conversation turns.** After the first words, the native bridge sends
+  `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
+  the remaining milliseconds whenever the deadline changes, or `"0"` to clear
+  it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
+  Pressing sends `{op: "extend", id}` every 800 ms while held. Each extension
+  resets the 3.35-second pause without starting the mic.
+  Speech at or above −54 dBFS renews the countdown while recognition catches
+  up, for at most six seconds after new words or an extension.
+  SpeechAnalyzer keeps one input stream across phrase boundaries and when
+  you interrupt a reply. Captions and the final transcript exclude playback
+  echo. On iOS 18–25, an early final commits one phrase and starts a fresh task
+  on the same input tap, including after a playback interruption. With segment
+  timings, up to 800 ms of audio after the last word can carry across the
+  switch. The operation ID, countdown and original 60-second recording cap
+  survive the switch. Manual finish and expiry stop capture and drain the
+  last task; a silent replacement keeps the earlier words.
+- **Pairing.** Scan the QR code in Settings → Devices & access (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.
+- **Download Anyway.** Tap the oversized HTML viewer's link to save the original
+  `.html` or `.htm` in Files. An isolated main-frame listener checks for a real
+  click. The active server's web view streams the attachment to a temporary
+  directory using its existing session. Redirects are refused. Saving, cancelling,
+  changing routes, losing or replacing the sign-in cookie, or a transfer error
+  clears the temporary copy. The app rechecks the session before opening Files.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No
@@ -40,7 +153,18 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
-- **No banner for a confirmed on-screen result.** The active, uncovered page of the notification’s server must confirm a visible toast for the same event ID within 500 ms. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
+- **Notification settings.** `await window.ciaobotNative.notifications(action)`
+  accepts `status`, `enable`, `disable` or `openSettings` from the paired main
+  frame. Changes and opening Settings require the active, visible server, a
+  current signed-in session and confirmation in a native alert. Cancelling
+  returns the unchanged status. The result is `off` for
+  a local opt-out, otherwise `on` (including provisional permission), `denied`,
+  `notDetermined` or `unavailable` if the operation cannot be performed.
+  `enable` can prompt; `openSettings` opens the app’s iOS notification settings.
+  Read `status` again on return. The preference defaults to enabled for existing
+  and new installs and covers every server on this device. Disabling clears
+  queued and delivered notifications and the icon badge; in-app toasts and widgets continue.
+- **Foreground replies.** With notifications enabled, the active, uncovered page of the notification’s server has 500 ms to confirm delivery. Ordinary replies appear in the conversation or as unread activity. Engine notices and failures require a visible toast for the same event ID. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
 - **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Medium and large Chats widgets fit whole rows between the header and footer. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
   circular, rectangular) use the app's own tiers, words and glyphs — needs you,
   unread, working, earlier, with the sidebar's alert triangle, unread eye and
@@ -48,8 +172,24 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   They show the age of the data when the server can't be reached. The live
   event stream asks WidgetKit for a reload on chat and task changes, coalesced
   to one a second; iOS may still defer it, and in the background the widget
-  refreshes when the system runs the background task. Plus a Control Center
-  "New chat" button.
+  refreshes when the system runs the background task.
+- **Quick Actions.** Add the small Home Screen widget and optionally edit it to
+  choose a server. Each row targets the displayed server. Add the three controls
+  individually to the Lock Screen or Control Center to use the app's selected
+  server. **New chat** focuses a blank composer, **Voice** starts a hands-free
+  conversation and **Dictate** records an editable draft without sending it.
+  Each opens a fresh chat in the default project. A loaded app navigates in
+  place via `window.__ciaobotOpenQuickChat(chatId)` to preserve unsent Home
+  text and staged files. A missing or failed hook or a failed creation never
+  triggers a reload. Only a cold start needs a full navigation. If the origin
+  has already committed, the app waits for it to finish loading and register
+  the router hook. Leaving that page cancels the pending launch.
+  The app waits up to 15 seconds for the exact chat route and
+  `window.__ciaobotQuickActionsReady === true` before
+  sending `ciaobot-quick-action` with `detail.action` set to `chat`, `voice` or
+  `dictate`. A cold-start intent retains its original deadline. A successful
+  creation after that deadline still opens the chat, without microphone access.
+  Preview both appearances with `-CiaobotDebugWidgets YES` in Debug.
 - **Share extension.** Text, links, photos and files (≤ 50 MB each, 10 items) go
   to a new chat in the project you pick: images through `/images`, other files
   through `/attachments` and referenced as `ciao-drop:` refs in the prompt.
@@ -59,7 +199,14 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   shows a warning row and blocks Send until you swipe it away, and a file the
   engine refuses fails the send with its name (Send again reuses the chat).
   Nothing is sent without something you shared.
-- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic }`;
+- **Server switcher.** Tap the saved server name at the top center of Home to
+  open the native switcher. `await window.ciaobotNative.serverLabel()` reads the
+  current `Server.label` for the paired web view. Only its matching main-frame
+  origin can read the name. After a rename, that window receives a
+  `ciaobot-native-server` event and can read the label again. The PWA marks its
+  layout with `data-ios-home-switcher` on every route. When the marker is
+  absent, older pages get a centered native button above the web view.
+- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic, switchServer, serverLabel, notifications }`;
   `isIosClient()` hides the browser install and Web Push guidance, and
   `nativeHaptic()` asks for haptics: a tap on send, success on a confirm or an
   archive (warning when the confirm is destructive), the error haptic or a soft

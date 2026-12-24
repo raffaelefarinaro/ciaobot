@@ -1,4 +1,5 @@
 import XCTest
+import CiaobotWidgetData
 import Combine
 import WebKit
 import AppKit
@@ -126,10 +127,130 @@ final class AppSettingsWebKitTests: XCTestCase {
         let with = try makeHarness(withBridge: true)
         try load(with)
         XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaobotAppSettings") as? String, "object")
+        XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "object")
+        XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaoVoiceIntent") as? String, "undefined")
 
         let without = try makeHarness(withBridge: false)
         try load(without)
         XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaobotAppSettings") as? String, "undefined")
+        XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "undefined")
+    }
+
+    func testWarmQuickChatKeepsHomeStateAcrossRejectionErrorAndSuccessfulRoute() async throws {
+        let h = try makeHarness()
+        defer {
+            h.coordinator.prepareForRelease()
+            h.webView.window?.contentView = nil
+        }
+        let page = h.webView
+        let target = try XCTUnwrap(ChatLink.url(origin: origin, chatID: "fresh"))
+        page.loadHTMLString("""
+            <script>
+            Object.defineProperty(document, 'hidden', {value:false});
+            window.draft = new WeakMap([[document, "unsent"]]);
+            window.__ciaobotOpenQuickChat = async id => {
+                if (window.mode === 'reject') return false;
+                if (window.mode === 'error') throw new Error('cancelled');
+                await Promise.resolve();
+                history.pushState({}, '', '/chat/' + id);
+                return true;
+            };
+            </script>
+            """, baseURL: origin.url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        // isLoading can still be false before WebKit starts the first navigation.
+        while h.coordinator.committedNavigation == nil || page.isLoading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let initial = try XCTUnwrap(h.coordinator.committedNavigation)
+        let initialURL = try XCTUnwrap(page.url)
+        // A cancelled provisional load leaves the live PWA and its drafts
+        // intact. The old activation must expire even though the token returns.
+        let prior = try XCTUnwrap(h.coordinator.currentGeneration)
+        let first = NSObject(), second = NSObject()
+        h.coordinator.handleProvisionalStart(from: page, navigation: first)
+        h.coordinator.handleProvisionalStart(from: page, navigation: second)
+        h.coordinator.handleProvisionalFailure(from: page, navigation: first, error: URLError(.cancelled))
+        XCTAssertNil(h.coordinator.committedNavigation)
+        h.coordinator.handleProvisionalFailure(from: page, navigation: second, error: URLError(.cancelled))
+        let restored = try XCTUnwrap(h.coordinator.currentGeneration)
+        XCTAssertNotEqual(restored, prior)
+        XCTAssertNil(h.coordinator.committedNavigation(for: prior))
+        XCTAssertTrue(h.coordinator.committedNavigation(for: restored) === initial)
+        for mode in ["reject", "error", "success"] {
+            _ = try await page.evaluateJavaScript("window.mode = '\(mode)'")
+            let opened = await AppSessionStatus.routeQuickChat(in: page, from: initialURL, chatID: "fresh", target: target)
+            XCTAssertEqual(opened, mode == "success")
+            XCTAssertTrue(h.coordinator.committedNavigation === initial)
+            XCTAssertEqual(page.url, mode == "success" ? target : initialURL)
+            let draft = try await page.evaluateJavaScript("window.draft.get(document)")
+            XCTAssertEqual(draft as? String, "unsent")
+        }
+    }
+
+    func testWidgetDispatchRequiresVisibleReadyComposerOnExactRoute() async throws {
+        let h = try makeHarness()
+        defer {
+            h.coordinator.prepareForRelease()
+            h.webView.window?.contentView = nil
+        }
+        let url = try XCTUnwrap(ChatLink.url(origin: origin, chatID: "fresh"))
+        h.webView.loadHTMLString("""
+            <script>
+            window.received = [];
+            window.addEventListener('ciaobot-quick-action', e => received.push(e.detail.action));
+            Object.defineProperty(document, 'hidden', {configurable: true, value: false});
+            </script>
+            """, baseURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while h.webView.isLoading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let notReady = try await QuickAction.voice.dispatch(to: h.webView, target: url)
+        XCTAssertFalse(notReady)
+        _ = try await h.webView.evaluateJavaScript("window.__ciaobotQuickActionsReady = true")
+        let wrongChat = try await QuickAction.voice.dispatch(to: h.webView, target: origin.url)
+        XCTAssertFalse(wrongChat)
+        let dispatched = try await QuickAction.dictate.dispatch(to: h.webView, target: url)
+        XCTAssertTrue(dispatched)
+        _ = try await h.webView.evaluateJavaScript("void Object.defineProperty(document, 'hidden', {value:true})")
+        let hidden = try await QuickAction.voice.dispatch(to: h.webView, target: url)
+        XCTAssertFalse(hidden)
+        let received = try await h.webView.evaluateJavaScript("window.received") as? [String]
+        XCTAssertEqual(received, ["dictate"])
+    }
+
+    func testVoiceOnlyAcceptsCurrentMainDocumentAndReturnsStructuredData() throws {
+        let h = try makeHarness()
+        try load(h)
+        let c = h.coordinator
+        func accepts(main: Bool = true, port: Int = 443) -> Bool {
+            c.acceptsVoice(view: h.webView, main: main, scheme: "https", host: "example.com", port: port)
+        }
+        XCTAssertTrue(accepts())
+        XCTAssertFalse(accepts(main: false))
+        XCTAssertFalse(accepts(port: 444))
+        let id = #"a'); throw Error('oops')"#
+        _ = js(h.webView, """
+            window.addEventListener('ciao-voice', e => window.voiceResult = e.detail);
+            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:"\(id)",language:'auto'});
+            """)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline && js(h.webView, "!!window.voiceResult") as? Bool != true {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.id") as? String, id)
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.type") as? String, "error")
+        _ = js(h.webView, """
+            window.voiceSession = { active: true };
+            history.pushState({}, '', '/chat/next');
+            """)
+        XCTAssertTrue(accepts())
+        XCTAssertEqual(js(h.webView, "window.voiceSession.active") as? Bool, true)
+        c.handleProvisionalStart(from: h.webView, navigation: NSObject())
+        XCTAssertFalse(accepts())
+        c.prepareForRelease()
+        XCTAssertFalse(accepts())
     }
 
     /// The main window wires only the Settings bridge. The Dock icon is the
@@ -379,18 +500,54 @@ final class AppSettingsWebKitTests: XCTestCase {
         XCTAssertEqual(h.updates.automaticSets, [false])
     }
 
+    func testSettingsNavigationRequiresReadyPageAndDoesNotReload() throws {
+        let session = AppSessionStatus()
+        let h = try makeHarness()
+        try load(h)
+        let view = h.webView
+        session.loadChatURL = { _, _ in XCTFail("Settings must respect router guards") }
+        session.reportConnected(origin)
+        session.attachWebView(view, for: origin)
+        XCTAssertFalse(session.canOpenMacSettings)
+        _ = js(view, "window.addEventListener('ciaobot-open-mac-settings', () => window.openedSettings = true)")
+        assertRefused(try post(view, "{op:'settingsNavigation', on:1}"))
+        _ = try post(view, "{op:'settingsNavigation', on:true}")
+        XCTAssertTrue(session.canOpenMacSettings)
+        session.openMacSettings()
+        XCTAssertEqual(js(view, "window.openedSettings") as? Bool, true)
+        _ = try post(view, "{op:'settingsNavigation', on:false}")
+        XCTAssertFalse(session.canOpenMacSettings)
+        _ = try post(view, "{op:'settingsNavigation', on:true}")
+        _ = js(view, "window.__ready = false")
+        try load(h)
+        XCTAssertFalse(session.canOpenMacSettings)
+        session.reportDisconnected()
+        XCTAssertFalse(session.canOpenMacSettings)
+    }
+
     func testDeviceSwitchesUseNativeStateThroughWebKit() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let factory = FakeStatusItemFactory()
         let login = LoginItem()
+        let power = KeepAwake(defaults: defaults, acquire: { 7 }, release: { _ in true })
         let controller = MenuBarController(
             status: AppSessionStatus(), statusItemFactory: factory, image: nil,
-            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults
+            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults, keepAwake: power
         )
         controller.start()
         defer { controller.stop() }
         let h = try makeHarness(deviceSettings: controller)
         try load(h)
+
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: true}"))
+        click(h)
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: 1}"))
+        let awake = try XCTUnwrap(try post(h.webView, "{op: 'setKeepAwake', on: true}")["ok"] as? [String: Any])
+        XCTAssertEqual(awake["keepAwake"] as? Bool, true)
+        assertRefused(try post(h.webView, "{op: 'setKeepAwake', on: false}"))
+        XCTAssertTrue(power.active)
+        controller.toggleKeepAwake(nil)
+        XCTAssertFalse(power.active)
 
         assertRefused(try post(h.webView, "{op: 'setStartAtSignIn', on: true}"))
         click(h)
@@ -419,6 +576,50 @@ final class AppSettingsWebKitTests: XCTestCase {
         XCTAssertEqual(shown["showInMenuBar"] as? Bool, true)
         XCTAssertTrue(try XCTUnwrap(factory.items.last).isVisible)
         XCTAssertEqual(login.state, .enabled)
+    }
+
+    func testNewChatShortcutOpSpendsAClickAndValidatesItsKeys() throws {
+        let fake = FakeNewChatShortcutControl()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, newChatShortcut: fake
+        )
+        controller.start()
+        defer { controller.stop() }
+        let h = try makeHarness(deviceSettings: controller)
+        try load(h)
+
+        func send(_ body: [String: Any], main: Bool = true, host: String = "example.com") -> [String: Any]? {
+            if case .success(let snapshot) = h.coordinator.handleAppSettingsMessage(
+                isMainFrame: main, scheme: "https", host: host, port: 443, view: h.webView, body: body
+            ) { return snapshot }
+            return nil
+        }
+
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"]), "No click, no change.")
+        XCTAssertEqual(fake.setShortcutCalls, [])
+
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": 3]))
+        XCTAssertNil(send(["op": "setNewChatShortcut"]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off", "x": 1]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": ""]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": String(repeating: "a", count: 41)]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "bogus"]))
+        XCTAssertEqual(fake.setShortcutCalls, [])
+
+        // The refusals above left the click unspent.
+        let reply = try XCTUnwrap(send(["op": "setNewChatShortcut", "id": "off"]))
+        XCTAssertEqual((reply["newChatShortcut"] as? [String: Any])?["selected"] as? String, "off")
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "option-command-j"]), "The click was spent.")
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
+
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"], main: false))
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"], host: "evil.example"))
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
     }
 
     func testIframeCallIsRefusedEvenWithAGesture() throws {

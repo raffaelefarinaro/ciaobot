@@ -5,6 +5,7 @@
 // buffered `user_echo` is the only source of the user row until the provider
 // history is readable, and `/messages` for an opencode chat has to start a
 // short-lived `opencode serve`, so it can take seconds.
+import { snapshot } from '../test/agUiFixtures'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectStore } from './projects'
@@ -61,7 +62,7 @@ test('opening a chat mid first turn attaches the chat socket without waiting for
   // has to be open before history resolves.
   expect(sockets.map(s => s.url)).toEqual([`ws://localhost:3000/ws/chat/${chatId}`])
 
-  releaseMessages({ items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+  releaseMessages({ events: snapshot([]), total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
 })
 
 test('an echo delivered while /messages is pending survives the empty history response', async () => {
@@ -77,11 +78,9 @@ test('an echo delivered while /messages is pending survives the empty history re
 
   const opened = store.switchChat(chatId)
   await vi.waitFor(() => expect(sockets).toHaveLength(1))
-  sockets[0].onmessage?.({ data: JSON.stringify({
-    type: 'user_echo', text: 'Startup triage prompt', origin: 'schedule', turn_index: 0,
-  }) })
+  sockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Startup triage prompt', origin: 'schedule', turn_index: 0 } }) })
 
-  releaseMessages({ items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+  releaseMessages({ events: snapshot([]), total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
   await opened
 
   const users = (store.messages[chatId] || []).filter(m => m.role === 'user')
@@ -103,14 +102,12 @@ test('an echo and the history row for the same turn leave exactly one user bubbl
 
   const opened = store.switchChat(chatId)
   await vi.waitFor(() => expect(sockets).toHaveLength(1))
-  sockets[0].onmessage?.({ data: JSON.stringify({
-    type: 'user_echo', text: prompt, origin: 'schedule', turn_index: 0,
-  }) })
+  sockets[0].onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.user_echo', value: { text: prompt, origin: 'schedule', turn_index: 0 } }) })
 
   // The merge pairs the server row with the echoed bubble by turn_index. If
   // that pairing broke, the row would be appended next to the echo (two bubbles).
   releaseMessages({
-    items: [{ role: 'user', content: prompt, timestamp: '2026-10-28T16:18:00Z', i: 0, turn_index: 0, origin: 'schedule' }],
+    events: snapshot([{ role: 'user', content: prompt, timestamp: '2026-10-28T16:18:00Z', i: 0, turn_index: 0, origin: 'schedule' }]),
     total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
   })
   await opened
