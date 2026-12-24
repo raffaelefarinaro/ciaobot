@@ -773,7 +773,7 @@
         <button
           v-if="selectionAnchor"
           class="chat-comment-trigger"
-          :style="{ top: selectionAnchor.top + 'px', left: selectionAnchor.left + 'px' }"
+          :style="commentTriggerStyle(selectionAnchor)"
           @mousedown.prevent
           @click="openCommentForSelection()"
           type="button"
@@ -1764,7 +1764,7 @@ import {
   highlightCommentText,
 } from '../lib/commentHighlight'
 import { questionAnswerError, questionAnswerIsValid, questionIsActive, type ActiveQuestion } from '../lib/chatQuestions'
-import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
+import { clampAnchorLeft, clampAnchorTop, commentTriggerDock, commentTriggerStyle } from '../lib/popoverAnchor'
 import { useCommentDraftAnchor } from '../composables/useCommentDraftAnchor'
 import { useMentionPicker,
   type MentionAgent,
@@ -3630,7 +3630,7 @@ type ChatCommentDraft = ChatCommentAnchor & {
   selection: string
   text: string
 }
-const selectionAnchor = ref<{ top: number; left: number } | null>(null)
+const selectionAnchor = ref<{ top: number; left: number; dock?: { top: number; left: number } } | null>(null)
 const { draftAnchor, followSelection } = useCommentDraftAnchor()
 
 const COMMENT_PILL_H = 44
@@ -3721,6 +3721,7 @@ function updateChatSelectionAnchorFromRange(range: Range): void {
   selectionAnchor.value = {
     top: clampAnchorTop(endRect.bottom + 2, COMMENT_PILL_H),
     left: clampAnchorLeft(endRect.right + 6, popoverW),
+    dock: commentTriggerDock(endRect, msgsRect),
   }
 }
 
@@ -3800,7 +3801,7 @@ function onChatSelectionChange(): void {
 function openCommentForSelection(initialText = ''): void {
   if (!selectionAnchor.value || !lastChatSelectionText) return
   closeChatCommentPopover()
-  followSelection({ ...selectionAnchor.value }, lastChatSelectionRange, lastChatSelectionBubble)
+  followSelection({ top: selectionAnchor.value.top, left: selectionAnchor.value.left }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
   commentDraft.value = {

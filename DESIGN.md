@@ -226,6 +226,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
 - Keep **Reading**, **Pause** and **Stop** above the reply field throughout standalone playback. While paused, show **Paused** and **Play** in the same positions and keep the highlighted passage visible. Play resumes the same audio. Stop clears the highlight and the playback row. The reply field remains editable.
+- With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
 
 - In a sent message, separate the last chat or document comment from the

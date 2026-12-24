@@ -1,5 +1,6 @@
 import { computed, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
+import { commentTriggerDock } from '../lib/popoverAnchor'
 import { useCommentDraftAnchor } from './useCommentDraftAnchor'
 import { formatCommentLocation } from '../lib/commentContext'
 import { cleanCommentSelection, commentTextOccurrenceIndex, findCommentTextMatch, highlightCommentText } from '../lib/commentHighlight'
@@ -19,7 +20,8 @@ import type { CsvCellComment, CsvCellRef } from '../components/CsvViewer.vue'
 // state, image/pdf/CSV exclusions) and are wired in via `setApplyHighlights`
 // so the shared save/cancel paths re-render highlights per surface.
 
-export type Anchor = { top: number; left: number }
+/** `dock`: where the Comment button itself goes on touch, away from the system's Copy menu. */
+export type Anchor = { top: number; left: number; dock?: { top: number; left: number } }
 export type LineRange = { start: number; end: number } | null
 export type CellRef = { row: number; colIndex: number; colHeader: string } | null
 
@@ -43,10 +45,12 @@ export type FileComment = {
  *  `container`, clamped so it never spills past the container's right edge (a
  *  no-op in the wide modal, required in the narrow pinned panel). Shared by
  *  the Markdown/text selection and the HTML artifact selection, so both put
- *  the same button in the same place. */
+ *  the same button in the same place. On touch the button docks in `area`, the
+ *  visible reading area in viewport coordinates. */
 export function placeCommentTrigger(
   endRect: { top: number; bottom: number; left: number; right: number },
   container: HTMLElement,
+  area: DOMRect,
 ): Anchor {
   const containerRect = container.getBoundingClientRect()
   const triggerWidth = 110  // approximate; matches the rendered "💬 Comment" pill
@@ -55,7 +59,9 @@ export function placeCommentTrigger(
   const idealLeft = endRect.right - containerRect.left + 6
   const maxLeft = container.clientWidth - triggerWidth - panelPad
   const left = Math.max(panelPad, Math.min(idealLeft, maxLeft))
-  return { top, left }
+  const dock = commentTriggerDock(endRect, area)
+  if (!dock) return { top, left }
+  return { top, left, dock: { top: dock.top - containerRect.top, left: dock.left - containerRect.left } }
 }
 
 /** True when `node` sits inside a read-only CSV cell (CsvViewer's td.csv-cell-wrap). */
@@ -332,7 +338,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
       return
     }
 
-    selectionAnchor.value = placeCommentTrigger(endRect, container)
+    selectionAnchor.value = placeCommentTrigger(endRect, container, bodyRect)
   }
 
   // Track the live selection for the floating trigger. Only reacts to

@@ -349,7 +349,7 @@
       <button
         v-if="commentTrigger"
         class="pfp-comment-trigger"
-        :style="{ top: commentTrigger.top + 'px', left: commentTrigger.left + 'px' }"
+        :style="commentTriggerStyle(commentTrigger)"
         @mousedown.prevent
         @click="onCommentTriggerClick"
         type="button"
@@ -385,6 +385,7 @@ import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl, w
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
+import { commentTriggerStyle } from '../lib/popoverAnchor'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useArtifactSelection } from '../composables/useArtifactSelection'
 import type { ArtifactHighlight } from '../lib/artifactBridge'
