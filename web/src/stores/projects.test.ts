@@ -2053,6 +2053,12 @@ describe('per-chat WS auto-reconnect', () => {
     const rows = store.messagesFor(chatId).filter(m => m.tool_name === '_shell')
     expect(rows.map(m => m.shell?.state)).toEqual(['running', 'failed'])
     expect(rows[0]?.shell).toMatchObject({ tool_use_id: 'sh1', background: true, command: 'ping 127.0.0.1' })
+
+    // It ends during a later reply: the earlier row's card settles, so it is not counted as running.
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Still going.' })
+    send({ type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'sh1', content: '', ciao: {} })
+    expect(store.messagesFor(chatId).find(m => m.shell?.tool_use_id === 'sh1')?.shell?.state).toBe('done')
+    expect(store.currentTimeline.some(e => e.kind === 'shell')).toBe(false)
   })
 
   test('a background-progress wake result is a note, not a reply; the result after it is a reply', () => {
