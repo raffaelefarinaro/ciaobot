@@ -1,3 +1,5 @@
+import { locale } from '../i18n'
+import { dictationLanguage } from '../lib/voiceLanguages'
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
@@ -395,7 +397,8 @@ export function useChatVoice(
     capture = true
     current = requestID()
     if (voice.manual) voice.preparing = true
-    bridge.postMessage({ op: 'listen', id: current, language: voice.language,
+    bridge.postMessage({ op: 'listen', id: current,
+      language: session ? voice.language : dictationLanguage(voice.language, locale.value),
       ...(!session ? { continuous: true } : voice.manual ? { manual: true } : {}) })
   }
   function nextChunk() {

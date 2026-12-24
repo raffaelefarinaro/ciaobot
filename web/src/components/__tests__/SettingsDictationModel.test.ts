@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { languagePreference } from '../../i18n'
 import SettingsDictationModel from '../settings/SettingsDictationModel.vue'
 import type { DictationHandler, DictationStatus } from '../../lib/voiceModels'
 
@@ -221,4 +222,16 @@ it('rechecks a cold iOS page and never replays a refused download', async () => 
   await vi.advanceTimersByTimeAsync(3000)
   expect(wrapper.get('button').text()).toBe('Check again')
   expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'status', 'download'])
+})
+
+it.each([
+  ['tr', 'fluid', true], ['tr', 'apple', false], ['it', 'fluid', false],
+] as const)('says when Fluid Speech Pro lacks the interface language (%s, %s)', async (language, engine, shown) => {
+  languagePreference.value = language
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValue({ ...status('installed'), engine })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.find('.language-note').exists()).toBe(shown)
+  languagePreference.value = 'auto'
 })

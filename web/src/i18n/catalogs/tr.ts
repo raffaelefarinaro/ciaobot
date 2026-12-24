@@ -457,6 +457,7 @@ export default {
   "Browser sign-in is unavailable. Sign in here with your password.": "Tarayıcıdan oturum açılamıyor. Burada parolanla oturum aç.",
   "Browse…": "Göz at…",
   "Built in": "Yerleşik",
+  "{model} doesn’t support {language}. Apple is used for it instead.": "{model} şu dili desteklemiyor: {language}. Bunun yerine Apple kullanılır.",
   "Built into": "Yerleşik:",
   "Built-in": "Yerleşik",
   "Built-in Claude Code tools, bundled skills and features this workspace's Claude chats can use. Turn one off to hide it from Claude, so every turn carries less context.": "Bu çalışma alanındaki Claude sohbetlerinin kullanabildiği yerleşik Claude Code araçları, becerileri ve özellikleri. Her turda bağlamı azaltmak için bir öğeyi kapatarak Claude’dan gizleyin.",

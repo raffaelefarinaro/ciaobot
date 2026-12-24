@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { languagePreference } from '../i18n'
 import { afterEach, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
@@ -289,6 +290,28 @@ test('only standalone dictation requests continuous capture with the remembered 
   expect(send).toHaveBeenCalledWith('scratch that')
   q.voice.end()
   q.close()
+})
+
+test('Auto dictation names an interface language Fluid Speech Pro lacks; a chosen language and voice mode stay as they are', async () => {
+  languagePreference.value = 'tr'
+  const p = pane('turkish')
+  p.voice.start(true)
+  expect(last()).toMatchObject({ language: 'tr-TR', continuous: true })
+  p.close()
+  const q = pane('turkish-chosen')
+  q.voice.language = 'it-IT'
+  await nextTick()
+  q.voice.start(true)
+  expect(last()).toMatchObject({ language: 'it-IT', continuous: true })
+  q.voice.language = 'auto'
+  await nextTick()
+  q.close()
+  languagePreference.value = 'de'
+  const r = pane('german')
+  r.voice.start(true)
+  expect(last()).toMatchObject({ language: 'auto', continuous: true })
+  r.close()
+  languagePreference.value = 'auto'
 })
 
 test('dictation replaces a draft selection only on send and preserves surrounding whitespace', () => {

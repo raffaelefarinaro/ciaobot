@@ -32,6 +32,7 @@
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
           </template>
         </div>
+        <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
         <p v-if="moreVoices" class="hint voice-hint">{{ t('For more voices, choose {model}.').replace('{model}', () => title(moreVoices!.id)) }}</p>
         <div v-if="model" class="model-info">
           <p class="hint">
@@ -69,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatLocale, t } from '../../i18n'
+import { formatLocale, locale, t } from '../../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm } from '../../lib/confirm'
@@ -112,6 +113,8 @@ const moreVoices = computed(() => library.value?.supportsVoicePicker && voices.v
   && model.value?.languages.includes('en')
   ? library.value.models.find(item => item.id.endsWith('-9voices') && item.id !== chosen.value)
   : undefined)
+const languageNote = computed(() => !model.value || model.value.languages.includes(locale.value) ? ''
+  : t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', () => title(model.value!.id)).replace('{language}', () => name(locale.value)))
 async function chooseVoice(event: Event) {
   const picker = event.target as HTMLSelectElement
   const choice = voices.value.find(item => item.key === picker.value)

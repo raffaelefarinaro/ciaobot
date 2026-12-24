@@ -29,6 +29,7 @@
         <p v-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
         <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
         <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
+        <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
         <p v-if="macSource && needsDownload && canDownload" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
         <p v-if="!failed && needsDownload && !canDownload" class="hint" role="status">
           {{ macSource ? t('Connect to your Mac and download this model there first. Then recheck.') : t('Update the Ciaobot iOS app to download models from your Mac.') }}
@@ -60,9 +61,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import { formatLocale, t } from '../../i18n'
+import { formatLocale, locale, t } from '../../i18n'
 import type { DictationHandler, DictationOp, DictationStatus } from '../../lib/voiceModels'
 import { isIosClient, isPhone } from '../../lib/pwaPlatform'
+import { appleOnlyDictation } from '../../lib/voiceLanguages'
 import AppIcon from '../AppIcon.vue'
 import TransferFill from '../TransferFill.vue'
 
@@ -77,6 +79,12 @@ const macSource = ref(false)
 const available = ref(false)
 const mobile = computed(() => isIosClient() || macSource.value)
 const localFluid = computed(() => mobile.value && state.value === 'installed' && (!engine.value || engine.value === 'fluid'))
+// Shown while Fluid Speech Pro is the choice but cannot take the interface language.
+const languageNote = computed(() => {
+  if (state.value !== 'installed' || engine.value === 'apple' || !appleOnlyDictation[locale.value]) return ''
+  const language = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of(locale.value) ?? locale.value
+  return t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', 'Fluid Speech Pro').replace('{language}', () => language)
+})
 const needsDownload = computed(() => state.value === 'absent' || state.value === 'error')
 // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
 const canDownload = computed(() => !mobile.value || (macSource.value && available.value))

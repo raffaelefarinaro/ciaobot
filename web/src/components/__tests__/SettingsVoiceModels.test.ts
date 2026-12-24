@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
+import { languagePreference } from '../../i18n'
 import SettingsVoiceModels from '../settings/SettingsVoiceModels.vue'
 import { pendingConfirm } from '../../lib/confirm'
 
@@ -252,4 +253,13 @@ it('shows only the selected model’s voice, restores saved choices and previews
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: english })
   expect(labels()).toEqual(['Toby'])
   expect(picker.element.disabled).toBe(true)
+})
+
+it('says when the chosen voice does not read the interface language', async () => {
+  const { wrapper } = await setup({ ...installed, selectedModel: english })
+  expect(wrapper.find('.language-note').exists()).toBe(false)
+  languagePreference.value = 'it'
+  await flushPromises()
+  expect(wrapper.get('.language-note').text()).toContain('Apple')
+  languagePreference.value = 'auto'
 })

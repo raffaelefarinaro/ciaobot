@@ -457,6 +457,7 @@ export default {
   "Browser sign-in is unavailable. Sign in here with your password.": "Accesso dal browser non disponibile. Accedi qui con la password.",
   "Browse…": "Sfoglia…",
   "Built in": "Integrato",
+  "{model} doesn’t support {language}. Apple is used for it instead.": "{model} non supporta questa lingua: {language}. Al suo posto viene usato Apple.",
   "Built into": "Integrati in",
   "Built-in": "Predefinita",
   "Built-in Claude Code tools, bundled skills and features this workspace's Claude chats can use. Turn one off to hide it from Claude, so every turn carries less context.": "Strumenti, competenze e funzioni di Claude Code disponibili nelle chat Claude di questo spazio di lavoro. Disattiva un elemento per nasconderlo a Claude e ridurre il contesto di ogni turno.",
