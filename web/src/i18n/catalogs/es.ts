@@ -283,6 +283,8 @@ export default {
   "Agent": "Agente",
   "Agent CLI/Runtime": "CLI/entorno de ejecución del agente",
   "Agent memory": "Memoria del agente",
+  "Vocabulary": "Vocabulario",
+  "Names and terms Ciaobot should spell right. Kept up to date for you.": "Nombres y términos que Ciaobot debe escribir bien. Se actualiza solo.",
   "Agent report": "Informe del agente",
   "Agent says done": "Completado según el agente",
   "Agent's reason:": "Motivo del agente:",

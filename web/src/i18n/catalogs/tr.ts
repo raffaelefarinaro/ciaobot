@@ -283,6 +283,8 @@ export default {
   "Agent": "Aracı",
   "Agent CLI/Runtime": "Ajan CLI’si/çalışma ortamı",
   "Agent memory": "Ajan belleği",
+  "Vocabulary": "Sözcük listesi",
+  "Names and terms Ciaobot should spell right. Kept up to date for you.": "Ciaobot’un doğru yazması gereken adlar ve terimler. Kendiliğinden güncellenir.",
   "Agent report": "Aracı raporu",
   "Agent says done": "Aracı tamamladığını bildirdi",
   "Agent's reason:": "Ajanın gerekçesi:",

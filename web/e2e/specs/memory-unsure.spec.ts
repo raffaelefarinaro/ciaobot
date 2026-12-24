@@ -232,6 +232,28 @@ test.describe('Memory › Unsure', () => {
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   })
 
+  test('a rail taller than the page still ends above the window edge', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 640 })
+    await answerList(page)
+    await page.route(/\/api\/workspace-file\?exact=1/, route => route.fulfill({
+      contentType: 'text/plain',
+      body: [
+        '# Guide',
+        '<!-- ciao:memory:start -->', '## Agent memory', 'A synthetic note.', '<!-- ciao:memory:end -->',
+        '<!-- ciao:profile:start -->', '## User profile', 'A synthetic preference.', '<!-- ciao:profile:end -->',
+        '<!-- ciao:vocabulary:start cap=1200 digest=0123456789abcdef -->', '## Vocabulary and terminology', '- People: `Ada`', '<!-- ciao:vocabulary:end -->',
+      ].join('\n'),
+    }))
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const card = page.locator('.guide-budget')
+    await expect(card.locator('.guide-vocabulary')).toBeVisible()
+    const wrap = page.locator('.mm-review-wrap')
+    await wrap.evaluate(el => { el.scrollTop = el.scrollHeight })
+    expect(await wrap.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    const [pane, box] = [await wrap.boundingBox(), await card.boundingBox()]
+    expect(pane!.y + pane!.height - (box!.y + box!.height)).toBeGreaterThanOrEqual(24)
+  })
+
   test('stacked rail keeps the review window within the visible pane', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await answerList(page)

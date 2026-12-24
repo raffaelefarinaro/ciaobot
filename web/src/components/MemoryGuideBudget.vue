@@ -47,6 +47,15 @@
             <span v-if="r.malformedCount" class="guide-region-meta--warn"> · {{ r.malformedCount }} {{ t('malformed tag') }}</span>
           </p>
         </div>
+        <!-- No meter: this list fills its space on purpose and looks after
+             itself, so a nearly full bar would ask for a trim nobody can do. -->
+        <div v-if="guideStats.vocabulary" class="guide-region guide-vocabulary">
+          <div class="guide-region-head">
+            <span class="guide-region-name">{{ t('Vocabulary') }}</span>
+            <span class="guide-region-count">{{ guideStats.vocabulary.usedChars.toLocaleString(formatLocale) }} / {{ guideStats.vocabulary.charLimit.toLocaleString(formatLocale) }}</span>
+          </div>
+          <p class="guide-region-meta">{{ t('Names and terms Ciaobot should spell right. Kept up to date for you.') }}</p>
+        </div>
       </div>
       <div class="guide-card-title">
         <span class="guide-budget-path" :title="guidePathLabel">{{ guidePathLabel }}</span>
@@ -101,6 +110,8 @@ const GUIDE_REGION_RE: Record<string, RegExp> = {
   memory: /<!--\s*ciao:memory:start(?:\s+cap=(\d+))?\s*-->([\s\S]*?)<!--\s*ciao:memory:end\s*-->/i,
   profile: /<!--\s*ciao:profile:start(?:\s+cap=(\d+))?\s*-->([\s\S]*?)<!--\s*ciao:profile:end\s*-->/i,
 }
+/** The generated spelling list (ciao/voice_vocabulary.py), when the guide has one. */
+const VOCABULARY_RE = /<!--\s*ciao:vocabulary:start\s+cap=(\d+)[^>]*-->\r?\n([\s\S]*?)\r?\n<!--\s*ciao:vocabulary:end\s*-->/i
 function parseEntriesForRegion(raw: string): string[] {
   const headingStripped = raw.replace(/^\s*##\s*(Agent memory|User profile)\s*\n?/, '')
   const parts = headingStripped.split(/\n?§\n?/)
@@ -155,7 +166,9 @@ const guideStats = computed(() => {
       overCap: used > cap,
     })
   }
-  return { regions, totalTokens: tokensFor(content.length) }
+  const words = content.match(VOCABULARY_RE)
+  const vocabulary = words ? { usedChars: words[2].length, charLimit: Number(words[1]) } : null
+  return { regions, vocabulary, totalTokens: tokensFor(content.length) }
 })
 const guideOverCap = computed(() => !!guideStats.value?.regions.some(r => r.overCap))
 /** A region at or over the trim line puts Optimize forward; otherwise it stays quiet. */
